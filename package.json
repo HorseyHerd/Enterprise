@@ -2,6 +2,14 @@
   "name": "enterprise-suite",
   "version": "1.0.0",
   "description": "Enterprise: an all-in-one creative and productivity suite with local and bring-your-own-key AI. Runs in any modern browser.",
+  "homepage": "https://github.com/HorseyHerd/Enterprise#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HorseyHerd/Enterprise.git"
+  },
+  "bugs": {
+    "url": "https://github.com/HorseyHerd/Enterprise/issues"
+  },
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -59,7 +67,6 @@
   "author": {
     "name": "Enterprise"
   },
-  "homepage": "https://github.com/",
   "build": {
     "appId": "app.enterprise.suite",
     "productName": "Enterprise",
