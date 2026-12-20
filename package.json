@@ -118,7 +118,9 @@
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
       "createDesktopShortcut": true,
-      "shortcutName": "Enterprise"
+      "shortcutName": "Enterprise",
+      "buildUniversalInstaller": false,
+      "artifactName": "${productName}-${version}-win-${arch}-setup.${ext}"
     },
     "mac": {
       "target": [
@@ -167,7 +169,10 @@
       "maintainer": "Enterprise <noreply@example.invalid>",
       "syncDesktopName": true
     },
-    "publish": null
+    "publish": null,
+    "portable": {
+      "artifactName": "${productName}-${version}-win-${arch}-portable.${ext}"
+    }
   },
   "desktopName": "enterprise.desktop"
 }

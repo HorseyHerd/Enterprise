@@ -21,9 +21,9 @@ jobs:
             target: --linux
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -40,7 +40,7 @@ jobs:
           # Unsigned builds. Add signing secrets (CSC_LINK, CSC_KEY_PASSWORD, APPLE_ID, ...) to sign and notarize.
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: enterprise-${{ matrix.os }}
           if-no-files-found: ignore
