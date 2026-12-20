@@ -4,6 +4,8 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 
 ![Enterprise icon](assets/icon-256.png)
 
+**Download:** get the installer for Windows, macOS or Linux from the [Releases page](https://github.com/HorseyHerd/Enterprise/releases).
+
 ## The apps
 
 | App | What it's for | Highlights |
@@ -80,7 +82,7 @@ npm run dist:mac     # .dmg and .zip (Apple silicon and Intel)
 npm run dist:linux   # AppImage (x64, arm64) and .deb
 ```
 
-Each platform is best built on that platform. The included GitHub Actions workflow (`.github/workflows/build.yml`) builds all three when you push a tag like `v1.0.0`, or when you run it from the Actions tab. Builds are unsigned; add your signing certificates to the workflow secrets to sign (and notarize on macOS) so users don't see security warnings. Installers bundle CPU and Vulkan/Metal builds of llama.cpp; the much larger CUDA builds are left out to keep downloads around 200 MB.
+Each platform is best built on that platform. The included GitHub Actions workflow (`.github/workflows/build.yml`) does it for you: push a tag like `v1.2.0` and it builds all three and publishes a GitHub Release with every installer (the tag sets the version number). Running it from the Actions tab builds the installers without publishing them. Builds are unsigned; add your signing certificates to the workflow secrets to sign (and notarize on macOS) so users don't see security warnings. Installers bundle CPU and Vulkan/Metal builds of llama.cpp; the much larger CUDA builds are left out to keep downloads around 200 MB.
 
 ## Multiplayer and servers
 
