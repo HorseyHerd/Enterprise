@@ -82,7 +82,13 @@ npm run dist:mac     # .dmg and .zip (Apple silicon and Intel)
 npm run dist:linux   # AppImage (x64, arm64) and .deb
 ```
 
-Each platform is best built on that platform. The included GitHub Actions workflow (`.github/workflows/build.yml`) does it for you: push a tag like `v1.2.0` and it builds all three and publishes a GitHub Release with every installer (the tag sets the version number). Running it from the Actions tab builds the installers without publishing them. Builds are unsigned; add your signing certificates to the workflow secrets to sign (and notarize on macOS) so users don't see security warnings. Installers bundle CPU and Vulkan/Metal builds of llama.cpp; the much larger CUDA builds are left out to keep downloads around 200 MB.
+Each platform is best built on that platform. The included GitHub Actions workflow (`.github/workflows/build.yml`) does it for you. To publish a release with every installer attached:
+
+1. Open the **Actions** tab on GitHub and choose **Build desktop apps**.
+2. Click **Run workflow**, type a version like `1.2.0`, and click **Run workflow**.
+3. About 7 minutes later the release appears on the Releases page (only if all three platforms built).
+
+Pushing a tag like `v1.2.0`, or creating a release with a new tag on the GitHub website, does the same. Leave the version empty to build the installers without publishing them (they are kept on the run page for 90 days). Builds are unsigned; add your signing certificates to the workflow secrets to sign (and notarize on macOS) so users don't see security warnings. Installers bundle CPU and Vulkan/Metal builds of llama.cpp; the much larger CUDA builds are left out to keep downloads around 200 MB.
 
 ## Multiplayer and servers
 
