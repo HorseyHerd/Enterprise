@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enterprise</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net https://esm.run; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src * data: blob:; worker-src 'self' blob: https://cdn.jsdelivr.net; frame-src 'self' blob: data: http://localhost:* http://127.0.0.1:*; child-src 'self' blob:">
+<link rel="icon" type="image/png" href="assets/icon-64.png">
+<link rel="stylesheet" href="src/styles/base.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.min.js",
+    "three/addons": "./vendor/three/addons.js",
+    "codemirror": "./vendor/codemirror.js",
+    "@anthropic-ai/sdk": "./vendor/anthropic-sdk.js"
+  }
+}
+</script>
+<script>
+  // Apply the saved theme before first paint to avoid a flash.
+  (function () {
+    var t = 'system';
+    try { t = (JSON.parse(localStorage.getItem('enterprise.settings.v1') || '{}').theme) || 'system'; } catch (e) {}
+    if (t === 'system') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<style>
+  .boot { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); z-index: 5000; transition: opacity .25s; }
+  .boot.done { opacity: 0; pointer-events: none; }
+  .boot-inner { display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--text-2); }
+  .boot-mark { width: 56px; height: 56px; color: var(--text); }
+  .boot-name { font-size: 20px; font-weight: 650; color: var(--text); letter-spacing: -.01em; }
+  .boot-bar { width: 140px; height: 3px; border-radius: 3px; background: var(--bg-4); overflow: hidden; }
+  .boot-bar::after { content: ''; display: block; width: 40%; height: 100%; background: var(--text-2); animation: bootbar 1s ease-in-out infinite; }
+  @keyframes bootbar { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+</style>
+</head>
+<body>
+<div id="boot" class="boot">
+  <div class="boot-inner">
+    <svg class="boot-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5 12 2l8 4.5v11L12 22l-8-4.5z"/><path d="M8.5 9h7M8.5 12h5M8.5 15h7"/></svg>
+    <div class="boot-name">Enterprise</div>
+    <div class="boot-bar"></div>
+    <div id="boot-msg" class="small"></div>
+  </div>
+</div>
+<div id="root" style="height:100%"></div>
+<script>
+  if (location.protocol === 'file:') {
+    document.getElementById('boot-msg').textContent = 'Please start Enterprise with the desktop app (npm start), not by opening this file.';
+  }
+  window.addEventListener('error', function (e) {
+    var m = document.getElementById('boot-msg'); var b = document.getElementById('boot');
+    if (b && !b.classList.contains('done') && m) m.textContent = 'Startup error: ' + (e.message || e.error);
+  });
+</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

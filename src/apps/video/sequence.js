@@ -1,0 +1,165 @@
+// The shared timeline ("sequence") used by both Enterprise Video and Enterprise Effects.
+// One sequence per project, one undo history shared by both apps, so work carries over instantly.
+import { uid } from '../../core/dom.js';
+import { JsonHistory } from '../../core/history.js';
+import { bus } from '../../core/bus.js';
+
+export function newSequence() {
+  return {
+    w: 1920, h: 1080, fps: 30, background: '#000000',
+    tracks: [
+      { id: 'v1', kind: 'video', name: 'Video 1' }, { id: 'v2', kind: 'video', name: 'Video 2' }, { id: 't1', kind: 'video', name: 'Titles' },
+      { id: 'a1', kind: 'audio', name: 'Audio 1' }, { id: 'a2', kind: 'audio', name: 'Music' },
+    ],
+    clips: [], markers: [], playhead: 0, selection: [],
+  };
+}
+
+const contexts = new Map();
+/** Shared {seq, history, emit, on} for the current project. */
+export function sequenceContext(project) {
+  const pid = project.current.id;
+  if (contexts.has(pid) && contexts.get(pid).seq === project.current.data.sequence) return contexts.get(pid);
+  const seq = project.data('sequence', newSequence);
+  const listeners = new Set();
+  const c = {
+    seq,
+    history: new JsonHistory(() => ({ ...c.seq, selection: undefined }), (s) => { Object.assign(c.seq, s); c.seq.selection = (c.seq.selection || []).filter((id) => c.seq.clips.some((x) => x.id === id)); c.changed('undo'); }, { onChange: () => bus.emit('seq:history') }),
+    on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    changed(reason) { project.touch('sequence'); for (const f of listeners) f(reason); },
+    edit(label, fn, opts) { c.history.checkpoint(label, opts); fn(c.seq); c.changed(label); },
+  };
+  contexts.set(pid, c);
+  return c;
+}
+
+/* ---------- Clip helpers ---------- */
+export const clipEnd = (c) => c.start + c.dur;
+export function trackClips(seq, trackId) { return seq.clips.filter((c) => c.track === trackId).sort((a, b) => a.start - b.start); }
+export function findGap(seq, trackId, start, dur) {
+  // Return the first start >= `start` where [start, start+dur) is free on the track.
+  const clips = trackClips(seq, trackId); let s = start;
+  for (const c of clips) { if (s + dur <= c.start + 1e-6) break; if (s < clipEnd(c)) s = clipEnd(c); }
+  return s;
+}
+export function makeClip(type, props = {}) {
+  return { id: uid('clip'), type, start: 0, dur: 5, in: 0, speed: 1, volume: 1, transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 }, effects: [], keyframes: {}, ...props };
+}
+export function splitClip(seq, clip, t) {
+  if (t <= clip.start + 0.03 || t >= clipEnd(clip) - 0.03) return null;
+  const left = clip.dur; const cut = t - clip.start;
+  const right = JSON.parse(JSON.stringify(clip)); right.id = uid('clip');
+  right.start = t; right.dur = left - cut; right.in = (clip.in || 0) + cut * (clip.speed || 1); right.transitionIn = null;
+  // keyframes: shift times for the right part
+  for (const k of Object.keys(right.keyframes || {})) right.keyframes[k] = right.keyframes[k].map((kf) => ({ ...kf, t: kf.t - cut })).filter((kf) => kf.t >= -0.001);
+  for (const k of Object.keys(clip.keyframes || {})) clip.keyframes[k] = clip.keyframes[k].filter((kf) => kf.t <= cut + 0.001);
+  clip.dur = cut; if (clip.anim) clip.anim = { ...clip.anim, out: 'none' }; if (right.anim) right.anim = { ...right.anim, in: 'none' };
+  seq.clips.push(right);
+  return right;
+}
+export function rippleDelete(seq, ids) {
+  const removed = seq.clips.filter((c) => ids.includes(c.id));
+  seq.clips = seq.clips.filter((c) => !ids.includes(c.id));
+  for (const r of removed) for (const c of seq.clips) if (c.track === r.track && c.start >= clipEnd(r) - 0.001) c.start = Math.max(0, c.start - r.dur);
+}
+/** Remove time range [a,b) from tracks, splitting clips and closing the gap (used by silence removal). */
+export function rippleRemoveRange(seq, trackIds, a, b) {
+  const len = b - a; const out = [];
+  const shiftKf = (c, cut) => { for (const k of Object.keys(c.keyframes || {})) c.keyframes[k] = c.keyframes[k].map((kf) => ({ ...kf, t: kf.t - cut })).filter((kf) => kf.t >= -0.001); };
+  for (const c of seq.clips) {
+    if (!trackIds.includes(c.track)) { out.push(c); continue; }
+    const s = c.start, e = clipEnd(c);
+    if (e <= a + 1e-6) { out.push(c); continue; }
+    if (s >= b - 1e-6) { c.start -= len; out.push(c); continue; }
+    if (s < a && e > b) {
+      const right = JSON.parse(JSON.stringify(c)); right.id = uid('clip'); const cut = b - s;
+      right.in = (c.in || 0) + cut * (c.speed || 1); right.dur = e - b; right.start = a; right.transitionIn = null; shiftKf(right, cut);
+      c.dur = a - s; out.push(c, right); continue;
+    }
+    if (s < a) { c.dur = a - s; out.push(c); continue; }
+    if (e > b) { const cut = b - s; c.in = (c.in || 0) + cut * (c.speed || 1); c.dur = e - b; c.start = a; shiftKf(c, cut); out.push(c); continue; }
+  }
+  seq.clips = out;
+}
+
+/* ---------- Keyframes ---------- */
+const EASE = { linear: (t) => t, ease: (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2), in: (t) => t * t * t, out: (t) => 1 - (1 - t) ** 3, hold: () => 0 };
+export function evalProp(clip, path, local, base) {
+  const kfs = clip.keyframes?.[path]; if (!kfs || !kfs.length) return base;
+  if (local <= kfs[0].t) return kfs[0].v;
+  const last = kfs[kfs.length - 1]; if (local >= last.t) return last.v;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    const a = kfs[i], b = kfs[i + 1];
+    if (local >= a.t && local <= b.t) {
+      const p = (local - a.t) / Math.max(1e-6, b.t - a.t); const e = (EASE[a.ease || 'ease'] || EASE.ease)(p);
+      if (typeof a.v === 'number') return a.v + (b.v - a.v) * e;
+      return e < 0.5 ? a.v : b.v;
+    }
+  }
+  return base;
+}
+export function setKeyframe(clip, path, t, v, ease = 'ease') {
+  clip.keyframes ||= {}; const list = clip.keyframes[path] ||= [];
+  const i = list.findIndex((k) => Math.abs(k.t - t) < 1 / 60);
+  if (i >= 0) list[i] = { ...list[i], v }; else list.push({ t, v, ease });
+  list.sort((a, b) => a.t - b.t);
+}
+export function removeKeyframe(clip, path, t) { const list = clip.keyframes?.[path]; if (!list) return; clip.keyframes[path] = list.filter((k) => Math.abs(k.t - t) > 1 / 60); if (!clip.keyframes[path].length) delete clip.keyframes[path]; }
+export const hasKeyframes = (clip, path) => !!clip.keyframes?.[path]?.length;
+
+/* ---------- Media probing, thumbnails and waveforms (cached per asset) ---------- */
+/** Browser-recorded WebM files report an infinite duration until you seek to the end. */
+export async function realDuration(el) {
+  if (isFinite(el.duration) && el.duration > 0) return el.duration;
+  await new Promise((r) => { const done = () => { el.removeEventListener('durationchange', check); r(); }; const check = () => { if (isFinite(el.duration)) done(); }; el.addEventListener('durationchange', check); el.currentTime = 1e7; setTimeout(done, 2500); });
+  const d = el.duration; el.currentTime = 0;
+  return isFinite(d) && d > 0 ? d : 10;
+}
+const probeCache = new Map();
+export async function probeMedia(project, asset) {
+  if (probeCache.has(asset.id)) return probeCache.get(asset.id);
+  const p = (async () => {
+    const url = await project.assets.url(asset.id);
+    if (asset.type === 'image') { const img = new Image(); img.src = url; await img.decode().catch(() => { }); return { w: img.naturalWidth, h: img.naturalHeight, duration: 5 }; }
+    const el = document.createElement(asset.type === 'audio' ? 'audio' : 'video'); el.preload = 'metadata'; el.src = url;
+    await new Promise((r) => { el.onloadedmetadata = r; el.onerror = r; setTimeout(r, 8000); });
+    const d = await realDuration(el);
+    return { w: el.videoWidth || 0, h: el.videoHeight || 0, duration: d, hasAudio: true };
+  })();
+  probeCache.set(asset.id, p); return p;
+}
+
+const thumbCache = new Map();
+/** Returns an array of small frame images (dataURL-free ImageBitmaps) for a video asset. */
+export function videoThumbs(project, assetId, count = 12) {
+  const key = assetId + ':' + count; if (thumbCache.has(key)) return thumbCache.get(key);
+  const p = (async () => {
+    const url = await project.assets.url(assetId); const v = document.createElement('video'); v.src = url; v.muted = true; v.preload = 'auto';
+    await new Promise((r) => { v.onloadeddata = r; v.onerror = r; setTimeout(r, 8000); });
+    const out = []; const d = await realDuration(v); const c = document.createElement('canvas'); c.height = 54; c.width = Math.round(54 * ((v.videoWidth || 16) / (v.videoHeight || 9)));
+    const x = c.getContext('2d');
+    for (let i = 0; i < count; i++) {
+      v.currentTime = Math.min(d - 0.05, (d * (i + 0.5)) / count);
+      await new Promise((r) => { const done = () => { v.removeEventListener('seeked', done); r(); }; v.addEventListener('seeked', done); setTimeout(done, 1500); });
+      x.drawImage(v, 0, 0, c.width, c.height); out.push(await createImageBitmap(c));
+    }
+    v.removeAttribute('src'); v.load();
+    return { frames: out, duration: d, w: c.width, h: c.height };
+  })();
+  thumbCache.set(key, p); return p;
+}
+
+const waveCache = new Map();
+/** Peak data for an audio/video asset: Float32Array of max abs values per bucket, plus raw decode for analysis. */
+export function waveform(project, assetId, buckets = 2000) {
+  const key = assetId; if (waveCache.has(key)) return waveCache.get(key);
+  const p = (async () => {
+    const blob = await project.assets.blob(assetId); if (!blob) return null;
+    const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 2, 44100);
+    let buf; try { buf = await ctx.decodeAudioData(await blob.arrayBuffer()); } catch { return null; }
+    const ch = buf.getChannelData(0); const n = ch.length; const peaks = new Float32Array(buckets); const step = n / buckets;
+    for (let i = 0; i < buckets; i++) { let m = 0; const s = Math.floor(i * step), e = Math.min(n, Math.floor((i + 1) * step)); for (let j = s; j < e; j += 4) { const v = Math.abs(ch[j]); if (v > m) m = v; } peaks[i] = m; }
+    return { peaks, duration: buf.duration, buffer: buf };
+  })();
+  waveCache.set(key, p); return p;
+}

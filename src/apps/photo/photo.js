@@ -1,0 +1,634 @@
+// Enterprise Photo: layered photo editing with presets and AI that helps (AI Select, heal, enhance…).
+import { h, clear, injectCSS, debounce, makeCanvas, canvasToBlob, loadImage, kbd, isTyping, mod, uid, clamp, rafThrottle } from '../../core/dom.js';
+import { icon } from '../../core/icons.js';
+import { button, iconBtn, slider, select, toggle, segmented, colorInput, tabs, section, contextMenu, dropdown, modal, ask, toast, progress, emptyState, num, textInput, sep, field, swatchRow } from '../../core/ui.js';
+import { PhotoDoc, BLEND_MODES, cloneCanvas, renderTextLayer } from './doc.js';
+import { Viewport, createTools, selectionCanvas } from './tools.js';
+import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FILTERS, applyFilter, upscale, smartCrop, isNeutral } from '../../vision/adjust.js';
+import { selectObject, selectSky, colorRange } from '../../vision/segment.js';
+import { morph, feather, resizeMask } from '../../vision/core.js';
+import { inpaint } from '../../vision/inpaint.js';
+import { runAISelect, engineMenu, engineLabel, currentEngine } from '../../vision/aiselect.js';
+import { ai } from '../../ai/ai.js';
+import { CSS } from './photo-css.js';
+
+const TOOL_ORDER = ['move', 'aiselect', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
+
+export default async function create(ctx) {
+  injectCSS('photo', CSS);
+  const { project, shell, platform } = ctx;
+  const state = project.data('photo', () => ({ docs: [], activeId: null }));
+  let docs = []; let doc = null;
+  let tool = 'aiselect'; let spaceHand = false;
+  let adjust = defaultAdjust(); let previewSrc = null; let filterSel = null; let filterParams = {};
+
+  /* ---------- Layout ---------- */
+  const optionsBar = h('div.app-toolbar.photo-options');
+  const vtools = h('div.vtools');
+  const tabsBar = h('div.photo-doctabs');
+  const stage = h('div.canvas-area.photo-stage');
+  const view = new Viewport(stage);
+  const empty = h('div.photo-empty');
+  const panelTabs = h('div');
+  const panelBody = h('div.panel-body.photo-panel-body');
+  const side = h('aside.app-side.right.photo-side', panelTabs, panelBody);
+  const zoomLabel = h('button.chip.photo-zoom', { type: 'button', onclick: (e) => dropdown(e.currentTarget, [25, 50, 100, 200, 400].map((z) => ({ label: z + '%', onClick: () => view.setZoom(z / 100) })).concat(['-', { label: 'Fit to screen', shortcut: 'Ctrl+0', onClick: () => view.fit() }])) });
+  const el = h('div.photo', optionsBar, h('div.app-layout', vtools, h('div.app-center', tabsBar, h('div.photo-stage-wrap', stage, empty, zoomLabel)), side));
+  view.onZoom = (z) => (zoomLabel.textContent = Math.round(z * 100) + '%');
+
+  /* ---------- Tool context shared with tools.js ---------- */
+  const T = {
+    get doc() { return doc; }, view,
+    fg: '#ffffff', bg: '#000000',
+    brush: { size: 40, hardness: 0.7, opacity: 1, flow: 1 },
+    wandTolerance: 28, wandContiguous: true, wandAllLayers: true,
+    cropRect: null, cropAspect: 0, cloneSource: null, cloneOffset: null, cloneAligned: true, cloneSampleAll: true,
+    shapeKind: 'rectangle', shapeStroke: 0, shapeRadius: 0, cursor: null,
+    toast: (m, k) => toast(m, { kind: k || 'info' }),
+    setFg: (c) => { T.fg = c; renderTools(); }, setBg: (c) => { T.bg = c; renderTools(); },
+    canPaint: () => { const l = doc?.active; if (!l) return false; if (l.locked) { toast('This layer is locked.', { kind: 'warn' }); return false; } if (!l.visible) { toast('This layer is hidden.', { kind: 'warn' }); return false; } return true; },
+    runAISelect: (points, e) => doAISelect(points, e),
+    healFrom: (mc) => healWith(mc),
+    editText: (l, isNew) => editText(l, isNew),
+    refreshOptions: () => renderOptions(),
+  };
+  const tools = createTools(T);
+  view.overlay = (c, v) => tools[spaceHand ? 'hand' : tool]?.overlay?.(c, v);
+
+  /* ---------- Pointer & keyboard ---------- */
+  let pointerDown = false;
+  view.canvas.addEventListener('pointerdown', (e) => {
+    if (!doc) return; if (e.button === 2) return;
+    view.canvas.setPointerCapture(e.pointerId); pointerDown = true;
+    const t = e.button === 1 || spaceHand ? 'hand' : tool; tools[t].down?.(e, view.toDoc(e));
+  });
+  view.canvas.addEventListener('pointermove', (e) => { if (!doc) return; const t = spaceHand || (pointerDown && e.buttons === 4) ? 'hand' : tool; tools[t].move?.(e, view.toDoc(e)); });
+  view.canvas.addEventListener('pointerup', (e) => { if (!doc) return; pointerDown = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); });
+  view.canvas.addEventListener('pointerleave', () => { T.cursor = null; view.draw(); });
+  view.canvas.addEventListener('wheel', (e) => {
+    if (!doc) return; e.preventDefault(); const r = view.canvas.getBoundingClientRect();
+    if (e.ctrlKey || e.metaKey) view.setZoom(view.zoom * Math.exp(-e.deltaY * 0.0022), e.clientX - r.left, e.clientY - r.top);
+    else { view.panX -= e.deltaX; view.panY -= e.deltaY; view.draw(); }
+  }, { passive: false });
+  view.canvas.addEventListener('contextmenu', (e) => {
+    if (!doc) return; e.preventDefault();
+    if (tool === 'aiselect') return contextMenu(e, engineMenu(() => { renderOptions(); toast('AI Select will use ' + engineLabel()); }));
+    contextMenu(e, canvasMenu());
+  });
+  view.canvas.addEventListener('dblclick', (e) => { if (tool === 'crop' && T.cropRect) applyCrop(); });
+  const onKey = (e) => {
+    if (shell.current !== 'photo' || isTyping(e) || document.querySelector('.modal-backdrop')) return;
+    if (e.key === ' ' && !spaceHand) { spaceHand = true; view.canvas.style.cursor = 'grab'; e.preventDefault(); return; }
+    if (mod(e) || e.altKey) return;
+    if (e.key === '[') { T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
+    if (e.key === ']') { T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
+    if (e.key === 'Enter' && tool === 'crop' && T.cropRect) { applyCrop(); return; }
+    if (e.key === 'Escape') { if (tool === 'crop') { T.cropRect = null; view.draw(); } return; }
+    if (e.key === 'x') { [T.fg, T.bg] = [T.bg, T.fg]; renderTools(); return; }
+    if (e.key === 'd') { T.fg = '#ffffff'; T.bg = '#000000'; renderTools(); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { clearSelectionArea(); return; }
+    const k = (e.shiftKey ? 'shift+' : '') + e.key.toLowerCase();
+    const id = Object.keys(tools).find((t) => tools[t].key === k); if (id) setTool(id);
+  };
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceHand = false; view.canvas.style.cursor = tools[tool].cursor || 'default'; } });
+  window.addEventListener('paste', async (e) => {
+    if (shell.current !== 'photo' || isTyping(e)) return;
+    const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/')); if (!f) return;
+    e.preventDefault(); if (!doc) return openDoc(await PhotoDoc.fromImage(f, 'Pasted image'));
+    const img = await loadImage(f); const l = doc.addLayer({ name: 'Pasted' }); const s = Math.min(1, doc.w / img.width, doc.h / img.height);
+    l.canvas.getContext('2d').drawImage(img, (doc.w - img.width * s) / 2, (doc.h - img.height * s) / 2, img.width * s, img.height * s); doc.render(); view.draw();
+  });
+
+  /* ---------- Tools column ---------- */
+  function setTool(id) { tool = id; T.cursor = null; view.canvas.style.cursor = tools[id].cursor || 'default'; if (id === 'crop' && !T.cropRect && doc) T.cropRect = { x: 0, y: 0, w: doc.w, h: doc.h }; renderTools(); renderOptions(); view.draw(); }
+  function renderTools() {
+    clear(vtools);
+    for (const id of TOOL_ORDER) {
+      if (id === '-') { vtools.append(h('div.vtools-sep')); continue; }
+      const t = tools[id];
+      const b = button({ icon: t.icon, title: t.tip, variant: 'ghost', active: tool === id, onClick: () => setTool(id) });
+      if (id === 'aiselect') { b.classList.add('ai-tool'); b.addEventListener('contextmenu', (e) => contextMenu(e, engineMenu(() => { setTool('aiselect'); toast('AI Select will use ' + engineLabel()); }))); }
+      vtools.append(b);
+    }
+    const fgI = colorInput({ value: T.fg, title: 'Foreground color', onInput: (c) => (T.fg = c) });
+    const bgI = colorInput({ value: T.bg, title: 'Background color', onInput: (c) => (T.bg = c) });
+    vtools.append(h('div.vtools-sep'), h('div.photo-colors', fgI, bgI, iconBtn('repeat', 'Swap colors (X)', () => { [T.fg, T.bg] = [T.bg, T.fg]; renderTools(); }, { size: 'sm' })));
+  }
+
+  /* ---------- Tool options bar ---------- */
+  function renderOptions() {
+    clear(optionsBar);
+    const t = tools[tool];
+    optionsBar.append(h('div.photo-tool-name', icon(t.icon, 15), t.name), sep());
+    const brushOpts = () => [
+      h('span.opt-label', 'Size'), num({ value: T.brush.size, min: 1, max: 1500, width: 60, onChange: (v) => { T.brush.size = v; view.draw(); } }),
+      slider({ min: 1, max: 400, value: Math.min(400, T.brush.size), onInput: (v) => { T.brush.size = v; view.draw(); }, cls: 'opt-slider' }).el,
+      h('span.opt-label', 'Hardness'), slider({ min: 0, max: 100, value: T.brush.hardness * 100, unit: '%', onInput: (v) => (T.brush.hardness = v / 100), cls: 'opt-slider sm' }).el,
+      h('span.opt-label', 'Opacity'), slider({ min: 1, max: 100, value: T.brush.opacity * 100, unit: '%', onInput: (v) => (T.brush.opacity = v / 100), cls: 'opt-slider sm' }).el,
+    ];
+    switch (tool) {
+      case 'aiselect': {
+        optionsBar.append(
+          button({ label: engineLabel(), icon: 'brain', iconRight: 'chevron-down', size: 'sm', title: 'Choose the AI (or right-click the tool)', onClick: (e) => dropdown(e.currentTarget, engineMenu(() => renderOptions()), { minWidth: 340 }) }),
+          doc?.selection ? null : h('span.opt-hint', 'Click a person or object. Shift adds, Alt removes.'), sep(),
+          button({ label: 'Select subject', icon: 'scan-face', size: 'sm', onClick: () => selectSubject() }),
+          button({ label: 'Select sky', icon: 'cloud', size: 'sm', onClick: () => withDoc(() => { const img = compositeData(); doc.setSelection(selectSky(img), 'Select sky'); view.draw(); }) }),
+          h('div.opt-prompt', textInput({ placeholder: 'Or type what to select…', onEnter: (v) => v.trim() && doAISelect([], null, v.trim()) })),
+          ...selectionActions());
+        [...optionsBar.childNodes].forEach((n) => { if (n.nodeType === 3) n.remove(); });
+        break;
+      }
+      case 'marquee': case 'ellipse': case 'lasso': optionsBar.append(h('span.opt-hint', 'Drag to select. Shift adds, Alt subtracts.'), ...selectionActions()); break;
+      case 'wand': optionsBar.append(h('span.opt-label', 'Tolerance'), slider({ min: 0, max: 100, value: T.wandTolerance, onInput: (v) => (T.wandTolerance = v), cls: 'opt-slider sm' }).el, toggle({ label: 'Contiguous', value: T.wandContiguous, onChange: (v) => (T.wandContiguous = v) }), toggle({ label: 'All layers', value: T.wandAllLayers, onChange: (v) => (T.wandAllLayers = v) }), ...selectionActions()); break;
+      case 'brush': optionsBar.append(...brushOpts()); break;
+      case 'eraser': optionsBar.append(...brushOpts()); break;
+      case 'clone': optionsBar.append(...brushOpts(), toggle({ label: 'Aligned', value: T.cloneAligned, onChange: (v) => { T.cloneAligned = v; T.cloneOffset = null; } }), toggle({ label: 'All layers', value: T.cloneSampleAll, onChange: (v) => (T.cloneSampleAll = v) }), h('span.opt-hint', 'Alt+click sets the source')); break;
+      case 'heal': optionsBar.append(h('span.opt-label', 'Size'), slider({ min: 2, max: 400, value: T.brush.size, onInput: (v) => { T.brush.size = v; view.draw(); }, cls: 'opt-slider' }).el, h('span.opt-hint', 'Paint over a blemish, wire or object. Enterprise fills it in on this computer.')); break;
+      case 'fill': optionsBar.append(h('span.opt-label', 'Tolerance'), slider({ min: 0, max: 100, value: T.wandTolerance, onInput: (v) => (T.wandTolerance = v), cls: 'opt-slider sm' }).el); break;
+      case 'gradient': optionsBar.append(toggle({ label: 'Fade to transparent', value: !!T.gradientToTransparent, onChange: (v) => (T.gradientToTransparent = v) })); break;
+      case 'shape': optionsBar.append(segmented({ options: ['rectangle', 'ellipse', 'triangle', 'star', 'line', 'arrow'].map((k) => ({ value: k, icon: { rectangle: 'square', ellipse: 'circle', triangle: 'triangle', star: 'star', line: 'minus', arrow: 'arrow-right' }[k], title: k })), value: T.shapeKind, onChange: (v) => (T.shapeKind = v) }), h('span.opt-label', 'Corner radius'), num({ value: T.shapeRadius, min: 0, max: 500, onChange: (v) => (T.shapeRadius = v) }), h('span.opt-label', 'Outline'), num({ value: T.shapeStroke, min: 0, max: 100, onChange: (v) => (T.shapeStroke = v) }), h('span.opt-hint', 'Fill uses the foreground color')); break;
+      case 'text': optionsBar.append(h('span.opt-hint', 'Click to add text, or click existing text to edit it.')); break;
+      case 'crop': {
+        const ratios = [['Free', 0], ['Original', -1], ['1:1', 1], ['4:5', 0.8], ['3:2', 1.5], ['16:9', 16 / 9], ['9:16', 9 / 16]];
+        optionsBar.append(segmented({ options: ratios.map(([l, v]) => ({ value: String(v), label: l })), value: String(T.cropAspect), onChange: (v) => { let a = +v; if (a === -1) a = doc.w / doc.h; T.cropAspect = a; if (a && T.cropRect) { T.cropRect.h = T.cropRect.w / a; view.draw(); } } }),
+          button({ label: 'AI suggest', icon: 'sparkles', size: 'sm', title: 'Find the best framing for this aspect ratio', onClick: () => withDoc(() => { const a = T.cropAspect || doc.w / doc.h; T.cropRect = smartCrop(compositeData(), a); view.draw(); }) }),
+          sep(), button({ label: 'Apply crop', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyCrop() }), button({ label: 'Cancel', size: 'sm', variant: 'ghost', onClick: () => { T.cropRect = null; setTool('move'); } }));
+        break;
+      }
+      default: optionsBar.append(h('span.opt-hint', t.tip));
+    }
+  }
+  function selectionActions() {
+    if (!doc?.selection) return [];
+    return [sep(),
+      button({ label: 'Invert', icon: 'repeat', size: 'sm', onClick: invertSelection }),
+      button({ label: 'Refine', icon: 'sliders-horizontal', size: 'sm', onClick: (e) => refineMenu(e.currentTarget) }),
+      button({ label: 'Remove background', icon: 'eraser', size: 'sm', onClick: () => keepSelectionOnly() }),
+      button({ label: 'New layer', icon: 'layers', size: 'sm', title: 'Copy selection to a new layer (Ctrl+J)', onClick: () => layerFromSelection() }),
+      ai.hasAny('image') ? button({ label: 'Generative fill', icon: 'sparkles', size: 'sm', onClick: () => generativeFill() }) : null,
+      iconBtn('x', 'Deselect (Ctrl+D)', () => { doc.setSelection(null, 'Deselect'); renderOptions(); view.draw(); }, { size: 'sm' })].filter(Boolean);
+  }
+
+  /* ---------- Documents ---------- */
+  function withDoc(fn) { if (!doc) { toast('Open an image first.', { kind: 'warn' }); return; } return fn(); }
+  function openDoc(d, { activate = true } = {}) {
+    docs.push(d); d.onChange = (selOnly) => { if (d === doc) { if (!selOnly) view.draw(); else view.draw(); if (!selOnly) renderPanel(false); renderOptions(); saveSoon(); } };
+    if (activate) activate_(d); renderTabs(); saveSoon(); return d;
+  }
+  function activate_(d) {
+    doc = d; previewSrc = null; adjust = defaultAdjust(); filterSel = null; T.cropRect = null;
+    view.setDoc(d); zoomLabel.textContent = Math.round(view.zoom * 100) + '%';
+    empty.style.display = d ? 'none' : ''; zoomLabel.style.display = d ? '' : 'none';
+    renderTabs(); renderPanel(); renderOptions(); ctx.setStatus(d ? `${d.name} · ${d.w} × ${d.h}px · ${d.layers.length} layer${d.layers.length > 1 ? 's' : ''}` : '');
+    state.activeId = d?.id || null;
+  }
+  async function closeDoc(d) {
+    const i = docs.indexOf(d); if (i < 0) return; docs.splice(i, 1);
+    await d.removeFrom(project); state.docs = state.docs.filter((m) => m.id !== d.id); project.touch('photo');
+    activate_(docs[Math.min(i, docs.length - 1)] || null); renderTabs();
+  }
+  function renderTabs() {
+    clear(tabsBar);
+    for (const d of docs) tabsBar.append(h('div', { class: 'photo-doctab' + (d === doc ? ' on' : ''), onclick: () => activate_(d) }, icon('image', 13), h('span', d.name), iconBtn('x', 'Close', (e) => { e.stopPropagation(); closeDoc(d); }, { size: 'sm' })));
+    tabsBar.append(iconBtn('plus', 'New or open', (e) => dropdown(e.currentTarget, [{ label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'From media library', icon: 'images', submenu: () => mediaItems() }]), { size: 'sm' }));
+    tabsBar.style.display = docs.length ? '' : 'none';
+  }
+  function mediaItems() { const imgs = project.assets.list('image'); return imgs.length ? imgs.slice(-20).reverse().map((a) => ({ label: a.name, icon: 'image', onClick: () => openAsset(a.id) })) : [{ label: 'No images in this project yet', disabled: true }]; }
+  async function openAsset(id) { const a = project.assets.get(id); const b = await project.assets.blob(id); if (b) openDoc(await PhotoDoc.fromImage(b, (a?.name || 'Image').replace(/\.\w+$/, ''))); }
+  async function openFile() { const files = await platform.openFiles({ accept: 'image/*', multiple: true }); for (const f of files) { openDoc(await PhotoDoc.fromImage(f, f.name.replace(/\.\w+$/, ''))); project.assets.add(f); } }
+  function newDialog() {
+    const presets = [['HD 1920 × 1080', 1920, 1080], ['Square 1080 × 1080', 1080, 1080], ['Story 1080 × 1920', 1080, 1920], ['4K 3840 × 2160', 3840, 2160], ['A4 print 2480 × 3508', 2480, 3508], ['Thumbnail 1280 × 720', 1280, 720]];
+    let w = 1920, hgt = 1080, bgMode = 'white', bgColor = '#ffffff';
+    const wI = num({ value: w, min: 1, max: 12000, width: 90, onChange: (v) => (w = v) }), hI = num({ value: hgt, min: 1, max: 12000, width: 90, onChange: (v) => (hgt = v) });
+    modal({ title: 'New canvas', icon: 'file-plus', width: 520, body: h('div.stack',
+      h('div.preset-list', presets.map(([n, pw, ph]) => h('button.chip', { type: 'button', onclick: () => { w = pw; hgt = ph; wI.value = pw; hI.value = ph; } }, n))),
+      h('div.row', field('Width', wI), field('Height', hI)),
+      field('Background', segmented({ options: [{ value: 'white', label: 'White' }, { value: 'transparent', label: 'Transparent' }, { value: 'color', label: 'Color' }], value: 'white', onChange: (v) => (bgMode = v) })),
+      field('Color', colorInput({ value: bgColor, onChange: (v) => (bgColor = v) }))),
+      actions: [{ label: 'Cancel' }, { label: 'Create', primary: true, onClick: () => openDoc(PhotoDoc.blank(w, hgt, bgMode === 'white' ? '#ffffff' : bgMode === 'color' ? bgColor : null, 'Untitled ' + (docs.length + 1))) }] });
+  }
+  function exportDialog() {
+    withDoc(() => {
+      let fmt = 'image/png', q = 92, scale = 1;
+      const qS = slider({ label: 'Quality', min: 30, max: 100, value: q, unit: '%', onInput: (v) => (q = v) });
+      modal({ title: 'Export image', icon: 'download', width: 440, body: h('div.stack',
+        field('Format', segmented({ options: [{ value: 'image/png', label: 'PNG' }, { value: 'image/jpeg', label: 'JPEG' }, { value: 'image/webp', label: 'WebP' }], value: fmt, onChange: (v) => (fmt = v) })),
+        field('Size', segmented({ options: [{ value: '0.5', label: '50%' }, { value: '1', label: '100%' }, { value: '2', label: '200%' }], value: '1', onChange: (v) => (scale = +v) })), qS.el,
+        h('div.muted.small', `${doc.w * scale} × ${doc.h * scale}px. PNG keeps transparency.`)),
+        actions: [{ label: 'Cancel' }, { label: 'Export', primary: true, onClick: async () => { const b = await doc.toBlob(fmt, q / 100, scale); await platform.download(b, `${doc.name}.${fmt.split('/')[1].replace('jpeg', 'jpg')}`); } }] });
+    });
+  }
+  async function saveToLibrary() { await withDoc(async () => { const b = await doc.toBlob(); await project.assets.add(b, { name: doc.name + '.png' }); toast('Saved to the project’s media library', { kind: 'ok' }); }); }
+
+  /* ---------- Persistence ---------- */
+  const saveSoon = debounce(async () => {
+    try { const metas = []; for (const d of docs) metas.push(await d.save(project)); state.docs = metas; state.activeId = doc?.id || null; project.touch('photo'); if (doc) project.setThumb?.(thumbOf(doc)); } catch (e) { console.warn('photo save', e); }
+  }, 2500);
+  function thumbOf(d) { const c = makeCanvas(240, Math.round((240 * d.h) / d.w)); c.getContext('2d').drawImage(d.composite, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.7); }
+  async function loadState() {
+    docs = []; doc = null;
+    for (const m of state.docs || []) { try { const d = await PhotoDoc.load(m, project); openDoc(d, { activate: false }); } catch (e) { console.warn('could not load photo doc', e); } }
+    activate_(docs.find((d) => d.id === state.activeId) || docs[0] || null);
+  }
+
+  /* ---------- Selection helpers ---------- */
+  function compositeData() { return doc.composite.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h); }
+  async function doAISelect(points, e, prompt) {
+    await withDoc(async () => {
+      const busy = toast('AI Select is working… (' + engineLabel() + ')', { ms: 0 });
+      try {
+        const img = compositeData();
+        const mask = await runAISelect({ image: img, canvas: doc.composite, points, prompt, cacheKey: doc.id + ':' + doc.version, onProgress: (p, t) => t && ctx.setStatus(t) });
+        let m = mask;
+        if (doc.selection && e && (e.shiftKey || e.altKey)) { const s = doc.selection; m = new Float32Array(mask.length); for (let i = 0; i < m.length; i++) m[i] = e.altKey ? Math.max(0, s[i] - mask[i]) : Math.max(s[i], mask[i]); }
+        doc.setSelection(m, 'AI Select'); renderOptions(); view.draw();
+        ctx.setStatus('Selected. Try Remove background, Blur background or Generative fill.');
+      } catch (err) { toast(err.message, { kind: 'error' }); }
+      finally { busy(); }
+    });
+  }
+  async function selectSubject() {
+    await withDoc(async () => {
+      const busy = toast('Finding the main subject…', { ms: 0 });
+      try { const eng = currentEngine(); const mask = await runAISelect({ engine: eng === 'sam' ? 'subject' : eng, image: compositeData(), canvas: doc.composite }); doc.setSelection(mask, 'Select subject'); renderOptions(); view.draw(); }
+      catch (err) { toast(err.message, { kind: 'error' }); } finally { busy(); }
+    });
+  }
+  function invertSelection() { if (!doc?.selection) return; doc.setSelection(Float32Array.from(doc.selection, (v) => 1 - v), 'Invert selection'); view.draw(); }
+  function refineMenu(anchor) {
+    dropdown(anchor, [
+      { label: 'Feather 4 px', onClick: () => doc.setSelection(feather(doc.selection, doc.w, doc.h, 4), 'Feather') },
+      { label: 'Feather 12 px', onClick: () => doc.setSelection(feather(doc.selection, doc.w, doc.h, 12), 'Feather') },
+      { label: 'Expand 5 px', onClick: () => doc.setSelection(morph(doc.selection, doc.w, doc.h, 5), 'Expand') },
+      { label: 'Contract 5 px', onClick: () => doc.setSelection(morph(doc.selection, doc.w, doc.h, -5), 'Contract') },
+      { label: 'Smooth edges', onClick: () => doc.setSelection(Float32Array.from(feather(doc.selection, doc.w, doc.h, 3), (v) => clamp((v - 0.5) * 2.2 + 0.5, 0, 1)), 'Smooth') },
+    ]);
+  }
+  function maskOrAll() { return doc.selection; }
+  function clearSelectionArea() {
+    withDoc(() => {
+      const l = doc.active; if (!T.canPaint()) return; const sel = selectionCanvas(doc);
+      const commit = doc.beginEdit(l, 'Delete'); const x = l.canvas.getContext('2d');
+      if (sel) { x.globalCompositeOperation = 'destination-out'; x.drawImage(sel, 0, 0); x.globalCompositeOperation = 'source-over'; } else x.clearRect(0, 0, doc.w, doc.h);
+      commit();
+    });
+  }
+  function keepSelectionOnly() {
+    withDoc(() => {
+      if (!doc.selection) return; const l = doc.active; const commit = doc.beginEdit(l, 'Remove background'); const x = l.canvas.getContext('2d');
+      x.globalCompositeOperation = 'destination-in'; x.drawImage(selectionCanvas(doc), 0, 0); x.globalCompositeOperation = 'source-over'; commit();
+      doc.setSelection(null, 'Deselect'); renderOptions();
+    });
+  }
+  function layerFromSelection() {
+    withDoc(() => {
+      const src = doc.active; const c = cloneCanvas(src.canvas); const sel = selectionCanvas(doc);
+      if (sel) { const x = c.getContext('2d'); x.globalCompositeOperation = 'destination-in'; x.drawImage(sel, 0, 0); }
+      doc.addLayer({ name: src.name + ' (selection)', canvas: c }); view.draw();
+    });
+  }
+  async function subjectMask() { return doc.selection || (await runAISelect({ engine: currentEngine() === 'sam' ? 'subject' : currentEngine(), image: compositeData(), canvas: doc.composite })); }
+
+  /* ---------- AI actions ---------- */
+  async function removeBackground() {
+    await withDoc(async () => {
+      const busy = toast('Removing background on this computer…', { ms: 0 });
+      try { const m = await runAISelect({ engine: currentEngine() === 'sam' ? 'subject' : currentEngine(), image: compositeData(), canvas: doc.composite }); doc.selection = m; keepSelectionOnly(); toast('Background removed. Export as PNG to keep transparency.', { kind: 'ok' }); }
+      catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+    });
+  }
+  async function blurBackground(amount = 14) {
+    await withDoc(async () => {
+      const busy = toast('Blurring the background…', { ms: 0 });
+      try {
+        const m = await subjectMask(); const base = doc.flatten(); const c = makeCanvas(doc.w, doc.h); const x = c.getContext('2d');
+        x.filter = `blur(${Math.max(2, Math.round(Math.max(doc.w, doc.h) * amount / 1000))}px)`; x.drawImage(base, 0, 0); x.filter = 'none';
+        const inv = Float32Array.from(feather(m, doc.w, doc.h, 3), (v) => 1 - v); const mc = makeCanvas(doc.w, doc.h); const mx = mc.getContext('2d'); const d = mx.createImageData(doc.w, doc.h); for (let i = 0; i < inv.length; i++) d.data[i * 4 + 3] = inv[i] * 255; mx.putImageData(d, 0, 0);
+        x.globalCompositeOperation = 'destination-in'; x.drawImage(mc, 0, 0);
+        doc.addLayer({ name: 'Background blur', canvas: c, index: doc.layers.length }); view.draw(); toast('Added a “Background blur” layer. Lower its opacity to taste.', { kind: 'ok' });
+      } catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+    });
+  }
+  async function colorPop() {
+    await withDoc(async () => {
+      const busy = toast('Keeping color only on the subject…', { ms: 0 });
+      try {
+        const m = await subjectMask(); const base = doc.flatten(); const c = makeCanvas(doc.w, doc.h); const x = c.getContext('2d'); x.filter = 'grayscale(1)'; x.drawImage(base, 0, 0); x.filter = 'none';
+        const mc = makeCanvas(doc.w, doc.h); const mx = mc.getContext('2d'); const d = mx.createImageData(doc.w, doc.h); const f = feather(m, doc.w, doc.h, 2); for (let i = 0; i < f.length; i++) d.data[i * 4 + 3] = (1 - f[i]) * 255; mx.putImageData(d, 0, 0);
+        x.globalCompositeOperation = 'destination-in'; x.drawImage(mc, 0, 0); doc.addLayer({ name: 'Color pop', canvas: c, index: doc.layers.length }); view.draw();
+      } catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+    });
+  }
+  async function replaceSky(kind = 'blue') {
+    await withDoc(async () => {
+      const img = compositeData(); const m = feather(selectSky(img), doc.w, doc.h, 6); if (!m.some((v) => v > 0.5)) { toast('No sky found in this image.', { kind: 'warn' }); return; }
+      const c = makeCanvas(doc.w, doc.h); const x = c.getContext('2d'); const g = x.createLinearGradient(0, 0, 0, doc.h * 0.7);
+      const skies = { blue: ['#2f6fd6', '#8ec5f2', '#dff0fb'], sunset: ['#2d1b5a', '#e2546a', '#ffc46b'], dusk: ['#0e1638', '#3a3f86', '#e88a6a'], overcast: ['#8e98a3', '#c3cad1', '#e6e9ec'] }[kind];
+      skies.forEach((col, i) => g.addColorStop(i / (skies.length - 1), col)); x.fillStyle = g; x.fillRect(0, 0, doc.w, doc.h);
+      const mc = makeCanvas(doc.w, doc.h); const mx = mc.getContext('2d'); const d = mx.createImageData(doc.w, doc.h); for (let i = 0; i < m.length; i++) d.data[i * 4 + 3] = m[i] * 255; mx.putImageData(d, 0, 0);
+      x.globalCompositeOperation = 'destination-in'; x.drawImage(mc, 0, 0); doc.addLayer({ name: 'New sky', canvas: c, index: doc.layers.length }); view.draw();
+    });
+  }
+  async function healWith(maskCanvas) {
+    const l = doc.active; const md = maskCanvas.getContext('2d').getImageData(0, 0, doc.w, doc.h).data;
+    let mask = new Float32Array(doc.w * doc.h); let any = false; for (let i = 0; i < mask.length; i++) { mask[i] = md[i * 4 + 3] > 20 ? 1 : 0; if (mask[i]) any = true; }
+    if (!any) return; mask = morph(mask, doc.w, doc.h, 2);
+    const busy = toast('Healing…', { ms: 0 });
+    try {
+      const x = l.canvas.getContext('2d', { willReadFrequently: true }); const img = x.getImageData(0, 0, doc.w, doc.h);
+      const commit = doc.beginEdit(l, 'Heal'); const out = await inpaint(img, mask); x.putImageData(out, 0, 0); commit();
+    } catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); view.draw(); }
+  }
+  async function contentAwareFill() { await withDoc(async () => { if (!doc.selection) { toast('Select the area to remove first (try AI Select).', { kind: 'warn' }); return; } const mc = selectionCanvas(doc); await healWith(mc); doc.setSelection(null, 'Deselect'); renderOptions(); }); }
+  async function generativeFill() {
+    await withDoc(async () => {
+      if (!doc.selection) { toast('Select an area first.', { kind: 'warn' }); return; }
+      const prompt = await ask({ title: 'Generative fill', label: 'Describe what should appear in the selected area (leave empty to fill with background).', placeholder: 'e.g. a small wooden boat', okLabel: 'Generate' });
+      if (prompt === null) return;
+      const p = progress({ title: 'Generating…', cancellable: true }); p.set(0.2, 'Sending to ' + (ai.resolve('image')?.label || 'image AI'));
+      try {
+        const s = Math.min(1, 1024 / Math.max(doc.w, doc.h)); const w = Math.round(doc.w * s), hh = Math.round(doc.h * s);
+        const flat = makeCanvas(w, hh); flat.getContext('2d').drawImage(doc.flatten(), 0, 0, w, hh);
+        const mk = makeCanvas(w, hh); const mx = mk.getContext('2d'); mx.drawImage(flat, 0, 0); mx.globalCompositeOperation = 'destination-out'; mx.drawImage(selectionCanvas(doc), 0, 0, w, hh);
+        const [blob] = await ai.image({ prompt: prompt || 'Fill naturally with the surrounding background', image: await canvasToBlob(flat), mask: await canvasToBlob(mk), size: `${w}x${hh}`, signal: p.signal });
+        const img = await loadImage(blob); const c = makeCanvas(doc.w, doc.h); const x = c.getContext('2d'); x.drawImage(img, 0, 0, doc.w, doc.h);
+        x.globalCompositeOperation = 'destination-in'; x.drawImage(selectionCanvas(doc), 0, 0); doc.addLayer({ name: 'Generated: ' + (prompt || 'fill').slice(0, 24), canvas: c }); view.draw();
+      } catch (e) { if (!p.cancelled) toast(e.message, { kind: 'error' }); } finally { p.close(); }
+    });
+  }
+  async function describeImage() {
+    await withDoc(async () => {
+      if (!ai.hasAny('vision')) { toast('Add a vision-capable model (Claude, GPT, Gemini or an Ollama vision model) in Settings.', { kind: 'warn' }); return; }
+      const busy = toast('Looking at the image…', { ms: 0 });
+      try { const s = Math.min(1, 1092 / Math.max(doc.w, doc.h)); const c = makeCanvas(doc.w * s, doc.h * s); c.getContext('2d').drawImage(doc.composite, 0, 0, c.width, c.height); const txt = await ai.vision(await canvasToBlob(c, 'image/jpeg', 0.9), 'Describe this image in 2-3 sentences, then give a one-line alt text starting with "Alt text:". Also suggest 2 specific edits that would improve it.'); modal({ title: 'About this image', icon: 'sparkles', body: h('div.selectable', { style: 'white-space:pre-wrap;line-height:1.6' }, txt), actions: [{ label: 'Close', primary: true }] }); }
+      catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+    });
+  }
+  async function upscaleDoc() {
+    await withDoc(async () => {
+      if (doc.w * doc.h * 4 > 64e6) { toast('This image is already very large.', { kind: 'warn' }); return; }
+      const before = doc.structSnap(true); for (const l of doc.layers) { const up = upscale(l.canvas, 2); const c = makeCanvas(up.width, up.height); c.getContext('2d').drawImage(up, 0, 0); l.canvas = c; }
+      doc.w *= 2; doc.h *= 2; doc.selection = null; doc.pushStruct('Upscale 2×', before, true); doc.changed(); view.fit(); toast(`Upscaled to ${doc.w} × ${doc.h}px`, { kind: 'ok' });
+    });
+  }
+  function applyCrop() {
+    const r = T.cropRect; if (!doc || !r) return; const x0 = Math.round(Math.max(0, r.x)), y0 = Math.round(Math.max(0, r.y)), w = Math.round(Math.min(doc.w - x0, r.w)), hh = Math.round(Math.min(doc.h - y0, r.h)); if (w < 2 || hh < 2) return;
+    const before = doc.structSnap(true);
+    for (const l of doc.layers) { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(l.canvas, -x0, -y0); l.canvas = c; if (l.text) { l.text.x -= x0; l.text.y -= y0; } }
+    doc.w = w; doc.h = hh; doc.selection = null; T.cropRect = null; doc.pushStruct('Crop', before, true); doc.changed(); view.fit(); setTool('move');
+  }
+  function transformDoc(kind) {
+    withDoc(() => {
+      const before = doc.structSnap(true); const rot = kind === 'cw' || kind === 'ccw';
+      const nw = rot ? doc.h : doc.w, nh = rot ? doc.w : doc.h;
+      for (const l of doc.layers) { const c = makeCanvas(nw, nh); const x = c.getContext('2d'); x.translate(nw / 2, nh / 2); if (kind === 'cw') x.rotate(Math.PI / 2); if (kind === 'ccw') x.rotate(-Math.PI / 2); if (kind === 'fliph') x.scale(-1, 1); if (kind === 'flipv') x.scale(1, -1); x.drawImage(l.canvas, -doc.w / 2, -doc.h / 2); l.canvas = c; if (l.type === 'text') l.type = 'raster'; }
+      doc.w = nw; doc.h = nh; doc.selection = null; doc.pushStruct({ cw: 'Rotate right', ccw: 'Rotate left', fliph: 'Flip horizontal', flipv: 'Flip vertical' }[kind], before, true); doc.changed(); view.fit();
+    });
+  }
+  function resizeDialog() {
+    withDoc(() => {
+      let w = doc.w, hh = doc.h, lock = true; const ratio = doc.w / doc.h;
+      const wI = num({ value: w, min: 1, max: 16000, width: 90, onChange: (v) => { w = v; if (lock) { hh = Math.round(v / ratio); hI.value = hh; } } });
+      const hI = num({ value: hh, min: 1, max: 16000, width: 90, onChange: (v) => { hh = v; if (lock) { w = Math.round(v * ratio); wI.value = w; } } });
+      modal({ title: 'Resize image', width: 400, body: h('div.stack', h('div.row', field('Width', wI), field('Height', hI)), toggle({ label: 'Keep proportions', value: true, onChange: (v) => (lock = v) })), actions: [{ label: 'Cancel' }, { label: 'Resize', primary: true, onClick: () => {
+        const before = doc.structSnap(true); for (const l of doc.layers) { const c = makeCanvas(w, hh); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(l.canvas, 0, 0, w, hh); l.canvas = c; if (l.type === 'text') l.type = 'raster'; }
+        doc.w = w; doc.h = hh; doc.selection = null; doc.pushStruct('Resize image', before, true); doc.changed(); view.fit();
+      } }] });
+    });
+  }
+
+  /* ---------- Text editing ---------- */
+  function editText(l, isNew) {
+    const t = l.text; const ta = h('textarea.input', { rows: 3, value: t.content });
+    const sizeI = num({ value: t.size, min: 4, max: 2000, width: 70, onChange: (v) => { t.size = v; upd(); } });
+    const upd = rafThrottle(() => { t.content = ta.value; renderTextLayer(l, doc.w, doc.h); doc.render(); view.draw(); });
+    ta.addEventListener('input', upd);
+    const commit = doc.beginEdit(l, isNew ? 'Add text' : 'Edit text');
+    const fonts = ['Inter, system-ui, sans-serif', 'Georgia, serif', '"Times New Roman", serif', 'Impact, sans-serif', '"Arial Black", sans-serif', '"Courier New", monospace', '"Comic Sans MS", cursive', '"Trebuchet MS", sans-serif', 'Verdana, sans-serif', '"JetBrains Mono", monospace'];
+    modal({ title: isNew ? 'Add text' : 'Edit text', icon: 'type', width: 460, body: h('div.stack', ta,
+      h('div.row.wrap', select({ options: fonts.map((f) => ({ value: f, label: f.split(',')[0].replace(/"/g, '') })), value: t.font, onChange: (v) => { t.font = v; upd(); } }), sizeI, colorInput({ value: t.color, onInput: (v) => { t.color = v; upd(); } }),
+        segmented({ options: [{ value: 'left', icon: 'align-left' }, { value: 'center', icon: 'align-center' }, { value: 'right', icon: 'align-right' }], value: t.align, onChange: (v) => { t.align = v; upd(); } })),
+      h('div.row.wrap', segmented({ options: [{ value: '400', label: 'Regular' }, { value: '700', label: 'Bold' }, { value: '900', label: 'Black' }], value: String(t.weight || 700), onChange: (v) => { t.weight = +v; upd(); } }), toggle({ label: 'Shadow', value: !!t.shadow, onChange: (v) => { t.shadow = v; upd(); } }), toggle({ label: 'Outline', value: !!t.stroke, onChange: (v) => { t.stroke = v; upd(); } }))),
+      actions: [{ label: 'Done', primary: true }], onClose: () => { upd(); commit(); renderPanel(); } });
+    setTimeout(() => { ta.focus(); ta.select(); }, 50);
+  }
+
+  /* ---------- Right panel ---------- */
+  let panel = 'layers';
+  function renderPanel(full = true) {
+    if (full) clear(panelTabs).append(tabs({ items: [{ value: 'layers', label: 'Layers' }, { value: 'adjust', label: 'Adjust' }, { value: 'looks', label: 'Looks' }, { value: 'filters', label: 'Filters' }, { value: 'ai', label: 'AI' }, { value: 'history', label: 'History' }], value: panel, onChange: (v) => { if (!['adjust', 'looks', 'filters'].includes(v)) { clearPreview(); adjust = defaultAdjust(); filterSel = null; } panel = v; renderPanel(); }, cls: 'photo-tabs' }));
+    if (!full && panel !== 'layers' && panel !== 'history') return;
+    clear(panelBody);
+    if (!doc) { panelBody.append(h('div.muted.pad', 'Open an image to start.')); return; }
+    ({ layers: layersPanel, adjust: adjustPanel, looks: looksPanel, filters: filtersPanel, ai: aiPanel, history: historyPanel })[panel]();
+  }
+  function layersPanel() {
+    const l = doc.active;
+    const list = h('div.layer-list');
+    for (const L of [...doc.layers].reverse()) {
+      const thumb = makeCanvas(44, 30); const tx = thumb.getContext('2d'); const s = Math.min(44 / doc.w, 30 / doc.h); tx.drawImage(L.canvas, (44 - doc.w * s) / 2, (30 - doc.h * s) / 2, doc.w * s, doc.h * s);
+      list.append(h('div', { class: 'layer-row' + (L === l ? ' sel' : ''), onclick: () => { doc.activeId = L.id; renderPanel(false); renderOptions(); }, ondblclick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); }, oncontextmenu: (e) => contextMenu(e, layerMenu(L)) },
+        iconBtn(L.visible ? 'eye' : 'eye-off', L.visible ? 'Hide' : 'Show', (e) => { e.stopPropagation(); doc.setProp(L, 'visible', !L.visible, L.visible ? 'Hide layer' : 'Show layer'); }, { size: 'sm' }),
+        h('div.layer-thumb', thumb), h('div.layer-name', L.type === 'text' ? icon('type', 12) : null, L.name),
+        L.locked ? icon('lock', 12) : null));
+    }
+    const opS = slider({ label: 'Opacity', min: 0, max: 100, value: Math.round(l.opacity * 100), unit: '%', onInput: (v) => { l.opacity = v / 100; doc.render(); view.draw(); }, onChange: (v) => { l.opacity = (l._op ?? l.opacity); doc.setProp(l, 'opacity', v / 100, 'Layer opacity'); } });
+    panelBody.append(h('div.pad.stack',
+      field('Blend', select({ options: BLEND_MODES.map(([v, label]) => ({ value: v, label })), value: l.blend, onChange: (v) => doc.setProp(l, 'blend', v, 'Blend mode') })), opS.el),
+      list,
+      h('div.layer-actions', iconBtn('plus', 'New layer', () => { doc.addLayer({}); view.draw(); }), iconBtn('copy', 'Duplicate (Ctrl+J)', () => doc.duplicateLayer(l.id)), iconBtn('arrow-up', 'Move up', () => doc.moveLayer(l.id, 1)), iconBtn('arrow-down', 'Move down', () => doc.moveLayer(l.id, -1)), iconBtn('merge', 'Merge down', () => doc.mergeDown(l.id)), iconBtn(l.locked ? 'lock-open' : 'lock', l.locked ? 'Unlock' : 'Lock', () => doc.setProp(l, 'locked', !l.locked, 'Lock layer')), h('div.spacer'), iconBtn('trash-2', 'Delete layer', () => doc.removeLayer(l.id))));
+  }
+  function layerMenu(L) {
+    return [{ label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); } },
+      { label: 'Duplicate', icon: 'copy', onClick: () => doc.duplicateLayer(L.id) }, { label: 'Merge down', icon: 'merge', onClick: () => doc.mergeDown(L.id) },
+      L.type === 'text' ? { label: 'Edit text', icon: 'type', onClick: () => editText(L) } : null,
+      '-', { label: 'Delete', icon: 'trash-2', danger: true, onClick: () => doc.removeLayer(L.id) }];
+  }
+
+  // Live preview: adjustments/filters render on a downscaled copy, then apply at full resolution.
+  function getPreviewSrc() {
+    const l = doc.active; if (previewSrc && previewSrc.layerId === l.id && previewSrc.version === doc.version) return previewSrc;
+    const s = Math.min(1, 1400 / Math.max(doc.w, doc.h)); const c = makeCanvas(doc.w * s, doc.h * s); c.getContext('2d').drawImage(l.canvas, 0, 0, c.width, c.height);
+    previewSrc = { layerId: l.id, version: doc.version, canvas: c, scale: s, data: c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height) };
+    return previewSrc;
+  }
+  const updatePreview = rafThrottle(() => {
+    if (!doc) return; const src = getPreviewSrc(); let out;
+    const mask = doc.selection ? resizeMask(doc.selection, doc.w, doc.h, src.canvas.width, src.canvas.height) : null;
+    if (panel === 'filters' && filterSel) { const scaled = scaleParams(filterParams, src.scale); out = applyFilter(src.canvas, filterSel.id, scaled); if (mask) out = maskBlend(src.canvas, out, mask); }
+    else { const img = applyAdjust(src.data, adjust, { mask }); out = makeCanvas(img.width, img.height); out.getContext('2d').putImageData(img, 0, 0); }
+    doc.preview = { layerId: src.layerId, canvas: out }; doc.render(); view.draw();
+  });
+  function clearPreview() { if (doc?.preview) { doc.preview = null; doc.render(); view.draw(); } }
+  function scaleParams(p, s) { const o = { ...p }; for (const k of ['radius', 'size', 'length']) if (k in o && filterSel.id !== 'oil' && filterSel.id !== 'posterize') o[k] = Math.max(k === 'size' ? 2 : 0.5, o[k] * s); return o; }
+  function maskBlend(orig, filtered, mask) { const c = makeCanvas(orig.width, orig.height); const x = c.getContext('2d'); x.drawImage(orig, 0, 0); const f = makeCanvas(orig.width, orig.height); const fx = f.getContext('2d'); fx.drawImage(filtered, 0, 0); const m = fx.createImageData(orig.width, orig.height); for (let i = 0; i < mask.length; i++) m.data[i * 4 + 3] = mask[i] * 255; const mc = makeCanvas(orig.width, orig.height); mc.getContext('2d').putImageData(m, 0, 0); fx.globalCompositeOperation = 'destination-in'; fx.drawImage(mc, 0, 0); x.drawImage(f, 0, 0); return c; }
+
+  async function applyAdjustFull(p = adjust, label = 'Adjustments') {
+    const l = doc.active; if (!T.canPaint()) return; const x = l.canvas.getContext('2d', { willReadFrequently: true });
+    const img = x.getImageData(0, 0, doc.w, doc.h); const commit = doc.beginEdit(l, label);
+    x.putImageData(applyAdjust(img, p, { mask: doc.selection }), 0, 0); if (l.type === 'text') l.type = 'raster';
+    doc.preview = null; commit(); adjust = defaultAdjust(); renderPanel();
+  }
+  function adjustPanel() {
+    const groups = {}; for (const a of ADJ) (groups[a.group] ||= []).push(a);
+    const body = h('div.stack');
+    for (const [g, items] of Object.entries(groups)) {
+      body.append(section(g, items.map((a) => slider({ label: a.label, min: a.min, max: a.max, step: a.step || 1, value: adjust[a.id], reset: a.id === 'shadowTint' ? 210 : a.id === 'highlightTint' ? 35 : 0, onInput: (v) => { adjust[a.id] = v; updatePreview(); } }).el), { open: g !== 'Split tone' }));
+    }
+    panelBody.append(h('div.pad.stack',
+      h('div.row', button({ label: 'Auto', icon: 'sparkles', size: 'sm', title: 'Analyze the photo and suggest settings you can tweak', onClick: () => { adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); toast('Suggested settings applied as a preview. Tweak them, then Apply.'); } }), h('div.spacer'),
+        button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => { adjust = defaultAdjust(); clearPreview(); renderPanel(); } }),
+        button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyAdjustFull() })),
+      doc.selection ? h('div.small.muted', 'Changes apply only inside the selection.') : null, body));
+  }
+  function looksPanel() {
+    const grid = h('div.preset-grid');
+    const src = getPreviewSrc(); const ts = Math.min(1, 160 / Math.max(src.canvas.width, src.canvas.height));
+    const tc = makeCanvas(src.canvas.width * ts, src.canvas.height * ts); tc.getContext('2d').drawImage(src.canvas, 0, 0, tc.width, tc.height); const tdata = tc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, tc.width, tc.height);
+    for (const p of PRESETS) {
+      const thumb = h('div.preset-thumb'); const b = h('button.preset', { type: 'button', onclick: () => { adjust = p.auto ? autoEnhance(src.data) : presetParams(p); updatePreview(); for (const x of grid.children) x.classList.remove('on'); b.classList.add('on'); } }, thumb, h('span', p.name));
+      grid.append(b);
+      setTimeout(() => { const params = p.auto ? autoEnhance(tdata) : presetParams(p); const img = applyAdjust(tdata, params); const c = makeCanvas(img.width, img.height); c.getContext('2d').putImageData(img, 0, 0); thumb.style.backgroundImage = `url(${c.toDataURL('image/jpeg', 0.8)})`; }, 0);
+    }
+    panelBody.append(h('div.pad.stack', h('div.muted.small', 'Click a look to preview it. Fine-tune it in Adjust, then Apply.'), grid,
+      h('div.row', h('div.spacer'), button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => { adjust = defaultAdjust(); clearPreview(); } }), button({ label: 'Tweak in Adjust', size: 'sm', onClick: () => { panel = 'adjust'; renderPanel(); } }), button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyAdjustFull(adjust, 'Look') }))));
+  }
+  function filtersPanel() {
+    const list = h('div.filter-list'); const params = h('div.stack');
+    const pick = (f) => {
+      filterSel = f; filterParams = Object.fromEntries(f.params.map((p) => [p.id, p.value]));
+      for (const x of list.children) x.classList.toggle('sel', x.dataset.id === f.id);
+      clear(params).append(...f.params.map((p) => p.type === 'bool' ? toggle({ label: p.label, value: p.value, onChange: (v) => { filterParams[p.id] = v; updatePreview(); } }) : slider({ label: p.label, min: p.min, max: p.max, step: p.step || 1, value: p.value, onInput: (v) => { filterParams[p.id] = v; updatePreview(); } }).el),
+        h('div.row', h('div.spacer'), button({ label: 'Cancel', size: 'sm', variant: 'ghost', onClick: () => { filterSel = null; clearPreview(); renderPanel(); } }), button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyFilterFull() })));
+      updatePreview();
+    };
+    for (const f of FILTERS) list.append(h('div.list-row', { dataset: { id: f.id }, onclick: () => pick(f) }, h('span', f.name)));
+    panelBody.append(h('div.pad.stack', list, params));
+  }
+  async function applyFilterFull() {
+    const l = doc.active; if (!T.canPaint() || !filterSel) return; const busy = toast('Applying ' + filterSel.name + '…', { ms: 0 });
+    await new Promise((r) => setTimeout(r, 20));
+    try {
+      const commit = doc.beginEdit(l, filterSel.name); let out = applyFilter(l.canvas, filterSel.id, filterParams);
+      if (doc.selection) out = maskBlend(l.canvas, out, doc.selection);
+      const x = l.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); x.drawImage(out, 0, 0); if (l.type === 'text') l.type = 'raster';
+      doc.preview = null; commit(); filterSel = null; renderPanel();
+    } finally { busy(); }
+  }
+  function aiPanel() {
+    const act = (ic, label, desc, fn, local = true) => h('button.ai-action', { type: 'button', onclick: fn }, h('div.ai-action-icon', icon(ic, 18)), h('div', h('div.ai-action-title', label, local ? h('span.badge.ok', { style: 'margin-left:6px' }, 'on device') : null), h('div.small.muted', desc)));
+    const hasImg = ai.hasAny('image'), hasVis = ai.hasAny('vision');
+    panelBody.append(h('div.pad.stack',
+      act('ai-select', 'AI Select', 'Click any person or object. Right-click the tool to choose the AI.', () => setTool('aiselect')),
+      act('eraser', 'Remove background', 'Cut out the main subject.', removeBackground),
+      act('focus', 'Blur background', 'Portrait mode: keep the subject sharp.', () => blurBackground()),
+      act('droplet', 'Color pop', 'Black & white everywhere except the subject.', colorPop),
+      act('cloud-sun', 'Replace sky', 'Swap in a clear, sunset or dusk sky.', (e) => dropdown(e.currentTarget, [['blue', 'Blue sky'], ['sunset', 'Sunset'], ['dusk', 'Dusk'], ['overcast', 'Overcast']].map(([k, n]) => ({ label: n, onClick: () => replaceSky(k) })))),
+      act('wand-sparkles', 'Auto enhance', 'Suggests light and color settings you can tweak.', () => { panel = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); }),
+      act('bandage', 'Erase selected area', 'Content-aware fill from the surroundings.', contentAwareFill),
+      act('maximize', 'Upscale 2×', 'Double the resolution with smart sharpening.', upscaleDoc),
+      act('sparkles', 'Generative fill', hasImg ? 'Describe what to add in the selection.' : 'Needs an image AI (OpenAI, Gemini, Stability or local Stable Diffusion).', generativeFill, false),
+      act('scan-eye', 'Describe & suggest', hasVis ? 'Get alt text and edit ideas.' : 'Needs a vision-capable AI model.', describeImage, false)));
+  }
+  function historyPanel() {
+    const labels = doc.history.labels();
+    const list = h('div.history-list', h('div.list-row', { onclick: () => { while (doc.history.canUndo) doc.history.undo(); renderPanel(); } }, icon('image', 14), 'Opened'));
+    labels.forEach((lbl, i) => list.append(h('div', { class: 'list-row' + (i === labels.length - 1 ? ' sel' : ''), onclick: () => { let n = labels.length - 1 - i; while (n-- > 0) doc.history.undo(); renderPanel(); } }, icon('history', 14), lbl)));
+    panelBody.append(h('div.pad', list, h('div.row', { style: 'margin-top:8px' }, button({ label: 'Undo', icon: 'undo-2', size: 'sm', onClick: () => { doc.history.undo(); renderPanel(); } }), button({ label: 'Redo', icon: 'redo-2', size: 'sm', onClick: () => { doc.history.redo(); renderPanel(); } }))));
+  }
+
+  function canvasMenu() {
+    return [
+      { label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', disabled: !doc.history.canUndo, onClick: () => doc.history.undo() },
+      '-', { label: 'Select subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Select all', shortcut: 'Ctrl+A', onClick: () => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all') },
+      doc.selection ? { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => doc.setSelection(null, 'Deselect') } : null,
+      doc.selection ? { label: 'Invert selection', onClick: invertSelection } : null,
+      doc.selection ? { label: 'Erase selected area (content-aware)', icon: 'bandage', onClick: contentAwareFill } : null,
+      '-', { label: 'New layer', icon: 'plus', onClick: () => doc.addLayer({}) }, { label: 'Flatten image', onClick: () => doc.flattenAll() },
+    ];
+  }
+
+  /* ---------- Empty state ---------- */
+  empty.append(emptyState({ icon: 'image', title: 'Edit a photo', text: 'Open or drop an image to start. Use AI Select to pick out people and objects, try a Look, or retouch with Heal.', actions: [
+    button({ label: 'Open image', icon: 'folder-open', variant: 'primary', onClick: openFile }), button({ label: 'New canvas', icon: 'file-plus', onClick: newDialog }),
+    button({ label: 'From media library', icon: 'images', onClick: (e) => dropdown(e.currentTarget, mediaItems()) })] }));
+
+  renderTools(); renderOptions(); renderPanel();
+  await loadState();
+
+  /* ---------- Cross-app hand-off ---------- */
+  let banner = null;
+  function showReturnBanner(d, src) {
+    banner?.remove();
+    banner = h('div.handoff-banner', icon('clapperboard', 16), h('span.grow', 'Editing a frame from Enterprise Video. When you are done, send it back.'),
+      button({ label: 'Apply as freeze frame', icon: 'check', size: 'sm', variant: 'primary', onClick: () => sendBack('freeze') }),
+      button({ label: 'Overlay on this frame', size: 'sm', onClick: () => sendBack('overlay') }),
+      iconBtn('x', 'Dismiss', () => { banner.remove(); banner = null; }, { size: 'sm' }));
+    el.insertBefore(banner, el.children[1]);
+    async function sendBack(mode) { const blob = await d.toBlob(); const rec = await project.assets.add(blob, { name: d.name + '.png' }); banner?.remove(); banner = null; shell.send('video', { kind: 'frame-return', assetId: rec.id, mode, source: src }); }
+  }
+
+  const tool_ = (name, title, description, parameters, run, extra = {}) => ({ name, title, description, parameters: { type: 'object', properties: parameters, required: extra.required || [] }, run, mutates: extra.mutates ?? true, summarize: extra.summarize });
+  return {
+    el,
+    onShow: () => { view.resize(); },
+    onHide: () => { clearPreview(); saveSoon.flush?.(); },
+    onProject: async () => { docs = []; Object.assign(state, project.data('photo', () => ({ docs: [], activeId: null }))); await loadState(); },
+    undo: () => { doc?.history.undo(); renderPanel(); },
+    redo: () => { doc?.history.redo(); renderPanel(); },
+    acceptFiles: async (files) => { const imgs = files.filter((f) => f.type.startsWith('image/')); if (!imgs.length) return false; for (const f of imgs) { openDoc(await PhotoDoc.fromImage(f, f.name.replace(/\.\w+$/, ''))); project.assets.add(f); } return true; },
+    async receive(p) {
+      if (p.kind === 'image' || p.kind === 'video-frame') { const d = openDoc(await PhotoDoc.fromImage(p.blob, p.name || 'Image')); if (p.source) { d.source = p.source; showReturnBanner(d, p.source); } }
+      else if (p.kind === 'asset') await openAsset(p.assetId);
+      else if (p.kind === 'tool' && p.tool === 'remove-bg') { if (!doc) await openFile(); if (doc) removeBackground(); }
+    },
+    sendTargets: () => doc ? [
+      ...(doc.source?.app === 'video' ? [{ app: 'video', label: 'Send the edited frame back to Video', run: () => showReturnBanner(doc, doc.source) }] : []),
+      { app: 'video', label: 'Add this image to the Video timeline', run: async () => { const rec = await project.assets.add(await doc.toBlob(), { name: doc.name + '.png' }); shell.send('video', { kind: 'asset', assetId: rec.id }); } },
+      { app: 'presents', label: 'Put this image on a slide', run: async () => shell.send('presents', { kind: 'image', blob: await doc.toBlob(), name: doc.name }) },
+      { app: 'writings', label: 'Insert into a document', run: async () => shell.send('writings', { kind: 'image', blob: await doc.toBlob('image/jpeg', 0.9), name: doc.name }) },
+      { app: '3d', label: 'Use as a texture in 3D', run: async () => { const rec = await project.assets.add(await doc.toBlob(), { name: doc.name + '.png' }); shell.send('3d', { kind: 'texture', assetId: rec.id }); } },
+    ] : [],
+    menus: () => [
+      { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
+      { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: () => doc?.history.undo() }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: () => doc?.history.redo() }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: clearSelectionArea }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) }] },
+      { label: 'Image', items: [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-', { label: 'Resize image…', onClick: resizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
+      { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) }, { label: 'Duplicate layer', icon: 'copy', onClick: () => withDoc(() => doc.duplicateLayer(doc.active.id)) }, { label: 'Layer from selection', shortcut: 'Ctrl+J', onClick: layerFromSelection }, { label: 'Merge down', icon: 'merge', onClick: () => withDoc(() => doc.mergeDown(doc.active.id)) }, { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }, '-', { label: 'Delete layer', icon: 'trash-2', onClick: () => withDoc(() => doc.removeLayer(doc.active.id)) }] },
+      { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }] },
+      { label: 'Filter', items: FILTERS.map((f) => ({ label: f.name, onClick: () => { panel = 'filters'; renderPanel(); setTimeout(() => panelBody.querySelector(`[data-id="${f.id}"]`)?.click(), 0); } })) },
+    ],
+    commands: [
+      { id: 'photo.open', title: 'Open image', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', run: openFile },
+      { id: 'photo.export', title: 'Export image', icon: 'download', shortcut: 'Ctrl+Shift+E', run: exportDialog },
+      { id: 'photo.selectAll', title: 'Select all', shortcut: 'Ctrl+A', noWhileTyping: true, run: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) },
+      { id: 'photo.deselect', title: 'Deselect', shortcut: 'Ctrl+D', run: () => withDoc(() => doc.setSelection(null, 'Deselect')) },
+      { id: 'photo.invert', title: 'Invert selection', shortcut: 'Ctrl+Shift+I', run: invertSelection },
+      { id: 'photo.layerFromSel', title: 'New layer from selection', shortcut: 'Ctrl+J', run: layerFromSelection },
+      { id: 'photo.newLayer', title: 'New layer', shortcut: 'Ctrl+Shift+N', run: () => withDoc(() => doc.addLayer({})) },
+      { id: 'photo.fit', title: 'Fit image to screen', shortcut: 'Ctrl+0', run: () => view.fit() },
+      { id: 'photo.zoom100', title: 'Actual size', shortcut: 'Ctrl+Alt+0', run: () => view.setZoom(1) },
+      { id: 'photo.removeBg', title: 'Remove background', icon: 'eraser', keywords: ['cutout', 'transparent', 'background'], run: removeBackground },
+      { id: 'photo.blurBg', title: 'Blur background (portrait mode)', icon: 'focus', keywords: ['bokeh', 'background', 'blur'], run: () => blurBackground() },
+      { id: 'photo.subject', title: 'Select subject', icon: 'scan-face', keywords: ['person', 'people', 'object'], run: selectSubject },
+      { id: 'photo.enhance', title: 'Auto enhance photo', icon: 'wand-sparkles', keywords: ['improve', 'fix', 'better'], run: () => { panel = 'adjust'; withDoc(() => { adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); }); } },
+      { id: 'photo.brighter', title: 'Make photo brighter', icon: 'sun', keywords: ['brightness', 'lighter', 'exposure up'], run: (a) => withDoc(() => applyAdjustFull({ ...defaultAdjust(), exposure: 0.25 * Math.abs(a?.number ? a.number / 20 : 1) }, 'Brighter')) },
+      { id: 'photo.darker', title: 'Make photo darker', icon: 'moon', keywords: ['brightness down', 'darken', 'exposure'], run: () => withDoc(() => applyAdjustFull({ ...defaultAdjust(), exposure: -0.25 }, 'Darker')) },
+      { id: 'photo.warmer', title: 'Make photo warmer', keywords: ['temperature', 'warm'], run: () => withDoc(() => applyAdjustFull({ ...defaultAdjust(), temperature: 18 }, 'Warmer')) },
+      { id: 'photo.bw', title: 'Make photo black and white', keywords: ['grayscale', 'monochrome', 'bw'], run: () => withDoc(() => applyAdjustFull(presetParams(PRESETS.find((p) => p.id === 'bw')), 'Black & white')) },
+      { id: 'photo.upscale', title: 'Upscale image 2×', icon: 'maximize', run: upscaleDoc },
+    ],
+    aiPlaceholder: 'Ask for an edit, e.g. “make it cinematic” or “remove the background”…',
+    aiSuggestions: ['Make this photo look cinematic', 'Remove the background', 'Brighten the shadows and add a little warmth', 'What would improve this photo?'],
+    aiGuide: 'You can edit the open image with tools. Prefer adjustments (they are reversible with undo). Describe what you changed in one sentence.',
+    getContext: () => doc ? `Image "${doc.name}", ${doc.w}x${doc.h}px, layers: ${doc.layers.map((l) => l.name).join(', ')}. Active layer: ${doc.active.name}. Selection: ${doc.selection ? 'yes' : 'none'}. Pending adjustments: ${isNeutral(adjust) ? 'none' : JSON.stringify(Object.fromEntries(Object.entries(adjust).filter(([k, v]) => v && !k.endsWith('Tint'))))}.` : 'No image open.',
+    aiTools: () => doc ? [
+      tool_('apply_adjustments', 'Adjust the photo', 'Apply color/light adjustments to the active layer. Values: exposure -3..3 (stops), others -100..100 (shadowAmt/highlightAmt/fade/grain/sharpen 0..100; hue -180..180; shadowTint/highlightTint are hues 0..360).', Object.fromEntries(ADJ.map((a) => [a.id, { type: 'number' }])), async (args) => { await applyAdjustFull({ ...defaultAdjust(), ...args }, 'AI adjustments'); return { ok: true }; }, { summarize: (a) => Object.entries(a).map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`).join(', ') }),
+      tool_('apply_look', 'Apply a look', 'Apply a preset look. Options: ' + PRESETS.filter((p) => !p.auto).map((p) => p.id).join(', '), { look: { type: 'string' } }, async ({ look }) => { const p = PRESETS.find((x) => x.id === look || x.name.toLowerCase() === String(look).toLowerCase()); if (!p) return { error: 'Unknown look' }; await applyAdjustFull(presetParams(p), 'Look: ' + p.name); return { ok: true }; }, { required: ['look'], summarize: (a) => a.look }),
+      tool_('remove_background', 'Remove the background', 'Cut out the main subject and make the background transparent.', {}, async () => { await removeBackground(); return { ok: true }; }),
+      tool_('blur_background', 'Blur the background', 'Portrait-mode background blur. amount 4-40.', { amount: { type: 'number' } }, async ({ amount }) => { await blurBackground(amount || 14); return { ok: true }; }),
+      tool_('select_subject', 'Select the subject', 'Select the main person/object (needed before edits limited to the subject).', {}, async () => { await selectSubject(); return { ok: true, selected: !!doc.selection }; }, { mutates: false }),
+      tool_('add_text', 'Add text', 'Add a text layer. x,y in pixels from top-left; size in pixels.', { text: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, size: { type: 'number' }, color: { type: 'string' } }, async (a) => { const l = doc.addLayer({ name: 'Text', type: 'text', text: { content: a.text, x: a.x ?? doc.w * 0.08, y: a.y ?? doc.h * 0.08, size: a.size || Math.round(doc.h * 0.07), color: a.color || '#ffffff', weight: 800, align: 'left', shadow: true } }); renderTextLayer(l, doc.w, doc.h); doc.render(); view.draw(); return { ok: true }; }, { required: ['text'], summarize: (a) => a.text }),
+    ] : [],
+  };
+}

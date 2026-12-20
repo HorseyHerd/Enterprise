@@ -1,0 +1,335 @@
+// Enterprise Engine: turn 3D scenes into games with no-code behaviors, visual blocks or JavaScript.
+import * as CM from 'codemirror';
+import { h, clear, injectCSS, debounce, escapeHtml } from '../../core/dom.js';
+import { icon } from '../../core/icons.js';
+import { button, iconBtn, select, dropdown, modal, ask, confirmDialog, toast, slider, toggle, textInput, field, sep, tabs, num } from '../../core/ui.js';
+import { bus } from '../../core/bus.js';
+import { createSceneEditor } from './scene-editor.js';
+import { newRecord, PRIMITIVES } from './build.js';
+import { BEHAVIORS } from './runtime.js';
+import { compileGraph } from './nodes-core.js';
+import { createNodeEditor } from './node-editor.js';
+import { gameHTML } from './bundle.js';
+
+export const SCRIPT_API = `Scripts belong to an object. Write any of these functions:
+  start()               once, when the game starts
+  update(dt)            every frame (dt = seconds since the last frame)
+  onCollision(other)    when this bumps into another object
+  onTrigger(other)      when something enters a trigger area (or this enters one)
+  onTriggerExit(other)  when it leaves the area
+  onClick()             when the player clicks this object
+  onDestroy()           right before it is removed
+
+self (this object)
+  self.position  self.rotation (radians)  self.scale     three.js vectors you can change
+  self.velocity  self.onGround  self.visible  self.name  self.tags  self.data (your own values)
+  self.move(x, z, speed)  self.jump(force)  self.push(x, y, z)  self.turn(degrees)
+  self.face(target)  self.lookAt(target)  self.forward()  self.distanceTo(o)  self.directionTo(o)
+  self.setColor('#ff0000')  self.setEmissive(color, strength)  self.playAnimation(nameOrIndex)
+  self.clone({ position })  self.destroy()  self.has(tag)  self.every(seconds, fn)  self.after(seconds, fn)
+scene
+  scene.find(name)  scene.findAll(tagOrName)  scene.player  scene.entities  scene.gravity
+  scene.spawn('box' | 'sphere' | 'Name of an object', { position, color, physics, tags, velocity })
+  scene.raycast(from, direction, distance)  ->  { entity, point, normal, distance }
+input
+  input.key('w') (held)  input.pressed('space') (this frame)  input.released('e')
+  input.axis('horizontal' | 'vertical')  ->  -1..1 from WASD, arrow keys or a gamepad
+  input.mouse  { x, y, dx, dy, left, right, wheel }   input.lockPointer()
+time     time.dt  time.elapsed  time.scale (set below 1 for slow motion)
+camera   camera.follow(entity, { distance, height })  camera.firstPerson(entity)  camera.topDown(entity)
+         camera.fixed(position, lookAt)  camera.shake(amount, seconds)  camera.forward()  camera.right()
+ui       ui.text(id, text, { x, y, right, bottom, size, color, center })  ui.message(text, seconds)
+         ui.bar(id, 0..1, { x, y, width, color })  ui.button(id, label, onClick)  ui.remove(id)
+audio    audio.sfx('coin' | 'jump' | 'hit' | 'explosion' | 'laser' | 'powerup' | 'win' | 'lose' | 'click')
+         audio.play('sound name', { volume, loop })  audio.beep(frequency, seconds)  audio.stop(name)
+game     game.score  game.lives  game.state (shared variables)  game.win(message)  game.over(message)
+         game.restart()  game.pause()  game.resume()  game.emit(event, data)  game.on(event, fn)
+net      net.syncPlayer(entity)  net.send(type, data)  net.on(type, (data, from) => ...)
+         net.players  net.id  net.onJoin(fn)  net.onLeave(fn)
+helpers  vec3(x, y, z)  random(min, max)  random([a, b, c])  log(...)  await wait(seconds)  THREE`;
+
+const NEW_SCRIPT = `// Runs once when the game starts.
+function start() {
+
+}
+
+// Runs every frame. dt = seconds since the last frame.
+function update(dt) {
+  // Example: spin slowly
+  // self.rotation.y += dt;
+}
+
+// Called when this object bumps into another one.
+function onCollision(other) {
+  // log('Bumped into', other.name);
+}
+`;
+const SNIPPETS = [
+  ['Spin', 'function update(dt) {\n  self.rotation.y += 2 * dt;\n}\n'],
+  ['Follow the player', 'function update(dt) {\n  const p = scene.player;\n  if (!p) return;\n  if (self.distanceTo(p) > 1.5) {\n    const d = self.directionTo(p);\n    self.move(d.x, d.z, 3);\n    self.face(p, dt * 6);\n  }\n}\n'],
+  ['Collect when touched', "function onTrigger(other) {\n  if (other === scene.player) {\n    game.score += 1;\n    audio.sfx('coin');\n    self.destroy();\n  }\n}\n"],
+  ['Countdown timer', "let timeLeft = 60;\nfunction update(dt) {\n  timeLeft -= dt;\n  ui.text('timer', 'Time: ' + Math.ceil(timeLeft), { right: 16, y: 14 });\n  if (timeLeft <= 0) game.over('Out of time!');\n}\n"],
+  ['Health bar', "let health = 1;\nfunction start() { ui.bar('hp', health, { x: 16, y: 50, width: 180, color: '#4ade80' }); }\nfunction onCollision(other) {\n  if (other.has('enemy')) {\n    health -= 0.25; ui.bar('hp', health);\n    camera.shake(0.3, 0.25); audio.sfx('hit');\n    if (health <= 0) game.over('You ran out of health');\n  }\n}\n"],
+  ['Shoot on click', "function update() {\n  if (input.pressed('mouse0')) {\n    const dir = camera.forward();\n    const b = scene.spawn('sphere', { position: self.position.clone().add(vec3(0, 1, 0)).addScaledVector(dir, 1), color: '#ffd84d', tags: ['bullet'], velocity: dir.multiplyScalar(20) });\n    b.scale.setScalar(0.25);\n    b.after(3, () => b.destroy());\n    audio.sfx('laser');\n  }\n}\n"],
+  ['Spawn things over time', "function start() {\n  self.every(2, () => {\n    scene.spawn('box', { position: vec3(random(-5, 5), 8, random(-5, 5)), color: random(['#e5484d', '#3e7bfa', '#f5a524']) });\n  });\n}\n"],
+  ['Open a door with a key', "// Put this on the door. Give the key object the tag \"key\".\nfunction onCollision(other) {\n  if (other === scene.player && game.state.hasKey) {\n    ui.message('The door opens!');\n    self.destroy();\n  }\n}\n// On the key: function onTrigger(o) { if (o === scene.player) { game.state.hasKey = true; self.destroy(); } }\n"],
+  ['Multiplayer: see other players', 'function start() {\n  net.syncPlayer(self);\n}\n'],
+];
+
+const CSS = `
+.en-bottom-head { display: flex; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid var(--line); flex: none; height: 36px; }
+.en-bottom-head .tabs { border: 0; }
+.en-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.en-console { flex: 1; overflow-y: auto; font: 12px/1.6 var(--mono); padding: 6px 12px; }
+.en-line { display: flex; gap: 8px; align-items: flex-start; padding: 2px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.en-line .t { color: var(--text-3); flex: none; } .en-line.error { color: #ff6b6b; } .en-line .msg { flex: 1; white-space: pre-wrap; word-break: break-word; }
+.en-scriptbar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; flex: none; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.en-scripttab { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; background: var(--bg-3); font-size: 12px; cursor: pointer; white-space: nowrap; }
+.en-scripttab.on { background: color-mix(in srgb, var(--accent) 25%, transparent); color: var(--text); }
+.en-code { flex: 1; min-height: 0; overflow: hidden; } .en-code .cm-editor { height: 100%; }
+.en-empty { flex: 1; display: grid; place-items: center; color: var(--text-3); font-size: 13px; text-align: center; padding: 20px; }
+.en-play { position: absolute; inset: 0; z-index: 5; display: flex; background: #000; }
+.en-play iframe { flex: 1; border: 0; min-width: 0; background: #000; }
+.en-play iframe + iframe { border-left: 2px solid #333; }
+.en-playbar { position: absolute; top: 8px; right: 8px; z-index: 6; display: flex; gap: 4px; }
+.en-playbar .btn { background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
+.en-stats { position: absolute; top: 10px; left: 12px; z-index: 6; font: 600 11px var(--mono); color: rgba(255,255,255,.7); background: rgba(0,0,0,.4); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
+.en-ref { font: 12px/1.55 var(--mono); white-space: pre; overflow: auto; max-height: 60vh; background: var(--bg-3); padding: 12px; border-radius: 8px; }
+.en-beh-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.en-beh-btn { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg-2); font-size: 12px; cursor: pointer; text-align: left; color: var(--text-2); }
+.en-beh-btn:hover { border-color: var(--accent); color: var(--text); }
+`;
+
+export default async function create(ctx) {
+  injectCSS('engine', CSS);
+  const { project, shell, platform, settings } = ctx;
+  let bottomTab = 'console', activeScript = null, playing = null, logs = [];
+
+  /* ---------- Bottom panel: console, script, blocks ---------- */
+  const bottom = h('div.se-bottom');
+  const bottomBody = h('div.en-pane');
+  const bottomTitle = h('span.small.muted', { style: 'margin-left:auto' });
+  const bottomTabs = tabs({ items: [{ value: 'console', label: 'Console', icon: 'terminal' }, { value: 'script', label: 'Script', icon: 'code' }, { value: 'blocks', label: 'Blocks', icon: 'blocks' }], value: bottomTab, onChange: (v) => { bottomTab = v; renderBottom(); } });
+  bottom.append(h('div.en-bottom-head', bottomTabs, bottomTitle, iconBtn('book-open', 'Scripting reference', () => showReference(), { size: 'sm' })), bottomBody);
+
+  const consoleEl = h('div.en-console');
+  const nodeEditor = createNodeEditor({ onChange: (graph) => { const r = E.selected; if (!r) return; const c = compileGraph(graph); E.edit('Edit blocks', () => { r.graph = JSON.parse(JSON.stringify(graph)); r.graphCode = c.empty ? null : c.code; }, { merge: true, soft: true }); } });
+
+  // Script editor (CodeMirror) with completions for the game API.
+  const isDark = () => document.documentElement.dataset.theme !== 'light';
+  const themeC = new CM.Compartment();
+  const themeExt = () => isDark() ? [CM.oneDark] : [CM.syntaxHighlighting(CM.defaultHighlightStyle, { fallback: true }), CM.EditorView.theme({ '&': { backgroundColor: '#ffffff' }, '.cm-gutters': { backgroundColor: '#f6f7f9', borderRight: '1px solid #e3e6eb' } })];
+  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'clone(', 'destroy()', 'has(', 'every(', 'after('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity'], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt('], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on('], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
+  const apiComplete = (c) => {
+    const m = c.matchBefore(/(\w+)\.(\w*)$/);
+    if (m) { const [obj, part] = m.text.split('.'); const words = API_WORDS[obj]; if (!words) return null; return { from: m.from + obj.length + 1, options: words.map((w) => ({ label: w, type: w.endsWith(')') || w.endsWith('(') ? 'method' : 'property' })), validFor: /^\w*$/ }; }
+    const w = c.matchBefore(/\w+$/); if (!w && !c.explicit) return null;
+    return { from: w ? w.from : c.pos, options: [...Object.keys(API_WORDS), 'vec3(', 'random(', 'log(', 'wait(', 'THREE', 'function start() {', 'function update(dt) {', 'function onCollision(other) {', 'function onTrigger(other) {', 'function onClick() {'].map((l) => ({ label: l, type: 'keyword' })) };
+  };
+  const codeHost = h('div.en-code');
+  const saveCode = debounce((text) => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript); if (!s || s.code === text) return; E.edit('Edit script', () => { s.code = text; }, { merge: true, soft: true }); }, 400);
+  const cm = new CM.EditorView({ parent: codeHost, state: CM.EditorState.create({ doc: '', extensions: [
+    CM.lineNumbers(), CM.highlightActiveLineGutter(), CM.history(), CM.drawSelection(), CM.indentOnInput(), CM.bracketMatching(), CM.closeBrackets(), CM.highlightActiveLine(), CM.highlightSelectionMatches(),
+    CM.autocompletion({ override: [apiComplete] }), CM.javascript(), themeC.of(themeExt()),
+    CM.keymap.of([...CM.closeBracketsKeymap, ...CM.defaultKeymap, ...CM.historyKeymap, ...CM.completionKeymap, CM.indentWithTab, { key: 'Mod-Enter', run: () => { play(); return true; } }]),
+    CM.EditorView.updateListener.of((u) => { if (u.docChanged) saveCode(u.state.doc.toString()); }),
+    CM.EditorView.theme({ '&': { height: '100%', fontSize: '13px' }, '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' } }),
+  ] }) });
+  bus.on('theme', () => cm.dispatch({ effects: themeC.reconfigure(themeExt()) }));
+  codeHost.addEventListener('keydown', (e) => e.stopPropagation());
+
+  function renderBottom() {
+    clear(bottomBody); const r = E.selected; bottomTabs.set(bottomTab);
+    bottomTitle.textContent = bottomTab === 'console' ? (playing ? 'Game running' : '') : r ? r.name : '';
+    if (bottomTab === 'console') { bottomBody.append(h('div.en-scriptbar', button({ icon: 'trash-2', label: 'Clear', size: 'sm', variant: 'ghost', onClick: () => { logs = []; renderConsole(); } }), h('span.small.muted', 'Messages from log(...) and any script errors appear here while the game runs.')), consoleEl); renderConsole(); return; }
+    if (!r) { bottomBody.append(h('div.en-empty', 'Select an object in the scene to give it a script or blocks.')); return; }
+    if (bottomTab === 'script') {
+      r.scripts ||= [];
+      if (!r.scripts.length) { bottomBody.append(h('div.en-empty', h('div.stack', { style: 'align-items:center' }, h('div', `“${r.name}” has no script yet.`), h('div.row', button({ icon: 'plus', label: 'New script', variant: 'primary', onClick: () => addScript(r) }), button({ icon: 'sparkles', label: 'Ask AI to write one', onClick: () => bus.emit('ai:panel-ask', `Write a script for "${r.name}" that `) }))))); return; }
+      if (!r.scripts.some((s) => s.id === activeScript)) activeScript = r.scripts[0].id;
+      const bar = h('div.en-scriptbar', ...r.scripts.map((s) => h('span', { class: 'en-scripttab' + (s.id === activeScript ? ' on' : ''), onclick: () => { activeScript = s.id; renderBottom(); }, ondblclick: async () => { const n = await ask({ title: 'Rename script', value: s.name }); if (n?.trim()) E.edit('Rename script', () => { s.name = n.trim(); }); } }, icon('file-code', 13), s.name, s.enabled === false ? h('span.small.dim', '(off)') : null)),
+        iconBtn('plus', 'New script', () => addScript(r), { size: 'sm' }), h('div.spacer'),
+        button({ label: 'Insert example', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, SNIPPETS.map(([label, code]) => ({ label, onClick: () => { cm.dispatch({ changes: { from: cm.state.doc.length, insert: (cm.state.doc.length ? '\n' : '') + code } }); cm.focus(); } })), { minWidth: 220 }) }),
+        button({ icon: 'sparkles', label: 'AI help', size: 'sm', variant: 'subtle', onClick: (e) => dropdown(e.currentTarget, [{ label: 'Explain this script', onClick: () => bus.emit('ai:panel-ask', `Explain this Enterprise Engine script on "${r.name}" in simple words:\n\n\`\`\`js\n${cm.state.doc.toString()}\n\`\`\``) }, { label: 'Find problems', onClick: () => bus.emit('ai:panel-ask', `Check this Enterprise Engine script on "${r.name}" for bugs and suggest fixes:\n\n\`\`\`js\n${cm.state.doc.toString()}\n\`\`\``) }, { label: 'Add a feature…', onClick: async () => { const t = await ask({ title: 'What should it do?', placeholder: 'make it jump when I press E' }); if (t) bus.emit('ai:panel-ask', `Change the script "${s0().name}" on "${r.name}" so that it will ${t}. Use set_script to update it.\n\nCurrent code:\n\`\`\`js\n${cm.state.doc.toString()}\n\`\`\``); } }]) }),
+        iconBtn('ellipsis', 'More', (e) => dropdown(e.currentTarget, [{ label: s0().enabled === false ? 'Turn script on' : 'Turn script off', onClick: () => E.edit('Toggle script', () => { s0().enabled = s0().enabled === false; }) }, { label: 'Delete script', icon: 'trash-2', danger: true, onClick: async () => { if (await confirmDialog({ title: `Delete “${s0().name}”?`, okLabel: 'Delete', danger: true })) E.edit('Delete script', () => { r.scripts = r.scripts.filter((x) => x.id !== activeScript); }); } }]), { size: 'sm' }));
+      const s0 = () => r.scripts.find((x) => x.id === activeScript) || r.scripts[0];
+      bottomBody.append(bar, codeHost);
+      if (cm.state.doc.toString() !== s0().code) cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: s0().code || '' } });
+      requestAnimationFrame(() => cm.requestMeasure());
+      return;
+    }
+    // Blocks (give the canvas some room)
+    if (bottom.getBoundingClientRect().height < 340) bottom.style.height = Math.min(380, innerHeight * 0.45) + 'px';
+    bottomBody.append(nodeEditor.el); nodeEditor.load(r.graph ? JSON.parse(JSON.stringify(r.graph)) : { nodes: [], links: [] });
+  }
+  function addScript(r) { const s = { id: 'scr_' + Math.random().toString(36).slice(2, 8), name: r.scripts?.length ? `Script ${r.scripts.length + 1}` : 'Script', code: NEW_SCRIPT }; E.edit('New script', () => { r.scripts = [...(r.scripts || []), s]; }); activeScript = s.id; bottomTab = 'script'; renderBottom(); cm.focus(); }
+  function renderConsole() {
+    clear(consoleEl);
+    if (!logs.length) { consoleEl.append(h('div.small.muted', { style: 'padding:6px 0' }, 'Nothing yet. Press Play to run your game.')); return; }
+    for (const l of logs.slice(-400)) consoleEl.append(h('div', { class: 'en-line ' + l.level }, h('span.t', l.time), h('span.msg', l.text + (l.stack ? '\n' + l.stack : '')), l.level === 'error' ? button({ label: 'Ask AI to fix', size: 'sm', variant: 'ghost', onClick: () => askFix(l) }) : null));
+    consoleEl.scrollTop = consoleEl.scrollHeight;
+  }
+  function askFix(l) {
+    const m = /^(.*?) - (.*?):/.exec(l.text) || []; const obj = E.findRec(m[1]); const s = obj?.scripts?.find((x) => x.name === m[2]);
+    bus.emit('ai:panel-ask', `My Enterprise Engine game shows this error:\n${l.text}${l.stack ? '\n' + l.stack : ''}${s ? `\n\nThe script "${s.name}" on "${obj.name}":\n\`\`\`js\n${s.code}\n\`\`\`` : ''}\n\nExplain the problem simply and fix it (use set_script).`);
+  }
+  function log(level, text, stack) { const d = new Date(); logs.push({ level, text, stack, time: d.toTimeString().slice(0, 8) }); if (logs.length > 1000) logs.splice(0, 200); if (bottomTab === 'console') renderConsole(); else if (level === 'error') { bottomTab = 'console'; renderBottom(); } }
+  function showReference() { modal({ title: 'Scripting reference', width: 820, body: h('div.stack', h('div.small.muted', 'Scripts are JavaScript. Each object’s scripts can use these names. Press Ctrl+Space in the editor for suggestions.'), h('div.en-ref', SCRIPT_API)), actions: [{ label: 'Close', primary: true }] }); }
+
+  /* ---------- Inspector additions ---------- */
+  function objectSections(r, { edit, sec }) {
+    if (r.type !== 'mesh' && r.type !== 'model' && r.type !== 'group') return [];
+    const out = [];
+    if (r.type !== 'group') {
+      const p = r.physics ||= { body: 'auto' };
+      const setP = (patch, soft = true) => edit('Physics', () => { r.physics = { ...r.physics, ...patch }; }, { merge: true, soft });
+      out.push(sec('Physics',
+        field('Behaves like', select({ options: [{ value: 'auto', label: 'Automatic' }, { value: 'static', label: 'Solid, never moves' }, { value: 'dynamic', label: 'Falls and can be pushed' }, { value: 'kinematic', label: 'Moved by scripts (pushes others)' }, { value: 'trigger', label: 'Trigger area (not solid)' }, { value: 'none', label: 'No collisions' }], value: p.body || 'auto', onChange: (v) => setP({ body: v }, false) })),
+        p.body === 'dynamic' || p.body === 'auto' ? h('div.se-grid2', field('Weight', num({ value: p.mass ?? 1, min: 0.05, max: 1000, step: 0.5, onChange: (v) => setP({ mass: v }) })), field('Bounciness', num({ value: p.bounciness ?? 0.1, min: 0, max: 1, step: 0.1, onChange: (v) => setP({ bounciness: v }) })), field('Grip', num({ value: p.friction ?? 0.6, min: 0, max: 1, step: 0.1, onChange: (v) => setP({ friction: v }) })), field('Gravity', num({ value: p.gravity ?? 1, min: -2, max: 5, step: 0.1, onChange: (v) => setP({ gravity: v }) }))) : null,
+        field('Collision shape', select({ options: [{ value: 'auto', label: 'Automatic' }, { value: 'box', label: 'Box' }, { value: 'sphere', label: 'Ball' }, { value: 'capsule', label: 'Capsule (characters)' }], value: p.shape || 'auto', onChange: (v) => setP({ shape: v }, false) })),
+        h('div.small.muted', 'Automatic: scenery is solid, players and chasers fall and move, collectibles and goals are trigger areas.')));
+    }
+    const list = r.behaviors ||= [];
+    out.push(sec(h('span.grow', 'Behaviors (no code)'),
+      ...list.map((b, i) => { const def = BEHAVIORS[b.type]; return h('div.se-item', h('div.se-item-h', icon(def?.icon || 'zap', 14), h('span.grow', def?.label || b.type), iconBtn('x', 'Remove', () => edit('Remove behavior', () => { r.behaviors = list.filter((_, j) => j !== i); }), { size: 'sm' })), E.paramFields(def?.params || {}, b, (k, v) => edit('Behavior', () => { r.behaviors = list.map((x, j) => (j === i ? { ...x, [k]: v } : x)); }, { merge: true, soft: true }), def?.options || {})); }),
+      h('div.en-beh-add', Object.entries(BEHAVIORS).filter(([k]) => !list.some((b) => b.type === k)).slice(0, 40).map(([k, d]) => h('button', { type: 'button', class: 'en-beh-btn', onclick: () => edit('Add behavior', () => { r.behaviors = [...list, { type: k, ...d.params }]; }) }, icon(d.icon, 14), h('span', d.label))))));
+    out.push(sec('Code & blocks', h('div.row.wrap', button({ icon: 'code', label: r.scripts?.length ? `Edit script (${r.scripts.length})` : 'Add a script', size: 'sm', onClick: () => { if (!r.scripts?.length) addScript(r); else { bottomTab = 'script'; renderBottom(); } } }), button({ icon: 'blocks', label: r.graph?.nodes?.length ? 'Edit blocks' : 'Use blocks', size: 'sm', onClick: () => { bottomTab = 'blocks'; renderBottom(); } })),
+      field('Tags', textInput({ value: (r.tags || []).join(', '), placeholder: 'enemy, coin, …', onChange: (v) => edit('Tags', () => { r.tags = v.split(',').map((x) => x.trim()).filter(Boolean); }, { soft: true }) }))));
+    return out;
+  }
+  function sceneSections(doc, { sec, set }) {
+    const s = doc.settings;
+    return [sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
+      field('Player name', textInput({ value: s.playerName || settings.get('net.name') || 'Player', onChange: (v) => set({ playerName: v.trim() || 'Player' }) })),
+      field('Multiplayer server', textInput({ value: s.relayUrl || '', placeholder: 'ws://192.168.1.20:7777/ws (for exported games)', onChange: (v) => set({ relayUrl: v.trim() }) })),
+      h('div.small.muted', 'Inside Enterprise, multiplayer uses Settings → Multiplayer. Exported games connect to the server above. Start one on your network in Enterprise Server → Multiplayer.'))];
+  }
+
+  /* ---------- Toolbar ---------- */
+  let playBtn, play2Btn;
+  const E = createSceneEditor(ctx, {
+    mode: 'engine', bottom,
+    toolbarItems: () => [sep(), button({ icon: 'layout-template', label: 'Templates', title: 'Start from a game template', size: 'sm', variant: 'ghost', onClick: () => E.templatePicker() })],
+    toolbarRight: () => [iconBtn('download', 'Export game', (e) => dropdown(e.currentTarget, exportMenu(), { alignRight: true, minWidth: 270 }), { size: 'sm' }),
+      (play2Btn = button({ icon: 'users', title: 'Play with 2 players (split screen)', size: 'sm', variant: 'ghost', onClick: () => (playing ? stop() : play({ players: 2 })) })),
+      (playBtn = button({ icon: 'play', label: 'Play', size: 'sm', variant: 'primary', kbd: 'F5', title: 'Play the game', onClick: () => (playing ? stop() : play()) }))],
+    objectSections, sceneSections,
+    onSelect: () => renderBottom(),
+    keyGuard: (e) => { if (e.key === 'F5' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); playing ? stop() : play(); return true; } if (playing && e.key === 'Escape') { stop(); return true; } return !!playing; },
+  });
+  const view = E.el.querySelector('.se-view');
+
+  /* ---------- Play ---------- */
+  function compiledScene() {
+    const doc = JSON.parse(JSON.stringify(E.doc));
+    for (const r of doc.objects) { if (r.graph?.nodes?.length) { const c = compileGraph(r.graph); r.graphCode = c.empty ? null : c.code; } delete r.graph; }
+    doc.settings = { ...doc.settings, playerName: doc.settings.playerName || settings.get('net.name') || 'Player' }; delete doc.thumb;
+    return doc;
+  }
+  async function play({ players = 1 } = {}) {
+    if (playing) stop(); if (!E.doc) return;
+    const busy = toast('Starting your game…', { ms: 0 });
+    let html; try { html = await gameHTML(compiledScene(), { assets: project.assets.list().concat((project.current.assets || []).filter((a) => a.internal)), getBlob: (id) => project.assets.blob(id), bridge: true }); } catch (e) { busy(); toast('Could not start: ' + e.message, { kind: 'error' }); return; }
+    busy(); logs = []; log('info', `▶ ${E.doc.name} started${players > 1 ? ' with 2 players' : ''}`);
+    const wrap = h('div.en-play'); const stats = h('div.en-stats');
+    const frames = Array.from({ length: players }, (_, i) => { const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); f.setAttribute('allow', 'fullscreen; gamepad; autoplay'); f.title = 'Game' + (players > 1 ? ' player ' + (i + 1) : ''); f.srcdoc = html; wrap.append(f); return f; });
+    const bar = h('div.en-playbar', button({ icon: 'rotate-ccw', label: 'Restart', size: 'sm', onClick: () => frames.forEach((f) => post(f, { type: 'restart' })) }), button({ icon: 'maximize', title: 'Full screen', size: 'sm', onClick: () => wrap.requestFullscreen?.() }), button({ icon: 'square', label: 'Stop', size: 'sm', onClick: () => stop() }));
+    view.append(wrap, bar, stats);
+    const nets = new Map(); // frame -> hub
+    const onMsg = async (e) => {
+      const f = frames.find((x) => x.contentWindow === e.source); if (!f || !e.data?.__enterprise) return; const m = e.data;
+      if (m.type === 'log') log(m.level === 'error' ? 'error' : 'info', String(m.text).slice(0, 4000), m.stack ? String(m.stack).slice(0, 2000) : '');
+      else if (m.type === 'stats' && f === frames[0]) stats.textContent = `${m.fps} fps · ${m.entities} objects`;
+      else if (m.type === 'ready') f.focus();
+      else if (m.type === 'net' && m.op === 'join' && !nets.has(f)) {
+        try {
+          const hub = await platform.net.join('game-' + String(m.room).slice(0, 80), { name: String(m.name || 'Player').slice(0, 40) }); nets.set(f, hub);
+          hub.on((data, from) => post(f, { type: 'net', op: 'msg', data, from }));
+          hub.onPeers((peers) => post(f, { type: 'net', op: 'peers', id: hub.id, peers: peers.map((p) => ({ id: p.id, name: p.name, me: p.me })) }));
+          log('info', `Multiplayer: joined room using ${hub.kind === 'relay' ? 'your relay server' : hub.kind === 'service' ? 'this computer' : 'this device only'}`);
+        } catch (err) { log('error', 'Multiplayer could not connect: ' + err.message); }
+      } else if (m.type === 'net' && m.op === 'send') { const hub = nets.get(f); if (hub && m.data && typeof m.data.type === 'string') hub.send(m.data); }
+    };
+    window.addEventListener('message', onMsg);
+    playing = { wrap, bar, stats, frames, nets, onMsg };
+    playBtn.querySelector('span').textContent = 'Stop'; playBtn.querySelector('svg')?.replaceWith(icon('square', 16)); play2Btn.disabled = true;
+    frames[0].focus(); renderBottom();
+  }
+  function post(f, m) { f.contentWindow?.postMessage({ __enterprise: true, ...m }, '*'); }
+  function stop() {
+    if (!playing) return; const p = playing; playing = null;
+    window.removeEventListener('message', p.onMsg); for (const hub of p.nets.values()) try { hub.leave(); } catch { }
+    p.wrap.remove(); p.bar.remove(); p.stats.remove(); log('info', '■ Stopped');
+    playBtn.querySelector('span').textContent = 'Play'; playBtn.querySelector('svg')?.replaceWith(icon('play', 16)); play2Btn.disabled = false;
+    E.vp.request(); renderBottom();
+  }
+
+  /* ---------- Export ---------- */
+  async function exportHTML() { const doc = compiledScene(); const html = await gameHTML(doc, { assets: project.assets.list(), getBlob: (id) => project.assets.blob(id), bridge: false }); return { doc, html }; }
+  function exportMenu() {
+    return [{ header: 'Share your game' },
+      { label: 'Save as a web game (.html)', icon: 'globe', hint: 'one file, runs in any browser', onClick: async () => { const { doc, html } = await exportHTML(); await platform.download(new Blob([html], { type: 'text/html' }), doc.name.replace(/[^\w\- ]+/g, '') + '.html'); toast('Saved. Double-click the file to play, or upload it to any website.', { kind: 'ok', ms: 4000 }); } },
+      { label: 'Host on my network…', icon: 'wifi', disabled: !platform.service, hint: platform.service ? 'friends on your Wi-Fi can play' : 'needs the desktop app', onClick: hostGame },
+      { label: 'Send to Enterprise Server', icon: 'server', disabled: !platform.service, onClick: async () => { const { doc, html } = await exportHTML(); shell.send('server', { kind: 'host', name: doc.name, files: { 'index.html': html } }); } },
+      '-', { label: 'Export the scene as a 3D model (GLB)', icon: 'package', onClick: () => E.exportModel('glb') }];
+  }
+  async function hostGame() {
+    const { doc, html } = await exportHTML();
+    try {
+      const r = await platform.api('/api/host/start', { name: doc.name, files: { 'index.html': html }, lan: true });
+      const urls = [r.url, ...(r.lanUrls || [])];
+      modal({ title: 'Your game is online on this network', width: 520, body: h('div.stack', h('div.muted', 'Anyone on the same Wi-Fi can open one of these addresses in a browser:'), ...urls.map((u) => h('div.row', h('code', { style: 'flex:1;font-size:13px' }, u), iconBtn('copy', 'Copy', () => navigator.clipboard?.writeText(u), { size: 'sm' }), iconBtn('external-link', 'Open', () => platform.openExternal(u), { size: 'sm' }))), h('div.small.muted', 'For multiplayer between devices, also start the relay in Enterprise Server → Multiplayer and put its address in the Game settings of this scene. Stop hosting in Enterprise Server.')), actions: [{ label: 'Done', primary: true }] });
+    } catch (e) { toast('Could not host: ' + e.message, { kind: 'error' }); }
+  }
+
+  /* ---------- AI tools ---------- */
+  const T = (name, title, description, properties, run, required = []) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates: true, summarize: (a) => [a.object, a.behavior || a.name || a.body].filter(Boolean).join(' · '), preview: name === 'set_script' ? (a) => h('div.stack', h('div.small.muted', `Script “${a.name || 'Script'}” on ${a.object}`), h('pre', { style: 'max-height:260px;overflow:auto;font:12px/1.5 var(--mono);background:var(--bg-3);padding:8px;border-radius:6px;white-space:pre-wrap' }, a.code || '')) : undefined });
+  function engineTools() {
+    return [
+      T('add_behavior', 'Add a behavior', `Give an object a ready-made behavior (no code). behavior: ${Object.keys(BEHAVIORS).join(', ')}. params override defaults, e.g. {"speed": 8}.`, { object: { type: 'string' }, behavior: { type: 'string' }, params: { type: 'object' } },
+        async ({ object, behavior, params }) => { const r = E.findRec(object); if (!r) return { error: 'No object named ' + object }; if (!BEHAVIORS[behavior]) return { error: 'Unknown behavior. Options: ' + Object.keys(BEHAVIORS).join(', ') }; E.edit('AI: add behavior', () => { r.behaviors = [...(r.behaviors || []).filter((b) => b.type !== behavior), { type: behavior, ...BEHAVIORS[behavior].params, ...(params || {}) }]; }); return { ok: true }; }, ['object', 'behavior']),
+      T('remove_behavior', 'Remove a behavior', 'Remove a behavior from an object.', { object: { type: 'string' }, behavior: { type: 'string' } }, async ({ object, behavior }) => { const r = E.findRec(object); if (!r) return { error: 'Not found' }; E.edit('AI: remove behavior', () => { r.behaviors = (r.behaviors || []).filter((b) => b.type !== behavior); }); return { ok: true }; }, ['object', 'behavior']),
+      T('set_script', 'Write a script', 'Create or replace a JavaScript script on an object. Use only the Enterprise Engine scripting API from your instructions (start, update(dt), onCollision(other), …). name defaults to "Script".', { object: { type: 'string' }, name: { type: 'string' }, code: { type: 'string' } },
+        async ({ object, name = 'Script', code }) => {
+          const r = E.findRec(object); if (!r) return { error: 'No object named ' + object };
+          try { new Function('self', 'scene', 'input', 'time', 'ui', 'audio', 'camera', 'game', 'net', 'THREE', 'vec3', 'random', 'log', 'wait', 'every', 'after', String(code)); } catch (e) { return { error: 'The code has a syntax error: ' + e.message }; } // eslint-disable-line no-new-func
+          let s; E.edit('AI: script', () => { r.scripts ||= []; s = r.scripts.find((x) => x.name === name); if (s) s.code = code; else { s = { id: 'scr_' + Math.random().toString(36).slice(2, 8), name, code }; r.scripts.push(s); } });
+          E.select(r.id); activeScript = s.id; bottomTab = 'script'; renderBottom(); return { ok: true };
+        }, ['object', 'code']),
+      T('set_physics', 'Change physics', 'Set how an object collides. body: auto, static, dynamic, kinematic, trigger, none. Optional mass, bounciness (0-1), friction (0-1), gravity (scale), shape (auto, box, sphere, capsule).', { object: { type: 'string' }, body: { type: 'string' }, mass: { type: 'number' }, bounciness: { type: 'number' }, friction: { type: 'number' }, gravity: { type: 'number' }, shape: { type: 'string' } },
+        async (a) => { const r = E.findRec(a.object); if (!r) return { error: 'Not found' }; E.edit('AI: physics', () => { const p = { ...(r.physics || {}) }; for (const k of ['body', 'mass', 'bounciness', 'friction', 'gravity', 'shape']) if (a[k] != null) p[k] = a[k]; r.physics = p; }); return { ok: true }; }, ['object']),
+      { name: 'play_game', title: 'Play the game', description: 'Start the game so the user can try it. Errors appear in the console.', parameters: { type: 'object', properties: {} }, run: async () => { await play(); return { ok: true, note: 'The game is running. Check the console for errors.' }; } },
+    ];
+  }
+
+  return {
+    el: E.el,
+    onShow: () => { E.onShow(); renderBottom(); }, onHide: () => { stop(); E.onHide(); }, onProject: () => { stop(); E.onProject(); },
+    undo: () => E.undo(), redo: () => E.redo(),
+    acceptFiles: (files) => E.acceptFiles(files),
+    receive: async (p) => {
+      if (p.kind === 'script' && p.code) { let r = E.selected; if (!r) { r = E.addObject(newRecord('empty', { name: p.name || 'Script holder' }), { ground: false }); } const s = { id: 'scr_' + Math.random().toString(36).slice(2, 8), name: p.name || 'Script', code: p.code }; E.edit('Add script', () => { r.scripts = [...(r.scripts || []), s]; }); E.select(r.id); activeScript = s.id; bottomTab = 'script'; renderBottom(); }
+      else if (p.kind === 'texture' && p.assetId) await E.applyTexture(p.assetId);
+      else if (p.kind === 'asset' && p.assetId) { const a = project.assets.get(p.assetId); if (a?.type === 'model') E.addModel(a); else if (a?.type === 'image') await E.applyTexture(a.id); }
+    },
+    sendTargets: () => [{ app: '3d', label: 'Edit this scene in 3D (render, materials)', run: () => shell.open('3d') }, { app: 'code', label: 'Open the selected script in Code', run: () => { const s = E.selected?.scripts?.find((x) => x.id === activeScript) || E.selected?.scripts?.[0]; if (s) shell.send('code', { kind: 'code', lang: 'js', file: s.name.replace(/\W+/g, '_') + '.js', code: s.code }); else toast('Select an object with a script first.'); } }],
+    menus: () => [
+      { label: 'Game', items: [{ label: playing ? 'Stop' : 'Play', icon: playing ? 'square' : 'play', shortcut: 'F5', onClick: () => (playing ? stop() : play()) }, { label: 'Play with 2 players (split screen)', icon: 'users', onClick: () => play({ players: 2 }) }, '-', { label: 'New game from template…', icon: 'layout-template', onClick: () => E.templatePicker() }, ...exportMenu().filter((x) => !x?.header)] },
+      { label: 'Add', items: E.addMenu() },
+      { label: 'Script', items: [{ label: 'New script on selection', icon: 'code', disabled: !E.selected, onClick: () => E.selected && addScript(E.selected) }, { label: 'Use blocks on selection', icon: 'blocks', disabled: !E.selected, onClick: () => { bottomTab = 'blocks'; renderBottom(); } }, '-', { label: 'Scripting reference', icon: 'book-open', onClick: showReference }] },
+    ],
+    commands: [
+      { id: 'engine.play', title: 'Play the game', icon: 'play', shortcut: 'F5', run: () => (playing ? stop() : play()) },
+      { id: 'engine.play2', title: 'Play with 2 players (split screen)', icon: 'users', run: () => play({ players: 2 }) },
+      { id: 'engine.templates', title: 'New game from a template', icon: 'layout-template', run: () => E.templatePicker() },
+      { id: 'engine.export', title: 'Export game as a web page', icon: 'globe', run: () => exportMenu()[1].onClick() },
+      { id: 'engine.reference', title: 'Scripting reference', icon: 'book-open', run: showReference },
+      ...['box', 'sphere', 'capsule', 'plane'].map((k) => ({ id: 'engine.add.' + k, title: 'Add ' + PRIMITIVES[k].label.toLowerCase(), icon: PRIMITIVES[k].icon, run: () => E.addObject(newRecord(k, { physics: { body: 'auto' } })) })),
+    ],
+    aiPlaceholder: 'Ask for game ideas, behaviors or scripts…',
+    aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
+    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
+    getContext: () => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript) || r?.scripts?.[0]; const errs = logs.filter((l) => l.level === 'error').slice(-5).map((l) => l.text); return `${E.sceneSummary()}${s ? `\n\nOpen script "${s.name}" on ${r.name}:\n\`\`\`js\n${s.code.slice(0, 4000)}\n\`\`\`` : ''}${errs.length ? '\n\nRecent errors:\n' + errs.join('\n') : ''}`; },
+    aiTools: () => [...E.baseTools(), ...engineTools()],
+  };
+}

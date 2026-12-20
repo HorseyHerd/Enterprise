@@ -1,0 +1,183 @@
+// Visual scripting for Enterprise Engine: node types and a compiler that turns a node graph into
+// the same JavaScript the runtime runs for typed scripts. No DOM here (the editor UI is in node-editor.js).
+
+const EXEC = 'exec';
+const ex = (id = 'next', label = '') => ({ id, kind: EXEC, label });
+const n = (id, label, def = 0) => ({ id, kind: 'number', label, default: def });
+const t = (id, label, def = '') => ({ id, kind: 'text', label, default: def });
+const SFX = ['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'];
+const KEYS = ['space', 'w', 'a', 's', 'd', 'up', 'down', 'left', 'right', 'shift', 'enter', 'e', 'q', 'f', 'r', '1', '2', '3', 'mouse0'];
+
+export const CATEGORIES = { Events: '#e5484d', Actions: '#3e7bfa', Logic: '#f5a524', Values: '#30a46c', Math: '#12a594' };
+
+export const NODE_TYPES = {
+  // ---- Events (start a chain) ----
+  'event.start': { cat: 'Events', label: 'When the game starts', outs: [ex()] },
+  'event.update': { cat: 'Events', label: 'Every frame', outs: [ex(), n('dt', 'seconds')] },
+  'event.key': { cat: 'Events', label: 'When a key is pressed', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'space' }], outs: [ex()] },
+  'event.keyHeld': { cat: 'Events', label: 'While a key is held', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'w' }], outs: [ex()] },
+  'event.click': { cat: 'Events', label: 'When clicked', outs: [ex()] },
+  'event.touch': { cat: 'Events', label: 'When it touches something', fields: [{ id: 'tag', type: 'text', default: '', placeholder: 'name or tag (any)' }], outs: [ex(), { id: 'other', kind: 'object', label: 'other object' }] },
+  'event.timer': { cat: 'Events', label: 'Every few seconds', fields: [{ id: 'seconds', type: 'number', default: 1 }], outs: [ex()] },
+  'event.message': { cat: 'Events', label: 'When a message arrives', fields: [{ id: 'name', type: 'text', default: 'hello' }], outs: [ex(), { id: 'data', kind: 'any', label: 'data' }] },
+  // ---- Actions ----
+  'act.moveSpeed': { cat: 'Actions', label: 'Move at speed', ins: [ex('in'), n('x', 'x / sec'), n('y', 'y / sec'), n('z', 'z / sec')], outs: [ex()] },
+  'act.moveBy': { cat: 'Actions', label: 'Move by', ins: [ex('in'), n('x', 'x'), n('y', 'y'), n('z', 'z')], outs: [ex()] },
+  'act.setPos': { cat: 'Actions', label: 'Go to position', ins: [ex('in'), n('x', 'x'), n('y', 'y', 1), n('z', 'z')], outs: [ex()] },
+  'act.rotate': { cat: 'Actions', label: 'Spin', ins: [ex('in'), n('x', '° x / sec'), n('y', '° y / sec', 90), n('z', '° z / sec')], outs: [ex()] },
+  'act.jump': { cat: 'Actions', label: 'Jump', ins: [ex('in'), n('force', 'force', 7)], outs: [ex()] },
+  'act.push': { cat: 'Actions', label: 'Push', ins: [ex('in'), n('x', 'x'), n('y', 'y', 5), n('z', 'z')], outs: [ex()] },
+  'act.toward': { cat: 'Actions', label: 'Move toward the player', ins: [ex('in'), n('speed', 'speed', 3)], outs: [ex()] },
+  'act.face': { cat: 'Actions', label: 'Face the player', ins: [ex('in')], outs: [ex()] },
+  'act.color': { cat: 'Actions', label: 'Set color', fields: [{ id: 'color', type: 'color', default: '#ff4d5e' }], ins: [ex('in')], outs: [ex()] },
+  'act.randomColor': { cat: 'Actions', label: 'Random color', ins: [ex('in')], outs: [ex()] },
+  'act.visible': { cat: 'Actions', label: 'Show or hide', fields: [{ id: 'visible', type: 'select', options: ['show', 'hide'], default: 'hide' }], ins: [ex('in')], outs: [ex()] },
+  'act.destroy': { cat: 'Actions', label: 'Remove object', ins: [ex('in'), { id: 'target', kind: 'object', label: 'object (this one if empty)' }], outs: [ex()] },
+  'act.spawn': { cat: 'Actions', label: 'Spawn', fields: [{ id: 'what', type: 'text', default: 'sphere', placeholder: 'shape or object name' }], ins: [ex('in'), n('x', 'offset x'), n('y', 'offset y', 2), n('z', 'offset z')], outs: [ex()] },
+  'act.sound': { cat: 'Actions', label: 'Play sound', fields: [{ id: 'sound', type: 'select', options: SFX, default: 'coin', allowText: true }], ins: [ex('in')], outs: [ex()] },
+  'act.message': { cat: 'Actions', label: 'Show message', ins: [ex('in'), t('text', 'text', 'Hello!')], outs: [ex()] },
+  'act.hud': { cat: 'Actions', label: 'Show text on screen', fields: [{ id: 'slot', type: 'text', default: 'info' }], ins: [ex('in'), t('text', 'text', 'Hi')], outs: [ex()] },
+  'act.score': { cat: 'Actions', label: 'Add to score', ins: [ex('in'), n('amount', 'amount', 1)], outs: [ex()] },
+  'act.setVar': { cat: 'Actions', label: 'Set variable', fields: [{ id: 'name', type: 'text', default: 'count' }], ins: [ex('in'), { id: 'value', kind: 'any', label: 'value', default: 0 }], outs: [ex()] },
+  'act.changeVar': { cat: 'Actions', label: 'Change variable by', fields: [{ id: 'name', type: 'text', default: 'count' }], ins: [ex('in'), n('amount', 'amount', 1)], outs: [ex()] },
+  'act.win': { cat: 'Actions', label: 'Win the game', ins: [ex('in'), t('text', 'message', 'You win!')], outs: [] },
+  'act.lose': { cat: 'Actions', label: 'Game over', ins: [ex('in'), t('text', 'message', 'Game over')], outs: [] },
+  'act.camera': { cat: 'Actions', label: 'Camera follows this', ins: [ex('in')], outs: [ex()] },
+  'act.shake': { cat: 'Actions', label: 'Shake the camera', ins: [ex('in'), n('amount', 'amount', 0.3)], outs: [ex()] },
+  'act.send': { cat: 'Actions', label: 'Send message (multiplayer)', fields: [{ id: 'name', type: 'text', default: 'hello' }], ins: [ex('in'), { id: 'data', kind: 'any', label: 'data', default: '' }], outs: [ex()] },
+  'act.log': { cat: 'Actions', label: 'Print to console', ins: [ex('in'), { id: 'value', kind: 'any', label: 'value', default: 'hi' }], outs: [ex()] },
+  // ---- Logic ----
+  'logic.if': { cat: 'Logic', label: 'If', ins: [ex('in'), { id: 'cond', kind: 'boolean', label: 'condition' }], outs: [ex('then', 'yes'), ex('else', 'no')] },
+  'logic.chance': { cat: 'Logic', label: 'Random chance', fields: [{ id: 'percent', type: 'number', default: 50 }], ins: [ex('in')], outs: [ex('then', 'yes'), ex('else', 'no')] },
+  'logic.compare': { cat: 'Logic', label: 'Compare', fields: [{ id: 'op', type: 'select', options: ['>', '<', '=', '≥', '≤', '≠'], default: '>' }], ins: [n('a', 'a'), n('b', 'b')], outs: [{ id: 'value', kind: 'boolean', label: 'result' }] },
+  'logic.and': { cat: 'Logic', label: 'And', ins: [{ id: 'a', kind: 'boolean', label: 'a' }, { id: 'b', kind: 'boolean', label: 'b' }], outs: [{ id: 'value', kind: 'boolean', label: 'both' }] },
+  'logic.or': { cat: 'Logic', label: 'Or', ins: [{ id: 'a', kind: 'boolean', label: 'a' }, { id: 'b', kind: 'boolean', label: 'b' }], outs: [{ id: 'value', kind: 'boolean', label: 'either' }] },
+  'logic.not': { cat: 'Logic', label: 'Not', ins: [{ id: 'a', kind: 'boolean', label: 'a' }], outs: [{ id: 'value', kind: 'boolean', label: 'opposite' }] },
+  // ---- Values ----
+  'val.number': { cat: 'Values', label: 'Number', fields: [{ id: 'value', type: 'number', default: 1 }], outs: [{ id: 'value', kind: 'number', label: '' }] },
+  'val.text': { cat: 'Values', label: 'Text', fields: [{ id: 'value', type: 'text', default: 'Hello' }], outs: [{ id: 'value', kind: 'text', label: '' }] },
+  'val.random': { cat: 'Values', label: 'Random number', ins: [n('min', 'min', 0), n('max', 'max', 10)], outs: [{ id: 'value', kind: 'number', label: '' }] },
+  'val.var': { cat: 'Values', label: 'Variable', fields: [{ id: 'name', type: 'text', default: 'count' }], outs: [{ id: 'value', kind: 'any', label: '' }] },
+  'val.score': { cat: 'Values', label: 'Score', outs: [{ id: 'value', kind: 'number', label: '' }] },
+  'val.time': { cat: 'Values', label: 'Game time', outs: [{ id: 'value', kind: 'number', label: 'seconds' }] },
+  'val.position': { cat: 'Values', label: 'My position', outs: [n('x', 'x'), n('y', 'y'), n('z', 'z')] },
+  'val.distance': { cat: 'Values', label: 'Distance to player', outs: [{ id: 'value', kind: 'number', label: '' }] },
+  'val.keyHeld': { cat: 'Values', label: 'Is key held?', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'space' }], outs: [{ id: 'value', kind: 'boolean', label: '' }] },
+  'val.onGround': { cat: 'Values', label: 'Is on the ground?', outs: [{ id: 'value', kind: 'boolean', label: '' }] },
+  'val.join': { cat: 'Values', label: 'Join text', ins: [t('a', 'a', 'Score: '), { id: 'b', kind: 'any', label: 'b', default: '' }], outs: [{ id: 'value', kind: 'text', label: '' }] },
+  // ---- Math ----
+  'math.add': { cat: 'Math', label: 'Add', ins: [n('a', 'a'), n('b', 'b', 1)], outs: [n('value', '')] },
+  'math.sub': { cat: 'Math', label: 'Subtract', ins: [n('a', 'a'), n('b', 'b', 1)], outs: [n('value', '')] },
+  'math.mul': { cat: 'Math', label: 'Multiply', ins: [n('a', 'a', 1), n('b', 'b', 2)], outs: [n('value', '')] },
+  'math.div': { cat: 'Math', label: 'Divide', ins: [n('a', 'a', 1), n('b', 'b', 2)], outs: [n('value', '')] },
+  'math.round': { cat: 'Math', label: 'Round', ins: [n('a', 'a', 1.5)], outs: [n('value', '')] },
+};
+
+export const isExec = (p) => p?.kind === EXEC;
+export const portsOf = (node) => { const d = NODE_TYPES[node.type] || {}; return { ins: d.ins || [], outs: d.outs || [] }; };
+export const newNode = (type, x, y) => { const d = NODE_TYPES[type]; const values = {}; for (const f of d.fields || []) values[f.id] = f.default; for (const p of d.ins || []) if (!isExec(p) && p.default !== undefined) values[p.id] = p.default; return { id: 'n' + Math.random().toString(36).slice(2, 8), type, x: Math.round(x), y: Math.round(y), values }; };
+
+const lit = (v) => (typeof v === 'number' ? String(v) : typeof v === 'boolean' ? String(v) : JSON.stringify(v ?? ''));
+const numLit = (v) => { const x = Number(v); return Number.isFinite(x) ? String(x) : '0'; };
+
+/** Compile a graph { nodes, links:[{from:[nodeId, port], to:[nodeId, port]}] } to script source. */
+export function compileGraph(graph) {
+  const nodes = new Map((graph?.nodes || []).map((x) => [x.id, x])); const links = graph?.links || [];
+  const into = (id, port) => links.find((l) => l.to[0] === id && l.to[1] === port);
+  const outs = (id, port) => links.filter((l) => l.from[0] === id && l.from[1] === port).map((l) => nodes.get(l.to[0])).filter(Boolean);
+  const warnings = [];
+  // Expression for a data input.
+  const expr = (node, portId, depth = 0) => {
+    const def = (NODE_TYPES[node.type]?.ins || []).find((p) => p.id === portId);
+    const link = into(node.id, portId);
+    if (!link) { const v = node.values?.[portId] ?? def?.default; if (def?.kind === 'object') return 'null'; if (def?.kind === 'boolean') return 'false'; return def?.kind === 'number' ? numLit(v) : lit(v); }
+    if (depth > 40) return '0';
+    const src = nodes.get(link.from[0]); if (!src) return '0'; const p = link.from[1]; const v = src.values || {}; const E = (pid) => expr(src, pid, depth + 1);
+    switch (src.type) {
+      case 'event.update': return p === 'dt' ? 'time.dt' : '0';
+      case 'event.touch': return p === 'other' ? '__other' : 'null';
+      case 'event.message': return p === 'data' ? '__data' : 'null';
+      case 'val.number': return numLit(v.value);
+      case 'val.text': return lit(String(v.value ?? ''));
+      case 'val.random': return `random(${E('min')}, ${E('max')})`;
+      case 'val.var': return `(game.state[${lit(v.name)}] ?? 0)`;
+      case 'val.score': return 'game.score';
+      case 'val.time': return 'time.elapsed';
+      case 'val.position': return `self.position.${p === 'y' ? 'y' : p === 'z' ? 'z' : 'x'}`;
+      case 'val.distance': return '(scene.player && scene.player !== self ? self.distanceTo(scene.player) : 9999)';
+      case 'val.keyHeld': return `input.key(${lit(v.key)})`;
+      case 'val.onGround': return 'self.onGround';
+      case 'val.join': return `(String(${E('a')}) + String(${E('b')}))`;
+      case 'math.add': return `(${E('a')} + ${E('b')})`;
+      case 'math.sub': return `(${E('a')} - ${E('b')})`;
+      case 'math.mul': return `(${E('a')} * ${E('b')})`;
+      case 'math.div': return `(${E('b')} === 0 ? 0 : ${E('a')} / ${E('b')})`;
+      case 'math.round': return `Math.round(${E('a')})`;
+      case 'logic.compare': { const op = { '>': '>', '<': '<', '=': '===', '≥': '>=', '≤': '<=', '≠': '!==' }[v.op] || '>'; return `(${E('a')} ${op} ${E('b')})`; }
+      case 'logic.and': return `(${E('a')} && ${E('b')})`;
+      case 'logic.or': return `(${E('a')} || ${E('b')})`;
+      case 'logic.not': return `(!${E('a')})`;
+    }
+    warnings.push(`"${NODE_TYPES[src.type]?.label || src.type}" cannot be used as a value`); return '0';
+  };
+  // Statements for an exec chain starting at a node's exec output.
+  const chain = (node, port, seen, ind) => outs(node.id, port).map((next) => stmt(next, seen, ind)).join('');
+  const stmt = (node, seen, ind) => {
+    if (seen.has(node.id)) { warnings.push('A loop in the graph was ignored'); return ''; }
+    const s2 = new Set(seen).add(node.id); const v = node.values || {}; const E = (p) => expr(node, p); const pad = '  '.repeat(ind); let code = '';
+    switch (node.type) {
+      case 'act.moveSpeed': code = `__moveSpeed(${E('x')}, ${E('y')}, ${E('z')});`; break;
+      case 'act.moveBy': code = `self.position.add(vec3(${E('x')}, ${E('y')}, ${E('z')}));`; break;
+      case 'act.setPos': code = `self.position.set(${E('x')}, ${E('y')}, ${E('z')}); if (self.body) self.body.velocity.set(0, 0, 0);`; break;
+      case 'act.rotate': code = `self.rotation.x += ${E('x')} * Math.PI / 180 * time.dt; self.rotation.y += ${E('y')} * Math.PI / 180 * time.dt; self.rotation.z += ${E('z')} * Math.PI / 180 * time.dt;`; break;
+      case 'act.jump': code = `if (self.jump(${E('force')})) audio.sfx('jump');`; break;
+      case 'act.push': code = `self.push(${E('x')}, ${E('y')}, ${E('z')});`; break;
+      case 'act.toward': code = `{ const p = scene.player; if (p && p !== self) { const d = self.directionTo(p); self.move(d.x, d.z, ${E('speed')}); } }`; break;
+      case 'act.face': code = `{ const p = scene.player; if (p && p !== self) self.face(p, 0.25); }`; break;
+      case 'act.color': code = `self.setColor(${lit(v.color || '#ff4d5e')});`; break;
+      case 'act.randomColor': code = `self.setColor('#' + new THREE.Color().setHSL(Math.random(), 0.7, 0.55).getHexString());`; break;
+      case 'act.visible': code = `self.visible = ${v.visible === 'show'};`; break;
+      case 'act.destroy': { const tg = into(node.id, 'target') ? E('target') : 'self'; code = `(${tg} || self).destroy();`; break; }
+      case 'act.spawn': code = `scene.spawn(${lit(v.what || 'sphere')}, { position: self.position.clone().add(vec3(${E('x')}, ${E('y')}, ${E('z')})) });`; break;
+      case 'act.sound': code = `audio.play(${lit(v.sound || 'coin')});`; break;
+      case 'act.message': code = `ui.message(String(${E('text')}), 2);`; break;
+      case 'act.hud': code = `ui.text(${lit('hud-' + (v.slot || 'info'))}, String(${E('text')}));`; break;
+      case 'act.score': code = `game.score += ${E('amount')};`; break;
+      case 'act.setVar': code = `game.state[${lit(v.name || 'count')}] = ${E('value')};`; break;
+      case 'act.changeVar': code = `game.state[${lit(v.name || 'count')}] = (Number(game.state[${lit(v.name || 'count')}]) || 0) + ${E('amount')};`; break;
+      case 'act.win': code = `game.win(String(${E('text')}));`; break;
+      case 'act.lose': code = `game.over(String(${E('text')}));`; break;
+      case 'act.camera': code = 'camera.follow(self);'; break;
+      case 'act.shake': code = `camera.shake(${E('amount')}, 0.3);`; break;
+      case 'act.send': code = `net.send(${lit(v.name || 'hello')}, ${E('data')});`; break;
+      case 'act.log': code = `log(${E('value')});`; break;
+      case 'logic.if': return `${pad}if (${E('cond')}) {\n${chain(node, 'then', s2, ind + 1)}${pad}} else {\n${chain(node, 'else', s2, ind + 1)}${pad}}\n`;
+      case 'logic.chance': return `${pad}if (Math.random() * 100 < ${numLit(v.percent ?? 50)}) {\n${chain(node, 'then', s2, ind + 1)}${pad}} else {\n${chain(node, 'else', s2, ind + 1)}${pad}}\n`;
+      default: if (NODE_TYPES[node.type]?.cat === 'Events') warnings.push('An event block cannot be in the middle of a chain'); return '';
+    }
+    return `${pad}${code}\n${chain(node, 'next', s2, ind)}`;
+  };
+  const hooks = { start: '', update: '', click: '', touch: '', top: '' }; let timers = 0;
+  for (const node of nodes.values()) {
+    const v = node.values || {};
+    switch (node.type) {
+      case 'event.start': hooks.start += chain(node, 'next', new Set([node.id]), 2); break;
+      case 'event.update': hooks.update += chain(node, 'next', new Set([node.id]), 2); break;
+      case 'event.key': hooks.update += `    if (input.pressed(${lit(v.key || 'space')})) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break;
+      case 'event.keyHeld': hooks.update += `    if (input.key(${lit(v.key || 'w')})) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break;
+      case 'event.timer': { const i = timers++; const secs = Math.max(0.05, Number(v.seconds) || 1); hooks.update += `    __timers[${i}] += time.dt; if (__timers[${i}] >= ${secs}) { __timers[${i}] -= ${secs};\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break; }
+      case 'event.click': hooks.click += chain(node, 'next', new Set([node.id]), 2); break;
+      case 'event.touch': { const tag = String(v.tag || '').trim(); hooks.touch += `    if (${tag ? `__other && (__other.has(${lit(tag)}) || __other.name === ${lit(tag)})` : '__other'}) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break; }
+      case 'event.message': hooks.top += `net.on(${lit(v.name || 'hello')}, (__data) => {\n${chain(node, 'next', new Set([node.id]), 1)}});\n`; break;
+    }
+  }
+  let src = '// Generated from the visual script. Edit the blocks, not this code.\n';
+  src += `const __timers = [${Array(timers).fill(0).join(', ')}];\nconst __other = null; void __other;\n`;
+  src += 'function __moveSpeed(x, y, z) { if (self.body && self.body.type === "dynamic") { self.move(x === 0 && z === 0 ? 0 : x / Math.max(1e-6, Math.hypot(x, z)), x === 0 && z === 0 ? 0 : z / Math.max(1e-6, Math.hypot(x, z)), Math.hypot(x, z)); if (y) self.body.velocity.y = y; } else self.position.add(vec3(x, y, z).multiplyScalar(time.dt)); }\n';
+  src += hooks.top;
+  if (hooks.start) src += `function start() {\n${hooks.start}}\n`;
+  if (hooks.update) src += `function update(dt) {\n${hooks.update}}\n`;
+  if (hooks.click) src += `function onClick() {\n${hooks.click}}\n`;
+  if (hooks.touch) { const body = hooks.touch.replace(/__other/g, 'other'); src += `function onCollision(other) {\n${body}}\nfunction onTrigger(other) {\n${body}}\n`; }
+  return { code: src, warnings: [...new Set(warnings)], empty: !(hooks.start || hooks.update || hooks.click || hooks.touch || hooks.top) };
+}

@@ -1,0 +1,182 @@
+// Enterprise Video: cutting, titles, transitions, color and audio. Effects live in Enterprise Effects,
+// which opens the very same timeline.
+import { h, clear, fmtTime } from '../../core/dom.js';
+import { icon } from '../../core/icons.js';
+import { button, iconBtn, dropdown, tabs, emptyState, toast, ask, sep, modal, textArea, segmented, field } from '../../core/ui.js';
+import { createEditor } from './editor.js';
+import { TEXT_STYLES } from './engine.js';
+import { inspectorHeader, textSection, transformSection, cropSection, colorSection, audioSection, speedSection, transitionSection, elementSection, projectSettings } from './panels.js';
+import { detectScenes, removeSilences, markBeats, autoColor, autoCaptions, smartReframe } from './ai-video.js';
+import { exportDialog } from './export.js';
+import { clipEnd, makeClip, findGap, splitClip } from './sequence.js';
+import { ai } from '../../ai/ai.js';
+
+const TRANSITIONS = [['fade', 'Fade'], ['dissolve', 'Dissolve'], ['dip', 'Dip to black'], ['wipe-right', 'Wipe'], ['slide-left', 'Slide'], ['zoom', 'Zoom'], ['circle', 'Circle'], ['pixel', 'Pixelate']];
+
+export default async function create(ctx) {
+  const ed = await createEditor(ctx, 'video');
+  const { E } = ed; const { shell, project } = ctx;
+
+  /* ---------- Toolbar ---------- */
+  const tb = ed.toolbar;
+  tb.append(
+    iconBtn('undo-2', 'Undo (Ctrl+Z)', () => ed.undo()), iconBtn('redo-2', 'Redo (Ctrl+Shift+Z)', () => ed.redo()), sep(),
+    button({ icon: 'scissors', label: 'Split', size: 'sm', title: 'Split at playhead (S)', onClick: () => E.splitAtPlayhead() }),
+    button({ icon: 'trash-2', label: 'Delete', size: 'sm', title: 'Delete selected (Del). Shift+Del closes the gap', onClick: () => E.deleteSelected(false) }),
+    button({ icon: 'type', label: 'Text', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, TEXT_STYLES.map((s) => ({ label: s.name, icon: 'type', onClick: () => E.addText(s.id) }))) }),
+    button({ icon: 'mic', label: 'Voiceover', size: 'sm', onClick: () => voiceover() }), sep(),
+    button({ icon: 'sparkles', label: 'AI', size: 'sm', iconRight: 'chevron-down', variant: 'subtle', cls: 'ai-menu-btn', onClick: (e) => dropdown(e.currentTarget, aiMenu(), { minWidth: 300 }) }),
+    h('div.spacer'),
+    iconBtn('zoom-out', 'Zoom out (-)', () => ed.timeline.zoom(0.8)), iconBtn('zoom-in', 'Zoom in (+)', () => ed.timeline.zoom(1.25)), iconBtn('maximize-2', 'Fit timeline', () => ed.timeline.fit()), sep(),
+    button({ icon: 'wand-sparkles', label: 'Effects', size: 'sm', title: 'Green screen, AI effects, particles and keyframes', onClick: () => shell.open('effects') }),
+    button({ icon: 'download', label: 'Export', variant: 'primary', size: 'sm', onClick: () => exportDialog(E) }));
+
+  function aiMenu() {
+    const c = E.primary(); const hasLLM = ai.hasAny('chat');
+    return [
+      { header: 'AI that does the busywork (you approve every change)' },
+      { label: 'Auto captions', icon: 'captions', hint: 'Whisper', onClick: () => autoCaptions(E, c || firstOf('video', 'audio'), { ai }) },
+      { label: 'Remove silences', icon: 'audio-lines', hint: 'jump cuts', onClick: () => removeSilences(E, c || firstOf('video', 'audio')) },
+      { label: 'Split at scene changes', icon: 'scissors', onClick: () => detectScenes(E, c || firstOf('video')) },
+      { label: 'Mark music beats', icon: 'drum', onClick: () => markBeats(E, c || firstOf('audio')) },
+      { label: 'Auto color', icon: 'palette', onClick: () => autoColor(E, c || firstOf('video', 'image')) },
+      { label: 'Smart reframe', icon: 'smartphone', submenu: [['Vertical 9:16', 9 / 16], ['Square 1:1', 1], ['Portrait 4:5', 4 / 5]].map(([l, a]) => ({ label: l, onClick: () => smartReframe(E, a) })) },
+      '-',
+      { label: 'AI Select a person (Effects)', icon: 'ai-select', onClick: () => { shell.open('effects').then((inst) => inst?.startAISelect?.()); } },
+      { label: 'Edit this frame in Photo', icon: 'image', onClick: () => ed.editFrameInPhoto() },
+      ai.hasAny('image') ? { label: 'Generate an image clip…', icon: 'image-plus', onClick: genImage } : null,
+      ai.ready('openai') ? { label: 'AI voiceover from text…', icon: 'mic', onClick: ttsVoiceover } : null,
+      hasLLM ? { label: 'Suggest titles for this video', icon: 'lightbulb', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', 'Suggest 5 catchy titles and a one-line description for this video project.'); } } : null,
+    ];
+  }
+  const firstOf = (...types) => E.seq.clips.find((c) => types.includes(c.type));
+
+  /* ---------- Left panel ---------- */
+  let leftTab = 'media';
+  const leftBody = h('div.ed-left-body');
+  ed.left.append(tabs({ items: [{ value: 'media', label: 'Media' }, { value: 'text', label: 'Text' }, { value: 'transitions', label: 'Transitions' }, { value: 'elements', label: 'Elements' }], value: leftTab, onChange: (v) => { leftTab = v; renderLeft(); }, cls: 'ed-left-tabs' }), leftBody);
+  function renderLeft() {
+    clear(leftBody);
+    if (leftTab === 'media') { leftBody.append(ed.mediaHost); ed.renderMedia(); }
+    else if (leftTab === 'text') leftBody.append(h('div.ed-cards', TEXT_STYLES.map((s) => h('button.ed-card', { type: 'button', onclick: () => E.addText(s.id) }, h('div.ed-card-thumb', { style: { color: s.text.color, fontFamily: s.text.font, fontWeight: s.text.weight, fontStyle: s.text.italic ? 'italic' : '', background: s.text.bg ? s.text.bgColor : '#0b0d12', textShadow: s.text.glow ? `0 0 12px ${s.text.glowColor}` : '' } }, s.text.upper ? 'TITLE' : 'Title'), h('span', s.name)))));
+    else if (leftTab === 'transitions') leftBody.append(h('div.pad.small.muted', 'Select a clip, then pick how it should start.'), h('div.ed-cards', TRANSITIONS.map(([id, name]) => h('button.ed-card', { type: 'button', onclick: () => { const c = E.primary(); if (!c) return toast('Select a clip first.'); E.edit('Transition', () => { c.transitionIn = { type: id, dur: 0.6 }; }); toast(name + ' added to the start of the clip'); } }, h('div.ed-card-thumb', icon('blend', 22)), h('span', name)))));
+    else if (leftTab === 'elements') leftBody.append(h('div.ed-cards',
+      card('square', 'Color background', () => E.addGenerated('color', { fill: { type: 'solid', color: '#111827' }, track: 'v1' })),
+      card('blend', 'Gradient', () => E.addGenerated('color', { fill: { type: 'gradient', from: '#1e3a8a', to: '#0b1020' }, track: 'v1' })),
+      card('snowflake', 'Snow', () => E.addGenerated('particles', { particles: { kind: 'snow', amount: 60, speed: 50, size: 50, color: '#ffffff' } })),
+      card('sparkles', 'Confetti', () => E.addGenerated('particles', { particles: { kind: 'confetti', amount: 50, speed: 50, size: 60, color: '#ffffff' } })),
+      card('sliders-horizontal', 'Adjustment layer', () => E.addGenerated('adjustment', { color: {}, track: 'v2' })),
+      card('mic', 'Record voice', () => voiceover())));
+  }
+  const card = (ic, label, fn) => h('button.ed-card', { type: 'button', onclick: fn }, h('div.ed-card-thumb', icon(ic, 22)), h('span', label));
+
+  /* ---------- Inspector ---------- */
+  E.renderInspector = (host) => {
+    const sel = E.selected();
+    if (!sel.length) { host.append(projectSettings(E)); return; }
+    if (sel.length > 1) { host.append(h('div.ed-insp-head', icon('layers', 16), `${sel.length} clips selected`), h('div.pad.stack', button({ label: 'Delete clips', icon: 'trash-2', onClick: () => E.deleteSelected() }))); return; }
+    const c = sel[0]; host.append(inspectorHeader(E, c));
+    const secs = [];
+    if (c.type === 'text') secs.push(textSection(E, c));
+    const el = elementSection(E, c); if (el) secs.push(el);
+    if (c.type !== 'audio') secs.push(transformSection(E, c));
+    if (['video', 'image', 'adjustment', 'color', 'particles'].includes(c.type)) secs.push(colorSection(E, c, { onAuto: () => autoColor(E, c) }));
+    if (c.type === 'video' || c.type === 'audio') secs.push(audioSection(E, c), speedSection(E, c));
+    if (c.type === 'video' || c.type === 'image') secs.push(cropSection(E, c));
+    if (c.type !== 'audio') secs.push(transitionSection(E, c));
+    secs.push(h('div.pad', button({ label: 'Open in Effects', icon: 'wand-sparkles', size: 'sm', onClick: () => shell.open('effects') })));
+    host.append(...secs.filter(Boolean));
+  };
+
+  /* ---------- Empty state ---------- */
+  ed.empty.append(emptyState({ icon: 'clapperboard', title: 'Start your video', text: 'Import or drop clips, music and photos. Click a clip in the library to add it at the playhead, then cut with S and add text.', actions: [button({ label: 'Import media', icon: 'upload', variant: 'primary', onClick: ed.importMedia }), button({ label: 'Add a title', icon: 'type', onClick: () => E.addText('title') })] }));
+
+  /* ---------- Voiceover ---------- */
+  async function voiceover() {
+    let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch { toast('Microphone access was blocked. Allow it in your system settings.', { kind: 'error' }); return; }
+    const rec = new MediaRecorder(stream); const chunks = []; rec.ondataavailable = (e) => chunks.push(e.data);
+    const startAt = E.engine.time; const timer = h('div', { style: 'font:600 28px var(--mono);text-align:center' }, '0:00'); let t0 = performance.now(); const iv = setInterval(() => { timer.textContent = fmtTime((performance.now() - t0) / 1000).replace(/\.\d+$/, ''); }, 200);
+    rec.start(); E.engine.play();
+    modal({ title: 'Recording voiceover…', icon: 'mic', width: 360, closable: false, body: h('div.stack', timer, h('div.small.muted', 'The video plays so you can speak along. Click Stop when you are done.')), actions: [{ label: 'Stop', primary: true, onClick: async () => {
+      clearInterval(iv); E.engine.pause(); rec.stop(); stream.getTracks().forEach((t) => t.stop()); await new Promise((r) => (rec.onstop = r));
+      const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' }); const a = await project.assets.add(blob, { name: 'Voiceover ' + new Date().toLocaleTimeString() + '.webm', type: 'audio' });
+      const tr = E.seq.tracks.find((t) => t.kind === 'audio'); await E.addAsset(a.id, { track: tr.id, start: startAt });
+    } }] });
+  }
+  async function ttsVoiceover() {
+    const text = await ask({ title: 'AI voiceover', label: 'Type what the voice should say.', multiline: true, okLabel: 'Create voice' }); if (!text?.trim()) return;
+    try { const blob = await ai.speak(text, { engine: 'openai', voice: 'alloy' }); const a = await project.assets.add(blob, { name: 'AI voice.mp3', type: 'audio' }); const tr = E.seq.tracks.find((t) => t.kind === 'audio'); await E.addAsset(a.id, { track: tr.id, start: E.engine.time }); }
+    catch (e) { toast(e.message, { kind: 'error' }); }
+  }
+  async function genImage() {
+    const prompt = await ask({ title: 'Generate an image clip', label: 'Describe the image.', placeholder: 'a cozy cabin in snowy mountains at dusk, cinematic' }); if (!prompt?.trim()) return;
+    const busy = toast('Generating…', { ms: 0 });
+    try { const [blob] = await ai.image({ prompt, size: E.seq.w >= E.seq.h ? '1536x1024' : '1024x1536' }); const a = await project.assets.add(blob, { name: prompt.slice(0, 40) + '.png' }); await E.addAsset(a.id); }
+    catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+  }
+
+  /* ---------- Receive from other apps ---------- */
+  async function receive(p) {
+    if (p.kind === 'asset') await E.addAsset(p.assetId);
+    else if (p.kind === 'frame-return') {
+      const s = E.seq; const t = p.source?.time ?? E.engine.time; const frame = 1 / s.fps;
+      if (p.mode === 'freeze') {
+        // Split the video at the frame and insert the edited frame as a 2-second freeze.
+        const base = s.clips.find((c) => c.id === p.source?.clipId) || s.clips.find((c) => c.type === 'video' && t >= c.start && t < clipEnd(c));
+        E.edit('Insert edited frame', (sq) => {
+          const tr = base ? base.track : sq.tracks.find((x) => x.kind === 'video').id; const dur = 2;
+          if (base) { const right = splitClip(sq, base, t); for (const c of sq.clips) if (c.track === tr && c.start >= t - 1e-6 && c !== base) c.start += dur; void right; }
+          const c = makeClip('image', { track: tr, start: t, dur, assetId: p.assetId, name: 'Edited frame', fit: 'contain' }); sq.clips.push(c); sq.selection = [c.id];
+        });
+      } else {
+        E.edit('Overlay edited frame', (sq) => { const tr = sq.tracks.find((x) => x.id === 'v2') || sq.tracks.find((x) => x.kind === 'video'); const c = makeClip('image', { track: tr.id, start: findGap(sq, tr.id, t, frame), dur: Math.max(frame, 1 / 30), assetId: p.assetId, name: 'Edited frame', fit: 'contain' }); sq.clips.push(c); sq.selection = [c.id]; });
+      }
+      toast('Edited frame added to the timeline', { kind: 'ok' }); E.engine.seek(t + 0.001);
+    } else if (p.kind === 'audio') { const a = await project.assets.add(p.blob, { name: p.name || 'Audio', type: 'audio' }); const tr = E.seq.tracks.find((x) => x.kind === 'audio'); await E.addAsset(a.id, { track: tr.id }); }
+  }
+
+  renderLeft();
+  const tool_ = (name, title, description, properties, run, required = []) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates: true });
+  return {
+    el: ed.el,
+    onShow: () => { ed.show(); renderLeft(); },
+    onHide: () => ed.hide(),
+    onProject: () => ed.onProject(),
+    undo: () => ed.undo(), redo: () => ed.redo(),
+    receive,
+    acceptFiles: async (files) => { const ok = files.filter((f) => /^(video|audio|image)\//.test(f.type)); if (!ok.length) return false; for (const f of ok) { const a = await project.assets.add(f); await E.addAsset(a.id); } return true; },
+    sendTargets: () => [
+      { app: 'photo', label: 'Edit the current frame in Photo', run: () => ed.editFrameInPhoto() },
+      { app: 'effects', label: 'Add effects to these clips', run: () => shell.open('effects') },
+      { app: 'audio', label: 'Clean up the selected clip’s audio', run: async () => { const c = E.primary(); if (!c?.assetId) return toast('Select a clip with audio.'); shell.send('audio', { kind: 'asset', assetId: c.assetId }); } },
+    ],
+    menus: () => [
+      { label: 'File', items: [{ label: 'Import media…', icon: 'upload', onClick: ed.importMedia }, { label: 'Export video…', icon: 'download', shortcut: 'Ctrl+E', onClick: () => exportDialog(E) }, '-', { label: 'Save current frame', icon: 'camera', onClick: async () => { const b = await E.frameBlob(); await project.assets.add(b, { name: 'Frame.png' }); toast('Frame saved', { kind: 'ok' }); } }] },
+      { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: () => ed.undo() }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: () => ed.redo() }, '-', { label: 'Split at playhead', icon: 'scissors', shortcut: 'S', onClick: () => E.splitAtPlayhead() }, { label: 'Delete', shortcut: 'Delete', onClick: () => E.deleteSelected(false) }, { label: 'Ripple delete', shortcut: 'Shift+Delete', onClick: () => E.deleteSelected(true) }, { label: 'Select all clips', onClick: () => E.select(E.seq.clips.map((c) => c.id)) }] },
+      { label: 'Insert', items: [...TEXT_STYLES.map((s) => ({ label: 'Text: ' + s.name, icon: 'type', onClick: () => E.addText(s.id) })), '-', { label: 'Color background', icon: 'square', onClick: () => E.addGenerated('color', { fill: { type: 'solid', color: '#111827' }, track: 'v1' }) }, { label: 'Particles', icon: 'sparkles', onClick: () => E.addGenerated('particles', { particles: { kind: 'snow', amount: 60, speed: 50, size: 50, color: '#fff' } }) }, { label: 'Adjustment layer', icon: 'sliders-horizontal', onClick: () => E.addGenerated('adjustment', { color: {}, track: 'v2' }) }, { label: 'Voiceover…', icon: 'mic', onClick: voiceover }] },
+      { label: 'AI', items: aiMenu() },
+    ],
+    commands: [
+      { id: 'video.export', title: 'Export video', icon: 'download', shortcut: 'Ctrl+E', run: () => exportDialog(E) },
+      { id: 'video.split', title: 'Split clip at playhead', icon: 'scissors', keywords: ['cut', 'razor'], run: () => E.splitAtPlayhead() },
+      { id: 'video.addTitle', title: 'Add a title', icon: 'type', keywords: ['text', 'caption', 'heading'], takesText: true, run: (a) => E.addText('title', a?.text ? { content: a.text } : {}) },
+      { id: 'video.captions', title: 'Auto captions', icon: 'captions', keywords: ['subtitles', 'transcribe'], run: () => autoCaptions(E, E.primary() || firstOf('video', 'audio'), { ai }) },
+      { id: 'video.silence', title: 'Remove silences', icon: 'audio-lines', keywords: ['jump cut', 'pauses'], run: () => removeSilences(E, E.primary() || firstOf('video', 'audio')) },
+      { id: 'video.scenes', title: 'Split at scene changes', keywords: ['scene detect', 'cuts'], run: () => detectScenes(E, E.primary() || firstOf('video')) },
+      { id: 'video.autocolor', title: 'Auto color clip', icon: 'palette', keywords: ['color correct', 'white balance', 'fix colors'], run: () => autoColor(E, E.primary() || firstOf('video', 'image')) },
+      { id: 'video.warmer', title: 'Make clip warmer', keywords: ['temperature', 'warm'], run: () => { const c = E.primary() || firstOf('video', 'image'); if (c) E.edit('Warmer', () => { c.color = { ...(c.color || {}), temperature: (c.color?.temperature || 0) + 15 }; }); } },
+      { id: 'video.brighter', title: 'Make clip brighter', keywords: ['brightness', 'exposure'], run: () => { const c = E.primary() || firstOf('video', 'image'); if (c) E.edit('Brighter', () => { c.color = { ...(c.color || {}), exposure: (c.color?.exposure || 0) + 0.25 }; }); } },
+      { id: 'video.vertical', title: 'Reframe to vertical (9:16)', icon: 'smartphone', keywords: ['tiktok', 'shorts', 'reels', 'portrait'], run: () => smartReframe(E, 9 / 16) },
+    ],
+    aiPlaceholder: 'Ask for help with your edit…',
+    aiSuggestions: ['Add a title that says “Summer Trip” at the start', 'Make every clip a bit warmer', 'How do I add captions?', 'Give me ideas for an intro'],
+    aiGuide: 'You can change the timeline with tools: add titles, set colors, add transitions, split clips. Times are in seconds.',
+    getContext: () => { const s = E.seq; return `Timeline ${s.w}x${s.h} @${s.fps}fps, length ${fmtTime(E.engine.duration())}, playhead ${fmtTime(E.engine.time)}. Clips: ${s.clips.slice(0, 40).map((c) => `[${c.id}] ${c.type} "${c.name || c.text?.content?.slice(0, 30) || ''}" ${c.start.toFixed(1)}-${(c.start + c.dur).toFixed(1)}s`).join('; ')}. Selected: ${(s.selection || []).join(', ') || 'none'}.`; },
+    aiTools: () => [
+      tool_('add_title', 'Add a title', 'Add a text clip. style: ' + TEXT_STYLES.map((s) => s.id).join(', ') + '. start/duration in seconds.', { text: { type: 'string' }, style: { type: 'string' }, start: { type: 'number' }, duration: { type: 'number' } }, async (a) => { if (a.start != null) await E.engine.seek(a.start); const c = E.addText(a.style || 'title', { content: a.text, dur: a.duration || 4 }); return { ok: true, id: c.id }; }, ['text']),
+      tool_('set_clip_color', 'Change clip color', 'Set color-grade values on a clip (exposure -3..3; others -100..100). Use clip ids from the context, or "all".', { clip: { type: 'string' }, values: { type: 'object' } }, async (a) => { const targets = a.clip === 'all' ? E.seq.clips.filter((c) => c.type === 'video' || c.type === 'image') : E.seq.clips.filter((c) => c.id === a.clip); E.edit('AI color', () => { for (const c of targets) c.color = { ...(c.color || {}), ...a.values }; }); return { ok: true, changed: targets.length }; }, ['clip', 'values']),
+      tool_('add_transition', 'Add a transition', 'Set the start transition of a clip. type: fade, dissolve, dip, wipe-right, slide-left, zoom, circle, pixel.', { clip: { type: 'string' }, type: { type: 'string' }, duration: { type: 'number' } }, async (a) => { const c = E.seq.clips.find((x) => x.id === a.clip); if (!c) return { error: 'No such clip' }; E.edit('AI transition', () => { c.transitionIn = { type: a.type, dur: a.duration || 0.6 }; }); return { ok: true }; }, ['clip', 'type']),
+      tool_('split_at', 'Split clips', 'Split clips under the given time (seconds).', { time: { type: 'number' } }, async (a) => { await E.engine.seek(a.time); E.splitAtPlayhead(); return { ok: true }; }, ['time']),
+    ],
+  };
+}

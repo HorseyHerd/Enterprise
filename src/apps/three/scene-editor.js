@@ -1,0 +1,494 @@
+// Scene editor core shared by Enterprise 3D and Enterprise Engine. Both apps edit the same scenes,
+// so switching between them carries everything over (with one shared undo history).
+import * as THREE from 'three';
+import { GLTFExporter, OBJExporter, STLExporter } from 'three/addons';
+import { h, clear, injectCSS, clamp, isTyping, mod, debounce } from '../../core/dom.js';
+import { icon } from '../../core/icons.js';
+import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, colorInput, slider, segmented, field, num, textInput, toggle, tabs, sep, emptyState } from '../../core/ui.js';
+import { JsonHistory } from '../../core/history.js';
+import { bus } from '../../core/bus.js';
+import { ai } from '../../ai/ai.js';
+import { Viewport } from './viewport.js';
+import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, newRecord, newScene, recordMatrix, DEG } from './build.js';
+import { BEHAVIORS } from './runtime.js';
+import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
+
+const CSS = `
+.se { display: grid; grid-template-columns: 230px minmax(0, 1fr) 300px; height: 100%; min-height: 0; }
+.se-left, .se-right { background: var(--bg-1); min-height: 0; display: flex; flex-direction: column; }
+.se-left { border-right: 1px solid var(--line); } .se-right { border-left: 1px solid var(--line); overflow-y: auto; }
+.se-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.se-toolbar { display: flex; gap: 4px; align-items: center; padding: 6px 10px; background: var(--bg-1); border-bottom: 1px solid var(--line); flex-wrap: nowrap; overflow: hidden; flex: none; }
+.se-toolbar > * { flex-shrink: 0; }
+.se-toolbar > .chip { flex-shrink: 1; min-width: 60px; overflow: hidden; } .se-toolbar > .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1360px) { .se-toolbar .btn:not(.btn-primary) > span { display: none; } .se-toolbar .btn:not(.btn-primary) { padding-left: 7px; padding-right: 7px; } }
+.se-view { flex: 1; position: relative; min-height: 120px; background: #15171b; }
+.se-view > canvas { position: absolute; inset: 0; }
+.se-overlay { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; z-index: 2; }
+.se-overlay .btn { background: rgba(20,22,27,.72); color: #e7e9ee; border-color: rgba(255,255,255,.08); backdrop-filter: blur(6px); }
+.se-overlay .btn.active { background: var(--accent); color: #0b0c0f; }
+.se-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); background: rgba(20,22,27,.75); color: #d5d8de; font-size: 12px; padding: 6px 12px; border-radius: 8px; pointer-events: none; z-index: 2; white-space: nowrap; }
+.se-tree { flex: 1; overflow-y: auto; padding: 4px 6px 30px; }
+.se-row { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--text-2); user-select: none; }
+.se-row:hover { background: var(--bg-3); } .se-row.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
+.se-row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .se-row.hidden .nm { opacity: .45; }
+.se-row .eye { opacity: 0; } .se-row:hover .eye, .se-row.hidden .eye { opacity: .8; }
+.se-row.drop { outline: 2px dashed var(--accent); }
+.se-row .tagpill { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--bg-3); color: var(--text-3); }
+.se-sec { border-bottom: 1px solid var(--line); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.se-sec-h { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
+.se-sec-h .grow { flex: 1; }
+.se-xyz { display: grid; grid-template-columns: 62px repeat(3, minmax(0, 1fr)); gap: 4px; align-items: center; font-size: 12px; color: var(--text-2); }
+.se-xyz input.num { width: 100% !important; min-width: 0; }
+.se-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.se-preset { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10.5px; color: var(--text-2); cursor: pointer; padding: 4px 2px; border-radius: 8px; border: 1px solid transparent; text-align: center; }
+.se-preset:hover { background: var(--bg-3); } .se-preset.on { border-color: var(--accent); }
+.se-ball { width: 34px; height: 34px; border-radius: 50%; box-shadow: inset -6px -8px 14px rgba(0,0,0,.45), inset 5px 6px 10px rgba(255,255,255,.35); }
+.se-envs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.se-env { height: 58px; border-radius: 10px; border: 2px solid transparent; cursor: pointer; display: flex; align-items: flex-end; padding: 6px 8px; font-size: 12px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+.se-env.on { border-color: var(--accent); }
+.se-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px; background: var(--bg-3); font-size: 12px; }
+.se-item { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; background: var(--bg-2); border: 1px solid var(--line); }
+.se-item-h { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
+.se-item-h .grow { flex: 1; }
+.se-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.se-tpl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.se-tpl-card { border: 1px solid var(--line-2); border-radius: 12px; padding: 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; background: var(--bg-2); }
+.se-tpl-card:hover { border-color: var(--accent); } .se-tpl-card b { font-size: 13px; } .se-tpl-card span { font-size: 12px; color: var(--text-2); }
+.se-tpl-ico { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; color: #fff; }
+.se-bottom { border-top: 1px solid var(--line); background: var(--bg-1); display: flex; flex-direction: column; min-height: 0; height: 260px; flex: none; }
+.se-split { height: 5px; cursor: row-resize; background: transparent; margin-top: -3px; position: relative; z-index: 3; flex: none; }
+@media (max-width: 1250px) { .se { grid-template-columns: 190px minmax(0, 1fr) 270px; } }
+`;
+
+/* ---------- One scene store and undo history per project, shared by 3D and Engine ---------- */
+const SH = { pid: null, history: null, doc: null };
+function shared(project) {
+  if (SH.pid !== project.current?.id) {
+    SH.pid = project.current?.id; SH.doc = null;
+    SH.history = new JsonHistory(() => SH.doc, (s) => { if (!SH.doc) return; for (const k of Object.keys(SH.doc)) delete SH.doc[k]; Object.assign(SH.doc, s); project.touch('scenes'); bus.emit('scene:changed', { source: 'history' }); });
+  }
+  return SH;
+}
+
+const COLOR_WORDS = { red: '#e5484d', crimson: '#c0213b', orange: '#ff7a1a', yellow: '#f5c518', gold: '#ffc95c', green: '#30a46c', lime: '#a3e635', teal: '#12a594', cyan: '#22c3ee', blue: '#3e7bfa', navy: '#1e3a8a', purple: '#8e4ec6', violet: '#7c5cff', pink: '#ff5fa2', magenta: '#d946ef', brown: '#8b5a2b', white: '#f4f4f5', black: '#18181b', gray: '#8b8f98', grey: '#8b8f98', silver: '#c0c4cc', beige: '#e8d9b5', tan: '#d2b48c' };
+/** Offline material guess from a description ("shiny red plastic", "rusty metal", "glowing blue"). */
+export function guessMaterial(text) {
+  const t = String(text).toLowerCase(); const m = {};
+  for (const [k, p] of Object.entries(MATERIAL_PRESETS)) if (t.includes(k) || t.includes(p.label.toLowerCase())) { Object.assign(m, p, { preset: k }); delete m.label; }
+  if (/metal|metallic|steel|iron|alumin/.test(t) && !m.preset) Object.assign(m, MATERIAL_PRESETS.steel, { preset: 'steel' });
+  if (/rust/.test(t)) Object.assign(m, { color: '#8a4b2a', metalness: 0.6, roughness: 0.85, preset: 'steel' });
+  for (const [w, c] of Object.entries(COLOR_WORDS)) if (new RegExp('\\b' + w + '\\b').test(t)) { m.color = c; if (m.emissive) m.emissive = c; }
+  if (/shiny|glossy|polished/.test(t)) m.roughness = Math.min(m.roughness ?? 0.3, 0.15);
+  if (/matte|rough|dull/.test(t)) m.roughness = 0.9;
+  if (/glow|neon|light up|emissive/.test(t)) { m.emissive = m.color || '#ff3cac'; m.emissiveIntensity = 2.5; }
+  if (/transparent|see.through|clear/.test(t)) { m.opacity = 0.5; }
+  delete m.label; return Object.keys(m).length ? m : null;
+}
+
+export function createSceneEditor(ctx, opts = {}) {
+  injectCSS('scene-editor', CSS);
+  const { project, shell, platform } = ctx; const mode = opts.mode || '3d'; const me = mode + Math.random();
+  let st = project.data('scenes', () => ({ scenes: [], active: null }));
+  let doc = null, selId = null, visible = false, dirty = false, rightTab = 'object';
+  const S = shared(project); const history = () => shared(project).history;
+
+  /* ---------- Layout ---------- */
+  const tree = h('div.se-tree'); const right = h('aside.se-right'); const view = h('div.se-view');
+  const sceneBtn = h('button.chip', { type: 'button', onclick: (e) => dropdown(e.currentTarget, sceneMenu(), { minWidth: 250 }) });
+  const modeSeg = segmented({ options: [{ value: 'translate', icon: 'move', title: 'Move (W)' }, { value: 'rotate', icon: 'rotate-3d', title: 'Rotate (E)' }, { value: 'scale', icon: 'scaling', title: 'Scale (R)' }], value: 'translate', onChange: (v) => vp.setMode(v) });
+  const snapBtn = button({ icon: 'magnet', title: 'Snap to grid and 15° steps', variant: 'ghost', size: 'sm', onClick: () => { const on = !vp.snap; vp.setSnap(on); snapBtn.classList.toggle('active', on); } });
+  const toolbar = h('div.se-toolbar', sceneBtn, sep(), iconBtn('undo-2', 'Undo', () => undo(), { size: 'sm' }), iconBtn('redo-2', 'Redo', () => redo(), { size: 'sm' }), sep(),
+    button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn);
+  const toolbarRight = h('div.row', { style: 'gap:4px;margin-left:auto' });
+  toolbar.append(...(opts.toolbarItems?.() || []), toolbarRight); toolbarRight.append(...(opts.toolbarRight?.() || []));
+  const hint = h('div.se-hint', 'Drag to orbit · Right-drag to pan · Scroll to zoom · Click to select');
+  const overlay = h('div.se-overlay',
+    iconBtn('focus', 'Frame selection (F)', () => vp.frame(selId), { size: 'sm' }),
+    button({ icon: 'grid-3x3', title: 'Show grid (G)', size: 'sm', active: true, onClick: (e) => { vp.setGrid(!vp.showGrid); e.currentTarget.classList.toggle('active', vp.showGrid); } }),
+    button({ icon: 'camera', title: 'Views', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, ['perspective', 'front', 'back', 'left', 'right', 'top'].map((v) => ({ label: v[0].toUpperCase() + v.slice(1), onClick: () => vp.view(v) }))) }));
+  view.append(overlay, hint);
+  const center = h('div.se-center', toolbar, view);
+  if (opts.bottom) { const split = h('div.se-split'); center.append(split, opts.bottom); dragResize(split, opts.bottom); }
+  const el = h('div.se', h('aside.se-left', h('div.panel-head', h('span.grow', 'Scene'), iconBtn('plus', 'Add', (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }), { size: 'sm' })), tree), center, right);
+  tree.addEventListener('dragover', (e) => e.preventDefault());
+  tree.addEventListener('drop', (e) => { if (e.target !== tree) return; const id = e.dataTransfer.getData('text/scene-obj'); if (id) setParent(id, null); });
+  function dragResize(handle, target) { handle.addEventListener('pointerdown', (e) => { const h0 = target.getBoundingClientRect().height; const y0 = e.clientY; handle.setPointerCapture(e.pointerId); const mv = (ev) => { target.style.height = clamp(h0 - (ev.clientY - y0), 120, innerHeight * 0.75) + 'px'; }; const up = () => { handle.removeEventListener('pointermove', mv); handle.removeEventListener('pointerup', up); }; handle.addEventListener('pointermove', mv); handle.addEventListener('pointerup', up); }); }
+
+  /* ---------- Viewport ---------- */
+  const vp = new Viewport(view, {
+    getAssetURL: (id) => project.assets.url(id),
+    onSelect: (id) => select(id),
+    onTransformStart: () => history().checkpoint('Move', { merge: false }),
+    onTransform: (id, pose) => { const r = rec(id); if (!r) return; Object.assign(r, pose); updateTransformInputs(r); },
+    onTransformEnd: () => { touch(); bus.emit('scene:changed', { source: me }); },
+    onContext: (e, id) => { if (id) contextMenu(e, objectMenu(rec(id))); else contextMenu(e, addMenu()); },
+  });
+  vp.renderer.domElement.addEventListener('dragover', (e) => e.preventDefault());
+
+  /* ---------- Scenes ---------- */
+  const rec = (id) => doc?.objects.find((r) => r.id === id) || null;
+  const touch = () => { project.touch('scenes'); saveThumb(); };
+  const saveThumb = debounce(() => { if (doc && visible) try { doc.thumb = vp.thumbnail(200); } catch { } }, 2500);
+  function openScene(id, { quiet } = {}) {
+    if (doc) doc.camera = vp.cameraState();
+    doc = st.scenes.find((s) => s.id === id) || st.scenes[0] || null;
+    if (!doc) { doc = newScene('My scene'); st.scenes.unshift(doc); }
+    st.active = doc.id; SH.doc = doc; history().clear(); selId = null; vp.select(null);
+    doc.settings ||= {}; vp.setCameraState(doc.camera); refresh(); if (!quiet) project.touch('scenes');
+  }
+  function addScene(tpl) {
+    const s = tpl ? tpl.make() : newScene('Untitled scene'); if (tpl) s.name = tpl.name;
+    st.scenes.unshift(s); openScene(s.id); toast(`Opened “${s.name}”`, { ms: 1600 });
+  }
+  function sceneMenu() {
+    return [{ header: 'Scenes in this project' }, ...st.scenes.map((s) => ({ label: s.name, icon: 'box', checked: s === doc, onClick: () => openScene(s.id) })), '-',
+      { label: 'New scene…', icon: 'plus', onClick: templatePicker },
+      { label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename scene', value: doc.name }); if (n?.trim()) edit('Rename scene', () => { doc.name = n.trim(); }); } },
+      { label: 'Duplicate scene', icon: 'copy', onClick: () => { const c = JSON.parse(JSON.stringify(doc)); c.id = 'scn_' + Math.random().toString(36).slice(2, 10); c.name += ' copy'; st.scenes.unshift(c); openScene(c.id); } },
+      { label: 'Delete scene', icon: 'trash-2', danger: true, disabled: st.scenes.length < 2, onClick: async () => { if (await confirmDialog({ title: `Delete “${doc.name}”?`, message: 'This removes the scene from this project.', okLabel: 'Delete', danger: true })) { st.scenes = st.scenes.filter((s) => s !== doc); project.touch('scenes'); doc = null; openScene(st.scenes[0]?.id); } } }];
+  }
+  function templatePicker() {
+    const primary = mode === 'engine' ? GAME_TEMPLATES : SCENE_TEMPLATES, other = mode === 'engine' ? SCENE_TEMPLATES : GAME_TEMPLATES;
+    const card = (t) => h('div.se-tpl-card', { onclick: () => { m.close(); addScene(t); } }, h('div.se-tpl-ico', { style: { background: t.color || 'var(--accent)' } }, icon(t.icon || 'box', 18)), h('b', t.name), h('span', t.desc));
+    const m = modal({ title: mode === 'engine' ? 'New game' : 'New scene', width: 760, body: h('div.stack', h('div.se-tpl', primary.map(card)), h('div.small.muted', mode === 'engine' ? 'Or start from a 3D scene:' : 'Or start from a game template:'), h('div.se-tpl', other.map(card))), actions: [{ label: 'Cancel' }] });
+  }
+
+  /* ---------- Editing ---------- */
+  function edit(label, fn, { merge = false, soft = false } = {}) {
+    if (!doc) return; history().checkpoint(label, { merge }); fn(); touch(); bus.emit('scene:changed', { source: me });
+    if (soft) { vp.sync(doc); renderTree(); } else refresh();
+  }
+  function undo() { if (history().undo()) refresh(); }
+  function redo() { if (history().redo()) refresh(); }
+  function refresh() {
+    if (!doc) return; dirty = false;
+    if (selId && !rec(selId)) selId = null;
+    vp.sync(doc).then(() => { if (vp.selected !== selId) vp.select(selId); });
+    clear(sceneBtn).append(icon(mode === 'engine' ? 'gamepad-2' : 'box', 14), h('span', doc.name), icon('chevron-down', 12));
+    renderTree(); renderRight(); status();
+  }
+  function status() { const s = rec(selId); ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}`); }
+  function select(id) { selId = id && rec(id) ? id : null; vp.select(selId); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
+  function addObject(r, { select: sel = true, at, ground = true } = {}) {
+    edit('Add ' + (r.name || 'object'), () => {
+      if (at) r.position = [round(at.x), r.position[1], round(at.z)];
+      if (ground && r.type === 'mesh' && r.position[1] === 0 && !r.parent) r.position[1] = round(vp.restingY(r));
+      r.name = uniqueName(r.name || 'Object'); doc.objects.push(r);
+    });
+    if (sel) select(r.id); return r;
+  }
+  function uniqueName(base) { const names = new Set(doc.objects.map((o) => o.name)); if (!names.has(base)) return base; let i = 2; while (names.has(`${base} ${i}`)) i++; return `${base} ${i}`; }
+  const round = (v) => Math.round(v * 1000) / 1000;
+  function descendants(id) { const out = []; const walk = (pid) => { for (const o of doc.objects) if (o.parent === pid) { out.push(o.id); walk(o.id); } }; walk(id); return out; }
+  function removeObject(id) { const r = rec(id); if (!r) return; edit('Delete ' + r.name, () => { const gone = new Set([id, ...descendants(id)]); doc.objects = doc.objects.filter((o) => !gone.has(o.id)); }); select(null); }
+  function duplicate(id) {
+    const r = rec(id); if (!r) return; const ids = [id, ...descendants(id)]; const map = new Map(ids.map((x) => [x, 'obj_' + Math.random().toString(36).slice(2, 10)]));
+    let copyRoot;
+    edit('Duplicate ' + r.name, () => { for (const x of ids) { const c = JSON.parse(JSON.stringify(rec(x))); c.id = map.get(x); if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent); if (x === id) { c.name = uniqueName(r.name); c.position = [c.position[0] + 1, c.position[1], c.position[2] + 0.5]; copyRoot = c; } doc.objects.push(c); } });
+    select(copyRoot.id);
+  }
+  function setParent(id, parentId) {
+    if (id === parentId || (parentId && descendants(id).includes(parentId))) return;
+    const r = rec(id); if (!r || r.parent === parentId) return; const byId = new Map(doc.objects.map((o) => [o.id, o]));
+    edit(parentId ? 'Group' : 'Ungroup', () => {
+      // Keep the object where it is in the world.
+      const world = recordMatrix(r, byId); const pm = parentId ? recordMatrix(byId.get(parentId), byId) : new THREE.Matrix4();
+      const local = pm.invert().multiply(world); const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(); local.decompose(p, q, s); const e = new THREE.Euler().setFromQuaternion(q);
+      r.parent = parentId; r.position = p.toArray().map(round); r.rotation = [e.x, e.y, e.z].map((v) => round(v / DEG)); r.scale = s.toArray().map(round);
+    });
+  }
+  function groupSelected() { const r = rec(selId); if (!r) return; const g = newRecord('empty', { name: uniqueName('Group'), position: [...r.position] }); edit('Group', () => { doc.objects.push(g); }); setParent(r.id, g.id); select(g.id); }
+  function dropToGround(id) { const r = rec(id); const b = vp.bounds(id); if (!r || !b) return; edit('Drop to ground', () => { r.position[1] = round(r.position[1] - b.min.y); }); }
+
+  /* ---------- Add menu ---------- */
+  function addMenu() {
+    const prim = (k) => ({ label: PRIMITIVES[k].label, icon: PRIMITIVES[k].icon, onClick: () => addObject(newRecord(k, mode === 'engine' ? { physics: { body: 'auto' } } : {})) });
+    return [{ header: 'Shapes' }, ...['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'roundedBox', 'icosahedron', 'torusKnot', 'teapot', 'plane'].map(prim),
+      { label: 'Text & landscape', icon: 'type', submenu: [prim('text'), prim('terrain')] },
+      { label: 'Lights', icon: 'lightbulb', submenu: [{ label: 'Sun', icon: 'sun', onClick: () => addObject(newRecord('sun')) }, { label: 'Light bulb', icon: 'lightbulb', onClick: () => addObject(newRecord('point')) }, { label: 'Spotlight', icon: 'flashlight', onClick: () => addObject(newRecord('spot')) }, { label: 'Sky light', icon: 'cloud-sun', onClick: () => addObject(newRecord('hemisphere')) }] },
+      { label: 'Camera', icon: 'camera', onClick: () => { const c = newRecord('camera'); const cs = vp.cameraState(); c.position = cs.position; const lk = new THREE.Object3D(); lk.position.fromArray(cs.position); lk.lookAt(new THREE.Vector3().fromArray(cs.target)); c.rotation = [lk.rotation.x, lk.rotation.y, lk.rotation.z].map((v) => round(v / DEG)); addObject(c, { ground: false }); } },
+      { label: 'Empty group', icon: 'boxes', onClick: () => addObject(newRecord('empty'), { ground: false }) },
+      '-', { label: 'Generate', icon: 'wand-sparkles', submenu: GENERATORS.map((g) => ({ label: g.name, icon: g.icon, onClick: () => runGenerator(g) })) },
+      { label: 'Import 3D model…', icon: 'upload', onClick: importModelFile },
+      { label: 'From media library', icon: 'folder-open', submenu: () => { const list = project.assets.list().filter((a) => a.type === 'model' || a.type === 'image'); return list.length ? list.map((a) => ({ label: a.name, icon: a.type === 'model' ? 'box' : 'image', onClick: () => (a.type === 'model' ? addModel(a) : addImagePlane(a)) })) : [{ label: 'No models or images yet', disabled: true }]; } }];
+  }
+  function runGenerator(g) {
+    const recs = g.make(); const group = recs[0];
+    edit('Generate ' + g.name, () => { group.name = uniqueName(group.name); for (const r of recs) doc.objects.push(r); });
+    select(group.id); vp.frame(group.id); toast(`Added ${g.name.toLowerCase()} — every piece is editable`, { ms: 2200 });
+  }
+  async function importModelFile() { const files = await platform.openFiles({ accept: '.glb,.gltf,.obj,.stl', multiple: true }); for (const f of files) await addModel(await project.assets.add(f, { type: 'model' })); }
+  function addModel(a) { const fmt = (a.name.split('.').pop() || 'glb').toLowerCase(); return addObject(newRecord('model', { name: a.name.replace(/\.\w+$/, ''), assetId: a.id, format: fmt === 'gltf' ? 'glb' : fmt }), { ground: false }); }
+  async function addImagePlane(a) {
+    let aspect = 1; try { const bmp = await createImageBitmap(await project.assets.blob(a.id)); aspect = bmp.width / bmp.height; } catch { }
+    const r = newRecord('plane', { name: a.name.replace(/\.\w+$/, ''), params: { width: round(2 * aspect), depth: 2 }, rotation: [90, 0, 0], position: [0, 1.2, 0] });
+    r.material = { preset: 'matte', color: '#ffffff', roughness: 0.8, map: a.id, doubleSided: true }; r.castShadow = true;
+    return addObject(r, { ground: false });
+  }
+  async function applyTexture(assetId) {
+    const r = rec(selId);
+    if (r?.type === 'mesh') { edit('Apply image', () => { r.material = { ...(r.material || {}), map: assetId, preset: r.material?.pattern ? undefined : r.material?.preset }; delete r.material.pattern; }); toast('Image applied to ' + r.name); }
+    else await addImagePlane(project.assets.get(assetId));
+  }
+
+  /* ---------- Outliner ---------- */
+  const typeIcon = (r) => r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'model' ? 'package' : r.type === 'group' ? 'boxes' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
+  function renderTree() {
+    clear(tree); if (!doc) return;
+    const kids = new Map(); for (const o of doc.objects) { const p = o.parent && rec(o.parent) ? o.parent : null; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(o); }
+    const row = (r, depth) => {
+      const badges = mode === 'engine' ? [...(r.behaviors || []).map((b) => BEHAVIORS[b.type]?.label.split(/[:(]/)[0].trim()), (r.scripts || []).length ? 'script' : null, r.graph?.nodes?.length ? 'visual' : null, r.tags?.includes('template') ? 'template' : null].filter(Boolean).slice(0, 2) : [];
+      const eye = iconBtn(r.visible === false ? 'eye-off' : 'eye', r.visible === false ? 'Show' : 'Hide', (e) => { e.stopPropagation(); edit(r.visible === false ? 'Show' : 'Hide', () => { r.visible = r.visible === false; }); }, { size: 'sm', cls: 'eye' });
+      const el2 = h('div', { class: 'se-row' + (r.id === selId ? ' on' : '') + (r.visible === false ? ' hidden' : ''), style: { paddingLeft: 6 + depth * 14 + 'px' }, draggable: true,
+        onclick: () => select(r.id), ondblclick: () => rename(r), oncontextmenu: (e) => { select(r.id); contextMenu(e, objectMenu(r)); },
+        ondragstart: (e) => { e.dataTransfer.setData('text/scene-obj', r.id); e.dataTransfer.effectAllowed = 'move'; },
+        ondragover: (e) => { e.preventDefault(); el2.classList.add('drop'); }, ondragleave: () => el2.classList.remove('drop'),
+        ondrop: (e) => { e.preventDefault(); e.stopPropagation(); el2.classList.remove('drop'); const id = e.dataTransfer.getData('text/scene-obj'); if (id && id !== r.id) setParent(id, r.id); } },
+      icon(typeIcon(r), 14), h('span.nm', r.name || 'Object'), ...badges.map((b) => h('span.tagpill', b)), eye);
+      tree.append(el2); for (const c of kids.get(r.id) || []) row(c, depth + 1);
+    };
+    for (const r of kids.get(null) || []) row(r, 0);
+    if (!doc.objects.length) tree.append(h('div.small.muted', { style: 'padding:12px' }, 'Empty scene. Use Add to place shapes, lights and models.'));
+  }
+  async function rename(r) { const n = await ask({ title: 'Rename', value: r.name }); if (n?.trim()) edit('Rename', () => { r.name = n.trim(); }); }
+  function objectMenu(r) {
+    if (!r) return [];
+    const meshes = doc.objects.filter((o) => o.type === 'mesh' && o.id !== r.id);
+    return [{ label: 'Rename…', icon: 'pencil', onClick: () => rename(r) }, { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(r.id) }, { label: 'Focus', icon: 'focus', shortcut: 'F', onClick: () => vp.frame(r.id) },
+      r.type === 'mesh' || r.type === 'model' ? { label: 'Drop to ground', icon: 'arrow-down', onClick: () => dropToGround(r.id) } : null,
+      r.type === 'mesh' && meshes.length ? { label: 'Combine with', icon: 'squares-unite', submenu: meshes.map((o) => ({ label: o.name, submenu: [{ label: `Merge (${r.name} + ${o.name})`, icon: 'squares-unite', onClick: () => boolean('union', r.id, o.id) }, { label: `Cut ${o.name} out of ${r.name}`, icon: 'squares-subtract', onClick: () => boolean('subtract', r.id, o.id) }, { label: 'Keep only the overlap', icon: 'squares-intersect', onClick: () => boolean('intersect', r.id, o.id) }] })) } : null,
+      { label: 'Group', icon: 'boxes', onClick: groupSelected }, r.parent ? { label: 'Move out of group', icon: 'corner-up-right', onClick: () => setParent(r.id, null) } : null,
+      mode === 'engine' ? { label: r.tags?.includes('template') ? 'Stop being a template' : 'Use as template (for spawning)', icon: 'boxes', onClick: () => edit('Template', () => { r.tags = r.tags || []; if (r.tags.includes('template')) r.tags = r.tags.filter((t) => t !== 'template'); else r.tags.push('template'); }) } : null,
+      '-', { label: 'Delete', icon: 'trash-2', danger: true, shortcut: 'Del', onClick: () => removeObject(r.id) }];
+  }
+  function boolean(op, aId, bId) {
+    const A = rec(aId), B = rec(bId); if (!A || !B) return;
+    const byId = new Map(doc.objects.map((o) => [o.id, o]));
+    const wa = recordMatrix(A, byId), wb = recordMatrix(B, byId); const rel = wa.clone().invert().multiply(wb);
+    const geoA = A.geometry, geoB = B.geometry;
+    edit({ union: 'Merge', subtract: 'Cut out', intersect: 'Intersect' }[op], () => {
+      A.geometry = { kind: 'csg', op, a: { geometry: geoA, matrix: new THREE.Matrix4().toArray() }, b: { geometry: geoB, matrix: rel.toArray() } };
+      A.name = A.name.replace(/ \(.*\)$/, '') + (op === 'subtract' ? ' (cut)' : op === 'union' ? ' (merged)' : ' (overlap)');
+      doc.objects = doc.objects.filter((o) => o.id !== B.id);
+    });
+    select(A.id); toast('Done. Undo brings both shapes back.', { ms: 2200 });
+  }
+
+  /* ---------- Inspector ---------- */
+  let xyzInputs = null;
+  function renderRight() {
+    clear(right); xyzInputs = null; if (!doc) return;
+    const r = rec(selId);
+    const extra = opts.rightTabs?.() || [];
+    const items = [{ value: 'object', label: r ? 'Object' : 'Scene' }, ...extra.map((t) => ({ value: t.id, label: t.label }))];
+    if (!items.some((i) => i.value === rightTab)) rightTab = 'object';
+    if (items.length > 1) right.append(tabs({ items, value: rightTab, onChange: (v) => { rightTab = v; renderRight(); } }));
+    if (rightTab !== 'object') { const t = extra.find((x) => x.id === rightTab); right.append(t.render()); return; }
+    if (!r) { right.append(...sceneSections()); return; }
+    right.append(...objectSections(r));
+  }
+  const sec = (title, ...children) => h('div.se-sec', h('div.se-sec-h', typeof title === 'string' ? h('span.grow', title) : title), ...children.filter(Boolean));
+  function vecRow(label, r, key, step, decimals = 3) {
+    const ins = [0, 1, 2].map((i) => num({ value: +(r[key][i] ?? 0).toFixed(decimals), step, onChange: (v) => edit('Change ' + label.toLowerCase(), () => { r[key] = [...r[key]]; r[key][i] = v; }, { merge: true, soft: true }) }));
+    return { el: h('div.se-xyz', h('span', label), ...ins), ins };
+  }
+  function updateTransformInputs(r) { if (!xyzInputs || r.id !== selId) return; for (const [key, ins] of Object.entries(xyzInputs)) ins.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = +(+r[key][i]).toFixed(3); }); }
+  function objectSections(r) {
+    const out = [];
+    const nameIn = textInput({ value: r.name, onChange: (v) => v.trim() && edit('Rename', () => { r.name = v.trim(); }, { soft: true }) });
+    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? PRIMITIVES[r.geometry?.kind]?.label || 'Shape' : r.type[0].toUpperCase() + r.type.slice(1))), nameIn,
+      h('div.row', iconBtn('copy', 'Duplicate', () => duplicate(r.id), { size: 'sm' }), iconBtn('focus', 'Focus', () => vp.frame(r.id), { size: 'sm' }), iconBtn('arrow-down', 'Drop to ground', () => dropToGround(r.id), { size: 'sm' }), h('div.spacer'), iconBtn('trash-2', 'Delete', () => removeObject(r.id), { size: 'sm' }))));
+    const P = vecRow('Position', r, 'position', 0.1), R = vecRow('Rotation', r, 'rotation', 5, 1), Sc = vecRow('Scale', r, 'scale', 0.1);
+    xyzInputs = { position: P.ins, rotation: R.ins, scale: Sc.ins };
+    out.push(sec('Transform', h('div.se-xyz', h('span'), h('span.small.dim', { style: 'text-align:center' }, 'X'), h('span.small.dim', { style: 'text-align:center' }, 'Y'), h('span.small.dim', { style: 'text-align:center' }, 'Z')), P.el, R.el, Sc.el,
+      h('div.row', button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => edit('Reset transform', () => { r.rotation = [0, 0, 0]; r.scale = [1, 1, 1]; }) }), button({ label: 'Uniform scale ×2', size: 'sm', variant: 'ghost', onClick: () => edit('Scale', () => { r.scale = r.scale.map((v) => round(v * 2)); }) }), button({ label: '÷2', size: 'sm', variant: 'ghost', onClick: () => edit('Scale', () => { r.scale = r.scale.map((v) => round(v / 2)); }) }))));
+    if (r.type === 'mesh' && r.geometry?.kind !== 'csg') out.push(shapeSection(r));
+    if (r.type === 'mesh' && r.geometry?.kind === 'csg') out.push(sec('Shape', h('div.small.muted', 'Made by combining shapes.'), button({ label: 'Undo the combine', size: 'sm', onClick: () => undo() })));
+    if (r.type === 'mesh' || (r.type === 'model' && r.material)) out.push(materialSection(r));
+    if (r.type === 'light') out.push(lightSection(r));
+    if (r.type === 'camera') out.push(sec('Camera', field('Field of view', num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera.fov = v; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), button({ label: 'Match the editor view', size: 'sm', onClick: () => { const cs = vp.cameraState(); const o = new THREE.Object3D(); o.position.fromArray(cs.position); o.lookAt(new THREE.Vector3().fromArray(cs.target)); edit('Camera view', () => { r.position = cs.position; r.rotation = [o.rotation.x, o.rotation.y, o.rotation.z].map((v) => round(v / DEG)); }); } })));
+    if (r.type === 'model') out.push(sec('Model', h('div.small.muted', project.assets.get(r.model?.assetId)?.name || 'Missing file'), mode === 'engine' ? h('label.row.small', toggle({ value: r.model?.autoplay !== false, onChange: (v) => edit('Autoplay', () => { r.model.autoplay = v; }) }), 'Play its animation in the game') : null, h('label.row.small', toggle({ value: !!r.material?.override, onChange: (v) => edit('Material override', () => { r.material = { ...(r.material || { color: '#cccccc' }), override: v }; }) }), 'Replace its materials')));
+    if (r.type === 'mesh' || r.type === 'model' || r.type === 'group') out.push(animSection(r));
+    if (r.type === 'mesh' || r.type === 'model') out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
+    out.push(...(opts.objectSections?.(r, { edit, sec, rec, refresh }) || []));
+    return out;
+  }
+  function shapeSection(r) {
+    const kind = r.geometry.kind; const params = r.geometry.params ||= {}; const defs = PRIMITIVES[kind]?.params || {};
+    const rows = Object.keys(defs).map((k) => {
+      const v = params[k] ?? defs[k]; const set = (val) => edit('Shape', () => { r.geometry = { ...r.geometry, params: { ...params, [k]: val } }; }, { merge: true, soft: typeof val === 'number' });
+      if (typeof defs[k] === 'boolean') return h('label.row.small', toggle({ value: !!v, onChange: set }), PARAM_LABELS[k] || k);
+      if (typeof defs[k] === 'string') return field(PARAM_LABELS[k] || k, textInput({ value: v, onChange: set }));
+      const integer = ['detail', 'segments', 'seed'].includes(k);
+      return field(PARAM_LABELS[k] || k, num({ value: v, step: integer ? 1 : 0.05, min: integer ? (k === 'seed' ? 0 : 1) : 0, onChange: set }));
+    });
+    return sec('Shape', h('div.se-grid2', ...rows), kind === 'terrain' ? button({ label: 'New random landscape', icon: 'dices', size: 'sm', onClick: () => edit('Terrain', () => { r.geometry = { ...r.geometry, params: { ...params, seed: Math.floor(Math.random() * 10000) } }; }) }) : null);
+  }
+  function materialSection(r) {
+    const m = r.material ||= { color: '#cccccc' };
+    const set = (patch, label = 'Material', soft = true) => edit(label, () => { r.material = { ...r.material, ...patch }; for (const k of Object.keys(patch)) if (patch[k] === undefined) delete r.material[k]; }, { merge: true, soft });
+    const presetGrid = h('div.se-presets', Object.entries(MATERIAL_PRESETS).map(([k, p]) => h('div', { class: 'se-preset' + (m.preset === k ? ' on' : ''), onclick: () => edit('Material', () => { const keep = { map: m.map }; r.material = { ...p, preset: k, ...(keep.map && !p.pattern ? keep : {}) }; delete r.material.label; }) }, h('div.se-ball', { style: { background: p.pattern === 'checker' ? `repeating-conic-gradient(${p.color} 0 25%, #7c7c7c 0 50%) 50%/12px 12px` : p.emissive ? `radial-gradient(circle at 40% 35%, #fff, ${p.color} 45%)` : p.metalness ? `radial-gradient(circle at 35% 30%, #fff 0, ${p.color} 35%, #333 100%)` : p.transmission ? `radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), ${p.color}55 60%)` : p.color } }), p.label)));
+    const tex = m.map ? project.assets.get(m.map) : null;
+    return sec(h('span.grow', 'Material'), presetGrid,
+      h('div.row', field('Color', colorInput({ value: m.color || '#cccccc', onInput: (v) => set({ color: v }) })), m.map ? null : h('div.spacer')),
+      slider({ label: 'Metal', min: 0, max: 1, step: 0.01, value: m.metalness ?? 0, onInput: (v) => set({ metalness: v }) }).el,
+      slider({ label: 'Roughness', min: 0, max: 1, step: 0.01, value: m.roughness ?? 0.5, onInput: (v) => set({ roughness: v }) }).el,
+      slider({ label: 'Opacity', min: 0.05, max: 1, step: 0.01, value: m.opacity ?? 1, onInput: (v) => set({ opacity: v }) }).el,
+      h('div.row', field('Glow', colorInput({ value: m.emissive || '#000000', onInput: (v) => set({ emissive: v, emissiveIntensity: m.emissiveIntensity || 1.5 }) })), slider({ min: 0, max: 5, step: 0.1, value: m.emissiveIntensity ?? 0, onInput: (v) => set({ emissiveIntensity: v }) }).el),
+      h('div.row.wrap', h('label.row.small', toggle({ value: !!m.wireframe, onChange: (v) => set({ wireframe: v }, 'Wireframe', false) }), 'Wireframe'), h('label.row.small', toggle({ value: !!m.flat, onChange: (v) => set({ flat: v }, 'Flat shading', false) }), 'Low-poly look'), h('label.row.small', toggle({ value: !!m.doubleSided, onChange: (v) => set({ doubleSided: v }, 'Two-sided', false) }), 'Two-sided')),
+      h('div.se-item', h('div.se-item-h', icon('image', 14), h('span.grow', tex ? tex.name : 'Image texture'), tex ? iconBtn('x', 'Remove image', () => set({ map: undefined }, 'Remove image', false), { size: 'sm' }) : null),
+        h('div.row.wrap', button({ label: tex ? 'Change…' : 'Choose image…', size: 'sm', onClick: (e) => dropdown(e.currentTarget, [{ label: 'From my computer…', icon: 'upload', onClick: async () => { const [f] = await platform.openFiles({ accept: 'image/*' }); if (f) { const a = await project.assets.add(f); set({ map: a.id }, 'Image', false); } } }, ...project.assets.list('image').slice(-12).reverse().map((a) => ({ label: a.name, icon: 'image', onClick: () => set({ map: a.id }, 'Image', false) }))]) }),
+          tex ? field('Repeat', num({ value: m.repeat || 1, min: 0.1, max: 100, step: 0.5, onChange: (v) => set({ repeat: v }, 'Repeat', false) })) : null,
+          tex ? button({ label: 'Edit in Photo', size: 'sm', variant: 'ghost', onClick: () => shell.send('photo', { kind: 'asset', assetId: m.map }) }) : null)),
+      button({ label: 'Describe a material…', icon: 'sparkles', size: 'sm', onClick: () => aiMaterial(r) }));
+  }
+  async function aiMaterial(r) {
+    const text = await ask({ title: 'Describe the material', label: 'For example: “shiny gold”, “rusty metal”, “glowing blue glass”, “dark wood”.', placeholder: 'brushed copper', okLabel: 'Apply' }); if (!text?.trim()) return;
+    let m = null;
+    if (ai.hasAny('fast')) { try { m = await ai.json(`Pick physically based material values for: "${text}". Return JSON {"color":"#hex","metalness":0-1,"roughness":0-1,"emissive":"#hex or null","emissiveIntensity":0-5,"opacity":0-1,"transmission":0-1,"pattern":"none|wood|stone|bricks|checker|grid|noise"}.`, { purpose: 'fast', effort: 'low' }); } catch (e) { console.warn(e); } }
+    m ||= guessMaterial(text);
+    if (!m) { toast('I could not match that. Try words like gold, glass, wood, red plastic, neon.', { kind: 'warn' }); return; }
+    const clean = { color: m.color || '#cccccc', metalness: clamp(+m.metalness || 0, 0, 1), roughness: clamp(+(m.roughness ?? 0.5), 0, 1) };
+    if (m.emissive && m.emissive !== '#000000' && m.emissive !== 'null') { clean.emissive = m.emissive; clean.emissiveIntensity = +m.emissiveIntensity || 1.5; }
+    if (m.opacity != null && +m.opacity < 1) clean.opacity = clamp(+m.opacity, 0.05, 1);
+    if (+m.transmission > 0) { clean.transmission = clamp(+m.transmission, 0, 1); clean.thickness = 0.5; }
+    if (m.pattern && m.pattern !== 'none' && MATERIAL_PRESETS[m.pattern === 'noise' ? 'stone' : m.pattern]) clean.pattern = m.pattern;
+    if (m.preset) clean.preset = m.preset;
+    edit('Material: ' + text, () => { r.material = clean; }); toast('Material applied. Fine-tune it with the sliders.', { ms: 2200 });
+  }
+  function lightSection(r) {
+    const l = r.light; const set = (patch, soft = true) => edit('Light', () => { r.light = { ...r.light, ...patch }; }, { merge: true, soft });
+    const tgt = l.target || [0, 0, 0];
+    return sec('Light', field('Color', colorInput({ value: l.color || '#ffffff', onInput: (v) => set({ color: v }) })),
+      slider({ label: 'Brightness', min: 0, max: 5, step: 0.05, value: l.intensity ?? 1, onInput: (v) => set({ intensity: v }) }).el,
+      l.kind === 'spot' ? slider({ label: 'Cone angle', min: 5, max: 80, value: l.angle ?? 35, unit: '°', onInput: (v) => set({ angle: v }) }).el : null,
+      l.kind === 'hemisphere' ? field('Ground color', colorInput({ value: l.groundColor || '#3a3027', onInput: (v) => set({ groundColor: v }) })) : null,
+      l.kind === 'directional' || l.kind === 'spot' ? h('div.se-xyz', h('span', 'Aim at'), ...[0, 1, 2].map((i) => num({ value: tgt[i], step: 0.5, onChange: (v) => { const t = [...tgt]; t[i] = v; set({ target: t }, false); } }))) : null,
+      l.kind !== 'hemisphere' && l.kind !== 'ambient' ? h('label.row.small', toggle({ value: l.castShadow !== false, onChange: (v) => set({ castShadow: v }, false) }), 'Casts shadows') : null);
+  }
+  function animSection(r) {
+    const list = r.anim ||= [];
+    const items = list.map((b, i) => { const def = ANIMATIONS[b.type]; return h('div.se-item', h('div.se-item-h', h('span.grow', def?.label || b.type), iconBtn('x', 'Remove', () => edit('Remove animation', () => { r.anim = list.filter((_, j) => j !== i); }), { size: 'sm' })), paramFields(def?.params || {}, b, (k, v) => edit('Animation', () => { r.anim = list.map((x, j) => (j === i ? { ...x, [k]: v } : x)); }, { merge: true, soft: true }), { axis: ['x', 'y', 'z'] })); });
+    return sec(h('span.grow', 'Animation'), ...items, h('div.row', button({ label: 'Add animation', icon: 'plus', size: 'sm', onClick: (e) => dropdown(e.currentTarget, Object.entries(ANIMATIONS).map(([k, d]) => ({ label: d.label, onClick: () => edit('Add animation', () => { r.anim = [...list, { type: k, ...d.params }]; }) }))) }), list.length ? button({ label: vp.animating ? 'Stop preview' : 'Preview', icon: vp.animating ? 'square' : 'play', size: 'sm', variant: 'ghost', onClick: () => { vp.setAnimating(!vp.animating); renderRight(); } }) : null));
+  }
+  /** Generic param editor for behaviors and animations. */
+  function paramFields(defs, values, onSet, options = {}) {
+    return h('div.se-grid2', Object.keys(defs).map((k) => {
+      const v = values[k] ?? defs[k]; const label = k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
+      if (options[k]) return field(label, select({ options: options[k], value: v, onChange: (x) => onSet(k, x) }));
+      if (typeof defs[k] === 'boolean') return h('label.row.small', toggle({ value: !!v, onChange: (x) => onSet(k, x) }), label);
+      if (typeof defs[k] === 'number') return field(label, num({ value: v, step: Math.abs(defs[k]) >= 10 ? 1 : 0.1, onChange: (x) => onSet(k, x) }));
+      if (/color/i.test(k)) return field(label, colorInput({ value: v, onInput: (x) => onSet(k, x) }));
+      if (k === 'object') return field(label, select({ options: [{ value: '', label: '(a random ball)' }, ...doc.objects.filter((o) => o.type === 'mesh' || o.type === 'model').map((o) => ({ value: o.name, label: o.name }))], value: v, onChange: (x) => onSet(k, x) }));
+      if (k === 'sound') return field(label, select({ options: [{ value: '', label: '(none)' }, ...['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'].map((s) => ({ value: s, label: 'Effect: ' + s })), ...project.assets.list('audio').map((a) => ({ value: a.name.replace(/\.\w+$/, ''), label: a.name }))], value: v, onChange: (x) => onSet(k, x) }));
+      return field(label, textInput({ value: v, onChange: (x) => onSet(k, x) }));
+    }));
+  }
+  function sceneSections() {
+    const s = doc.settings; const set = (patch, label = 'Scene settings', soft = false) => edit(label, () => { doc.settings = { ...doc.settings, ...patch }; for (const k of Object.keys(patch)) if (patch[k] === undefined) delete doc.settings[k]; }, { merge: true, soft });
+    const swatch = (k) => { const p = ENV_PRESETS[k]; if (p.sky) return `linear-gradient(180deg, ${p.sky.elevation < 10 ? '#3b4a7a, #e8946a' : '#3a78c7, #bcd7f2'})`; return `radial-gradient(circle at 50% 30%, ${p.background}, #000 140%)`; };
+    const out = [sec('Environment', h('div.se-envs', Object.entries(ENV_PRESETS).map(([k, p]) => h('div', { class: 'se-env' + ((s.env || 'studio') === k ? ' on' : ''), style: { background: swatch(k) }, onclick: () => set({ env: k, background: undefined }, 'Environment') }, p.label))),
+      h('div.row', field('Background', colorInput({ value: s.background || ENV_PRESETS[s.env || 'studio'].background || '#222222', onChange: (v) => set({ background: v }, 'Background') })), s.background ? button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => set({ background: undefined }, 'Background') }) : null),
+      slider({ label: 'Brightness', min: 0.2, max: 2.5, step: 0.05, value: s.exposure ?? 1, onChange: (v) => set({ exposure: v }) }).el,
+      slider({ label: 'Glow (bloom)', min: 0, max: 2, step: 0.05, value: s.bloom ?? 0, onChange: (v) => set({ bloom: v }) }).el,
+      slider({ label: 'Fog', min: 0, max: 0.08, step: 0.002, value: s.fog ?? ENV_PRESETS[s.env || 'studio'].fog ?? 0, onChange: (v) => set({ fog: v || undefined }) }).el,
+      h('label.row.small', toggle({ value: s.shadows !== false, onChange: (v) => set({ shadows: v }) }), 'Shadows'))];
+    out.push(...(opts.sceneSections?.(doc, { edit, sec, set }) || []));
+    out.push(sec('Tips', h('div.small.muted', 'Click an object to edit it. W, E and R switch between move, rotate and scale. Drop images onto a shape to paint it, or drop 3D models (GLB, OBJ, STL) to import them.')));
+    return out;
+  }
+
+  /* ---------- Files, export ---------- */
+  async function acceptFiles(files) {
+    let used = false;
+    for (const f of files) {
+      const type = /\.(glb|gltf|obj|stl)$/i.test(f.name) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') ? 'audio' : null; if (!type) continue;
+      const a = await project.assets.add(f, { type }); used = true;
+      if (type === 'model') addModel(a); else if (type === 'image') await applyTexture(a.id); else toast(`Added sound “${a.name}”. Scripts can play it with audio.play("${a.name.replace(/\.\w+$/, '')}").`, { ms: 4000 });
+    }
+    return used;
+  }
+  async function exportModel(fmt, onlySelected) {
+    const root = vp.exportRoot(onlySelected ? selId : null); if (!root) return;
+    const name = (onlySelected ? rec(selId)?.name : doc.name) || 'model';
+    try {
+      if (fmt === 'glb') { const out = await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true }); await platform.download(new Blob([out], { type: 'model/gltf-binary' }), name + '.glb'); }
+      else if (fmt === 'obj') await platform.download(new Blob([new OBJExporter().parse(root)], { type: 'text/plain' }), name + '.obj');
+      else if (fmt === 'stl') await platform.download(new Blob([new STLExporter().parse(root, { binary: true })], { type: 'model/stl' }), name + '.stl');
+      toast('Exported ' + name + '.' + fmt, { kind: 'ok' });
+    } catch (e) { toast('Export failed: ' + e.message, { kind: 'error' }); }
+  }
+  const exportMenu = () => [{ header: 'Export 3D model' }, { label: 'GLB (games, web, Blender)', icon: 'package', onClick: () => exportModel('glb') }, { label: 'OBJ', icon: 'file', onClick: () => exportModel('obj') }, { label: 'STL (3D printing)', icon: 'printer', onClick: () => exportModel('stl') }, selId ? { label: 'Only the selected object (GLB)', icon: 'box', onClick: () => exportModel('glb', true) } : null];
+
+  /* ---------- Keyboard ---------- */
+  window.addEventListener('keydown', (e) => {
+    if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop')) return;
+    if (opts.keyGuard?.(e)) return;
+    const k = e.key.toLowerCase();
+    if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(selId); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); removeObject(selId); }
+    else if (mod(e) || e.altKey) return;
+    else if (k === 'w') { modeSeg.set('translate'); vp.setMode('translate'); }
+    else if (k === 'e') { modeSeg.set('rotate'); vp.setMode('rotate'); }
+    else if (k === 'r') { modeSeg.set('scale'); vp.setMode('scale'); }
+    else if (k === 'f') vp.frame(selId);
+    else if (k === 'g') vp.setGrid(!vp.showGrid);
+    else if (e.key === 'Escape') select(null);
+  });
+  bus.on('scene:changed', ({ source }) => { if (source === me) return; dirty = true; if (visible) refresh(); });
+
+  /* ---------- AI tools ---------- */
+  const findRec = (ref) => doc?.objects.find((o) => o.id === ref) || doc?.objects.find((o) => o.name === ref) || doc?.objects.find((o) => o.name?.toLowerCase() === String(ref || '').toLowerCase()) || null;
+  const T = (name, title, description, properties, run, required = []) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates: true, summarize: (a) => [a.kind, a.name || a.object, a.preset || a.color || a.behavior || a.env].filter(Boolean).join(' · ') });
+  const vec = { type: 'array', items: { type: 'number' }, description: '[x, y, z]' };
+  function baseTools() {
+    return [
+      { name: 'list_objects', title: 'Look at the scene', description: 'List objects in the current 3D scene with positions, sizes and materials.', parameters: { type: 'object', properties: {} }, run: async () => ({ scene: doc.name, environment: doc.settings.env, objects: doc.objects.map((o) => ({ name: o.name, type: o.type, shape: o.geometry?.kind, position: o.position, rotation: o.rotation, scale: o.scale, color: o.material?.color, preset: o.material?.preset, parent: o.parent ? rec(o.parent)?.name : undefined, behaviors: o.behaviors?.map((b) => b.type), scripts: o.scripts?.map((s) => s.name) })) }) },
+      T('add_object', 'Add an object', `Add a shape, light or camera. kind: ${Object.keys(PRIMITIVES).join(', ')}, sun, point, spot, camera, empty. Units are meters, y is up, the ground is y=0 (shapes are placed resting on the ground unless position[1] is given). preset: ${Object.keys(MATERIAL_PRESETS).join(', ')}.`,
+        { kind: { type: 'string' }, name: { type: 'string' }, position: vec, rotation: { ...vec, description: 'degrees [x, y, z]' }, scale: vec, color: { type: 'string' }, preset: { type: 'string' }, params: { type: 'object', description: 'shape parameters, e.g. {"width":2,"height":1,"depth":1} or {"radius":0.5} or {"text":"Hi"}' }, parent: { type: 'string', description: 'name of a group to put it in' } },
+        async (a) => {
+          const kind = PRIMITIVES[a.kind] || ['sun', 'point', 'spot', 'hemisphere', 'camera', 'empty'].includes(a.kind) ? a.kind : 'box';
+          const r = newRecord(kind, { name: a.name, params: a.params, color: a.color, position: a.position && a.position.length === 3 ? a.position.map(Number) : undefined, rotation: a.rotation?.length === 3 ? a.rotation.map(Number) : undefined, scale: a.scale?.length === 3 ? a.scale.map(Number) : undefined, physics: mode === 'engine' ? { body: 'auto' } : undefined });
+          if (a.preset && MATERIAL_PRESETS[a.preset] && r.material) { r.material = { ...MATERIAL_PRESETS[a.preset], preset: a.preset, ...(a.color ? { color: a.color } : {}) }; delete r.material.label; }
+          if (a.parent) { const p = findRec(a.parent); if (p) r.parent = p.id; }
+          const ground = !(a.position && a.position.length === 3); if (!ground) r.position = a.position.map(Number);
+          addObject(r, { ground: ground && !r.parent }); return { ok: true, name: r.name, position: r.position };
+        }, ['kind']),
+      T('update_object', 'Change an object', 'Change an existing object by name: position, rotation (degrees), scale, color, preset, metalness, roughness, emissive (glow color), visible, newName, params.',
+        { object: { type: 'string' }, position: vec, rotation: vec, scale: vec, color: { type: 'string' }, preset: { type: 'string' }, metalness: { type: 'number' }, roughness: { type: 'number' }, emissive: { type: 'string' }, visible: { type: 'boolean' }, newName: { type: 'string' }, params: { type: 'object' } },
+        async (a) => {
+          const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
+          edit('AI: change ' + r.name, () => {
+            for (const k of ['position', 'rotation', 'scale']) if (Array.isArray(a[k]) && a[k].length === 3) r[k] = a[k].map(Number);
+            if (r.material) { if (a.preset && MATERIAL_PRESETS[a.preset]) { r.material = { ...MATERIAL_PRESETS[a.preset], preset: a.preset }; delete r.material.label; } if (a.color) r.material.color = a.color; if (a.metalness != null) r.material.metalness = +a.metalness; if (a.roughness != null) r.material.roughness = +a.roughness; if (a.emissive) { r.material.emissive = a.emissive; r.material.emissiveIntensity = r.material.emissiveIntensity || 1.5; } }
+            if (a.visible != null) r.visible = !!a.visible; if (a.newName) r.name = a.newName; if (a.params && r.geometry) r.geometry = { ...r.geometry, params: { ...r.geometry.params, ...a.params } };
+          });
+          return { ok: true };
+        }, ['object']),
+      T('delete_object', 'Delete an object', 'Delete an object (and anything grouped inside it) by name.', { object: { type: 'string' } }, async ({ object }) => { const r = findRec(object); if (!r) return { error: 'Not found' }; removeObject(r.id); return { ok: true }; }, ['object']),
+      T('set_environment', 'Change the environment', `Set lighting/background. env: ${Object.keys(ENV_PRESETS).join(', ')}. Optional background (hex), bloom (0-2), exposure (0.2-2.5), fog (0-0.08).`, { env: { type: 'string' }, background: { type: 'string' }, bloom: { type: 'number' }, exposure: { type: 'number' }, fog: { type: 'number' } },
+        async (a) => { edit('AI: environment', () => { const s = { ...doc.settings }; if (ENV_PRESETS[a.env]) { s.env = a.env; delete s.background; } if (a.background) s.background = a.background; if (a.bloom != null) s.bloom = clamp(+a.bloom, 0, 2); if (a.exposure != null) s.exposure = clamp(+a.exposure, 0.2, 2.5); if (a.fog != null) s.fog = clamp(+a.fog, 0, 0.08); doc.settings = s; }); return { ok: true }; }),
+    ];
+  }
+  function sceneSummary() {
+    if (!doc) return 'No scene open.';
+    const r = rec(selId);
+    const lines = doc.objects.slice(0, 60).map((o) => `- ${o.name} (${o.type === 'mesh' ? o.geometry?.kind : o.type}) at [${o.position.map((v) => +(+v).toFixed(2)).join(', ')}]${o.material?.color ? ' color ' + o.material.color : ''}${o.behaviors?.length ? ' behaviors: ' + o.behaviors.map((b) => b.type).join(', ') : ''}${o.scripts?.length ? ' scripts: ' + o.scripts.map((s) => s.name).join(', ') : ''}`);
+    return `Scene "${doc.name}" (environment ${doc.settings.env || 'studio'}). ${doc.objects.length} objects:\n${lines.join('\n')}${doc.objects.length > 60 ? '\n…' : ''}${r ? `\nSelected: ${r.name}` : ''}`;
+  }
+
+  /* ---------- Lifecycle ---------- */
+  function onShow() { visible = true; st = project.data('scenes', () => ({ scenes: [], active: null })); if (!doc || !st.scenes.includes(doc)) openScene(st.active, { quiet: true }); else { SH.doc = doc; refresh(); } vp.resize(); }
+  function onHide() { visible = false; if (doc) { doc.camera = vp.cameraState(); try { doc.thumb = vp.thumbnail(200); } catch { } } }
+  function onProject() { st = project.data('scenes', () => ({ scenes: [], active: null })); doc = null; shared(project); if (visible) openScene(st.active, { quiet: true }); }
+
+  return {
+    el, vp, toolbar, toolbarRight,
+    get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, rec, findRec,
+    select, edit, refresh, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,
+    acceptFiles, applyTexture, addImagePlane, addModel, exportMenu, exportModel, paramFields, uniqueName,
+    baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
+    get scenes() { return st.scenes; }, history,
+  };
+}

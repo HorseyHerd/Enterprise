@@ -1,0 +1,21 @@
+// Every Enterprise app. Apps load on first open and then stay alive, so switching is instant
+// and nothing is lost. Each module's default export is create(ctx) -> app instance.
+export const APPS = [
+  { id: 'home', name: 'Enterprise Home', short: 'Home', icon: 'house', color: '#94a3b8', group: 'top', desc: 'Start here: projects, apps and quick starts.', load: () => import('./home.js') },
+  { id: 'ai', name: 'Enterprise AI', short: 'AI', icon: 'sparkles', color: '#8b7bff', group: 'top', desc: 'Ask anything. Chat, write and code with local or cloud AI.', load: () => import('./chat.js') },
+
+  { id: 'video', name: 'Enterprise Video', short: 'Video', icon: 'clapperboard', color: '#ff4d5e', group: 'Create', desc: 'Cut, trim, add titles, transitions and color.', load: () => import('./video/video.js') },
+  { id: 'effects', name: 'Enterprise Effects', short: 'Effects', icon: 'wand-sparkles', color: '#d946ef', group: 'Create', desc: 'Green screen, AI effects, particles and keyframes.', load: () => import('./video/effects.js') },
+  { id: 'photo', name: 'Enterprise Photo', short: 'Photo', icon: 'image', color: '#22c3ee', group: 'Create', desc: 'Layers, presets, retouching and AI Select.', load: () => import('./photo/photo.js') },
+  { id: '3d', name: 'Enterprise 3D', short: '3D', icon: 'box', color: '#f5c518', group: 'Create', desc: 'Model, light and render 3D scenes.', load: () => import('./three/studio3d.js') },
+  { id: 'audio', name: 'Enterprise Audio', short: 'Audio', icon: 'audio-waveform', color: '#ec4899', group: 'Create', desc: 'Record, edit and make beats.', load: () => import('./audio.js') },
+
+  { id: 'code', name: 'Enterprise Code', short: 'Code', icon: 'code', color: '#2dd4bf', group: 'Build', desc: 'Write and run code in any language, with an AI pair programmer.', load: () => import('./code/code.js') },
+  { id: 'engine', name: 'Enterprise Engine', short: 'Engine', icon: 'gamepad-2', color: '#a3e635', group: 'Build', desc: 'Make games with code or visual scripting. Multiplayer ready.', load: () => import('./three/engine.js') },
+  { id: 'server', name: 'Enterprise Server', short: 'Server', icon: 'server', color: '#b4c0d4', group: 'Build', desc: 'Host websites, run servers and multiplayer rooms.', load: () => import('./server.js') },
+
+  { id: 'writings', name: 'Enterprise Writings', short: 'Writings', icon: 'feather', color: '#4f86ff', group: 'Work', desc: 'Documents with an AI writing coach.', load: () => import('./writings.js') },
+  { id: 'sheets', name: 'Enterprise Spreadsheets', short: 'Sheets', icon: 'sheet', color: '#22c55e', group: 'Work', desc: 'Formulas, charts and data analysis.', load: () => import('./sheets/sheets.js') },
+  { id: 'presents', name: 'Enterprise Presents', short: 'Presents', icon: 'presentation', color: '#ff7a45', group: 'Work', desc: 'Beautiful slide decks and presenting.', load: () => import('./presents.js') },
+];
+export const appById = (id) => APPS.find((a) => a.id === id);

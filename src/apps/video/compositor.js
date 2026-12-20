@@ -1,0 +1,218 @@
+// GPU compositor for Enterprise Video / Effects (WebGL2).
+// Each layer: place (transform) -> color grade -> effect passes -> composite (blend + transition).
+import { effectById } from './effects-lib.js';
+import { defaultAdjust } from '../../vision/adjust.js';
+import { hexToRgb } from '../../core/dom.js';
+
+const VS = `#version 300 es
+in vec2 a_pos; uniform mat3 u_m; out vec2 v_uv;
+void main() { v_uv = a_pos; vec3 p = u_m * vec3(a_pos, 1.0); gl_Position = vec4(p.xy, 0.0, 1.0); }`;
+const HEAD = `#version 300 es
+precision highp float;
+in vec2 v_uv; out vec4 out_c; uniform sampler2D u_tex; uniform vec2 res; uniform float time; uniform vec2 u_dir;
+uniform sampler2D u_mask; uniform vec4 u_maskCell; uniform float u_hasMask; uniform mat3 u_srcFromFrame;
+float rand(vec2 co) { return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453); }
+float maskAt(vec2 fuv) { if (u_hasMask < 0.5) return 1.0; vec2 s = (u_srcFromFrame * vec3(fuv, 1.0)).xy; if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 0.0; return texture(u_mask, u_maskCell.xy + s * u_maskCell.zw).a; }
+`;
+const COPY_FS = HEAD + `uniform float u_alpha; void main() { vec2 uv = v_uv; vec4 c = texture(u_tex, uv); out_c = vec4(c.rgb, c.a * u_alpha); }`;
+const PLACE_FS = HEAD + `uniform vec4 u_crop; void main() { vec2 uv = v_uv; vec2 s = u_crop.xy + uv * u_crop.zw; out_c = texture(u_tex, s); }`;
+const GRADE_FS = HEAD + `
+uniform float exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance, saturation, hue, fade, vignette, grain, clarity, sharpen;
+uniform vec3 sTint, hTint; uniform float sAmt, hAmt;
+float sm(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+void main() {
+  vec2 uv = v_uv; vec4 c = texture(u_tex, uv); if (c.a <= 0.0) { out_c = c; return; }
+  vec3 col = c.rgb;
+  if (clarity != 0.0 || sharpen != 0.0) {
+    vec2 px = 1.0 / res; vec3 b1 = vec3(0.0); vec3 b2 = vec3(0.0);
+    for (int i = -2; i <= 2; i++) for (int j = -2; j <= 2; j++) { b1 += texture(u_tex, uv + vec2(float(i), float(j)) * px * 6.0).rgb; }
+    b1 /= 25.0;
+    b2 = (texture(u_tex, uv + vec2(px.x, 0.0)).rgb + texture(u_tex, uv - vec2(px.x, 0.0)).rgb + texture(u_tex, uv + vec2(0.0, px.y)).rgb + texture(u_tex, uv - vec2(0.0, px.y)).rgb) * 0.25;
+    float L0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col += (col - b1) * clarity / 100.0 * 1.2 * (1.0 - abs(L0 - 0.5) * 1.2) + (col - b2) * sharpen / 45.0;
+  }
+  col *= exp2(exposure);
+  col.r *= 1.0 + temperature / 100.0 * 0.18; col.b *= 1.0 - temperature / 100.0 * 0.18; col.g *= 1.0 - tint / 100.0 * 0.14;
+  float bp = -blacks / 100.0 * 0.1; float wp = 1.0 - whites / 100.0 * 0.12; col = (col - bp) / (wp - bp);
+  float L = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float L2 = L + shadows / 100.0 * 0.38 * sm(0.6, 0.0, L) * (1.0 - L) + highlights / 100.0 * 0.38 * sm(0.35, 1.0, L) * L;
+  col = L > 1e-4 ? col * (L2 / L) : col + L2; L = L2;
+  float k = contrast / 100.0; float cK = k >= 0.0 ? 1.0 + k * 1.2 : 1.0 + k * 0.85; col = (col - 0.5) * cK + 0.5; L = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float mx = max(col.r, max(col.g, col.b)), mn = min(col.r, min(col.g, col.b));
+  float vib = vibrance / 100.0; float f = 1.0 + saturation / 100.0 + vib * (1.0 - min(1.0, (mx - mn) * 1.6)) * (vib > 0.0 ? 1.1 : 1.0); col = L + (col - L) * f;
+  if (hue != 0.0) { float a = radians(hue); float Y = dot(col, vec3(0.299,0.587,0.114)); float I = dot(col, vec3(0.596,-0.274,-0.322)); float Q = dot(col, vec3(0.211,-0.523,0.312)); float I2 = I*cos(a) - Q*sin(a); float Q2 = I*sin(a) + Q*cos(a); col = vec3(Y + 0.956*I2 + 0.621*Q2, Y - 0.272*I2 - 0.647*Q2, Y - 1.106*I2 + 1.703*Q2); }
+  col += (sTint - 0.5) * sAmt * (1.0 - L) * (1.0 - L) + (hTint - 0.5) * hAmt * L * L;
+  float fd = fade / 100.0; col = col * (1.0 - fd * 0.22) + vec3(fd * 0.1, fd * 0.1, fd * 0.11);
+  if (vignette != 0.0) { float d = length((uv - 0.5) * vec2(1.0, res.y / res.x) * 1.414); float v = sm(0.35, 1.05, d) * vignette / 100.0; col *= 1.0 - v * 0.75; }
+  if (grain > 0.0) { float n = rand(uv * res + fract(time * 13.1)) - 0.5; col += n * grain / 100.0 * 0.14 * (1.2 - abs(L - 0.5)); }
+  out_c = vec4(clamp(col, 0.0, 1.0), c.a);
+}`;
+const COMP_FS = HEAD + `
+uniform sampler2D u_base; uniform float u_opacity; uniform int u_blend; uniform int u_trans; uniform float u_p; uniform vec2 u_tdir;
+vec3 blendf(vec3 b, vec3 l) {
+  if (u_blend == 1) return min(b + l, 1.0);
+  if (u_blend == 2) return b * l;
+  if (u_blend == 3) return 1.0 - (1.0 - b) * (1.0 - l);
+  if (u_blend == 4) return mix(2.0 * b * l, 1.0 - 2.0 * (1.0 - b) * (1.0 - l), step(0.5, b));
+  if (u_blend == 5) return max(b, l);
+  if (u_blend == 6) return min(b, l);
+  if (u_blend == 7) return abs(b - l);
+  return l;
+}
+void main() {
+  vec2 uv = v_uv; vec4 b = texture(u_base, uv); vec4 l = texture(u_tex, uv);
+  float a = l.a * u_opacity;
+  if (u_trans == 1) a *= u_p;                                                       // fade / dissolve
+  else if (u_trans == 2) { float e = dot(uv - 0.5, u_tdir) + 0.5; a *= smoothstep(e - 0.03, e + 0.03, u_p * 1.06 - 0.03); } // wipe
+  else if (u_trans == 3) { float r = length((uv - 0.5) * vec2(res.x / res.y, 1.0)); a *= smoothstep(r - 0.02, r + 0.02, u_p * 1.2); } // circle
+  else if (u_trans == 4) { if (u_p < 0.5) { b.rgb *= 1.0 - u_p * 2.0; a = 0.0; } else { b.rgb *= 0.0; a *= (u_p - 0.5) * 2.0; } } // dip to black
+  else if (u_trans == 5) { float n = rand(floor(uv * res / 6.0)); a *= step(n, u_p); } // pixel dissolve
+  vec3 col = mix(b.rgb, blendf(b.rgb, l.rgb), a);
+  out_c = vec4(col, max(b.a, a));
+}`;
+const TRANS = { none: 0, fade: 1, dissolve: 1, wipe: 2, 'wipe-left': 2, 'wipe-right': 2, 'wipe-up': 2, 'wipe-down': 2, circle: 3, dip: 4, pixel: 5, slide: 1, 'slide-left': 1, 'slide-right': 1, 'slide-up': 1, zoom: 1, push: 0 };
+const BLEND = { normal: 0, add: 1, multiply: 2, screen: 3, overlay: 4, lighten: 5, darken: 6, difference: 7 };
+
+export class Compositor {
+  constructor(canvas, w, h) {
+    this.canvas = canvas;
+    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true });
+    if (!gl) throw new Error('This computer’s graphics do not support WebGL2, which Enterprise Video needs.');
+    this.gl = gl; this.programs = new Map(); this.texCache = new WeakMap(); this.keyTex = new Map();
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]), gl.STATIC_DRAW);
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    this.blank = this.makeTex(1, 1, new Uint8Array([0, 0, 0, 0]));
+    this.setSize(w, h);
+  }
+  setSize(w, h, vw, vh) {
+    const gl = this.gl; this.w = Math.max(2, Math.round(w)); this.h = Math.max(2, Math.round(h)); this.vw = vw || this.w; this.vh = vh || this.h;
+    this.canvas.width = this.w; this.canvas.height = this.h;
+    for (const f of this.fbos || []) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); }
+    this.fbos = [0, 1, 2, 3].map(() => this.makeFbo(this.w, this.h));
+  }
+  makeTex(w, h, data) {
+    const gl = this.gl; const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data || null); return t;
+  }
+  makeFbo(w, h) { const gl = this.gl; const tex = this.makeTex(w, h); const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0); return { fb, tex }; }
+  program(key, fsSrc) {
+    if (this.programs.has(key)) return this.programs.get(key);
+    const gl = this.gl; const mk = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('Shader error (' + key + '): ' + gl.getShaderInfoLog(s)); return s; };
+    const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, VS)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fsSrc)); gl.bindAttribLocation(p, 0, 'a_pos'); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Link error: ' + gl.getProgramInfoLog(p));
+    const info = { p, u: new Map() }; this.programs.set(key, info); return info;
+  }
+  use(info) { this.gl.useProgram(info.p); this.cur = info; }
+  u(name) { let l = this.cur.u.get(name); if (l === undefined) { l = this.gl.getUniformLocation(this.cur.p, name); this.cur.u.set(name, l); } return l; }
+  set1(n, v) { const l = this.u(n); if (l) this.gl.uniform1f(l, v); }
+  seti(n, v) { const l = this.u(n); if (l) this.gl.uniform1i(l, v); }
+  set2(n, a, b) { const l = this.u(n); if (l) this.gl.uniform2f(l, a, b); }
+  set3(n, a, b, c) { const l = this.u(n); if (l) this.gl.uniform3f(l, a, b, c); }
+  set4(n, a, b, c, d) { const l = this.u(n); if (l) this.gl.uniform4f(l, a, b, c, d); }
+  setM(n, m) { const l = this.u(n); if (l) this.gl.uniformMatrix3fv(l, false, m); }
+  common(time) { this.set2('res', this.vw, this.vh); this.set1('time', time); this.setM('u_m', FULL); this.seti('u_tex', 0); this.seti('u_mask', 2); this.seti('u_base', 1); }
+
+  /** Upload a source (video/image/canvas/bitmap) and return its texture. */
+  texFor(src, key, dynamic) {
+    const gl = this.gl; let rec = typeof src === 'object' ? this.texCache.get(src) : null;
+    if (!rec) { rec = { tex: this.makeTex(1, 1), uploaded: -1 }; if (typeof src === 'object') this.texCache.set(src, rec); }
+    const version = src._version ?? 0;
+    if (dynamic || rec.uploaded !== version) {
+      gl.bindTexture(gl.TEXTURE_2D, rec.tex); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); rec.uploaded = version; } catch { /* not ready */ }
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    }
+    return rec.tex;
+  }
+  drawTo(fbo, tex) { const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, fbo ? fbo.fb : null); gl.viewport(0, 0, this.w, this.h); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.drawArrays(gl.TRIANGLES, 0, 6); }
+
+  /**
+   * layers: [{source, sw, sh, dynamic, transform:{x,y,scale,rotation,opacity,flipH}, fit, crop:{l,r,t,b}, grade, effects:[{id, params}],
+   *           blend, transition:{type, p}, mask:{tex, cell:[x,y,w,h]} }]
+   */
+  render(time, layers, { background = [0, 0, 0] } = {}) {
+    const gl = this.gl; gl.bindVertexArray(this.vao); gl.disable(gl.BLEND);
+    let A = this.fbos[0], B = this.fbos[1];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb); gl.viewport(0, 0, this.w, this.h); gl.clearColor(background[0], background[1], background[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    for (const L of layers) {
+      if (!L.source) continue;
+      let L1 = this.fbos[2], L2 = this.fbos[3];
+      // 1) place
+      const tex = this.texFor(L.source, L.key, L.dynamic);
+      const { m, inv } = placeMatrix(L, this.vw, this.vh);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, L1.fb); gl.viewport(0, 0, this.w, this.h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      this.use(this.program('place', PLACE_FS)); this.common(time); this.setM('u_m', m);
+      const cr = L.crop || {}; const cl = (cr.l || 0) / 100, crr = (cr.r || 0) / 100, ct = (cr.t || 0) / 100, cb = (cr.b || 0) / 100;
+      this.set4('u_crop', L.transform?.flipH ? 1 - cl : cl, cb, (1 - cl - crr) * (L.transform?.flipH ? -1 : 1), 1 - ct - cb);
+      this.drawTo(L1, tex);
+      // 2) grade
+      if (L.grade && !isNeutralGrade(L.grade)) { this.use(this.program('grade', GRADE_FS)); this.common(time); this.setGrade(L.grade); this.drawTo(L2, L1.tex); [L1, L2] = [L2, L1]; }
+      // 3) effects
+      if (L.mask) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, L.mask.tex); }
+      for (const e of L.effects || []) {
+        const fx = effectById(e.id); if (!fx || e.enabled === false) continue;
+        if (fx.needsMask && !L.mask) continue;
+        const prog = this.program('fx:' + fx.id, HEAD + effectUniforms(fx) + 'void main() { vec2 uv = v_uv;\n' + fx.glsl + '\n}');
+        const passes = fx.twoPass ? [[1, 0], [0, 1]] : [[0, 0]];
+        for (const [dx, dy] of passes) {
+          this.use(prog); this.common(time); this.set2('u_dir', dx, dy);
+          this.set1('u_hasMask', L.mask ? 1 : 0); if (L.mask) { const c = L.mask.cell; this.set4('u_maskCell', c[0], c[1], c[2], c[3]); this.setM('u_srcFromFrame', inv); }
+          for (const p of fx.params) {
+            const v = e.params?.[p.id] ?? p.value;
+            if (p.type === 'color') { const [r, g, b] = hexToRgb(v); this.set3('p_' + p.id, r / 255, g / 255, b / 255); }
+            else this.set1('p_' + p.id, p.type === 'bool' ? (v ? 1 : 0) : +v);
+          }
+          this.drawTo(L2, L1.tex); [L1, L2] = [L2, L1];
+        }
+      }
+      // 4) composite onto the frame
+      this.use(this.program('comp', COMP_FS)); this.common(time);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, A.tex);
+      const tr = L.transition; this.seti('u_trans', tr ? TRANS[tr.type] ?? 1 : 0); this.set1('u_p', tr ? tr.p : 1);
+      const dirs = { wipe: [1, 0], 'wipe-left': [-1, 0], 'wipe-right': [1, 0], 'wipe-up': [0, 1], 'wipe-down': [0, -1] }; const d = dirs[tr?.type] || [1, 0]; this.set2('u_tdir', -d[0], -d[1]);
+      this.set1('u_opacity', L.transform?.opacity ?? 1); this.seti('u_blend', BLEND[L.blend] || 0);
+      this.drawTo(B, L1.tex); [A, B] = [B, A];
+    }
+    // final copy to screen
+    this.use(this.program('copy', COPY_FS)); this.common(time); this.set1('u_alpha', 1); this.drawTo(null, A.tex);
+  }
+  setGrade(g) {
+    const p = { ...defaultAdjust(), ...g };
+    for (const k of ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'temperature', 'tint', 'vibrance', 'saturation', 'hue', 'fade', 'vignette', 'grain', 'clarity', 'sharpen']) this.set1(k, +p[k] || 0);
+    const hr = (h) => { h = ((h % 360) + 360) % 360 / 60; const x = 1 - Math.abs((h % 2) - 1); return h < 1 ? [1, x, 0] : h < 2 ? [x, 1, 0] : h < 3 ? [0, 1, x] : h < 4 ? [0, x, 1] : h < 5 ? [x, 0, 1] : [1, 0, x]; };
+    this.set3('sTint', ...hr(p.shadowTint)); this.set3('hTint', ...hr(p.highlightTint)); this.set1('sAmt', p.shadowAmt / 100 * 0.35); this.set1('hAmt', p.highlightAmt / 100 * 0.35);
+  }
+  /** Read the current frame as a Blob (for "edit this frame in Photo" and thumbnails). */
+  async snapshot(type = 'image/png') { return new Promise((r) => this.canvas.toBlob(r, type, 0.95)); }
+  dispose() { const ext = this.gl.getExtension('WEBGL_lose_context'); ext?.loseContext(); }
+}
+
+const FULL = new Float32Array([2, 0, 0, 0, 2, 0, -1, -1, 1]);
+function effectUniforms(fx) { return fx.params.map((p) => `uniform ${p.type === 'color' ? 'vec3' : 'float'} p_${p.id};\n`).join(''); }
+function isNeutralGrade(g) { for (const k in g) { if (k === 'shadowTint' || k === 'highlightTint') continue; if (+g[k]) return false; } return true; }
+
+/** Matrix mapping the unit quad to clip space for a layer, plus the inverse (frame uv -> source uv). */
+export function placeMatrix(L, W, H) {
+  const sw = L.sw || W, sh = L.sh || H; const t = L.transform || {};
+  const cr = L.crop || {}; const cw = sw * (1 - ((cr.l || 0) + (cr.r || 0)) / 100), ch = sh * (1 - ((cr.t || 0) + (cr.b || 0)) / 100);
+  let w = cw, hh = ch; const fit = L.fit || 'contain';
+  if (fit === 'contain') { const s = Math.min(W / cw, H / ch); w = cw * s; hh = ch * s; }
+  else if (fit === 'cover') { const s = Math.max(W / cw, H / ch); w = cw * s; hh = ch * s; }
+  else if (fit === 'fill') { w = W; hh = H; }
+  const sc = t.scale ?? 1; w *= sc; hh *= sc;
+  const cx = W / 2 + (t.x || 0), cy = H / 2 - (t.y || 0); // y up in GL; user y is down
+  const a = ((t.rotation || 0) * Math.PI) / 180, cos = Math.cos(-a), sin = Math.sin(-a);
+  // quad (u,v) in [0,1] -> pixel: center + R * ((u-0.5)*w, (v-0.5)*hh)
+  const m00 = cos * w, m01 = sin * w, m10 = -sin * hh, m11 = cos * hh;
+  const tx = cx - 0.5 * (m00 + m10), ty = cy - 0.5 * (m01 + m11);
+  // to clip: x' = 2x/W - 1
+  const m = new Float32Array([2 * m00 / W, 2 * m01 / H, 0, 2 * m10 / W, 2 * m11 / H, 0, 2 * tx / W - 1, 2 * ty / H - 1, 1]);
+  // inverse for frame-uv (0..1) -> source-uv
+  const det = m00 * m11 - m10 * m01;
+  const i00 = m11 / det, i01 = -m01 / det, i10 = -m10 / det, i11 = m00 / det;
+  // pixel p = (fu*W, fv*H); src = inv * (p - t)
+  const inv = new Float32Array([i00 * W, i01 * W, 0, i10 * H, i11 * H, 0, -(i00 * tx + i10 * ty), -(i01 * tx + i11 * ty), 1]);
+  return { m, inv, rect: { cx, cy, w, h: hh, rot: t.rotation || 0 } };
+}

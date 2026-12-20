@@ -1,0 +1,284 @@
+// Core of Enterprise Video and Enterprise Effects: preview, transport, media library, timeline and
+// clip operations. Both apps open the same sequence, so switching between them carries everything over.
+import { h, clear, injectCSS, fmtTime, clamp, isTyping, mod, uid, rafThrottle, drag as dragHelper } from '../../core/dom.js';
+import { icon } from '../../core/icons.js';
+import { button, iconBtn, select, segmented, dropdown, contextMenu, modal, toast, emptyState, splitter, spinner } from '../../core/ui.js';
+import { Engine, TEXT_STYLES } from './engine.js';
+import { createTimeline, TL_CSS } from './timeline.js';
+import { sequenceContext, makeClip, findGap, splitClip, rippleDelete, clipEnd, probeMedia } from './sequence.js';
+import { placeMatrix } from './compositor.js';
+import { EDITOR_CSS } from './editor-css.js';
+
+export async function createEditor(ctx, mode) {
+  injectCSS('timeline', TL_CSS); injectCSS('editor', EDITOR_CSS);
+  const { project, shell, platform } = ctx;
+  let seqCtx = sequenceContext(project);
+  const preview = h('canvas.ed-canvas');
+  const overlay = h('canvas.ed-overlay');
+  const previewBox = h('div.ed-preview-box', preview, overlay);
+  const previewArea = h('div.ed-preview', previewBox);
+  let engine = new Engine(preview, seqCtx, project);
+  let clipboard = null; let tool = 'select';
+
+  const E = { // shared editor API used by panels
+    mode, ctx, get seqCtx() { return seqCtx; }, get seq() { return seqCtx.seq; }, get engine() { return engine; },
+    selected: () => seqCtx.seq.clips.filter((c) => (seqCtx.seq.selection || []).includes(c.id)),
+    primary: () => { const s = seqCtx.seq; return s.clips.find((c) => c.id === (s.selection || [])[0]) || null; },
+    edit: (label, fn, opts) => seqCtx.edit(label, fn, opts),
+    refresh: () => { timeline.render(); engine.requestRender(); renderInspector(); },
+    addAsset, addText, addGenerated, splitAtPlayhead, deleteSelected, select: (ids) => timeline.select(ids),
+    setTool: (t) => { tool = t; overlayDraw(); E.onTool?.(t); },
+    get tool() { return tool; }, frameBlob, toast,
+  };
+
+  /* ---------- Transport ---------- */
+  const playBtn = button({ icon: 'play', variant: 'primary', title: 'Play / pause (Space)', onClick: () => engine.toggle(), cls: 'ed-play' });
+  const timeEl = h('span.ed-time', '0:00:00');
+  const durEl = h('span.ed-dur', '/ 0:00:00');
+  const quality = select({ options: [{ value: '1', label: 'Full quality' }, { value: '0.5', label: 'Half (smooth)' }, { value: '0.25', label: 'Quarter (fastest)' }], value: '0.5', onChange: (v) => { engine.applySize(+v); fitPreview(); engine.requestRender(); }, cls: 'ed-quality', title: 'Preview quality' });
+  const loopBtn = iconBtn('repeat', 'Loop playback', () => { engine.loop = !engine.loop; loopBtn.classList.toggle('active', engine.loop); }, { size: 'sm' });
+  const transport = h('div.ed-transport',
+    iconBtn('skip-back', 'Go to start (Home)', () => engine.seek(0), { size: 'sm' }),
+    iconBtn('chevron-left', 'Previous frame (←)', () => step(-1), { size: 'sm' }), playBtn,
+    iconBtn('chevron-right', 'Next frame (→)', () => step(1), { size: 'sm' }),
+    iconBtn('skip-forward', 'Go to end (End)', () => engine.seek(engine.duration()), { size: 'sm' }),
+    h('div.ed-timebox', timeEl, durEl), h('div.spacer'), loopBtn, quality,
+    iconBtn('camera', 'Save this frame to the media library', () => saveFrame(), { size: 'sm' }),
+    iconBtn('maximize', 'Full-screen preview', () => previewArea.requestFullscreen?.(), { size: 'sm' }));
+  const step = (n) => { engine.pause(); engine.seek(engine.time + n / seqCtx.seq.fps); };
+
+  /* ---------- Layout ---------- */
+  const left = h('aside.app-side.ed-left');
+  const right = h('aside.app-side.right.ed-right');
+  const inspector = h('div.ed-inspector');
+  right.append(inspector);
+  const toolbar = h('div.app-toolbar.ed-toolbar');
+  const tlWrap = h('div.ed-timeline');
+  const tlResizer = h('div.resizer.y');
+  const centerCol = h('div.ed-center', h('div.ed-preview-col', previewArea, transport));
+  const upper = h('div.ed-upper', left, h('div.resizer'), centerCol, h('div.resizer'), right);
+  const el = h('div', { class: 'ed ed-' + mode }, toolbar, upper, tlResizer, tlWrap);
+  splitter(tlResizer, tlWrap, { side: 'top', min: 140, max: 700, storeKey: 'ed-tl-' + mode });
+  splitter(upper.children[1], left, { side: 'right', min: 200, max: 480, storeKey: 'ed-left-' + mode });
+  splitter(upper.children[3], right, { side: 'left', min: 240, max: 520, storeKey: 'ed-right-' + mode });
+
+  const timeline = createTimeline({
+    seqCtx, engine, project, mode,
+    onSelect: (ids, o) => { renderInspector(); overlayDraw(); if (o?.focus) E.onFocusClip?.(E.primary()); },
+    onContext: (c, e) => contextMenu(e, clipMenu(c)),
+    onDropAsset: (id, track, t) => addAsset(id, { track, start: t }),
+    onChange: () => engine.requestRender(),
+  });
+  tlWrap.append(timeline.el);
+
+  /* ---------- Engine events ---------- */
+  engine.on((ev) => {
+    if (ev.type === 'time' || ev.type === 'frame') { timeEl.textContent = fmtTime(engine.time, seqCtx.seq.fps); if (ev.type === 'time') timeline.setTime(engine.time, engine.playing); seqCtx.seq.playhead = engine.time; overlayDraw(); }
+    if (ev.type === 'play') { clear(playBtn).append(icon('pause', 16)); }
+    if (ev.type === 'pause' || ev.type === 'ended') { clear(playBtn).append(icon('play', 16)); }
+  });
+  const onSeqChange = (reason) => { if (shell.current !== mode) return; durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); if (reason !== 'drag') timeline.render(); engine.requestRender(); renderInspector(); updateEmpty(); };
+  let unsub = seqCtx.on(onSeqChange);
+
+  /* ---------- Preview sizing & on-canvas transform ---------- */
+  function fitPreview() {
+    const r = previewArea.getBoundingClientRect(); const s = seqCtx.seq; if (!r.width) return;
+    const sc = Math.min((r.width - 24) / s.w, (r.height - 24) / s.h); const w = Math.max(1, s.w * sc), hh = Math.max(1, s.h * sc);
+    for (const c of [preview, overlay]) { c.style.width = w + 'px'; c.style.height = hh + 'px'; }
+    previewBox.style.width = w + 'px'; previewBox.style.height = hh + 'px';
+    overlay.width = Math.round(w * devicePixelRatio); overlay.height = Math.round(hh * devicePixelRatio); overlayDraw();
+  }
+  new ResizeObserver(fitPreview).observe(previewArea);
+  const overlayDraw = rafThrottle(() => {
+    const x = overlay.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, overlay.width, overlay.height);
+    const c = E.primary(); const s = seqCtx.seq; if (!c || c.type === 'audio' || engine.time < c.start || engine.time >= clipEnd(c)) return;
+    if (tool !== 'select' && tool !== 'move') { E.drawToolOverlay?.(x, overlay); return; }
+    const L = layerGeom(c); if (!L) return;
+    const k = overlay.width / s.w; x.save(); x.scale(k, k); x.translate(L.cx, s.h - L.cy); x.rotate((L.rot * Math.PI) / 180);
+    x.strokeStyle = '#4fd1ff'; x.lineWidth = 2 / k; x.setLineDash([8 / k, 6 / k]); x.strokeRect(-L.w / 2, -L.h / 2, L.w, L.h); x.setLineDash([]);
+    x.fillStyle = '#fff'; for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) x.fillRect(a * L.w / 2 - 5 / k, b * L.h / 2 - 5 / k, 10 / k, 10 / k);
+    x.restore();
+  });
+  function layerGeom(c) {
+    const s = seqCtx.seq; let sw = s.w, sh = s.h;
+    if (c.type === 'video') { const m = engine.media.get(c.id); if (m?.el.videoWidth) { sw = m.el.videoWidth; sh = m.el.videoHeight; } }
+    if (c.type === 'image') { const b = engine.images.get(c.assetId); if (b) { sw = b.width; sh = b.height; } }
+    if (c.type === 'text') { return textBox(c); }
+    const { rect } = placeMatrix({ sw, sh, transform: c.transform, fit: c.fit || 'contain', crop: c.crop }, s.w, s.h); return rect;
+  }
+  function textBox(c) {
+    const s = seqCtx.seq; const t = c.text || {}; const cx0 = document.createElement('canvas').getContext('2d'); const size = (t.size || 96) * (s.h / 1080);
+    cx0.font = `${t.weight || 700} ${size}px Inter, sans-serif`; const lines = String(t.content || '').split('\n'); const w = Math.max(...lines.map((l) => cx0.measureText(t.upper ? l.toUpperCase() : l).width), 40) + size * 0.6; const hh = lines.length * size * 1.18 + size * 0.4;
+    const align = t.align || 'center'; const px = (t.x ?? (align === 'center' ? 0.5 : align === 'right' ? 0.93 : 0.07)) * s.w; const py = (t.y ?? 0.5) * s.h;
+    const cx = (align === 'center' ? px : align === 'right' ? px - w / 2 : px + w / 2) + (c.transform?.x || 0); const cyDown = py + (c.transform?.y || 0);
+    return { cx, cy: s.h - cyDown, w: w * (c.transform?.scale ?? 1), h: hh * (c.transform?.scale ?? 1), rot: c.transform?.rotation || 0 };
+  }
+  overlay.addEventListener('pointerdown', (e) => {
+    if (tool !== 'select' && tool !== 'move') { E.onPreviewPointer?.(e, toSeq(e)); return; }
+    const c = E.primary(); if (!c || c.type === 'audio') return;
+    const s = seqCtx.seq; const k = s.w / overlay.getBoundingClientRect().width; const t0 = { ...(c.transform || { x: 0, y: 0, scale: 1 }) };
+    let started = false;
+    dragHelper(e, (dx, dy, ev) => {
+      if (!started) { seqCtx.history.checkpoint('Move on preview', { merge: false }); started = true; }
+      c.transform ||= { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
+      if (ev.shiftKey) c.transform.scale = clamp(t0.scale * Math.exp(-dy * 0.005), 0.05, 20);
+      else { c.transform.x = Math.round(t0.x + dx * k); c.transform.y = Math.round(t0.y + dy * k); }
+      engine.requestRender(); overlayDraw();
+    }, () => { if (started) { seqCtx.changed('transform'); } });
+  });
+  overlay.addEventListener('contextmenu', (e) => { e.preventDefault(); if (E.onPreviewContext) return E.onPreviewContext(e); const c = E.primary(); if (c) contextMenu(e, clipMenu(c)); });
+  overlay.addEventListener('wheel', (e) => { const c = E.primary(); if (!c || !e.altKey) return; e.preventDefault(); seqCtx.edit('Scale', () => { c.transform.scale = clamp((c.transform.scale || 1) * Math.exp(-e.deltaY * 0.002), 0.05, 20); }); }, { passive: false });
+  const toSeq = (e) => { const r = overlay.getBoundingClientRect(); const s = seqCtx.seq; return { x: ((e.clientX - r.left) / r.width) * s.w, y: ((e.clientY - r.top) / r.height) * s.h }; };
+
+  /* ---------- Clip operations ---------- */
+  async function addAsset(assetId, { track, start } = {}) {
+    const a = project.assets.get(assetId); if (!a) return;
+    const s = seqCtx.seq; const info = await probeMedia(project, a);
+    const type = a.type === 'audio' ? 'audio' : a.type === 'video' ? 'video' : a.type === 'image' ? 'image' : null; if (!type) { toast('That file type cannot go on the timeline.', { kind: 'warn' }); return; }
+    const kind = type === 'audio' ? 'audio' : 'video';
+    let tr = s.tracks.find((t) => t.id === track && t.kind === kind) || s.tracks.find((t) => t.kind === kind && !t.locked && t.id !== 't1');
+    const dur = type === 'image' ? 5 : info.duration;
+    let st = start ?? (s.clips.length ? engine.time : 0);
+    st = findGap(s, tr.id, st, dur);
+    const c = makeClip(type, { track: tr.id, start: st, dur, assetId, name: a.name.replace(/\.\w+$/, ''), fit: 'contain' });
+    // First video sets the project size and frame rate if the timeline is empty.
+    if (!s.clips.length && type === 'video' && info.w && info.h) { s.w = Math.round(info.w / 2) * 2; s.h = Math.round(info.h / 2) * 2; engine.applySize(); fitPreview(); }
+    seqCtx.edit('Add clip', (sq) => { sq.clips.push(c); sq.selection = [c.id]; });
+    if (!engine.playing) engine.seek(st + 0.001);
+    return c;
+  }
+  function addText(styleId = 'title', props = {}) {
+    const st = TEXT_STYLES.find((x) => x.id === styleId) || TEXT_STYLES[0]; const s = seqCtx.seq;
+    const tr = s.tracks.find((t) => t.id === 't1') || s.tracks.find((t) => t.kind === 'video');
+    const start = findGap(s, tr.id, engine.time, 4);
+    const c = makeClip('text', { track: tr.id, start, dur: props.dur || 4, text: { content: props.content || (styleId === 'lower' ? 'Your Name' : 'Your title'), ...st.text, ...(props.text || {}) }, anim: { in: styleId === 'caption' ? 'none' : 'fade', out: styleId === 'caption' ? 'none' : 'fade', inDur: 0.5, outDur: 0.4 }, fit: 'none' });
+    seqCtx.edit('Add text', (sq) => { sq.clips.push(c); sq.selection = [c.id]; });
+    engine.seek(start + 0.6); return c;
+  }
+  function addGenerated(type, props = {}) {
+    const s = seqCtx.seq; const tr = props.track ? s.tracks.find((t) => t.id === props.track) : s.tracks.find((t) => t.kind === 'video' && t.id === 'v2') || s.tracks.find((t) => t.kind === 'video');
+    const start = findGap(s, tr.id, props.start ?? engine.time, props.dur || 5);
+    const c = makeClip(type, { track: tr.id, start, dur: 5, fit: 'fill', ...props });
+    seqCtx.edit('Add ' + type, (sq) => { sq.clips.push(c); sq.selection = [c.id]; }); engine.seek(start + 0.05); return c;
+  }
+  function splitAtPlayhead() {
+    const t = engine.time; const s = seqCtx.seq; let targets = E.selected().filter((c) => t > c.start && t < clipEnd(c));
+    if (!targets.length) targets = s.clips.filter((c) => t > c.start && t < clipEnd(c) && !s.tracks.find((tr) => tr.id === c.track)?.locked);
+    if (!targets.length) { toast('Move the playhead over a clip to split it.'); return; }
+    seqCtx.edit('Split', (sq) => { const news = targets.map((c) => splitClip(sq, c, t)).filter(Boolean); sq.selection = news.map((c) => c.id); });
+  }
+  function deleteSelected(ripple = false) {
+    const ids = [...(seqCtx.seq.selection || [])]; if (!ids.length) return;
+    seqCtx.edit(ripple ? 'Ripple delete' : 'Delete', (sq) => { if (ripple) rippleDelete(sq, ids); else sq.clips = sq.clips.filter((c) => !ids.includes(c.id)); sq.selection = []; });
+  }
+  function duplicateSelected() {
+    const sel = E.selected(); if (!sel.length) return;
+    seqCtx.edit('Duplicate', (sq) => { const news = sel.map((c) => { const n = JSON.parse(JSON.stringify(c)); n.id = uid('clip'); n.start = findGap(sq, c.track, clipEnd(c), c.dur); return n; }); sq.clips.push(...news); sq.selection = news.map((n) => n.id); });
+  }
+  function copySel() { clipboard = JSON.parse(JSON.stringify(E.selected())); if (clipboard.length) toast(`Copied ${clipboard.length} clip${clipboard.length > 1 ? 's' : ''}`, { ms: 1200 }); }
+  function pasteClips() {
+    if (!clipboard?.length) return; const base = Math.min(...clipboard.map((c) => c.start));
+    seqCtx.edit('Paste', (sq) => { const news = clipboard.map((c) => { const n = JSON.parse(JSON.stringify(c)); n.id = uid('clip'); n.start = findGap(sq, n.track, engine.time + (c.start - base), n.dur); return n; }); sq.clips.push(...news); sq.selection = news.map((n) => n.id); });
+  }
+  function setSpeed(c, sp) { seqCtx.edit('Speed', () => { const srcLen = c.dur * (c.speed || 1); c.speed = sp; c.dur = srcLen / sp; }); }
+  async function frameBlob(t = engine.time) {
+    const was = engine.quality; if (was !== 1) { engine.applySize(1); }
+    await engine.seek(t); const b = await engine.comp.snapshot('image/png');
+    if (was !== 1) { engine.applySize(was); engine.requestRender(); }
+    return b;
+  }
+  async function saveFrame() { const b = await frameBlob(); await project.assets.add(b, { name: `Frame ${fmtTime(engine.time).replace(/[:.]/g, '-')}.png` }); toast('Frame saved to the media library', { kind: 'ok' }); renderMedia(); }
+  async function editFrameInPhoto() { const t = engine.time; const b = await frameBlob(t); const c = E.primary(); shell.send('photo', { kind: 'video-frame', blob: b, name: 'Frame at ' + fmtTime(t), source: { app: mode === 'effects' ? 'effects' : 'video', time: t, clipId: c?.id || null } }); }
+
+  function clipMenu(c) {
+    const items = [
+      { label: 'Split at playhead', icon: 'scissors', shortcut: 'S', onClick: splitAtPlayhead },
+      { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: duplicateSelected },
+      { label: 'Copy', shortcut: 'Ctrl+C', onClick: copySel }, { label: 'Paste at playhead', shortcut: 'Ctrl+V', disabled: !clipboard, onClick: pasteClips },
+      '-',
+      c.type === 'video' || c.type === 'audio' ? { label: 'Speed', icon: 'gauge', submenu: [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map((sp) => ({ label: sp + '×', checked: (c.speed || 1) === sp, onClick: () => setSpeed(c, sp) })) } : null,
+      c.type === 'video' || c.type === 'audio' ? { label: c.muted ? 'Unmute clip' : 'Mute clip audio', icon: c.muted ? 'volume-2' : 'volume-x', onClick: () => E.edit('Mute clip', () => { c.muted = !c.muted; }) } : null,
+      { label: 'Transition in', icon: 'blend', submenu: ['none', 'fade', 'dissolve', 'dip', 'wipe-right', 'wipe-left', 'wipe-up', 'slide-left', 'slide-right', 'zoom', 'circle', 'pixel'].map((t) => ({ label: t === 'none' ? 'None' : t.replace('-', ' '), checked: (c.transitionIn?.type || 'none') === t, onClick: () => E.edit('Transition', () => { c.transitionIn = t === 'none' ? null : { type: t, dur: c.transitionIn?.dur || 0.6 }; }) })) },
+      '-',
+      c.type !== 'audio' ? { label: 'Edit this frame in Photo', icon: 'image', onClick: editFrameInPhoto } : null,
+      mode === 'video' ? { label: 'Add effects in Effects', icon: 'wand-sparkles', onClick: () => shell.open('effects') } : { label: 'Cut and title in Video', icon: 'clapperboard', onClick: () => shell.open('video') },
+      ...(E.extraClipMenu?.(c) || []),
+      '-', { label: 'Delete', icon: 'trash-2', shortcut: 'Delete', danger: true, onClick: () => deleteSelected(false) },
+      { label: 'Ripple delete', shortcut: 'Shift+Delete', danger: true, onClick: () => deleteSelected(true) },
+    ];
+    return items;
+  }
+
+  /* ---------- Media library (left panel, shared) ---------- */
+  const mediaHost = h('div.ed-media');
+  function renderMedia() {
+    clear(mediaHost);
+    const assets = project.assets.list().filter((a) => ['video', 'audio', 'image'].includes(a.type)).reverse();
+    mediaHost.append(h('div.row', button({ label: 'Import media', icon: 'upload', variant: 'primary', size: 'sm', onClick: importMedia }), h('div.spacer'), h('span.small.muted', assets.length + ' items')));
+    if (!assets.length) { mediaHost.append(h('div.ed-media-empty', icon('film', 26), h('div', 'Drag videos, music and photos here, or click Import.'))); return; }
+    const grid = h('div.ed-media-grid');
+    for (const a of assets) {
+      const tile = h('div.ed-tile', { draggable: true, dataset: { tip: a.name + ' · click to add at the playhead' }, onclick: () => addAsset(a.id), ondragstart: (e) => { e.dataTransfer.setData('application/x-enterprise-asset', a.id); e.dataTransfer.effectAllowed = 'copy'; }, oncontextmenu: (e) => contextMenu(e, [{ label: 'Add to timeline', icon: 'plus', onClick: () => addAsset(a.id) }, a.type === 'image' ? { label: 'Open in Photo', icon: 'image', onClick: () => shell.send('photo', { kind: 'asset', assetId: a.id }) } : null, { label: 'Remove from project', icon: 'trash-2', danger: true, onClick: () => project.assets.remove(a.id) }]) },
+        h('div.ed-tile-thumb', icon(a.type === 'audio' ? 'music' : a.type === 'video' ? 'film' : 'image', 20)), h('div.ed-tile-name', a.name));
+      grid.append(tile);
+      const thumb = tile.firstChild;
+      if (a.type === 'image') project.assets.url(a.id).then((u) => { if (u) thumb.style.backgroundImage = `url(${u})`; thumb.textContent = ''; });
+      if (a.type === 'video') import('./sequence.js').then(({ videoThumbs }) => videoThumbs(project, a.id, 1).then((t) => { if (!t.frames[0]) return; const c = document.createElement('canvas'); c.width = t.w; c.height = t.h; c.getContext('2d').drawImage(t.frames[0], 0, 0); thumb.style.backgroundImage = `url(${c.toDataURL('image/jpeg', 0.7)})`; thumb.textContent = ''; }).catch(() => { }));
+    }
+    mediaHost.append(grid);
+  }
+  async function importMedia() { const files = await platform.openFiles({ accept: 'video/*,audio/*,image/*', multiple: true }); for (const f of files) await project.assets.add(f); if (files.length) toast(`Imported ${files.length} file${files.length > 1 ? 's' : ''}`, { kind: 'ok' }); }
+  ctx.bus.on('assets:changed', () => { if (shell.current === mode) renderMedia(); });
+
+  /* ---------- Inspector hook ---------- */
+  function renderInspector() { clear(inspector); E.renderInspector?.(inspector); }
+
+  /* ---------- Empty state ---------- */
+  const empty = h('div.ed-empty');
+  function updateEmpty() {
+    const has = seqCtx.seq.clips.length > 0; empty.style.display = has ? 'none' : '';
+  }
+  previewArea.append(empty);
+
+  /* ---------- Keyboard ---------- */
+  window.addEventListener('keydown', (e) => {
+    if (shell.current !== mode || isTyping(e) || document.querySelector('.modal-backdrop, .palette-backdrop')) return;
+    const k = e.key;
+    if (k === ' ') { e.preventDefault(); engine.toggle(); }
+    else if (k === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? engine.seek(engine.time - 1) : step(-1); }
+    else if (k === 'ArrowRight') { e.preventDefault(); e.shiftKey ? engine.seek(engine.time + 1) : step(1); }
+    else if (k === 'Home') engine.seek(0);
+    else if (k === 'End') engine.seek(engine.duration());
+    else if ((k === 'Delete' || k === 'Backspace') && !mod(e)) { e.preventDefault(); deleteSelected(e.shiftKey); }
+    else if (mod(e) && k.toLowerCase() === 'c') { e.preventDefault(); copySel(); }
+    else if (mod(e) && k.toLowerCase() === 'v') { e.preventDefault(); pasteClips(); }
+    else if (mod(e) && k.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); }
+    else if (mod(e) || e.altKey) return;
+    else if (k === 's') splitAtPlayhead();
+    else if (k === 'm') E.edit('Add marker', (sq) => { (sq.markers ||= []).push({ t: engine.time, label: 'Marker' }); });
+    else if (k === 'k') engine.pause();
+    else if (k === 'l') { engine.rate = engine.playing ? Math.min(4, engine.rate * 2) : 1; engine.play(); }
+    else if (k === 'j') { engine.seek(engine.time - 2); }
+    else if (k === '=' || k === '+') timeline.zoom(1.25);
+    else if (k === '-') timeline.zoom(0.8);
+    else E.onKey?.(e);
+  });
+
+  /* ---------- Project switching ---------- */
+  function rebind() {
+    unsub(); engine.dispose(); seqCtx = sequenceContext(project);
+    const fresh = h('canvas.ed-canvas'); preview.replaceWith(fresh); Object.assign(E, {});
+    engine = new Engine(fresh, seqCtx, project); unsub = seqCtx.on(onSeqChange);
+    location.reload(); // simplest robust reset of media elements and GPU state
+  }
+
+  const api = {
+    E, el, toolbar, left, right, previewArea, timeline, mediaHost, empty, renderMedia, renderInspector, fitPreview, overlayDraw, clipMenu, importMedia, editFrameInPhoto,
+    show() { seqCtx = sequenceContext(project); fitPreview(); timeline.render(); renderMedia(); renderInspector(); updateEmpty(); durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); engine.seek(seqCtx.seq.playhead || 0); },
+    hide() { engine.pause(); },
+    undo() { const l = seqCtx.history.undo(); if (l) toast('Undid ' + l, { ms: 1200 }); },
+    redo() { const l = seqCtx.history.redo(); if (l) toast('Redid ' + l, { ms: 1200 }); },
+    onProject() { if (project.current.data.sequence !== seqCtx.seq) rebind(); },
+  };
+  return api;
+}

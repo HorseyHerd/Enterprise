@@ -1,1 +1,122 @@
 # Enterprise
+
+An all-in-one creative and productivity suite for **Windows, macOS and Linux**. Thirteen apps share one project, so you can jump between them and everything comes with you. AI is built in to *help* — it suggests, selects, drafts and explains — while you stay in control. It runs on your own computer, with no usage limits, and you can bring your own keys from AI companies if you want.
+
+![Enterprise icon](assets/icon-256.png)
+
+## The apps
+
+| App | What it's for | Highlights |
+| --- | --- | --- |
+| **Enterprise AI** | Ask anything, write, plan, code | Chat with local or cloud models; it can create documents, spreadsheets, slides, code projects and images in the other apps |
+| **Enterprise Video** | Cutting, titles, color | Multi-track timeline, transitions, 8 title styles, color presets, scene detection, auto-captions, silence removal, smart reframe, MP4 export |
+| **Enterprise Effects** | Special effects on the same timeline | Green screen, ~38 GPU effects, particles, keyframes, **AI Select** to track a person and blur/replace/recolor the background |
+| **Enterprise Photo** | Photo editing | Layers, adjustments, 18 looks and 13 filters, retouch/heal/clone, **AI Select** (right-click it to choose the engine), remove background, remove objects, upscale |
+| **Enterprise 3D** | Modeling, lighting, rendering | Shapes, 3D text, terrain, booleans (merge/cut/intersect), 18 materials, 7 environments, procedural forests/cities/rocks, HD/4K renders, turntable videos, GLB/OBJ/STL import and export |
+| **Enterprise Audio** | Recording and sound | Multitrack recording and editing, voice and music effect presets, beat maker, remove pauses, noise reduction, loudness, transcription, WAV export |
+| **Enterprise Code** | Write and run programs | CodeMirror editor, runs 20+ languages installed on your machine (Python, C/C++, Rust, Go, Java, …) plus Python/JS without installs, live web preview, AI pair programmer with diffs you approve |
+| **Enterprise Engine** | Make games | Uses the same scenes as 3D. No-code behaviors, visual block scripting **and** JavaScript, physics, sound effects, HUD, 2-player split-screen testing, multiplayer, one-file web export |
+| **Enterprise Server** | Run things | Host websites and games on your network, keep programs running with live logs, multiplayer relay |
+| **Enterprise Writings** | Documents | Templates, AI rewrite/continue, offline proofreader and readability, Word (.docx) import/export, PDF |
+| **Enterprise Spreadsheets** | Numbers | 105 formulas, charts, sorting, AI formula help, Excel (.xlsx) import/export |
+| **Enterprise Presents** | Slides | 10 themes, 8 layouts, presenter mode with notes, AI deck drafting, PDF and web export |
+| **Enterprise Home** | Start here | Recent projects, quick actions, media library |
+
+### Everything carries over
+- **Video → Photo**: edit the current frame, then drop it back in as a freeze frame or overlay.
+- **Video ↔ Effects**: same timeline, same undo history.
+- **3D ↔ Engine**: the same scenes. Model in 3D, press Play in Engine.
+- **Photo/3D → Presents/Writings**, **Writings → Presents** (outline to slides), **Spreadsheets → Writings** (tables), **Audio → Video** (mixes), **Code/Engine → Server** (host it), **AI → every app**.
+- Use **Send to** in the top bar, or drag files anywhere.
+
+## AI in Enterprise — what's really included
+
+Honest summary, so you know what runs where:
+
+1. **Built-in tools that run on your computer with no download and no account.** AI Select and subject detection, background removal, sky selection, object removal (inpainting), auto enhance, smart crop, upscaling, scene detection, subject tracking, silence removal, noise reduction and beat detection are algorithms written for Enterprise (superpixels, graph cuts, PatchMatch, signal processing). An offline assistant understands simple commands even with no model installed.
+2. **Local language models** — private and unlimited. Settings → AI downloads an open-weight model (for example Qwen 2.5/3, Llama 3.2, Gemma 3 — each with its own license, shown before download) from Hugging Face and runs it with [llama.cpp](https://github.com/ggml-org/llama.cpp) via [node-llama-cpp](https://github.com/withcatai/node-llama-cpp), on your CPU or GPU (Metal on Macs, Vulkan on Windows/Linux). Enterprise also finds **Ollama** and **LM Studio** if you use them. These models are made by their publishers, not by Enterprise.
+3. **Bring your own key** for Anthropic (Claude), OpenAI, Google Gemini, Mistral, Groq, OpenRouter, DeepSeek, xAI, Together, or any OpenAI-compatible server. Image generation works with OpenAI, Gemini, Stability AI or a local Stable Diffusion WebUI.
+4. **Optional in-app neural models** (Segment Anything, portrait matting, depth, Whisper speech-to-text) download on first use through transformers.js from jsDelivr/Hugging Face and then run locally.
+
+AI helps rather than taking over: selections you can refine, drafts you can edit, code changes shown as diffs you approve, and every AI action can be undone.
+
+## Run it
+
+You need [Node.js](https://nodejs.org) 20 or newer.
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+That opens the desktop app. Other useful commands:
+
+```bash
+npm run check   # every file parses, every app is present
+```
+
+```bash
+npm test        # opens every app in a headless browser (needs Playwright)
+```
+
+```bash
+npm run relay   # a standalone multiplayer relay for internet play (port 7700)
+```
+
+## Build installers
+
+```bash
+npm run dist:win     # NSIS installer (x64, arm64) + portable .exe
+```
+
+```bash
+npm run dist:mac     # .dmg and .zip (Apple silicon and Intel)
+```
+
+```bash
+npm run dist:linux   # AppImage (x64, arm64) and .deb
+```
+
+Each platform is best built on that platform. The included GitHub Actions workflow (`.github/workflows/build.yml`) builds all three when you push a tag like `v1.0.0`, or when you run it from the Actions tab. Builds are unsigned; add your signing certificates to the workflow secrets to sign (and notarize on macOS) so users don't see security warnings. Installers bundle CPU and Vulkan/Metal builds of llama.cpp; the much larger CUDA builds are left out to keep downloads around 200 MB.
+
+## Multiplayer and servers
+
+- **Same computer:** Engine's split-screen button runs two players side by side.
+- **Same network:** Enterprise Server → Multiplayer → Start relay, then on the other computers paste the shown address into Settings → Multiplayer. Exported games use the address in the scene's Game settings.
+- **Internet:** run `npm run relay` on any machine the internet can reach (a small cloud server), open port 7700 and use `ws://your-server:7700/ws`. The relay only forwards messages between players in the same room.
+
+## Privacy and security
+
+- Your projects live in the app's own storage on your computer. Nothing is uploaded unless you use a cloud AI provider (then only what you send to it goes to that provider).
+- The desktop app talks to a small built-in service on `127.0.0.1` with a random port and a secret token, which runs code, hosts sites and serves local AI. Requests from other origins and hostnames are refused.
+- Website previews run on a separate origin, and games run in a locked-down sandboxed frame with no access to your files, keys or the service. Imported documents and slides are cleaned of scripts.
+- Only the app itself can use the microphone; games get pointer lock and fullscreen only.
+- API keys are stored in the app's local storage on this computer, not encrypted. Use your operating system's account security, and revoke a key at its provider if a computer is lost.
+- On Windows and Linux, Electron downloads a spell-check dictionary the first time you type.
+
+## Project layout
+
+```
+desktop/   Electron main process and preload (window, menus, permissions, file dialogs, PDF)
+server/    Built-in local service: code runner, process manager, hosting, multiplayer relay, local AI (llama.cpp)
+src/core/  Shell, UI kit, projects and assets, undo, settings, platform bridge
+src/ai/    Providers, agent loop, chat UI, offline assistant, media (images, speech, transcription)
+src/vision/ On-device vision: segmentation, inpainting, adjustments
+src/apps/  One folder or file per app (three/ holds 3D + Engine: scene model, physics, game runtime, visual scripting)
+vendor/    Bundled third-party libraries (three.js, CodeMirror, Anthropic SDK, fonts, icons) and their licenses
+tools/     Vendoring, checks and the smoke test
+```
+
+## Known limits
+
+- Video export records in real time (a 2-minute video takes about 2 minutes).
+- Engine physics keeps bodies upright (no tumbling); great for platformers, top-down and arena games, not for physics sandboxes.
+- Word/Excel/PowerPoint support covers common formatting, not every feature of those apps.
+- Local model speed depends on your hardware; small models (1.5–4B) are quick on most laptops, 7B+ wants 8–16 GB of memory.
+
+## Licenses
+
+Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Lucide, Inter, JetBrains Mono, node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.

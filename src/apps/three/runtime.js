@@ -1,0 +1,556 @@
+// Enterprise Engine game runtime. Runs a scene as a game inside an isolated frame (Play button)
+// or as an exported game. Scripts get a small, friendly API (self, scene, input, time, ui, audio, camera, game, net).
+import * as THREE from 'three';
+import { EffectComposer, RenderPass, UnrealBloomPass, OutputPass } from 'three/addons';
+import { buildObject, setupEnvironment, loadFont, newRecord, PRIMITIVES, DEG } from './build.js';
+import { Physics } from './physics.js';
+
+/* ============================== No-code behaviors ============================== */
+export const BEHAVIORS = {
+  player: { label: 'Player: walk and jump', icon: 'footprints', params: { speed: 6, jump: 7, camera: 'third-person' }, options: { camera: ['third-person', 'first-person', 'fixed'] } },
+  topdown: { label: 'Player: top-down movement', icon: 'gamepad-2', params: { speed: 6, height: 14 } },
+  collectible: { label: 'Collectible (adds points)', icon: 'coins', params: { points: 1, sound: 'coin' } },
+  goal: { label: 'Goal (player wins)', icon: 'trophy', params: { message: 'You win!' } },
+  hazard: { label: 'Hazard (player loses)', icon: 'skull', params: { message: 'Ouch! Try again.' } },
+  chase: { label: 'Chase the player', icon: 'ghost', params: { speed: 2.5, range: 14 } },
+  patrol: { label: 'Move back and forth', icon: 'move-horizontal', params: { axis: 'x', distance: 4, speed: 2 }, options: { axis: ['x', 'y', 'z'] } },
+  spin: { label: 'Spin', icon: 'rotate-cw', params: { axis: 'y', speed: 90 }, options: { axis: ['x', 'y', 'z'] } },
+  bob: { label: 'Float up and down', icon: 'waves', params: { height: 0.25, speed: 0.5 } },
+  bounce: { label: 'Bounce pad', icon: 'arrow-big-up', params: { force: 14 } },
+  spawner: { label: 'Spawner', icon: 'boxes', params: { object: '', every: 2, max: 15, spread: 3 } },
+  shooter: { label: 'Shoot when clicking', icon: 'crosshair', params: { speed: 22, size: 0.15, color: '#ffd84d' } },
+  lifetime: { label: 'Disappear after time', icon: 'timer', params: { seconds: 5 } },
+  clickable: { label: 'Show a message when clicked', icon: 'mouse-pointer-click', params: { message: 'Hello!' } },
+  music: { label: 'Play music / sound on start', icon: 'music', params: { sound: '', volume: 0.6, loop: true } },
+};
+
+/* ============================== Sound ============================== */
+function createAudio(assets) {
+  let ctx = null; const buffers = new Map(); const playing = new Map();
+  const ac = () => { if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); return ctx; };
+  const tone = (freq, dur, type = 'square', vol = 0.15, slideTo, when = 0) => {
+    const c = ac(); const t = c.currentTime + when; const o = c.createOscillator(); const g = c.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t); if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); o.connect(g).connect(c.destination); o.start(t); o.stop(t + dur + 0.02);
+  };
+  const noise = (dur, vol = 0.3, cutoff = 2000, endCutoff = 200) => {
+    const c = ac(); const t = c.currentTime; const len = Math.ceil(c.sampleRate * dur); const b = c.createBuffer(1, len, c.sampleRate); const d = b.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const s = c.createBufferSource(); s.buffer = b; const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(cutoff, t); f.frequency.exponentialRampToValueAtTime(endCutoff, t + dur);
+    const g = c.createGain(); g.gain.value = vol; s.connect(f).connect(g).connect(c.destination); s.start(t);
+  };
+  const SFX = {
+    coin: () => { tone(988, 0.08, 'square', 0.12); tone(1319, 0.25, 'square', 0.12, null, 0.08); },
+    jump: () => tone(280, 0.18, 'sine', 0.25, 620),
+    hit: () => noise(0.12, 0.35, 3000, 400),
+    explosion: () => noise(0.7, 0.5, 1800, 60),
+    laser: () => tone(1400, 0.18, 'sawtooth', 0.08, 180),
+    powerup: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.12, 'square', 0.1, null, i * 0.07)),
+    win: () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.2, 'triangle', 0.18, null, i * 0.11)),
+    lose: () => [392, 330, 262, 196].forEach((f, i) => tone(f, 0.25, 'triangle', 0.18, null, i * 0.16)),
+    click: () => tone(1800, 0.03, 'square', 0.06),
+    step: () => noise(0.05, 0.12, 900, 300),
+  };
+  const findAsset = (name) => { const n = String(name).toLowerCase().replace(/\.\w+$/, ''); return Object.entries(assets).find(([id, a]) => id === name || String(a.name || '').toLowerCase().replace(/\.\w+$/, '') === n); };
+  async function bufferFor(name) {
+    if (buffers.has(name)) return buffers.get(name);
+    const hit = findAsset(name); if (!hit) return null;
+    const p = fetch(hit[1].url).then((r) => r.arrayBuffer()).then((b) => ac().decodeAudioData(b)).catch(() => null); buffers.set(name, p); return p;
+  }
+  return {
+    get context() { return ctx; }, unlock: () => ac(),
+    beep: (freq = 660, dur = 0.12, type = 'square', vol = 0.15) => tone(freq, dur, type, vol),
+    sfx: (name) => (SFX[name] || SFX.click)(),
+    async play(name, { volume = 1, loop = false } = {}) {
+      if (SFX[name]) return SFX[name]();
+      const buf = await bufferFor(name); if (!buf) return console.warn('Sound not found: ' + name);
+      const c = ac(); const s = c.createBufferSource(); s.buffer = buf; s.loop = loop; const g = c.createGain(); g.gain.value = volume; s.connect(g).connect(c.destination); s.start();
+      if (loop) { playing.get(name)?.stop(); playing.set(name, s); } return s;
+    },
+    stop(name) { playing.get(name)?.stop(); playing.delete(name); },
+    stopAll() { for (const s of playing.values()) try { s.stop(); } catch { } playing.clear(); },
+    names: Object.keys(SFX),
+  };
+}
+
+/* ============================== Input ============================== */
+const KEY_ALIASES = { ' ': 'space', spacebar: 'space', arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right', escape: 'esc', control: 'ctrl' };
+const normKey = (k) => { k = String(k).toLowerCase(); return KEY_ALIASES[k] || k; };
+function createInput(el) {
+  const held = new Set(), pressed = new Set(), released = new Set();
+  const mouse = { x: 0, y: 0, dx: 0, dy: 0, left: false, right: false, middle: false, wheel: 0, clicked: false, locked: false };
+  const down = (e) => { const k = normKey(e.key); if (!held.has(k)) pressed.add(k); held.add(k); if (['space', 'up', 'down', 'left', 'right'].includes(k)) e.preventDefault(); };
+  const up = (e) => { const k = normKey(e.key); held.delete(k); released.add(k); };
+  addEventListener('keydown', down); addEventListener('keyup', up); addEventListener('blur', () => held.clear());
+  el.addEventListener('pointermove', (e) => { const r = el.getBoundingClientRect(); mouse.x = ((e.clientX - r.left) / r.width) * 2 - 1; mouse.y = -((e.clientY - r.top) / r.height) * 2 + 1; mouse.dx += e.movementX || 0; mouse.dy += e.movementY || 0; });
+  el.addEventListener('pointerdown', (e) => { const b = ['left', 'middle', 'right'][e.button]; if (b) { mouse[b] = true; pressed.add('mouse' + e.button); held.add('mouse' + e.button); } mouse.clicked = e.button === 0; });
+  addEventListener('pointerup', (e) => { const b = ['left', 'middle', 'right'][e.button]; if (b) { mouse[b] = false; held.delete('mouse' + e.button); released.add('mouse' + e.button); } });
+  el.addEventListener('wheel', (e) => { mouse.wheel += Math.sign(e.deltaY); e.preventDefault(); }, { passive: false });
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('pointerlockchange', () => { mouse.locked = document.pointerLockElement === el; });
+  const pad = () => [...(navigator.getGamepads?.() || [])].find(Boolean) || null;
+  const dead = (v) => (Math.abs(v) < 0.15 ? 0 : v);
+  return {
+    key: (k) => held.has(normKey(k)), pressed: (k) => pressed.has(normKey(k)), released: (k) => released.has(normKey(k)),
+    axis(name) {
+      const p = pad();
+      if (name === 'horizontal') return Math.max(-1, Math.min(1, (held.has('d') || held.has('right') ? 1 : 0) - (held.has('a') || held.has('left') ? 1 : 0) + dead(p?.axes[0] || 0)));
+      if (name === 'vertical') return Math.max(-1, Math.min(1, (held.has('w') || held.has('up') ? 1 : 0) - (held.has('s') || held.has('down') ? 1 : 0) - dead(p?.axes[1] || 0)));
+      if (name === 'mouseX') return mouse.dx; if (name === 'mouseY') return mouse.dy;
+      return 0;
+    },
+    mouse, get gamepad() { return pad(); },
+    lockPointer: () => el.requestPointerLock?.(), unlockPointer: () => document.exitPointerLock?.(),
+    _endFrame() { pressed.clear(); released.clear(); mouse.dx = 0; mouse.dy = 0; mouse.wheel = 0; mouse.clicked = false; },
+  };
+}
+
+/* ============================== HUD ============================== */
+function createUI(root) {
+  const layer = document.createElement('div'); layer.className = 'eg-hud'; root.append(layer);
+  const els = new Map();
+  const place = (el, o = {}) => { Object.assign(el.style, { left: o.x != null ? (typeof o.x === 'number' ? o.x + 'px' : o.x) : '', top: o.y != null ? (typeof o.y === 'number' ? o.y + 'px' : o.y) : '', right: o.right != null ? o.right + 'px' : '', bottom: o.bottom != null ? o.bottom + 'px' : '', fontSize: (o.size || 22) + 'px', color: o.color || '#fff', textAlign: o.align || 'left' }); if (o.center) Object.assign(el.style, { left: '50%', transform: 'translateX(-50%)' }); };
+  const ui = {
+    text(id, text, o = {}) { let el = els.get(id); if (!el) { el = document.createElement('div'); el.className = 'eg-text'; layer.append(el); els.set(id, el); if (o.x == null && o.y == null && o.right == null && o.bottom == null && !o.center) o = { x: 16, y: 16 + 34 * (els.size - 1), ...o }; place(el, o); el._o = o; } else if (Object.keys(o).length) place(el, { ...el._o, ...o }); el.textContent = String(text); return el; },
+    bar(id, value, o = {}) { let el = els.get(id); if (!el) { el = document.createElement('div'); el.className = 'eg-bar'; el.innerHTML = '<i></i>'; layer.append(el); els.set(id, el); Object.assign(el.style, { left: (o.x ?? 16) + 'px', top: (o.y ?? 60) + 'px', width: (o.width ?? 200) + 'px' }); } el.firstChild.style.width = Math.max(0, Math.min(1, value)) * 100 + '%'; el.firstChild.style.background = o.color || '#4ade80'; return el; },
+    button(id, label, onClick, o = {}) { let el = els.get(id); if (!el) { el = document.createElement('button'); el.className = 'eg-btn'; layer.append(el); els.set(id, el); el.addEventListener('click', (e) => { e.stopPropagation(); el._fn?.(); }); place(el, { center: o.x == null, y: o.y ?? 80, ...o }); } el.textContent = label; el._fn = onClick; return el; },
+    remove(id) { els.get(id)?.remove(); els.delete(id); },
+    message(text, seconds = 2) { const el = document.createElement('div'); el.className = 'eg-msg'; el.textContent = text; layer.append(el); setTimeout(() => el.classList.add('out'), seconds * 1000); setTimeout(() => el.remove(), seconds * 1000 + 400); },
+    clear() { for (const el of els.values()) el.remove(); els.clear(); },
+    _layer: layer,
+  };
+  return ui;
+}
+
+const STYLE = `
+.eg-hud { position: absolute; inset: 0; pointer-events: none; font: 600 22px Inter, system-ui, sans-serif; color: #fff; }
+.eg-text { position: absolute; text-shadow: 0 2px 6px rgba(0,0,0,.6); white-space: pre; }
+.eg-bar { position: absolute; height: 12px; border-radius: 6px; background: rgba(0,0,0,.45); overflow: hidden; } .eg-bar i { display: block; height: 100%; }
+.eg-btn { position: absolute; pointer-events: auto; font: 600 16px Inter, system-ui, sans-serif; padding: 10px 18px; border-radius: 10px; border: 0; background: #fff; color: #111; cursor: pointer; }
+.eg-msg { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); font-size: 34px; font-weight: 800; text-shadow: 0 3px 12px rgba(0,0,0,.6); transition: opacity .4s; text-align: center; }
+.eg-msg.out { opacity: 0; }
+.eg-panel { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(5,6,10,.55); pointer-events: auto; backdrop-filter: blur(3px); }
+.eg-panel > div { text-align: center; background: rgba(20,22,28,.9); padding: 28px 40px; border-radius: 18px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.eg-panel h1 { margin: 0 0 6px; font-size: 40px; } .eg-panel p { margin: 0 0 18px; opacity: .8; font-weight: 500; }
+.eg-panel button { font: 600 16px Inter, system-ui, sans-serif; padding: 10px 22px; border-radius: 10px; border: 0; background: #4f86ff; color: #fff; cursor: pointer; margin: 0 4px; }
+.eg-hint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); font: 500 14px Inter, system-ui, sans-serif; color: rgba(255,255,255,.75); background: rgba(0,0,0,.35); padding: 6px 12px; border-radius: 8px; pointer-events: none; transition: opacity .6s; }
+.eg-cross { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: rgba(255,255,255,.85); box-shadow: 0 0 0 2px rgba(0,0,0,.35); pointer-events: none; }
+`;
+
+/* ============================== Networking ============================== */
+function createNet(game, sendToHost) {
+  const handlers = new Map(); const joinFns = new Set(), leaveFns = new Set();
+  let id = 'p_' + Math.random().toString(36).slice(2, 9), players = [], joined = false, ws = null, bc = null;
+  const emit = (msg, from) => { if (!msg || typeof msg.type !== 'string') return; for (const fn of handlers.get(msg.type) || []) try { fn(msg.data, from); } catch (e) { game.reportError(e, 'net'); } for (const fn of handlers.get('*') || []) try { fn(msg.type, msg.data, from); } catch (e) { game.reportError(e, 'net'); } };
+  const setPeers = (list) => { const before = new Set(players.map((p) => p.id)); players = list; const now = new Set(list.map((p) => p.id)); for (const p of list) if (!before.has(p.id) && p.id !== id) joinFns.forEach((f) => f(p)); for (const b of before) if (!now.has(b)) leaveFns.forEach((f) => f({ id: b })); };
+  const api = {
+    get id() { return id; }, get players() { return players; }, get connected() { return joined; },
+    join(room) {
+      if (joined) return; joined = true; room = String(room || game.sceneId);
+      const name = game.settings.playerName || 'Player';
+      if (sendToHost) sendToHost({ type: 'net', op: 'join', room, name });
+      else if (game.settings.relayUrl) {
+        const u = new URL(game.settings.relayUrl.replace(/^http/, 'ws')); u.searchParams.set('room', room); u.searchParams.set('id', id); u.searchParams.set('name', name);
+        ws = new WebSocket(u); ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } if (m.t === 'peers') setPeers(m.peers); else if (m.t === 'msg' && m.from !== id) emit(m.data, m.from); };
+        ws.onopen = () => setPeers([{ id, name, me: true }]);
+      } else {
+        bc = new BroadcastChannel('enterprise-game-' + room); bc.onmessage = (ev) => { const m = ev.data; if (m.hello && m.from !== id) { if (!players.some((p) => p.id === m.from)) setPeers([...players, { id: m.from, name: m.name }]); if (m.hello === 1) bc.postMessage({ hello: 2, from: id, name }); } else if (m.bye) setPeers(players.filter((p) => p.id !== m.from)); else if (m.from !== id) emit(m.data, m.from); };
+        setPeers([{ id, name, me: true }]); bc.postMessage({ hello: 1, from: id, name }); addEventListener('beforeunload', () => bc.postMessage({ bye: 1, from: id }));
+      }
+    },
+    send(type, data) { if (!joined) api.join(); const msg = { type, data }; if (sendToHost) sendToHost({ type: 'net', op: 'send', data: msg }); else if (ws?.readyState === 1) ws.send(JSON.stringify({ t: 'msg', data: msg })); else bc?.postMessage({ from: id, data: msg }); },
+    on(type, fn) { if (!handlers.has(type)) handlers.set(type, new Set()); handlers.get(type).add(fn); return () => handlers.get(type).delete(fn); },
+    onJoin(fn) { joinFns.add(fn); }, onLeave(fn) { leaveFns.add(fn); },
+    // Share a player's position with everyone; other players appear as copies of `template` (defaults to the player).
+    syncPlayer(entity, { template, rate = 15, color = true } = {}) {
+      api.join(); const ghosts = new Map(); let acc = 0; const myColor = '#' + new THREE.Color().setHSL(Math.random(), 0.7, 0.55).getHexString();
+      if (color) entity.setColor(myColor);
+      // Spread players out a little so two people joining at the same spawn point do not start inside each other.
+      entity.position.x += (Math.random() - 0.5) * 3; entity.position.z += (Math.random() - 0.5) * 3;
+      api.on('__pose', (d, from) => {
+        let g = ghosts.get(from);
+        // Other players are trigger areas: scripts can tell when you touch them, but nobody gets shoved around by network lag.
+        if (!g) { g = game.spawnCopy(template || entity, { position: d.p, physics: 'trigger', scripts: false }); g.name = d.n || 'Player'; if (d.c) g.setColor(d.c); g.tags.add('remote'); ghosts.set(from, g); g._target = new THREE.Vector3(); g._targetRot = 0; game.ui.message((d.n || 'A player') + ' joined', 1.5); }
+        g._target.fromArray(d.p); g._targetRot = d.r; g._seen = game.time.elapsed;
+      });
+      api.onLeave((p) => { const g = ghosts.get(p.id); if (g) { g.destroy(); ghosts.delete(p.id); } });
+      game.addUpdate((dt) => {
+        acc += dt; if (acc >= 1 / rate) { acc = 0; api.send('__pose', { p: entity.position.toArray().map((v) => Math.round(v * 1000) / 1000), r: Math.round(entity.rotation.y * 1000) / 1000, c: myColor, n: game.settings.playerName }); }
+        for (const [pid, g] of ghosts) { if (!g.alive) { ghosts.delete(pid); continue; } g.position.lerp(g._target, Math.min(1, dt * 12)); g.rotation.y += (g._targetRot - g.rotation.y) * Math.min(1, dt * 12); if (game.time.elapsed - g._seen > 6) { g.destroy(); ghosts.delete(pid); } }
+      });
+    },
+    _receive(m) { if (m.op === 'peers') { id = m.id || id; setPeers(m.peers || []); } else if (m.op === 'msg') emit(m.data, m.from); },
+  };
+  return api;
+}
+
+/* ============================== Entities ============================== */
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
+class Entity {
+  constructor(game, obj, rec) { this._g = game; this.object = obj; this.rec = rec; this.name = rec.name || ''; this.id = rec.id; this.tags = new Set(rec.tags || []); this.data = {}; this.alive = true; this.scripts = []; this._timers = []; obj.userData.entity = this; }
+  get position() { return this.object.position; } set position(v) { setVec(this.object.position, v); }
+  get rotation() { return this.object.rotation; } set rotation(v) { if (Array.isArray(v)) this.object.rotation.set(v[0] * DEG, v[1] * DEG, v[2] * DEG); else this.object.rotation.copy(v); }
+  get scale() { return this.object.scale; } set scale(v) { typeof v === 'number' ? this.object.scale.setScalar(v) : setVec(this.object.scale, v); }
+  get visible() { return this.object.visible; } set visible(v) { this.object.visible = !!v; }
+  get body() { return this.object.userData.body || null; }
+  get velocity() { return this.body ? this.body.velocity : (this._vel ||= new THREE.Vector3()); }
+  get onGround() { return this.body ? this.body.onGround : this.position.y <= 0.001; }
+  has(tag) { return this.tags.has(tag); }
+  /** Walk/drive along the world x and z directions (each -1..1) at `speed` units per second. */
+  move(x, z, speed = 5) {
+    const b = this.body; const tx = x * speed, tz = z * speed;
+    if (b && b.type === 'dynamic') { const k = Math.min(1, this._g.time.dt * (b.onGround ? 14 : 4)); b.velocity.x += (tx - b.velocity.x) * k; b.velocity.z += (tz - b.velocity.z) * k; }
+    else { this.position.x += tx * this._g.time.dt; this.position.z += tz * this._g.time.dt; }
+  }
+  moveForward(amount) { this.position.addScaledVector(this.forward(), amount); }
+  turn(degrees) { this.rotation.y += degrees * DEG; }
+  jump(force = 7) { if (!this.onGround) return false; if (this.body) this.body.velocity.y = force; else this.position.y += 0.01; return true; }
+  push(x, y = 0, z = 0) { if (x?.isVector3) ({ x, y, z } = x); const b = this.body; if (b) b.velocity.add(_v1.set(x, y, z).multiplyScalar(1 / b.mass)); }
+  forward() { return new THREE.Vector3(0, 0, 1).applyQuaternion(this.object.quaternion); }
+  lookAt(x, y, z) { const t = x?.object ? x.position : x?.isVector3 ? x : _v1.set(x, y, z); this.object.lookAt(t); }
+  face(target, smooth = 1) { const t = target?.object ? target.position : target; const a = Math.atan2(t.x - this.position.x, t.z - this.position.z); let d = a - this.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); this.rotation.y += d * Math.min(1, smooth); }
+  distanceTo(o) { return this.position.distanceTo(o?.object ? o.position : o); }
+  directionTo(o) { return _v2.subVectors(o?.object ? o.position : o, this.position).normalize().clone(); }
+  setColor(c) { this.object.traverse((m) => { if (m.isMesh && m.material?.color) { if (!m.userData.ownMat) { m.material = m.material.clone(); m.userData.ownMat = true; } m.material.color.set(c); if (m.material.map && !m.userData.keepMap) m.material.map = null; m.material.needsUpdate = true; } }); }
+  setEmissive(c, intensity = 1) { this.object.traverse((m) => { if (m.isMesh && m.material?.emissive) { m.material.emissive.set(c); m.material.emissiveIntensity = intensity; } }); }
+  playAnimation(which = 0, { loop = true, speed = 1 } = {}) {
+    const clips = this.object.userData.animations || []; const clip = typeof which === 'number' ? clips[which] : clips.find((c) => c.name.toLowerCase().includes(String(which).toLowerCase()));
+    if (!clip) return false; this._mixer ||= new THREE.AnimationMixer(this.object); this._g.mixers.add(this._mixer);
+    this._action?.fadeOut(0.2); const a = this._mixer.clipAction(clip); a.reset().setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity).fadeIn(0.2).play(); a.timeScale = speed; a.clampWhenFinished = !loop; this._action = a; return true;
+  }
+  get animations() { return (this.object.userData.animations || []).map((c) => c.name); }
+  destroy() { this._g.destroyEntity(this); }
+  clone(opts = {}) { return this._g.spawnCopy(this, opts); }
+  every(seconds, fn) { this._timers.push({ every: seconds, t: seconds, fn }); }
+  after(seconds, fn) { this._timers.push({ t: seconds, fn, once: true }); }
+}
+function setVec(v, x) { if (Array.isArray(x)) v.fromArray(x); else if (x?.isVector3) v.copy(x); else if (x && typeof x === 'object') v.set(x.x ?? v.x, x.y ?? v.y, x.z ?? v.z); }
+
+const HOOKS = ['start', 'update', 'onCollision', 'onTrigger', 'onTriggerExit', 'onClick', 'onKey', 'onMessage', 'onDestroy'];
+const API_NAMES = ['self', 'scene', 'input', 'time', 'ui', 'audio', 'camera', 'game', 'net', 'THREE', 'vec3', 'random', 'log', 'wait', 'every', 'after'];
+export function compileScript(code, label = 'script') {
+  const body = `"use strict";\n${code}\n;return {${HOOKS.map((k) => `${k}: typeof ${k} === 'function' ? ${k} : null`).join(', ')}};\n//# sourceURL=${String(label).replace(/[^\w.\- ]/g, '_')}.js`;
+  return new Function(...API_NAMES, body); // eslint-disable-line no-new-func
+}
+
+/* ============================== The game ============================== */
+export class Game {
+  constructor(root, data, { host } = {}) {
+    this.root = root; this.data = data; this.host = host || null; this.mixers = new Set(); this.extraUpdates = [];
+    this.sceneId = data.scene.id; this.settings = { ...data.scene.settings };
+    if (!document.getElementById('eg-style')) { const st = document.createElement('style'); st.id = 'eg-style'; st.textContent = STYLE; document.head.append(st); }
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
+    this.renderer.setPixelRatio(Math.min(2, devicePixelRatio)); this.renderer.outputColorSpace = THREE.SRGBColorSpace; this.renderer.shadowMap.enabled = true;
+    root.append(this.renderer.domElement); this.canvas = this.renderer.domElement; this.canvas.tabIndex = 0; this.canvas.style.outline = 'none';
+    this.input = createInput(this.canvas); this.audio = createAudio(data.assets || {}); this.ui = createUI(root);
+    this.net = createNet(this, host ? (m) => host.send(m) : null);
+    this.time = { dt: 0, elapsed: 0, frame: 0, scale: 1 };
+    this.state = {}; this._score = 0; this._lives = null; this.paused = false; this.ended = false; this.listeners = new Map();
+    const unlock = () => this.audio.unlock(); addEventListener('pointerdown', unlock, { once: true }); addEventListener('keydown', unlock, { once: true });
+    new ResizeObserver(() => this.resize()).observe(root);
+    document.addEventListener('visibilitychange', () => { this._last = performance.now(); });
+    this.canvas.addEventListener('click', (e) => this.handleClick(e));
+  }
+  log(...a) { this.host?.send({ type: 'log', level: 'info', text: a.map(fmt).join(' ') }); console.log(...a); }
+  reportError(e, where) { const msg = `${where ? where + ': ' : ''}${e?.message || e}`; this.host?.send({ type: 'log', level: 'error', text: msg, stack: String(e?.stack || '').split('\n').slice(0, 4).join('\n') }); console.error(msg, e); }
+  resize() { const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px'; if (this.camera) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); } this.composer?.setSize(w, h); }
+
+  async start() {
+    const doc = this.data.scene;
+    if (doc.objects.some((o) => o.geometry?.kind === 'text')) await loadFont(this.data.fontURL || './font.json');
+    this.build(JSON.parse(JSON.stringify(doc)));
+    this.resize(); this._last = performance.now();
+    const loop = (t) => { this._raf = requestAnimationFrame(loop); const dt = Math.min(0.05, (t - this._last) / 1000); this._last = t; this.frame(dt); };
+    this._raf = requestAnimationFrame(loop);
+    this.host?.send({ type: 'ready' });
+    const hint = document.createElement('div'); hint.className = 'eg-hint'; hint.textContent = this.hintText(); if (hint.textContent) { this.root.append(hint); setTimeout(() => (hint.style.opacity = '0'), 4500); setTimeout(() => hint.remove(), 5200); }
+  }
+  hintText() {
+    const b = this.data.scene.objects.flatMap((o) => (o.behaviors || []).map((x) => x.type));
+    if (b.includes('player')) return 'WASD or arrow keys to move · Space to jump · drag the mouse to look around';
+    if (b.includes('topdown')) return 'WASD or arrow keys to move';
+    return '';
+  }
+
+  build(doc) {
+    this.doc = doc; this.scene = new THREE.Scene(); this.entities = []; this.byId = new Map(); this.pending = []; this.mixers.clear(); this.extraUpdates = [];
+    this.physics = new Physics({ gravity: doc.settings?.gravity ?? -9.81 });
+    this.physics.onCollision = (a, b, n) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate() }); } };
+    this.physics.onTrigger = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTrigger', eo); this.call(eo, 'onTrigger', et); } };
+    this.physics.onTriggerExit = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTriggerExit', eo); this.call(eo, 'onTriggerExit', et); } };
+    this.env = setupEnvironment(this.scene, this.renderer, doc.settings, null);
+    const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight;
+    this.camera = new THREE.PerspectiveCamera(60, w / h, 0.05, 2000);
+    const camRec = doc.objects.find((o) => o.type === 'camera' && o.camera?.main !== false);
+    if (camRec) { this.camera.position.fromArray(camRec.position); this.camera.rotation.set(...camRec.rotation.map((v) => v * DEG)); this.camera.fov = camRec.camera?.fov || 60; this.camera.updateProjectionMatrix(); }
+    else { this.camera.position.fromArray(doc.camera?.position || [6, 5, 8]); this.camera.lookAt(new THREE.Vector3().fromArray(doc.camera?.target || [0, 0, 0])); }
+    this.camCtl = null; this.shake = { amount: 0, time: 0 };
+    // Build objects in parent order.
+    const ctx = { getAssetURL: (id) => this.data.assets?.[id]?.url, onAsync: () => { } };
+    const recs = doc.objects; const made = new Map();
+    const make = (rec) => {
+      if (made.has(rec.id)) return made.get(rec.id); const o = buildObject(rec, ctx); made.set(rec.id, o);
+      const parent = rec.parent && recs.find((r) => r.id === rec.parent); (parent ? make(parent) : this.scene).add(o);
+      if (o.isLight && o.target) this.scene.add(o.target);
+      return o;
+    };
+    for (const rec of recs) { if (rec.type === 'camera') continue; make(rec); }
+    this.scene.updateMatrixWorld(true);
+    for (const rec of recs) { const o = made.get(rec.id); if (!o || rec.tags?.includes('template')) { if (o) o.visible = false; continue; } this.addEntity(o, rec); }
+    // Composer (bloom) only when asked for.
+    this.composer = null;
+    if ((doc.settings?.bloom || 0) > 0) { const c = new EffectComposer(this.renderer); c.addPass(new RenderPass(this.scene, this.camera)); c.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), doc.settings.bloom, 0.4, 0.82)); c.addPass(new OutputPass()); this.composer = c; }
+    this.started = false;
+  }
+  addEntity(o, rec, { scripts = true } = {}) {
+    const e = new Entity(this, o, rec); this.entities.push(e); this.byId.set(rec.id, e);
+    this.addBody(e, rec);
+    if (scripts) {
+      for (const b of rec.behaviors || []) { const inst = makeBehavior(this, e, b); if (inst) e.scripts.push(inst); }
+      for (const s of rec.scripts || []) { if (!s.code?.trim() || s.enabled === false) continue; this.attachScript(e, s.code, `${rec.name || 'object'} - ${s.name || 'script'}`); }
+      if (rec.graphCode) this.attachScript(e, rec.graphCode, `${rec.name || 'object'} - visual script`);
+      if (rec.type === 'model' && rec.model?.autoplay !== false) e._autoplay = true;
+    }
+    this.pending.push(e); return e;
+  }
+  addBody(e, rec) {
+    if (rec.type !== 'mesh' && rec.type !== 'model') return;
+    let body = rec.physics?.body || 'auto';
+    const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'chase');
+    if (body === 'auto') body = hasPlayer ? 'dynamic' : (rec.behaviors || []).some((b) => b.type === 'collectible' || b.type === 'goal') ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') ? 'kinematic' : rec.visible === false ? 'none' : 'static';
+    if (body === 'none') return;
+    const p = rec.physics || {};
+    const shape = p.shape && p.shape !== 'auto' ? p.shape : hasPlayer && rec.geometry?.kind !== 'sphere' ? 'capsule' : 'auto';
+    this.physics.add(e.object, { type: body === 'trigger' ? 'static' : body, trigger: body === 'trigger' || !!p.trigger, shape, mass: p.mass ?? 1, restitution: p.bounciness ?? (rec.geometry?.kind === 'sphere' && body === 'dynamic' ? 0.3 : 0.02), friction: p.friction ?? (hasPlayer ? 0.2 : 0.6), gravityScale: p.gravity ?? 1 });
+  }
+  attachScript(e, code, label) {
+    try {
+      const factory = compileScript(code, label);
+      const g = this; const timerApi = { every: (s, fn) => e.every(s, fn), after: (s, fn) => e.after(s, fn) };
+      const inst = factory(e, this.sceneApi(), this.input, this.time, this.ui, this.audio, this.cameraApi(), this.gameApi(), this.net, THREE, (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), rand, (...a) => g.log(`[${e.name}]`, ...a), (s) => new Promise((r) => e.after(s, r)), timerApi.every, timerApi.after);
+      inst._label = label; e.scripts.push(inst);
+    } catch (err) { this.reportError(err, `Script "${label}" has an error`); }
+  }
+  call(e, hook, ...args) {
+    if (!e.alive) return;
+    for (const s of e.scripts) { const fn = s[hook]; if (!fn || s._dead) continue; try { const r = fn.apply(s, args); if (r?.catch) r.catch((err) => this.reportError(err, s._label)); } catch (err) { s._errors = (s._errors || 0) + 1; this.reportError(err, s._label || e.name); if (s._errors > 3) { s._dead = true; this.reportError(new Error('Stopped this script after repeated errors.'), s._label); } } }
+  }
+  sceneApi() {
+    if (this._sceneApi) return this._sceneApi; const g = this;
+    return (this._sceneApi = {
+      find: (name) => g.entities.find((e) => e.alive && (e.name === name || e.name.toLowerCase() === String(name).toLowerCase())) || null,
+      findAll: (tagOrName) => g.entities.filter((e) => e.alive && (e.has(tagOrName) || e.name === tagOrName)),
+      get entities() { return g.entities.filter((e) => e.alive); },
+      get player() { return g.entities.find((e) => e.alive && (e.has('player') || (e.rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown'))) || null; },
+      spawn: (what, opts = {}) => g.spawn(what, opts),
+      raycast: (from, dir, dist = 100) => { const h = g.physics.raycast(from?.object ? from.position.clone().add(new THREE.Vector3(0, 0.1, 0)) : from, dir, dist, { ignore: from?.body }); return h ? { entity: h.body.obj.userData.entity, point: h.point, normal: h.normal, distance: h.distance } : null; },
+      get gravity() { return g.physics.gravity.y; }, set gravity(v) { g.physics.gravity.y = v; },
+      get three() { return g.scene; },
+    });
+  }
+  gameApi() {
+    if (this._gameApi) return this._gameApi; const g = this;
+    return (this._gameApi = {
+      get score() { return g._score; }, set score(v) { g._score = v; g.ui.text('__score', 'Score: ' + v, { x: 16, y: 14 }); },
+      get lives() { return g._lives; }, set lives(v) { g._lives = v; g.ui.text('__lives', '♥ ' + v, { right: 16, y: 14 }); if (v <= 0) g.gameApi().over('Out of lives!'); },
+      state: g.state,
+      over: (msg = 'Game over') => g.end(false, msg), win: (msg = 'You win!') => g.end(true, msg),
+      restart: () => g.restart(), pause: () => { g.paused = true; }, resume: () => { g.paused = false; },
+      get paused() { return g.paused; },
+      emit: (evt, data) => { for (const fn of g.listeners.get(evt) || []) try { fn(data); } catch (e) { g.reportError(e, evt); } },
+      on: (evt, fn) => { if (!g.listeners.has(evt)) g.listeners.set(evt, new Set()); g.listeners.get(evt).add(fn); },
+      get time() { return g.time.elapsed; },
+    });
+  }
+  cameraApi() {
+    if (this._camApi) return this._camApi; const g = this;
+    return (this._camApi = {
+      follow: (e, o = {}) => { g.camCtl = { mode: 'follow', target: e, distance: o.distance ?? 7, height: o.height ?? 3, yaw: o.yaw ?? Math.atan2(g.camera.position.x - e.position.x, g.camera.position.z - e.position.z), pitch: o.pitch ?? 0.35, smooth: o.smooth ?? 8, mouse: o.mouse !== false }; },
+      firstPerson: (e, o = {}) => { g.camCtl = { mode: 'first', target: e, height: o.height ?? 0.6, yaw: e.rotation.y + Math.PI, pitch: 0 }; e.object.traverse((m) => { if (m.isMesh) m.layers.set(1); }); },
+      topDown: (e, o = {}) => { g.camCtl = { mode: 'top', target: e, height: o.height ?? 14, tilt: o.tilt ?? 6, smooth: o.smooth ?? 6 }; },
+      fixed: (pos, look) => { g.camCtl = null; setVec(g.camera.position, pos); if (look) g.camera.lookAt(look?.object ? look.position : new THREE.Vector3().fromArray?.(look) || look); },
+      lookAt: (x, y, z) => g.camera.lookAt(x?.object ? x.position : x?.isVector3 ? x : new THREE.Vector3(x, y, z)),
+      shake: (amount = 0.3, seconds = 0.3) => { g.shake = { amount, time: seconds, total: seconds }; },
+      get position() { return g.camera.position; }, get yaw() { return g.camCtl?.yaw ?? 0; },
+      get fov() { return g.camera.fov; }, set fov(v) { g.camera.fov = v; g.camera.updateProjectionMatrix(); },
+      forward: () => { const f = new THREE.Vector3(); g.camera.getWorldDirection(f); f.y = 0; return f.normalize(); },
+      right: () => { const f = new THREE.Vector3(); g.camera.getWorldDirection(f); f.y = 0; f.normalize(); return new THREE.Vector3(-f.z, 0, f.x); },
+      get three() { return g.camera; },
+    });
+  }
+  addUpdate(fn) { this.extraUpdates.push(fn); }
+  spawn(what, opts = {}) {
+    if (typeof what !== 'string' && what?.object) return this.spawnCopy(what, opts);
+    const tmpl = this.entities.find((e) => e.name === what || e.name.toLowerCase() === String(what).toLowerCase()) || (this.doc.objects.find((r) => r.name === what) && { rec: this.doc.objects.find((r) => r.name === what) });
+    if (tmpl) return this.spawnCopy(tmpl, opts);
+    if (!PRIMITIVES[what]) { this.reportError(new Error(`Nothing called "${what}" to spawn. Use a shape (box, sphere, …) or the name of an object.`), 'spawn'); return null; }
+    const rec = newRecord(what, { color: opts.color, params: opts.params, physics: { body: opts.physics || 'dynamic' } });
+    rec.position = opts.position ? toArr(opts.position) : [0, 5, 0]; if (opts.scale) rec.scale = typeof opts.scale === 'number' ? [opts.scale, opts.scale, opts.scale] : toArr(opts.scale);
+    if (opts.name) rec.name = opts.name; if (opts.tags) rec.tags = [...opts.tags];
+    return this.instantiate(rec, opts);
+  }
+  spawnCopy(src, opts = {}) {
+    const rec = JSON.parse(JSON.stringify(src.rec)); rec.id = 'obj_' + Math.random().toString(36).slice(2, 10); rec.tags = (rec.tags || []).filter((t) => t !== 'template'); rec.visible = true; rec.parent = null;
+    if (opts.position) rec.position = toArr(opts.position); else if (src.object) rec.position = src.position.toArray();
+    if (src.object) { rec.rotation = [src.rotation.x / DEG, src.rotation.y / DEG, src.rotation.z / DEG]; }
+    if (opts.physics) rec.physics = { ...(rec.physics || {}), body: opts.physics };
+    if (opts.name) rec.name = opts.name; if (opts.scripts === false) { rec.behaviors = []; rec.scripts = []; rec.graphCode = null; }
+    if (opts.color) rec.material = { ...(rec.material || {}), color: opts.color, preset: undefined };
+    return this.instantiate(rec, opts);
+  }
+  instantiate(rec, opts) {
+    const o = buildObject(rec, { getAssetURL: (id) => this.data.assets?.[id]?.url }); this.scene.add(o); o.updateMatrixWorld(true);
+    const e = this.addEntity(o, rec, { scripts: opts.scripts !== false });
+    if (opts.velocity && e.body) setVec(e.body.velocity, opts.velocity);
+    return e;
+  }
+  destroyEntity(e) {
+    if (!e.alive) return; this.call(e, 'onDestroy'); e.alive = false;
+    if (e.body) this.physics.remove(e.body); e.object.parent?.remove(e.object);
+    e.object.traverse((m) => { if (m.isMesh) { m.geometry?.dispose?.(); if (m.userData.ownMat) m.material?.dispose?.(); } });
+    const i = this.entities.indexOf(e); if (i >= 0) this.entities.splice(i, 1); this.byId.delete(e.id);
+  }
+  handleClick(e) {
+    this.canvas.focus();
+    if (this.input.mouse.locked) return;
+    const r = this.canvas.getBoundingClientRect(); const p = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera);
+    const hit = ray.intersectObjects(this.scene.children, true).find((h) => h.object.visible);
+    let o = hit?.object; while (o && !o.userData.entity) o = o.parent;
+    if (o) this.call(o.userData.entity, 'onClick', hit.point);
+  }
+  end(won, msg) {
+    if (this.ended) return; this.ended = true; this.audio.sfx(won ? 'win' : 'lose');
+    const panel = document.createElement('div'); panel.className = 'eg-panel';
+    panel.innerHTML = `<div><h1></h1><p></p><button type="button">Play again</button></div>`;
+    panel.querySelector('h1').textContent = msg; panel.querySelector('p').textContent = this._score ? `Score: ${this._score}` : won ? 'Nice work!' : 'Give it another go.';
+    panel.querySelector('button').onclick = () => this.restart();
+    this.root.append(panel); this.endPanel = panel; this.input.unlockPointer();
+    this.host?.send({ type: 'log', level: 'info', text: (won ? 'Win: ' : 'Game over: ') + msg });
+  }
+  restart() {
+    this.endPanel?.remove(); this.endPanel = null; this.ended = false; this.paused = false; this._score = 0; this._lives = null; for (const k of Object.keys(this.state)) delete this.state[k];
+    this.listeners.clear(); this.audio.stopAll(); this.ui.clear(); this.env?.dispose();
+    this.scene.traverse((m) => { if (m.isMesh) { m.geometry?.dispose?.(); } });
+    this._sceneApi = this._gameApi = this._camApi = null; this.time.elapsed = 0; this.time.frame = 0;
+    this.build(JSON.parse(JSON.stringify(this.data.scene)));
+  }
+  frame(dtReal) {
+    const dt = this.paused || this.ended ? 0 : dtReal * this.time.scale;
+    this.time.dt = dt; this.time.elapsed += dt; this.time.frame++;
+    if (this.pending.length) { const list = this.pending; this.pending = []; for (const e of list) { if (e._autoplay) e.playAnimation(0); this.call(e, 'start'); } }
+    if (dt > 0) {
+      for (const e of this.entities.slice()) {
+        if (!e.alive) continue;
+        this.call(e, 'update', dt);
+        if (e._timers.length) for (const t of e._timers.slice()) { t.t -= dt; if (t.t <= 0) { try { t.fn(); } catch (err) { this.reportError(err, e.name); } if (t.once) e._timers.splice(e._timers.indexOf(t), 1); else t.t += t.every; } }
+        if (!e.body && e._vel && e._vel.lengthSq()) e.position.addScaledVector(e._vel, dt);
+        if (e.rec.anim?.length) applyAnimDelta(e, this.time.elapsed - dt, this.time.elapsed);
+      }
+      for (const fn of this.extraUpdates) try { fn(dt); } catch (err) { this.reportError(err, 'update'); }
+      this.physics.step(dt);
+      for (const e of this.entities) if (e.alive && e.position.y < -60 && e.body?.type === 'dynamic') { if (this.sceneApi().player === e) this.end(false, 'You fell!'); else e.destroy(); }
+      for (const m of this.mixers) m.update(dt);
+    }
+    this.updateCamera(dtReal);
+    this.input._endFrame();
+    if (this.composer) this.composer.render(); else this.renderer.render(this.scene, this.camera);
+    if (this.time.frame % 30 === 0) this.host?.send({ type: 'stats', fps: Math.round(1 / Math.max(1e-3, dtReal)), entities: this.entities.length });
+  }
+  updateCamera(dt) {
+    const c = this.camCtl, cam = this.camera; const m = this.input.mouse;
+    if (c?.target && !c.target.alive) this.camCtl = null;
+    if (c?.mode === 'follow') {
+      if (c.mouse && (m.locked || m.left || m.right)) { c.yaw -= m.dx * 0.005; c.pitch = Math.max(-0.2, Math.min(1.2, c.pitch + m.dy * 0.004)); }
+      if (this.input.key('q')) c.yaw += dt * 2; if (this.input.key('e')) c.yaw -= dt * 2;
+      c.distance = Math.max(2, Math.min(30, c.distance + m.wheel * 0.8));
+      const t = c.target.position; const want = new THREE.Vector3(t.x + Math.sin(c.yaw) * Math.cos(c.pitch) * c.distance, t.y + c.height * 0.4 + Math.sin(c.pitch) * c.distance, t.z + Math.cos(c.yaw) * Math.cos(c.pitch) * c.distance);
+      cam.position.lerp(want, Math.min(1, dt * c.smooth)); cam.lookAt(t.x, t.y + c.height * 0.25, t.z);
+    } else if (c?.mode === 'first') {
+      if (m.locked || m.left) { c.yaw -= m.dx * 0.0025; c.pitch = Math.max(-1.45, Math.min(1.45, c.pitch - m.dy * 0.0025)); }
+      const t = c.target.position; cam.position.set(t.x, t.y + c.height, t.z); cam.rotation.set(c.pitch, c.yaw, 0, 'YXZ'); c.target.rotation.y = c.yaw + Math.PI;
+      cam.layers.enable(0); cam.layers.disable(1);
+    } else if (c?.mode === 'top') {
+      const t = c.target.position; cam.position.lerp(new THREE.Vector3(t.x, t.y + c.height, t.z + c.tilt), Math.min(1, dt * c.smooth)); cam.lookAt(t);
+    }
+    if (this.shake.time > 0) { this.shake.time -= dt; const k = this.shake.amount * (this.shake.time / this.shake.total); cam.position.add(new THREE.Vector3((Math.random() - 0.5) * k, (Math.random() - 0.5) * k, (Math.random() - 0.5) * k)); }
+  }
+  dispose() { cancelAnimationFrame(this._raf); this.audio.stopAll(); this.env?.dispose(); this.renderer.dispose(); }
+}
+const toArr = (v) => (Array.isArray(v) ? v : v?.isVector3 ? v.toArray() : [v?.x || 0, v?.y || 0, v?.z || 0]);
+const rand = (a, b) => { if (Array.isArray(a)) return a[Math.floor(Math.random() * a.length)]; if (a == null) return Math.random(); if (b == null) { b = a; a = 0; } return a + Math.random() * (b - a); };
+const fmt = (v) => { if (v?.isVector3) return `(${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)})`; if (v instanceof Entity) return `[${v.name}]`; if (typeof v === 'object') { try { return JSON.stringify(v); } catch { return String(v); } } return String(v); };
+
+// 3D-app animations (spin, float, …) applied as small per-frame changes so they combine with scripts and physics.
+function applyAnimDelta(e, t0, t1) {
+  const o = e.object;
+  for (const b of e.rec.anim) {
+    const sp = b.speed ?? (b.type === 'spin' ? 90 : b.type === 'orbit' ? 30 : b.type === 'pulse' ? 1 : 0.5);
+    if (b.type === 'spin') o.rotation[b.axis || 'y'] += sp * DEG * (t1 - t0);
+    else if (b.type === 'bob') o.position.y += (Math.sin(t1 * sp * Math.PI * 2) - Math.sin(t0 * sp * Math.PI * 2)) * (b.height ?? 0.25);
+    else if (b.type === 'pulse') { const a = b.amount ?? 0.08; o.scale.multiplyScalar((1 + Math.sin(t1 * sp * Math.PI * 2) * a) / (1 + Math.sin(t0 * sp * Math.PI * 2) * a)); }
+    else if (b.type === 'orbit') { const r = b.radius ?? 2; o.position.x += (Math.cos(t1 * sp * DEG) - Math.cos(t0 * sp * DEG)) * r; o.position.z += (Math.sin(t1 * sp * DEG) - Math.sin(t0 * sp * DEG)) * r; }
+    else if (b.type === 'sway') o.rotation.z += (Math.sin(t1 * sp * Math.PI * 2) - Math.sin(t0 * sp * Math.PI * 2)) * (b.angle ?? 10) * DEG;
+  }
+}
+
+/* ============================== Behavior implementations ============================== */
+function makeBehavior(g, self, b) {
+  const p = { ...(BEHAVIORS[b.type]?.params || {}), ...b };
+  const input = g.input, cam = () => g.cameraApi(), game = () => g.gameApi(), isPlayer = (o) => o && (o.has('player') || (o.rec.behaviors || []).some((x) => x.type === 'player' || x.type === 'topdown'));
+  switch (b.type) {
+    case 'player': return {
+      _label: 'Player behavior',
+      start() { self.tags.add('player'); if (p.camera === 'first-person') cam().firstPerson(self); else if (p.camera !== 'fixed') cam().follow(self, { distance: 7, height: 3 }); },
+      update(dt) {
+        const ax = input.axis('horizontal'), az = input.axis('vertical');
+        let dir;
+        if (p.camera === 'fixed') dir = new THREE.Vector3(ax, 0, -az);
+        else { const f = cam().forward(), r = cam().right(); dir = f.multiplyScalar(az).add(r.multiplyScalar(ax)); }
+        if (dir.lengthSq() > 1) dir.normalize();
+        const sprint = input.key('shift') ? 1.6 : 1; self.move(dir.x, dir.z, p.speed * sprint);
+        if (dir.lengthSq() > 0.01 && p.camera !== 'first-person') { const a = Math.atan2(dir.x, dir.z); let d = a - self.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); self.rotation.y += d * Math.min(1, dt * 12); }
+        if (input.pressed('space') && self.jump(p.jump)) g.audio.sfx('jump');
+      },
+    };
+    case 'topdown': return {
+      _label: 'Top-down behavior',
+      start() { self.tags.add('player'); cam().topDown(self, { height: p.height }); },
+      update(dt) { const dir = new THREE.Vector3(input.axis('horizontal'), 0, -input.axis('vertical')); if (dir.lengthSq() > 1) dir.normalize(); self.move(dir.x, dir.z, p.speed); if (dir.lengthSq() > 0.01) { const a = Math.atan2(dir.x, dir.z); let d = a - self.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); self.rotation.y += d * Math.min(1, dt * 12); } },
+    };
+    case 'collectible': return { _label: 'Collectible', onTrigger(other) { if (!isPlayer(other) || self._got) return; self._got = true; game().score = game().score + (+p.points || 1); if (p.sound) g.audio.play(p.sound); self.destroy(); if (!g.entities.some((e) => e.alive && (e.rec.behaviors || []).some((x) => x.type === 'collectible'))) g.gameApi().emit('allCollected'); } };
+    case 'goal': return { _label: 'Goal', onTrigger(other) { if (isPlayer(other)) game().win(p.message); }, onCollision(other) { if (isPlayer(other)) game().win(p.message); } };
+    case 'hazard': return { _label: 'Hazard', onCollision(other) { if (isPlayer(other)) { cam().shake(0.4, 0.3); if (game().lives != null) { game().lives = game().lives - 1; g.audio.sfx('hit'); } else game().over(p.message); } }, onTrigger(other) { this.onCollision(other); } };
+    case 'chase': return { _label: 'Chase', update(dt) { const pl = g.sceneApi().player; if (!pl || pl === self) return; const d = self.distanceTo(pl); if (d < p.range && d > 0.6) { const dir = self.directionTo(pl); self.move(dir.x, dir.z, p.speed); self.face(pl, dt * 8); } else self.move(0, 0, 0); } };
+    case 'patrol': { let t = 0; const start = self.position.clone(); return { _label: 'Patrol', update(dt) { t += dt; const off = Math.sin((t * p.speed / Math.max(0.1, p.distance)) * Math.PI) * p.distance; const pos = start.clone(); pos[p.axis || 'x'] += off; self.position.copy(pos); } }; }
+    case 'spin': return { _label: 'Spin', update(dt) { self.rotation[p.axis || 'y'] += p.speed * DEG * dt; } };
+    case 'bob': { let t = 0; return { _label: 'Float', update(dt) { const a = Math.sin(t * p.speed * Math.PI * 2); t += dt; self.position.y += (Math.sin(t * p.speed * Math.PI * 2) - a) * p.height; } }; }
+    case 'bounce': return { _label: 'Bounce pad', onCollision(other, info) { if (other.body?.type === 'dynamic' && info.normal.y < -0.5) { other.body.velocity.y = p.force; g.audio.sfx('jump'); } }, onTrigger(other) { if (other.body?.type === 'dynamic') { other.body.velocity.y = p.force; g.audio.sfx('jump'); } } };
+    case 'spawner': { let t = 0; const made = []; return { _label: 'Spawner', update(dt) { t += dt; if (t < p.every) return; t = 0; for (let i = made.length - 1; i >= 0; i--) if (!made[i].alive) made.splice(i, 1); if (made.length >= p.max) return; const pos = self.position.clone().add(new THREE.Vector3(rand(-p.spread, p.spread), 0, rand(-p.spread, p.spread))); const e = p.object ? g.spawn(p.object, { position: pos }) : g.spawn('sphere', { position: pos, color: '#' + new THREE.Color().setHSL(Math.random(), 0.7, 0.55).getHexString() }); if (e) made.push(e); } }; }
+    case 'shooter': return { _label: 'Shooter', update() { if (!input.pressed('mouse0') && !input.pressed('f')) return; const dir = new THREE.Vector3(); g.camera.getWorldDirection(dir); const from = self.position.clone().add(new THREE.Vector3(0, 0.5, 0)).addScaledVector(dir, 0.8); const s = g.spawn('sphere', { position: from, color: p.color, params: { radius: p.size, detail: 12 }, physics: 'dynamic', name: 'Bullet', tags: ['bullet'] }); if (!s) return; s.body.gravityScale = 0.15; s.body.velocity.copy(dir.multiplyScalar(p.speed)); s.after(3, () => s.destroy()); g.audio.sfx('laser'); } };
+    case 'lifetime': return { _label: 'Lifetime', start() { self.after(p.seconds, () => self.destroy()); } };
+    case 'clickable': return { _label: 'Clickable', onClick() { g.ui.message(p.message, 2); g.audio.sfx('click'); } };
+    case 'music': return { _label: 'Music', start() { if (p.sound) g.audio.play(p.sound, { volume: p.volume, loop: p.loop }); } };
+  }
+  return null;
+}
+
+/* ============================== Boot (inside the game page) ============================== */
+export async function boot() {
+  const root = document.getElementById('game') || document.body;
+  let data = window.__GAME__;
+  if (!data) {
+    const [scene, assets] = await Promise.all([fetch('./scene.json').then((r) => r.json()), fetch('./assets.json').then((r) => r.json()).catch(() => ({}))]);
+    data = { scene, assets, bridge: new URLSearchParams(location.search).has('bridge') };
+  }
+  let host = null;
+  if (data.bridge && window.parent !== window) {
+    host = { send: (m) => window.parent.postMessage({ __enterprise: true, ...m }, '*') };
+    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'restart') game.restart(); });
+    addEventListener('error', (e) => host.send({ type: 'log', level: 'error', text: e.message }));
+    addEventListener('unhandledrejection', (e) => host.send({ type: 'log', level: 'error', text: String(e.reason?.message || e.reason) }));
+  }
+  const game = new Game(root, data, { host }); window.game = game;
+  try { await game.start(); } catch (e) { game.reportError(e, 'Could not start the game'); }
+  if (window.parent === window) root.querySelector('canvas')?.focus(); // inside Enterprise the Play window focuses the frame itself
+}
