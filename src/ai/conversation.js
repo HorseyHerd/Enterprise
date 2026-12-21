@@ -78,11 +78,12 @@ export function createConversation(opts) {
     const body = h('div.msg-body');
     if (m.thinking) body.append(h('details.msg-think', h('summary', icon('brain', 13), 'Thought process'), h('div.msg-think-text', m.thinking)));
     for (const t of m.tools || []) body.append(toolCard(t));
-    body.append(renderMarkdown(visibleText(m.content || ''), { codeActions: opts.codeActions }));
+    const shown = visibleText(m.display ?? m.content ?? '');
+    body.append(renderMarkdown(shown, { codeActions: opts.codeActions }));
     const actions = h('div.msg-actions',
-      iconBtn('copy', 'Copy', async () => { await copyText(m.content); toast('Copied', { ms: 1200 }); }, { size: 'sm' }),
+      iconBtn('copy', 'Copy', async () => { await copyText(shown); toast('Copied', { ms: 1200 }); }, { size: 'sm' }),
       m === messages[messages.length - 1] ? iconBtn('refresh-cw', 'Regenerate', () => regenerate(), { size: 'sm' }) : null,
-      ...(opts.messageActions || []).map((a) => iconBtn(a.icon, a.label, () => a.run(m.content), { size: 'sm' })),
+      ...(opts.messageActions || []).map((a) => iconBtn(a.icon, a.label, () => a.run(shown), { size: 'sm' })),
       m.engine ? h('span.msg-engine', m.engine) : null);
     return h('div.msg.assistant', h('div.msg-avatar', icon('sparkles', 14)), h('div.msg-main', body, actions));
   }
@@ -123,6 +124,7 @@ export function createConversation(opts) {
     const view = renderMessage(am); log.append(view); scroll();
     const body = view.querySelector('.msg-body');
     const typing = h('div.typing', h('span'), h('span'), h('span')); body.append(typing);
+    const statusEl = h('div.msg-status');
     let thinkEl = null, mdEl = null, pending = false;
     const paint = () => {
       pending = false; typing.remove();
@@ -130,7 +132,7 @@ export function createConversation(opts) {
       if (mdEl) mdEl.replaceWith(nm); else body.append(nm);
       mdEl = nm; scroll();
     };
-    const history = messages.slice(0, -1).filter((m) => !m.uiOnly).map((m) => ({ role: m.role, content: m.content, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id, name: m.name, _raw: m._raw }));
+    const history = messages.slice(0, -1).filter((m) => !m.uiOnly).map((m) => ({ role: m.role, content: m.content, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id, name: m.name, _raw: m._raw, _toolResults: m._toolResults }));
     try {
       const tools = opts.getTools?.() || [];
       const applyAll = { on: false };
@@ -149,7 +151,9 @@ export function createConversation(opts) {
           const old = body.querySelector(`.tool-card[data-id="${call.id}"]`); if (old) { const nc = toolCard(t); nc.dataset.id = call.id; old.replaceWith(nc); }
         },
         approve: (call, tool) => settings.get('ai.helpStyle') === 'apply' || applyAll.on ? true : askApproval(body, call, tool, applyAll),
+        onStatus: (t) => { if (t) { statusEl.textContent = t; if (!statusEl.isConnected) body.append(statusEl); scroll(); } else statusEl.remove(); },
       });
+      statusEl.remove();
       typing.remove(); paint();
       // Keep the full transcript (tool turns included) for the next request, but show the merged reply.
       const extra = res.messages.slice(history.length);
@@ -157,12 +161,17 @@ export function createConversation(opts) {
       extra.forEach((m, i) => { m.hidden = true; m.uiOnly = false; });
       messages.push(...extra.slice(0, -1));
       const finalMsg = extra[extra.length - 1] || { role: 'assistant', content: am.content };
-      Object.assign(finalMsg, { hidden: false, content: am.content, thinking: am.thinking, tools: am.tools, engine: am.engine });
+      // The model keeps seeing only its own last step (earlier steps are in the hidden messages);
+      // the merged text of every step is just what the chat shows.
+      Object.assign(finalMsg, { hidden: false, display: am.content, thinking: am.thinking, tools: am.tools, engine: am.engine });
       messages.push(finalMsg);
     } catch (e) {
-      typing.remove();
+      typing.remove(); statusEl.remove();
       if (e.name === 'AbortError' || /abort/i.test(e.message)) { am.content += am.content ? '\n\n_Stopped._' : '_Stopped._'; }
-      else { am.content += (am.content ? '\n\n' : '') + '⚠ ' + e.message; am.error = true; }
+      else {
+        // Shown in the chat, but never sent back to the model as if it had said it.
+        am.content += (am.content ? '\n\n' : '') + '⚠ ' + e.message; am.error = true; am.uiOnly = true;
+      }
       paint();
     } finally {
       busy = false; ctrl = null; sendBtn.classList.remove('hidden'); stopBtn.classList.add('hidden');

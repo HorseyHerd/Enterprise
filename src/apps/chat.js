@@ -73,7 +73,7 @@ export default async function create(ctx) {
       let c = chats.find((x) => x.id === currentId);
       if (!c && messages.length) { c = { id: currentId = uid('chat'), title: '', created: Date.now(), messages: [] }; chats.unshift(c); }
       if (!c) return;
-      c.messages = messages.filter((m) => !m.uiOnly).map(({ role, content, tool_calls, tool_call_id, name, _raw, hidden, thinking, tools, engine }) => ({ role, content, tool_calls, tool_call_id, name, _raw, hidden, thinking, tools, engine }));
+      c.messages = messages.filter((m) => !m.uiOnly).map(({ role, content, display, tool_calls, tool_call_id, name, _raw, _toolResults, hidden, thinking, tools, engine }) => ({ role, content, display, tool_calls, tool_call_id, name, _raw, _toolResults, hidden, thinking, tools, engine }));
       c.updated = Date.now();
       if (!c.title) { const first = messages.find((m) => m.role === 'user'); const t = typeof first?.content === 'string' ? first.content : first?.content?.find?.((p) => p.type === 'text')?.text || 'Image chat'; c.title = t.slice(0, 60); }
       saveChats(); renderList();

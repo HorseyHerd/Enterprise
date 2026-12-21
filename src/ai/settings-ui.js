@@ -1,7 +1,7 @@
 // Settings → AI models & keys.
 import { h, clear, fmtBytes } from '../core/dom.js';
 import { icon } from '../core/icons.js';
-import { button, textInput, select, toggle, field, toast, badge, spinner, section, confirmDialog } from '../core/ui.js';
+import { button, textInput, select, toggle, field, toast, badge, spinner, section, confirmDialog, num } from '../core/ui.js';
 import { platform } from '../core/platform.js';
 import { settings } from '../core/settings.js';
 import { ai, modelLabel } from './ai.js';
@@ -68,6 +68,13 @@ function localSection() {
   return wrap;
 }
 
+/** How much the model can hold at once. Long chats are shortened to fit, so this should match the server. */
+function contextField(pid) {
+  const c = ai.config(pid);
+  const hint = pid === 'custom' ? 'Match your server’s context size. Longer chats are shortened to fit.' : `Match the context length the model is loaded with in ${PROVIDERS[pid].name} (4096 unless you changed it). Longer chats are shortened to fit.`;
+  return field('Context length (tokens)', h('div.row', num({ value: c.context || (pid === 'custom' ? 8192 : 4096), min: 1024, max: 2000000, step: 1024, width: 110, onChange: (v) => ai.setConfig(pid, { context: v }) }), h('span.small.muted', hint)), { inline: false });
+}
+
 function detectedSection() {
   const wrap = h('div.stack', h('div.muted', 'Looking…'));
   ai.detect().then(() => {
@@ -76,6 +83,7 @@ function detectedSection() {
       const p = PROVIDERS[pid]; const found = ai.detected[pid] || [];
       wrap.append(h('div.model-row', h('div.model-info', h('div.model-name', p.name), h('div.small.muted', found.length ? `${found.length} model${found.length > 1 ? 's' : ''}: ${found.slice(0, 4).join(', ')}${found.length > 4 ? '…' : ''}` : 'Not running. ' + p.desc)),
         found.length ? badge('Connected', 'ok') : button({ label: 'Get it', icon: 'external-link', size: 'sm', variant: 'ghost', onClick: () => platform.openExternal(p.site) })));
+      if (found.length) wrap.append(contextField(pid));
     }
   });
   return wrap;
@@ -94,6 +102,7 @@ function cloudSection() {
     if (p.needsKey) body.append(field('API key', h('div.row.grow', textInput({ type: 'password', value: c.key || '', placeholder: 'Paste your ' + p.name + ' key', onChange: (v) => { ai.setConfig(pid, { key: v.trim() }); setBadge(); } }), p.keyUrl ? button({ label: 'Get a key', icon: 'external-link', size: 'sm', variant: 'ghost', onClick: () => platform.openExternal(p.keyUrl) }) : null), { inline: false }));
     if (p.editableUrl || pid === 'custom') body.append(field('Server address', textInput({ value: c.baseUrl || p.baseUrl || '', placeholder: 'http://127.0.0.1:8080/v1', onChange: (v) => ai.setConfig(pid, { baseUrl: v.trim() }) }), { inline: false }));
     if (!p.needsKey) body.append(field('Enabled', toggle({ value: !!c.enabled, onChange: (v) => { ai.setConfig(pid, { enabled: v }); setBadge(); } })));
+    if (pid === 'custom') body.append(contextField(pid));
     if (p.caps.includes('chat')) {
       const models = c.models?.length ? c.models : p.models || [];
       const sel = select({ options: models.length ? models.map((m) => ({ value: m, label: modelLabel(pid, m) })) : [{ value: '', label: '(fetch the list or type below)' }], value: c.model || p.defaultModel, onChange: (v) => ai.setConfig(pid, { model: v }) });

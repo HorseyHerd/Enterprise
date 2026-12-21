@@ -5,6 +5,7 @@ import { bus } from '../core/bus.js';
 import { platform } from '../core/platform.js';
 import { commands } from '../core/commands.js';
 import { PROVIDERS } from './providers.js';
+import { inputBudget, fitConversation, toolResultCap, classifyError, retryDelay, friendlyError, sleep } from './context.js';
 
 const adapters = {
   openai: () => import('./adapters/openai.js'),
@@ -13,6 +14,9 @@ const adapters = {
 };
 
 const detected = { local: null, ollama: null, lmstudio: null }; // null = unknown, [] = none, [models] = found
+// When a model says a request was too long, remember the size that worked so the next message fits the first time.
+// The key includes the context setting, so changing it in Settings starts fresh.
+const learnedBudget = new Map();
 
 export const ai = {
   PROVIDERS,
@@ -83,22 +87,54 @@ export const ai = {
     const tools = opts.tools || [];
     const nativeTools = tools.length && mod.supportsTools(eng, conf);
     let messages = [...opts.messages];
+    // Everything sent must fit in the model's memory (context window): see context.js.
+    const fullBudget = inputBudget(eng, ai.config(eng.provider), detected.localInfo);
+    const learnKey = eng.id + ':' + (ai.config(eng.provider).context || '') + ':' + (detected.localInfo?.context || '');
+    let budget = Math.min(fullBudget, learnedBudget.get(learnKey) ?? Infinity);
+    const resultCap = toolResultCap(budget);
+    let runStart = messages.length - 1; while (runStart > 0 && messages[runStart].role !== 'user') runStart--;
     let system = opts.system || '';
-    if (tools.length && !nativeTools) system += '\n\n' + textToolProtocol(tools);
+    if (tools.length && !nativeTools) system += '\n\n' + textToolProtocol(tools, budget < 12000);
     if (opts.json) system += '\n\nRespond with valid JSON only, no prose, no code fences.';
-    let full = '', steps = 0;
+    let full = '', steps = 0, shrinks = 0, waits = 0;
     const maxSteps = opts.maxSteps ?? 16;
     bus.emit('ai:busy', true);
     try {
       while (true) {
         steps++;
-        let turnText = '';
-        const res = await mod.turn({
-          engine: eng, conf, system, messages, tools: nativeTools ? tools : [], signal: opts.signal, json: opts.json,
-          effort: opts.effort, maxTokens: opts.maxTokens, purpose: opts.purpose,
-          onText: (d) => { turnText += d; full += d; opts.onText?.(d, full); },
-          onThinking: opts.onThinking,
-        });
+        let turnText = '', res;
+        // One model turn, retried when the provider says the request is too long (sent shorter) or rate-limited (after a pause).
+        while (true) {
+          const fit = fitConversation({ system, messages, budget, runStart });
+          let streamed = false;
+          try {
+            res = await mod.turn({
+              engine: eng, conf, system: fit.system, messages: fit.messages, tools: nativeTools ? tools : [], signal: opts.signal, json: opts.json,
+              effort: opts.effort, maxTokens: opts.maxTokens, purpose: opts.purpose,
+              onText: (d) => { if (!streamed) { streamed = true; opts.onStatus?.(''); } turnText += d; full += d; opts.onText?.(d, full); },
+              onThinking: opts.onThinking,
+            });
+            // Remember a size that worked after shortening; otherwise creep back up in case the server got more memory.
+            if (shrinks) learnedBudget.set(learnKey, budget);
+            else if (learnedBudget.has(learnKey)) learnedBudget.set(learnKey, Math.min(fullBudget, Math.round(learnedBudget.get(learnKey) * 1.05)));
+            break;
+          } catch (e) {
+            if (opts.signal?.aborted || e?.name === 'AbortError') throw e;
+            const kind = classifyError(e);
+            if (!streamed && kind === 'context' && shrinks < 3) {
+              shrinks++; budget = Math.max(800, Math.floor(Math.min(budget, fit.tokens) * 0.55));
+              opts.onStatus?.('The conversation was too long for this model. Shortening it and trying again…');
+              continue;
+            }
+            if (!streamed && (kind === 'rate' || kind === 'busy') && waits < 3 && !e?.noRetry) {
+              const ms = retryDelay(e, waits++);
+              opts.onStatus?.(`${eng.providerName} ${kind === 'rate' ? 'asked us to slow down' : 'is busy'}. Trying again in ${Math.round(ms / 1000)} s…`);
+              await sleep(ms, opts.signal); opts.onStatus?.('');
+              continue;
+            }
+            throw friendlyError(e, kind, eng);
+          }
+        }
         let calls = res.toolCalls || [];
         let assistantText = res.text ?? turnText;
         if (tools.length && !nativeTools) { const parsed = parseTextTools(assistantText, tools); calls = parsed.calls; }
@@ -124,8 +160,9 @@ export const ai = {
           opts.onToolResult?.(call, result);
           results.push({ call, result });
         }
-        if (nativeTools) for (const { call, result } of results) messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: stringifyResult(result), is_error: !!result?.error });
-        else messages.push({ role: 'user', content: 'Tool results:\n' + results.map(({ call, result }) => `<result name="${call.name}">\n${stringifyResult(result)}\n</result>`).join('\n') + '\nContinue. If the task is done, reply with a short summary and no more tool calls.' });
+        const cap = Math.floor(resultCap / (nativeTools ? 1 : Math.max(1, results.length)));
+        if (nativeTools) for (const { call, result } of results) messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: stringifyResult(result, cap), is_error: !!result?.error });
+        else messages.push({ role: 'user', _toolResults: true, content: 'Tool results:\n' + results.map(({ call, result }) => `<result name="${call.name}">\n${stringifyResult(result, cap)}\n</result>`).join('\n') + '\nContinue. If the task is done, reply with a short summary and no more tool calls.' });
         if (opts.signal?.aborted) break;
         full += '\n\n'; opts.onText?.('\n\n', full);
       }
@@ -172,12 +209,14 @@ function providerConf(pid) {
 }
 
 /* ---------- Text tool protocol (for models without native tool calling) ---------- */
-function textToolProtocol(tools) {
+function textToolProtocol(tools, compact) {
+  // Small local models have little memory, so they get a short signature per tool instead of the full JSON schema.
+  const sig = (t) => { const props = t.parameters?.properties || {}; const req = t.parameters?.required || []; return Object.entries(props).map(([k, v]) => `${k}${req.includes(k) ? '' : '?'}: ${v.enum ? v.enum.map((x) => JSON.stringify(x)).join('|') : v.type || 'any'}`).join(', '); };
   return `You can use tools. To call a tool, write a block exactly like this (one block per call, JSON arguments):
 <tool name="TOOL_NAME">{"arg": "value"}</tool>
 After your tool blocks, stop and wait: the results will be sent back to you. Only call tools when needed. When the task is finished, answer normally without tool blocks.
 Available tools:
-${tools.map((t) => `- ${t.name}: ${t.description}\n  arguments (JSON schema): ${JSON.stringify(t.parameters?.properties || {})}`).join('\n')}`;
+${tools.map((t) => compact ? `- ${t.name}(${sig(t)}): ${t.description}` : `- ${t.name}: ${t.description}\n  arguments (JSON schema): ${JSON.stringify(t.parameters?.properties || {})}`).join('\n')}`;
 }
 function parseTextTools(text, tools) {
   const calls = []; const re = /<tool\s+name="([\w.-]+)"\s*>([\s\S]*?)<\/tool>/g; let m;
@@ -189,7 +228,13 @@ function parseTextTools(text, tools) {
   return { calls };
 }
 const stripToolBlocks = (t) => t.replace(/<tool\s+name="[\w.-]+"\s*>[\s\S]*?<\/tool>/g, '').replace(/\n{3,}/g, '\n\n');
-function stringifyResult(r) { if (typeof r === 'string') return r.slice(0, 60000); try { return JSON.stringify(r, null, 1).slice(0, 60000); } catch { return String(r); } }
+function stringifyResult(r, cap = 60000) {
+  let t; if (typeof r === 'string') t = r; else { try { t = JSON.stringify(r, null, 1); } catch { t = String(r); } }
+  if (t == null) t = String(r);
+  if (t.length <= cap) return t;
+  const head = Math.floor(cap * 0.75); // keep the start and the end; say how much was left out so the model can ask for less
+  return t.slice(0, head) + `\n…[${t.length - cap} characters left out to save memory]…\n` + t.slice(t.length - (cap - head));
+}
 
 export function parseJSONLoose(text) {
   if (typeof text !== 'string') return text;

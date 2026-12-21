@@ -29,5 +29,17 @@ export async function errorFrom(res, provider) {
   try { const j = await res.json(); detail = j.error?.message || j.error?.status || j.message || j.detail || JSON.stringify(j).slice(0, 300); }
   catch { try { detail = (await res.text()).slice(0, 300); } catch { } }
   const hint = res.status === 401 || res.status === 403 ? ' Check your API key in Settings → AI models & keys.' : res.status === 429 ? ' You hit a rate limit or ran out of credits.' : res.status === 404 ? ' The model name may be wrong.' : '';
-  return new Error(`${provider} error ${res.status}: ${detail || res.statusText}.${hint}`);
+  const err = new Error(`${provider} error ${res.status}: ${detail || res.statusText}.${hint}`);
+  err.status = res.status; err.retryAfter = retryAfterMs(res.headers);
+  return err;
+}
+
+/** The server's requested wait before retrying, in ms (Retry-After as seconds or a date, or retry-after-ms). */
+function retryAfterMs(headers) {
+  try {
+    const ms = +headers.get('retry-after-ms'); if (ms > 0) return ms;
+    const v = headers.get('retry-after'); if (!v) return 0;
+    if (/^\d+(\.\d+)?$/.test(v.trim())) return +v * 1000;
+    const t = Date.parse(v); return t > Date.now() ? t - Date.now() : 0;
+  } catch { return 0; }
 }

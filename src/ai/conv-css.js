@@ -1,4 +1,6 @@
 export const CONV_CSS = `
+.msg-status { font-size: 12px; color: var(--text-3); margin: 6px 0; display: flex; align-items: center; gap: 6px; }
+.msg-status::before { content: ''; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: spin 0.8s linear infinite; flex: none; }
 .conv { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .conv-log { flex: 1; overflow-y: auto; padding: 18px 18px 8px; display: flex; flex-direction: column; gap: 18px; user-select: text; }
 .conv.compact .conv-log { padding: 14px 12px 6px; gap: 14px; }

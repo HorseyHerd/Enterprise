@@ -7,7 +7,7 @@ import os from 'node:os';
 
 export function createLLM({ modelsDir, log = console.log }) {
   let mod = null, llama = null, loadError = null;
-  let model = null, context = null, loadedId = null, loading = null;
+  let model = null, context = null, sequence = null, loadedId = null, loading = null;
   const downloads = {};     // id -> {received, total, done, error, downloader}
   const manifestPath = path.join(modelsDir, 'enterprise-models.json');
   let queue = Promise.resolve();
@@ -32,7 +32,7 @@ export function createLLM({ modelsDir, log = console.log }) {
     const man = readManifest();
     const models = Object.entries(man).map(([id, m]) => ({ id, name: m.name, by: m.by, license: m.license, file: m.file, size: m.size, downloaded: fs.existsSync(m.file), loaded: id === loadedId }));
     const dl = {}; for (const [id, d] of Object.entries(downloads)) dl[id] = { received: d.received, total: d.total, done: d.done, error: d.error };
-    return { available, reason, gpu, ram: os.totalmem(), modelsDir, models, downloads: dl, loaded: loadedId };
+    return { available, reason, gpu, ram: os.totalmem(), modelsDir, models, downloads: dl, loaded: loadedId, context: context?.contextSize ?? null };
   }
 
   async function download({ id, uri, name, by, license }) {
@@ -82,16 +82,22 @@ export function createLLM({ modelsDir, log = console.log }) {
       const l = await engine();
       log('[llm] loading', m.file);
       model = await l.loadModel({ modelPath: m.file });
+      // As much memory as this computer can spare, up to 16K tokens (llama.cpp picks the size that fits).
       context = await model.createContext({ contextSize: { min: 2048, max: 16384 } });
+      // One long-lived sequence: llama.cpp reuses the part of the conversation it has already read,
+      // so a follow-up message only processes the new text instead of the whole chat again.
+      sequence = context.getSequence();
       loadedId = id;
+      log('[llm] context size', context.contextSize, 'tokens');
     })();
     try { await loading; } finally { loading = null; }
   }
 
   async function unload() {
+    try { sequence?.dispose(); } catch { }
     try { await context?.dispose(); } catch { }
     try { await model?.dispose(); } catch { }
-    context = null; model = null; loadedId = null;
+    sequence = null; context = null; model = null; loadedId = null;
     return { ok: true };
   }
 
@@ -115,21 +121,33 @@ export function createLLM({ modelsDir, log = console.log }) {
         const system = msgs.filter((m) => m.role === 'system').map((m) => textOf(m.content)).join('\n\n');
         const convo = msgs.filter((m) => m.role !== 'system');
         let last = convo.pop(); if (!last || last.role !== 'user') { if (last) convo.push(last); last = { role: 'user', content: 'Continue.' }; }
-        const history = [];
-        if (system) history.push({ type: 'system', text: system });
+        const turns = [];
         for (const m of convo) {
-          if (m.role === 'user' || m.role === 'tool') history.push({ type: 'user', text: (m.role === 'tool' ? 'Tool result:\n' : '') + textOf(m.content) });
-          else if (m.role === 'assistant') history.push({ type: 'model', response: [textOf(m.content)] });
+          if (m.role === 'user' || m.role === 'tool') turns.push({ type: 'user', text: (m.role === 'tool' ? 'Tool result:\n' : '') + textOf(m.content) });
+          else if (m.role === 'assistant') turns.push({ type: 'model', text: textOf(m.content) });
         }
-        const sequence = context.getSequence();
-        const session = new mod.LlamaChatSession({ contextSequence: sequence });
-        session.setChatHistory(history);
         const ctrl = new AbortController(); res.on('close', () => ctrl.abort());
         const created = Math.floor(Date.now() / 1000); const cid = 'chatcmpl-' + Date.now().toString(36);
-        const opts = { signal: ctrl.signal, stopOnAbortSignal: true, maxTokens: body.max_tokens || undefined, temperature: body.temperature ?? 0.7, onTextChunk: (t) => write({ id: cid, object: 'chat.completion.chunk', created, model: id, choices: [{ index: 0, delta: { content: t }, finish_reason: null }] }) };
+        let streamed = false;
+        const opts = { signal: ctrl.signal, stopOnAbortSignal: true, temperature: body.temperature ?? 0.7, onTextChunk: (t) => { streamed = true; write({ id: cid, object: 'chat.completion.chunk', created, model: id, choices: [{ index: 0, delta: { content: t }, finish_reason: null }] }); } };
         if (body.response_format?.type === 'json_object') opts.grammar = await llama.getGrammarFor('json');
-        try { await session.prompt(textOf(last.content), opts); }
-        finally { session.dispose?.(); try { sequence.dispose(); } catch { } }
+        // Fit the chat into the model's memory with exact token counts. If llama.cpp still runs out of room
+        // (its chat template adds a few tokens per message), try once more with a tighter fit.
+        for (let attempt = 0; ; attempt++) {
+          const fit = fitChatHistory({ system, turns, lastText: textOf(last.content), maxTokens: body.max_tokens, factor: attempt ? 0.6 : 1, ctxSize: context.contextSize, count: (t) => (t ? model.tokenize(t).length : 0) });
+          if (fit.dropped || fit.clipped) log(`[llm] fitted chat into ${context.contextSize} tokens: ${fit.dropped} older messages left out, ${fit.clipped} shortened`);
+          if (!sequence || sequence.disposed) sequence = context.getSequence();
+          const session = new mod.LlamaChatSession({ contextSequence: sequence, autoDisposeSequence: false });
+          try {
+            session.setChatHistory(fit.history);
+            // A reply longer than the room left makes llama.cpp drop the oldest messages as it goes, so it is not cut off.
+            await session.prompt(fit.last, { ...opts, maxTokens: body.max_tokens || undefined });
+            break;
+          } catch (e) {
+            if (attempt === 0 && !streamed && !ctrl.signal.aborted && isContextError(e)) { log('[llm] context overflow, retrying with a shorter history:', e.message); continue; }
+            throw isContextError(e) ? new Error(`This conversation does not fit in the local model's memory (${context.contextSize} tokens), even after leaving out older messages. Start a new chat, or send a shorter message. (${e.message})`) : e;
+          } finally { session.dispose({ disposeSequence: false }); }
+        }
         write({ id: cid, object: 'chat.completion.chunk', created, model: id, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
         res.write('data: [DONE]\n\n');
       } catch (e) {
@@ -141,7 +159,54 @@ export function createLLM({ modelsDir, log = console.log }) {
     return queue;
   }
 
+  const isContextError = (e) => /context|sequence|compress chat history|too small|too long|free up space/i.test(String(e?.message || e));
+
   async function dispose() { await unload(); try { await llama?.dispose(); } catch { } }
 
   return { status, download, cancel, remove, importFile, load, unload, openaiModels, chatCompletions, dispose };
+}
+
+/**
+ * Choose what to send: the system prompt, the newest messages that fit, and the new message, counting real tokens.
+ * Messages too long to keep whole are cut in the middle. Returns the chat history for llama.cpp, the prompt
+ * text, how many tokens are left for the reply, and what was left out.
+ */
+export function fitChatHistory({ system, turns, lastText, maxTokens, factor = 1, ctxSize, count }) {
+  const PER = 12; // chat-template tokens around each message
+  const reserve = Math.min(Math.max(512, maxTokens || Math.floor(ctxSize * 0.25)), Math.floor(ctxSize * 0.4)); // room for the reply
+  const budget = Math.max(256, Math.floor((ctxSize - reserve - 64) * factor));
+  let clipped = 0;
+  const shrink = (text, maxTok) => {
+    const n = count(text); if (n <= maxTok) return text;
+    clipped++;
+    let chars = Math.max(80, Math.floor((text.length * maxTok) / n * 0.92));
+    for (let i = 0; i < 8; i++) {
+      const head = Math.floor(chars * 0.7), tail = chars - head;
+      const t = text.slice(0, head) + `\n…[${text.length - head - tail} characters left out to fit in memory]…\n` + text.slice(text.length - tail);
+      if (count(t) <= maxTok || chars <= 80) return t;
+      chars = Math.floor(chars * 0.8);
+    }
+    return text.slice(0, Math.max(40, maxTok));
+  };
+  let sys = system || '';
+  if (sys && count(sys) + PER > budget * 0.45) sys = shrink(sys, Math.floor(budget * 0.45) - PER);
+  const sysTok = sys ? count(sys) + PER + 24 : 0; // + room for the note below
+  let last = lastText || 'Continue.';
+  const lastMax = Math.max(64, budget - sysTok - PER);
+  if (count(last) + PER > lastMax) last = shrink(last, lastMax - PER);
+  let room = budget - sysTok - (count(last) + PER);
+  const kept = []; let dropped = 0;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    let text = turns[i].text; let tok = count(text) + PER;
+    const cap = Math.max(48, Math.floor(room * 0.5)); // one earlier message may use at most half of what is left
+    if (tok > cap && room > 2 * (PER + 48)) { text = shrink(text, cap - PER); tok = count(text) + PER; }
+    if (tok > room) { dropped = i + 1; break; }
+    kept.unshift({ ...turns[i], text }); room -= tok;
+  }
+  while (kept.length && kept[0].type === 'model') { kept.shift(); dropped++; } // start with the user
+  const history = [];
+  if (sys || dropped) history.push({ type: 'system', text: (sys ? sys + '\n\n' : '') + (dropped ? 'Note: earlier messages of this conversation were left out to fit in memory.' : '') });
+  for (const t of kept) history.push(t.type === 'model' ? { type: 'model', response: [t.text] } : { type: 'user', text: t.text });
+  const used = budget - Math.max(0, room);
+  return { history, last, room: Math.max(64, ctxSize - used - 32), dropped, clipped };
 }

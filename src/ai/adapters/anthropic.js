@@ -89,12 +89,14 @@ export async function turn({ engine, conf, system, messages, tools, signal, json
 }
 
 function friendly(e) {
-  if (e instanceof Anthropic.AuthenticationError) return new Error('Anthropic rejected the API key. Check it in Settings → AI models & keys.');
-  if (e instanceof Anthropic.PermissionDeniedError) return new Error('This Anthropic key cannot use that model.');
-  if (e instanceof Anthropic.NotFoundError) return new Error('Anthropic could not find that model.');
-  if (e instanceof Anthropic.RateLimitError) return new Error('Anthropic rate limit reached. Wait a moment and try again.');
+  // The SDK has already retried rate limits and overloads (maxRetries), so mark them as not worth another automatic retry.
+  const tag = (err) => Object.assign(err, { status: e.status, noRetry: true });
+  if (e instanceof Anthropic.AuthenticationError) return tag(new Error('Anthropic rejected the API key. Check it in Settings → AI models & keys.'));
+  if (e instanceof Anthropic.PermissionDeniedError) return tag(new Error('This Anthropic key cannot use that model.'));
+  if (e instanceof Anthropic.NotFoundError) return tag(new Error('Anthropic could not find that model.'));
+  if (e instanceof Anthropic.RateLimitError) return tag(new Error('Anthropic rate limit reached (429). Wait a moment and try again.'));
   if (e instanceof Anthropic.APIConnectionError) return new Error('Could not reach Anthropic. Check your internet connection.');
-  if (e instanceof Anthropic.APIError) return new Error(`Anthropic error ${e.status ?? ''}: ${e.message}`);
+  if (e instanceof Anthropic.APIError) { const err = new Error(`Anthropic error ${e.status ?? ''}: ${e.message}`); err.status = e.status; if (e.status >= 500 || e.status === 429) err.noRetry = true; return err; }
   return e;
 }
 
