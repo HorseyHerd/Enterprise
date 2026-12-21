@@ -48,7 +48,7 @@ const QUICK = [
   { label: 'Make a game', icon: 'gamepad-2', app: 'engine' },
   { label: 'Write a document', icon: 'feather', app: 'writings' },
   { label: 'Make slides', icon: 'presentation', app: 'presents' },
-  { label: 'Make a beat', icon: 'drum', app: 'audio' },
+  { label: 'Make a song', icon: 'piano', app: 'audio', payload: { kind: 'starter' } },
 ];
 
 export default async function create(ctx) {

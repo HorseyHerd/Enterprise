@@ -8,7 +8,7 @@ export const APPS = [
   { id: 'effects', name: 'Enterprise Effects', short: 'Effects', icon: 'wand-sparkles', color: '#d946ef', group: 'Create', desc: 'Green screen, AI effects, particles and keyframes.', load: () => import('./video/effects.js') },
   { id: 'photo', name: 'Enterprise Photo', short: 'Photo', icon: 'image', color: '#22c3ee', group: 'Create', desc: 'Layers, presets, retouching and AI Select.', load: () => import('./photo/photo.js') },
   { id: '3d', name: 'Enterprise 3D', short: '3D', icon: 'box', color: '#f5c518', group: 'Create', desc: 'Model, light and render 3D scenes.', load: () => import('./three/studio3d.js') },
-  { id: 'audio', name: 'Enterprise Audio', short: 'Audio', icon: 'audio-waveform', color: '#ec4899', group: 'Create', desc: 'Record, edit and make beats.', load: () => import('./audio.js') },
+  { id: 'audio', alias: ['music'], name: 'Enterprise Music', short: 'Music', icon: 'piano', color: '#ec4899', group: 'Create', desc: 'Record, make beats and songs with 22 instruments, autotune.', load: () => import('./music/music.js') },
 
   { id: 'code', name: 'Enterprise Code', short: 'Code', icon: 'code', color: '#2dd4bf', group: 'Build', desc: 'Write and run code in any language, with an AI pair programmer.', load: () => import('./code/code.js') },
   { id: 'engine', name: 'Enterprise Engine', short: 'Engine', icon: 'gamepad-2', color: '#a3e635', group: 'Build', desc: 'Make games with code or visual scripting. Multiplayer ready.', load: () => import('./three/engine.js') },
@@ -18,4 +18,4 @@ export const APPS = [
   { id: 'sheets', name: 'Enterprise Spreadsheets', short: 'Sheets', icon: 'sheet', color: '#22c55e', group: 'Work', desc: 'Formulas, charts and data analysis.', load: () => import('./sheets/sheets.js') },
   { id: 'presents', name: 'Enterprise Presents', short: 'Presents', icon: 'presentation', color: '#ff7a45', group: 'Work', desc: 'Beautiful slide decks and presenting.', load: () => import('./presents.js') },
 ];
-export const appById = (id) => APPS.find((a) => a.id === id);
+export const appById = (id) => APPS.find((a) => a.id === id || a.alias?.includes(id));

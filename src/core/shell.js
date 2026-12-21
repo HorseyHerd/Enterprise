@@ -60,12 +60,12 @@ export const shell = {
     if (settings.get('ai.panelOpen') && innerWidth > 1100) shell.toggleAI(true);
     registerGlobalCommands();
     commands.setContext(() => current);
-    window.addEventListener('hashchange', () => { const id = location.hash.slice(1); if (id && appById(id) && id !== current) shell.open(id); });
+    window.addEventListener('hashchange', () => { const id = appById(location.hash.slice(1))?.id; if (id && id !== current) shell.open(id); });
   },
 
   /** Open (and lazily create) an app. payload is passed to instance.receive(). */
   async open(id, payload) {
-    const def = appById(id); if (!def) return;
+    const def = appById(id); if (!def) return; id = def.id; // names like #music resolve to the app's id
     closeMenus();
     let inst = instances.get(id);
     if (!inst) {
@@ -92,6 +92,7 @@ export const shell = {
 
   /** Hand work to another app ("everything carries over"). */
   async send(toId, payload) {
+    toId = appById(toId)?.id || toId;
     const inst = await shell.open(toId);
     if (inst && current === toId && payload) await inst.receive?.(payload);
     return inst;

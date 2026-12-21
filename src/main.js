@@ -5,7 +5,7 @@ import { project, typeFromMime } from './core/project.js';
 import { shell } from './core/shell.js';
 import { platform } from './core/platform.js';
 import { toast } from './core/ui.js';
-import { APPS } from './apps/registry.js';
+import { APPS, appById } from './apps/registry.js';
 import { initAI } from './ai/ai.js';
 
 function applyTheme() {
@@ -28,7 +28,7 @@ async function boot() {
   initAI();
 
   const start = location.hash.slice(1);
-  await shell.open(APPS.some((a) => a.id === start) ? start : 'home');
+  await shell.open(appById(start)?.id || 'home'); // old names like #audio still work
   const boot = document.getElementById('boot'); boot.classList.add('done'); setTimeout(() => boot.remove(), 300);
 
   setupDragAndDrop();

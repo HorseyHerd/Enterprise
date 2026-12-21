@@ -15,7 +15,7 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 | **Enterprise Effects** | Special effects on the same timeline | Green screen, ~38 GPU effects, particles, keyframes, **AI Select** to track a person and blur/replace/recolor the background, **camera tracking** to pin text, images or video to a wall, sign or screen in the shot (with its perspective) and to stabilize shaky footage |
 | **Enterprise Photo** | Photo editing | Layers, adjustments, 18 looks and 13 filters, retouch/heal/clone, **AI Select** (right-click it to choose the engine), remove background, remove objects, upscale |
 | **Enterprise 3D** | Modeling, lighting, rendering | Shapes, 3D text, terrain, booleans (merge/cut/intersect), 18 materials, 7 environments, procedural forests/cities/rocks, HD/4K renders, turntable videos, GLB/OBJ/STL import and export |
-| **Enterprise Audio** | Recording and sound | Multitrack recording and editing, voice and music effect presets, beat maker, remove pauses, noise reduction, loudness, transcription, WAV export |
+| **Enterprise Music** | Songs, beats and recording | 22 built-in instruments (pianos, guitars, basses, strings, brass, choir, synths, bells), piano roll with chords from the song's key, automatic bass lines, beat maker with five drum kits and styles, song starter, autotune and pitch change, key and tempo detection, metronome and count-in, MIDI keyboards and MIDI files, multitrack recording, effect presets, noise reduction, transcription, WAV export |
 | **Enterprise Code** | Write and run programs | CodeMirror editor, runs 20+ languages installed on your machine (Python, C/C++, Rust, Go, Java, …) plus Python/JS without installs, live web preview, AI pair programmer with diffs you approve |
 | **Enterprise Engine** | Make games | Uses the same scenes as 3D. No-code behaviors, visual block scripting **and** JavaScript, physics, sound effects, HUD, 2-player split-screen testing, multiplayer, one-file web export |
 | **Enterprise Server** | Run things | Host websites and games on your network, keep programs running with live logs, multiplayer relay |
@@ -28,7 +28,7 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 - **Video → Photo**: edit the current frame, then drop it back in as a freeze frame or overlay.
 - **Video ↔ Effects**: same timeline, same undo history.
 - **3D ↔ Engine**: the same scenes. Model in 3D, press Play in Engine.
-- **Photo/3D → Presents/Writings**, **Writings → Presents** (outline to slides), **Spreadsheets → Writings** (tables), **Audio → Video** (mixes), **Code/Engine → Server** (host it), **AI → every app**.
+- **Photo/3D → Presents/Writings**, **Writings → Presents** (outline to slides), **Spreadsheets → Writings** (tables), **Music → Video** (songs and mixes), **Code/Engine → Server** (host it), **AI → every app**.
 - Use **Send to** in the top bar, or drag files anywhere.
 
 ## AI in Enterprise — what's really included

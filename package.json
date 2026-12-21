@@ -1,7 +1,7 @@
 {
   "name": "enterprise-suite",
   "version": "1.0.0",
-  "description": "Enterprise: an all-in-one creative and productivity suite with local and bring-your-own-key AI. Runs in any modern browser.",
+  "description": "Enterprise: an all-in-one creative and productivity suite with local and bring-your-own-key AI. Desktop app for Windows, macOS and Linux.",
   "homepage": "https://github.com/HorseyHerd/Enterprise#readme",
   "repository": {
     "type": "git",
@@ -143,7 +143,7 @@
       "icon": "assets/icon.png",
       "darkModeSupport": true,
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Enterprise uses the microphone when you press Record in Enterprise Audio or Enterprise Video.",
+        "NSMicrophoneUsageDescription": "Enterprise uses the microphone when you press Record in Enterprise Music or Enterprise Video.",
         "NSCameraUsageDescription": "Enterprise uses the camera only when you choose to record from it."
       }
     },

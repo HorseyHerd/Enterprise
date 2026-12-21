@@ -89,7 +89,7 @@ function autoFilters(name = '') {
 
 /* ---------- Native menu ---------- */
 const send = (action) => () => win?.webContents.send('enterprise:menu', action);
-const APPS = [['ai', 'Enterprise AI'], ['video', 'Enterprise Video'], ['effects', 'Enterprise Effects'], ['photo', 'Enterprise Photo'], ['3d', 'Enterprise 3D'], ['audio', 'Enterprise Audio'], ['code', 'Enterprise Code'], ['engine', 'Enterprise Engine'], ['server', 'Enterprise Server'], ['writings', 'Enterprise Writings'], ['sheets', 'Enterprise Spreadsheets'], ['presents', 'Enterprise Presents']];
+const APPS = [['ai', 'Enterprise AI'], ['video', 'Enterprise Video'], ['effects', 'Enterprise Effects'], ['photo', 'Enterprise Photo'], ['3d', 'Enterprise 3D'], ['audio', 'Enterprise Music'], ['code', 'Enterprise Code'], ['engine', 'Enterprise Engine'], ['server', 'Enterprise Server'], ['writings', 'Enterprise Writings'], ['sheets', 'Enterprise Spreadsheets'], ['presents', 'Enterprise Presents']];
 function buildMenu() {
   const template = [
     ...(isMac ? [{ label: 'Enterprise', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'Cmd+,', click: send('settings') }, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : []),
@@ -120,7 +120,7 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-// Permissions: the app itself may use the microphone/camera (recording in Audio and Video), clipboard and fullscreen.
+// Permissions: the app itself may use the microphone/camera (recording in Music and Video), MIDI keyboards in Music, clipboard and fullscreen.
 // Games running in the sandboxed Play window only get pointer lock and fullscreen. Everything else is refused.
 function setupPermissions() {
   const appOrigin = () => service?.url || '';
@@ -128,7 +128,7 @@ function setupPermissions() {
     const fromApp = url.startsWith(appOrigin());
     if (['pointerLock', 'fullscreen'].includes(permission)) return true;
     if (!fromApp || isMainFrame === false) return false;
-    return ['media', 'clipboard-sanitized-write', 'clipboard-read', 'notifications', 'speaker-selection'].includes(permission);
+    return ['media', 'midi', 'clipboard-sanitized-write', 'clipboard-read', 'notifications', 'speaker-selection'].includes(permission);
   };
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => callback(allowed(permission, details?.requestingUrl || wc.getURL(), details?.isMainFrame)));
   session.defaultSession.setPermissionCheckHandler((wc, permission, origin) => allowed(permission, origin || wc?.getURL() || '', true));

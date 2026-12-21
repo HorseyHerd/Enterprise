@@ -1,0 +1,361 @@
+// Instruments and drum kits for Enterprise Music. Everything is synthesized on this computer, so there is
+// nothing to download. Struck and plucked instruments (piano, guitars, bells…) are rendered once per note
+// with physical-model and additive synthesis and then cached; sustained ones (organ, strings, pads, brass…)
+// are live Web Audio voices. Every function takes any BaseAudioContext, so playback and export sound the same.
+import { midiFreq } from './theory.js';
+
+const SR = 44100;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+export const INSTRUMENTS = [
+  { id: 'piano', name: 'Grand piano', group: 'Keys', icon: 'piano', range: [21, 108] },
+  { id: 'epiano', name: 'Electric piano', group: 'Keys', icon: 'keyboard-music', range: [28, 103] },
+  { id: 'organ', name: 'Organ', group: 'Keys', icon: 'keyboard-music', range: [36, 96] },
+  { id: 'guitar', name: 'Acoustic guitar', group: 'Guitar and bass', icon: 'guitar', range: [40, 84] },
+  { id: 'eguitar', name: 'Electric guitar', group: 'Guitar and bass', icon: 'guitar', range: [40, 88] },
+  { id: 'rockguitar', name: 'Rock guitar', group: 'Guitar and bass', icon: 'guitar', range: [40, 88] },
+  { id: 'bass', name: 'Bass guitar', group: 'Guitar and bass', icon: 'guitar', range: [28, 60], bass: true },
+  { id: 'synthbass', name: 'Synth bass', group: 'Guitar and bass', icon: 'audio-waveform', range: [24, 60], bass: true },
+  { id: 'bass808', name: '808 bass', group: 'Guitar and bass', icon: 'speaker', range: [24, 55], bass: true },
+  { id: 'strings', name: 'Strings', group: 'Orchestra', icon: 'audio-lines', range: [36, 100] },
+  { id: 'harp', name: 'Harp', group: 'Orchestra', icon: 'feather', range: [24, 103] },
+  { id: 'brass', name: 'Brass', group: 'Orchestra', icon: 'flame', range: [34, 82] },
+  { id: 'flute', name: 'Flute', group: 'Orchestra', icon: 'wind', range: [59, 96] },
+  { id: 'choir', name: 'Choir', group: 'Orchestra', icon: 'users', range: [43, 84] },
+  { id: 'pad', name: 'Warm pad', group: 'Synths', icon: 'cloud', range: [24, 96] },
+  { id: 'lead', name: 'Synth lead', group: 'Synths', icon: 'zap', range: [36, 96] },
+  { id: 'pluck', name: 'Pluck', group: 'Synths', icon: 'sparkles', range: [36, 96] },
+  { id: 'retro', name: 'Retro game (8-bit)', group: 'Synths', icon: 'gamepad-2', range: [36, 96] },
+  { id: 'bells', name: 'Bells', group: 'Mallets and bells', icon: 'bell', range: [48, 96] },
+  { id: 'musicbox', name: 'Music box', group: 'Mallets and bells', icon: 'gem', range: [60, 103] },
+  { id: 'marimba', name: 'Marimba', group: 'Mallets and bells', icon: 'hexagon', range: [45, 96] },
+  { id: 'vibes', name: 'Vibraphone', group: 'Mallets and bells', icon: 'circle-dot', range: [53, 89] },
+];
+export const instrumentById = (id) => INSTRUMENTS.find((i) => i.id === id) || INSTRUMENTS[0];
+export const INSTRUMENT_GROUPS = [...new Set(INSTRUMENTS.map((i) => i.group))];
+
+/* ================= Rendered (sampled) instruments ================= */
+function rng(seed) { let s = (seed * 2654435761) >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296 * 2 - 1; }; }
+/** Adds A·r^n·sin(ωn+φ) (a decaying sine) with a two-multiply recurrence. tau = time constant in seconds. */
+function addPartial(out, f, amp, tau, phase = 0) {
+  if (f >= SR * 0.46 || f <= 0 || amp < 1e-6) return;
+  const w = (2 * Math.PI * f) / SR, r = Math.exp(-1 / (tau * SR)), c = 2 * r * Math.cos(w), r2 = r * r;
+  const n = Math.min(out.length, Math.ceil(tau * SR * Math.log(amp / 1e-6)));
+  let a = amp * Math.sin(phase), b = amp * r * Math.sin(w + phase);
+  if (n > 0) out[0] += a; if (n > 1) out[1] += b;
+  for (let i = 2; i < n; i++) { const y = c * b - r2 * a; out[i] += y; a = b; b = y; }
+}
+function biquad(x, type, f, q = 0.707, gainDb = 0) { // RBJ cookbook, in place
+  const w = (2 * Math.PI * Math.min(f, SR * 0.45)) / SR, cw = Math.cos(w), al = Math.sin(w) / (2 * q), A = 10 ** (gainDb / 40);
+  let b0, b1, b2, a0, a1, a2;
+  if (type === 'lowpass') { b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = b0; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; }
+  else if (type === 'highpass') { b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = b0; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; }
+  else if (type === 'bandpass') { b0 = al; b1 = 0; b2 = -al; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; }
+  else { b0 = 1 + al * A; b1 = -2 * cw; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * cw; a2 = 1 - al / A; } // peaking
+  b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0; let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) { const v = x[i]; const y = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = v; y2 = y1; y1 = y; x[i] = y; }
+  return x;
+}
+function finish(out, { peak = 0.45, attackMs = 1.5, fadeMs = 60 } = {}) {
+  let p = 0; for (let i = 0; i < out.length; i++) { const a = Math.abs(out[i]); if (a > p) p = a; }
+  const k = p > 0 ? peak / p : 1; const na = Math.round((SR * attackMs) / 1000), nf = Math.min(out.length, Math.round((SR * fadeMs) / 1000));
+  for (let i = 0; i < out.length; i++) out[i] *= k;
+  for (let i = 0; i < na && i < out.length; i++) out[i] *= i / na;
+  for (let i = 0; i < nf; i++) out[out.length - 1 - i] *= i / nf;
+  return out;
+}
+
+function renderPiano(m) {
+  const f0 = midiFreq(m), rnd = rng(m + 11);
+  const tFund = clamp(14 * 2 ** (-(m - 21) / 22), 0.7, 14); // seconds to fade by 60 dB
+  const out = new Float32Array(Math.round(SR * clamp(tFund * 0.7, 1.6, 6)));
+  const B = clamp(0.00007 * 2 ** ((m - 60) / 14), 0.00002, 0.002); // string stiffness (inharmonicity)
+  const tilt = clamp(0.6 + (m - 40) / 44, 0.6, 1.7), beta = 1 / 7.3; // hammer strikes 1/7 of the way along
+  const nMax = Math.min(34, Math.floor(9000 / f0));
+  for (let n = 1; n <= Math.max(1, nMax); n++) {
+    const fn = n * f0 * Math.sqrt(1 + B * n * n); if (fn > 16000) break;
+    let amp = (Math.abs(Math.sin(Math.PI * n * beta)) / (Math.PI * beta)) / n ** tilt; if (n === 1 && m < 36) amp *= 0.55;
+    const t60 = tFund / (1 + 0.13 * (n - 1) + 0.004 * (n - 1) ** 2), tau = t60 / 6.9, det = 0.00035 * (1 + 0.3 * rnd());
+    addPartial(out, fn * (1 - det), amp * 0.62, tau / 3.2, rnd() * Math.PI); // prompt sound
+    addPartial(out, fn * (1 + det), amp * 0.38, tau, rnd() * Math.PI); // aftersound (strings beating gently)
+  }
+  const hl = Math.round(SR * 0.012); let lp = 0; const kc = clamp((f0 * 8) / SR, 0.05, 0.6); // hammer knock
+  for (let i = 0; i < hl; i++) { lp += (rnd() - lp) * kc; out[i] += lp * 0.08 * (1 - i / hl) ** 2; }
+  return finish(out, { peak: 0.42 });
+}
+function renderEPiano(m) {
+  const f = midiFreq(m), T = clamp(2.8 * 2 ** (-(m - 60) / 30), 0.7, 4.5), len = Math.round(SR * Math.min(T * 1.1, 5)), out = new Float32Array(len);
+  const tine = 14 * f < 17000; const w = (2 * Math.PI * f) / SR;
+  for (let i = 0; i < len; i++) {
+    const t = i / SR, env = Math.exp((-t * 4.6) / T), idx = 1.7 * Math.exp(-t / 0.45) + 0.22;
+    let y = Math.sin(w * i + idx * Math.sin(w * i)) * env;
+    if (tine) y += 0.22 * Math.exp(-t / 0.25) * Math.sin(w * i + 2.4 * Math.exp(-t / 0.018) * Math.sin(14 * w * i));
+    y += 0.08 * Math.sin(2 * w * i) * Math.exp((-t * 9) / T); out[i] = y;
+  }
+  return finish(out, { peak: 0.42, attackMs: 1 });
+}
+/** Karplus–Strong string with a tuned allpass, pluck position and brightness. */
+function renderString(m, { decay, S = 0.5, pick = 0.13, excite = 0.6, seconds = 3, body = null, drive = 0, tone = 0 }) {
+  const f = midiFreq(m), rnd = rng(m * 7 + 3), N = SR / f;
+  const L = Math.max(2, Math.floor(N - S - 0.1)), frac = N - S - L, a = (1 - frac) / (1 + frac);
+  const ex = new Float64Array(L); let lp = 0; for (let i = 0; i < L; i++) { lp += (rnd() - lp) * excite; ex[i] = lp; }
+  const P = Math.max(1, Math.round(pick * L)); const exc = new Float64Array(L); let mean = 0;
+  for (let i = 0; i < L; i++) { exc[i] = ex[i] - (i >= P ? ex[i - P] : 0); mean += exc[i]; } mean /= L; for (let i = 0; i < L; i++) exc[i] -= mean;
+  const g = Math.pow(0.001, 1 / (f * decay)); const len = Math.round(SR * seconds); const y = new Float64Array(len);
+  let apIn = 0, apOut = 0;
+  for (let n = 0; n < len; n++) {
+    const d0 = n >= L ? y[n - L] : 0, d1 = n > L ? y[n - L - 1] : 0;
+    const v = (1 - S) * d0 + S * d1; const ap = a * v + apIn - a * apOut; apIn = v; apOut = ap;
+    y[n] = (n < L ? exc[n] : 0) + g * ap;
+  }
+  let out = Float32Array.from(y);
+  biquad(out, 'highpass', 30, 0.7);
+  if (body) { const b1 = biquad(Float32Array.from(out), 'bandpass', body[0], 2.5), b2 = biquad(Float32Array.from(out), 'bandpass', body[1], 3); for (let i = 0; i < len; i++) out[i] += b1[i] * 1.3 + b2[i] * 0.8; }
+  if (drive) { let p = 0; for (const v of out) p = Math.max(p, Math.abs(v)); const k = drive / (p || 1); for (let i = 0; i < len; i++) out[i] = Math.tanh(out[i] * k); biquad(out, 'highpass', 90, 0.7); biquad(out, 'peaking', 1600, 0.8, 4); biquad(out, 'lowpass', 4300, 0.8); biquad(out, 'lowpass', 5200, 0.6); }
+  if (tone) biquad(out, 'lowpass', tone, 0.6);
+  return finish(out, { peak: drive ? 0.34 : 0.45, attackMs: 0.6, fadeMs: 120 });
+}
+function renderModal(m, partials, { T, seconds, mallet = 0, malletMs = 4, trem = 0 }) {
+  const f = midiFreq(m), rnd = rng(m * 13 + 5), out = new Float32Array(Math.round(SR * seconds));
+  for (const [ratio, amp, dk] of partials) addPartial(out, f * ratio, amp, (T * dk) / 6.9, rnd() * Math.PI);
+  if (mallet) { const n = Math.round((SR * malletMs) / 1000); let lp = 0; for (let i = 0; i < n; i++) { lp += (rnd() - lp) * 0.3; out[i] += lp * mallet * (1 - i / n); } }
+  if (trem) for (let i = 0; i < out.length; i++) out[i] *= 1 - trem * (0.5 - 0.5 * Math.cos((2 * Math.PI * 5.4 * i) / SR));
+  return finish(out, { peak: 0.42, attackMs: 0.8, fadeMs: 150 });
+}
+function render808(m) {
+  const f = midiFreq(m), len = Math.round(SR * 2.4), out = new Float32Array(len); let ph = 0;
+  for (let i = 0; i < len; i++) { const t = i / SR; ph += (2 * Math.PI * f * (1 + 1.3 * Math.exp(-t / 0.014))) / SR; out[i] = Math.tanh(1.7 * Math.sin(ph)) * Math.exp(-t / 0.62); }
+  return finish(out, { peak: 0.5, attackMs: 1, fadeMs: 200 });
+}
+
+// damp: seconds a note takes to stop when released (null = it rings out); bright: [base, velocity] × f low-pass.
+const SAMPLED = {
+  piano: { render: renderPiano, damp: 0.16, gain: 1.33, bright: [5, 40], ringAbove: 89 },
+  epiano: { render: renderEPiano, damp: 0.12, gain: 0.7, bright: [4, 30] },
+  guitar: { render: (m) => renderString(m, { decay: clamp(4.5 * 2 ** (-(m - 52) / 30), 1.5, 6), S: 0.45, pick: 0.13, excite: 0.6, seconds: clamp(3.8 * 2 ** (-(m - 52) / 40), 1.6, 4), body: [105, 215] }), damp: 0.12, gain: 1.41, bright: [6, 40] },
+  eguitar: { render: (m) => renderString(m, { decay: clamp(5.5 * 2 ** (-(m - 52) / 30), 2, 7), S: 0.4, pick: 0.2, excite: 0.8, seconds: 3.5, tone: 5200 }), damp: 0.1, gain: 1 },
+  rockguitar: { render: (m) => renderString(m, { decay: 7, S: 0.38, pick: 0.1, excite: 0.9, seconds: 3.5, drive: 7 }), damp: 0.09, gain: 0.63 },
+  bass: { render: (m) => renderString(m, { decay: clamp(3.6 * 2 ** (-(m - 40) / 30), 1.8, 4.5), S: 0.5, pick: 0.22, excite: 0.25, seconds: 2.8, tone: 2600 }), damp: 0.08, gain: 1.45 },
+  harp: { render: (m) => renderString(m, { decay: clamp(6 * 2 ** (-(m - 48) / 26), 1.2, 8), S: 0.5, pick: 0.5, excite: 0.35, seconds: clamp(5 * 2 ** (-(m - 48) / 36), 1.5, 5) }), damp: null, gain: 1.29 },
+  bass808: { render: render808, damp: 0.07, gain: 0.63 },
+  bells: { render: (m) => renderModal(m, [[0.5, 0.2, 1.1], [1, 1, 1], [1.004, 0.45, 0.95], [2, 0.55, 0.6], [2.4, 0.33, 0.45], [3, 0.28, 0.35], [4.05, 0.17, 0.25], [5.4, 0.1, 0.16]], { T: clamp(8 * 2 ** (-(m - 60) / 30), 2.5, 9), seconds: clamp(6 * 2 ** (-(m - 60) / 30), 2.5, 5), mallet: 0.05 }), damp: null, gain: 0.69 },
+  musicbox: { render: (m) => renderModal(m, [[1, 1, 1], [5.96, 0.2, 0.12], [16.7, 0.05, 0.05]], { T: clamp(3.2 * 2 ** (-(m - 72) / 24), 0.9, 4), seconds: clamp(2.6 * 2 ** (-(m - 72) / 30), 1, 3.2), mallet: 0.12, malletMs: 2 }), damp: null, gain: 0.65 },
+  marimba: { render: (m) => renderModal(m, [[1, 1, 1], [3.93, 0.35, 0.25], [9.2, 0.12, 0.1]], { T: clamp(1.7 * 2 ** (-(m - 60) / 24), 0.35, 2.6), seconds: clamp(1.5 * 2 ** (-(m - 60) / 30), 0.5, 2.2), mallet: 0.2, malletMs: 5 }), damp: null, gain: 0.93 },
+  vibes: { render: (m) => renderModal(m, [[1, 1, 1], [4, 0.3, 0.3], [10, 0.08, 0.1]], { T: clamp(5.5 * 2 ** (-(m - 65) / 30), 2, 7), seconds: clamp(4 * 2 ** (-(m - 65) / 30), 1.8, 4.5), mallet: 0.08, trem: 0.28 }), damp: 0.3, gain: 0.7 },
+};
+const cache = new Map();
+export const isSampled = (id) => !!SAMPLED[id];
+function noteBuffer(id, m) {
+  const k = id + ':' + m; let b = cache.get(k);
+  if (b) { cache.delete(k); cache.set(k, b); return b; } // most recently used last
+  const data = SAMPLED[id].render(m); b = new AudioBuffer({ length: data.length, numberOfChannels: 1, sampleRate: SR }); b.copyToChannel(data, 0);
+  cache.set(k, b); if (cache.size > 360) cache.delete(cache.keys().next().value);
+  return b;
+}
+/** Render the notes an arrangement needs before playback ([[instrumentId, midi], …]). Returns how many were new. */
+export function prepareNotes(list) { let n = 0; for (const [id, m] of list) if (SAMPLED[id] && !cache.has(id + ':' + m)) { noteBuffer(id, m); n++; } return n; }
+export const needsRender = (id, m) => !!SAMPLED[id] && !cache.has(id + ':' + m);
+
+/* ================= Live (synthesized) voices ================= */
+const waves = new WeakMap();
+function periodic(ac, name) {
+  let m = waves.get(ac); if (!m) waves.set(ac, (m = new Map()));
+  if (m.has(name)) return m.get(name);
+  const H = 40, real = new Float32Array(H), imag = new Float32Array(H);
+  if (name === 'organ') { const bars = { 1: 8, 3: 6, 2: 8, 4: 5, 6: 0, 8: 3, 10: 0, 12: 0, 16: 2 }; for (const [k, lv] of Object.entries(bars)) if (lv) imag[+k] = 10 ** (((lv - 8) * 3) / 20); }
+  else if (name === 'flute') [0, 1, 0.24, 0.09, 0.035, 0.012].forEach((v, i) => (imag[i] = v));
+  else if (name === 'pulse') for (let n = 1; n < H; n++) imag[n] = ((2 / (n * Math.PI)) * Math.sin(n * Math.PI * 0.25));
+  const w = ac.createPeriodicWave(real, imag); m.set(name, w); return w;
+}
+// osc: oscillators (ratio × f, detune in cents); filter: k × f + add Hz, clamped; fenv: [from, to] multipliers over t seconds.
+const SYNTH = {
+  organ: { osc: [{ wave: 'organ', ratio: 0.5 }], amp: [0.006, 0.05, 1, 0.07], vib: [6.4, 5, 0], gain: 0.19, perc: [3, 0.35, 0.2], click: 0.05 },
+  strings: { osc: [{ type: 'sawtooth', detune: -9 }, { type: 'sawtooth' }, { type: 'sawtooth', detune: 9 }], filter: { k: 2.2, add: 600, min: 900, max: 6500, q: 0.6 }, amp: [0.28, 0.3, 0.85, 0.55], vib: [5.3, 7, 0.35], gain: 0.375 },
+  pad: { osc: [{ type: 'sawtooth', detune: -12 }, { type: 'sawtooth', detune: 12 }, { type: 'triangle', ratio: 0.5, gain: 0.6 }], filter: { k: 2.5, add: 400, min: 500, max: 3200, q: 1.2, lfo: [0.18, 300] }, amp: [0.7, 0.6, 0.85, 1.6], gain: 0.35 },
+  lead: { osc: [{ type: 'sawtooth', detune: -4 }, { type: 'square', detune: 4, gain: 0.55 }], filter: { k: 5, add: 0, min: 600, max: 12000, q: 2.5, env: [2.8, 1, 0.25] }, amp: [0.006, 0.25, 0.75, 0.14], vib: [5.6, 14, 0.3], gain: 0.35 },
+  synthbass: { osc: [{ type: 'sawtooth' }, { type: 'square', ratio: 0.5, gain: 0.65 }], filter: { k: 2.5, add: 150, min: 120, max: 9000, q: 5, env: [8, 1, 0.22] }, amp: [0.004, 0.3, 0.7, 0.09], gain: 0.575 },
+  brass: { osc: [{ type: 'sawtooth', detune: -5 }, { type: 'sawtooth', detune: 6 }], filter: { k: 4.5, add: 0, min: 300, max: 9000, q: 0.9, env: [0.3, 1, 0.07], peak: 1.6 }, amp: [0.045, 0.25, 0.85, 0.16], vib: [5.2, 9, 0.35], scoop: 45, gain: 0.32 },
+  flute: { osc: [{ wave: 'flute' }], breath: 0.2, amp: [0.08, 0.15, 0.88, 0.13], vib: [5, 11, 0.25], gain: 0.165 },
+  choir: { osc: [{ type: 'sawtooth', detune: -12 }, { type: 'sawtooth' }, { type: 'sawtooth', detune: 11 }], formants: [[800, 5, 1], [1150, 7, 0.55], [2900, 9, 0.22]], amp: [0.32, 0.4, 0.9, 0.55], vib: [5.1, 16, 0.3], gain: 0.9 },
+  retro: { osc: [{ wave: 'pulse' }], amp: [0.002, 0.08, 0.75, 0.03], vib: [6, 22, 0.35], gain: 0.44 },
+};
+let noiseB = null, metalB = null, shaper = null;
+function noiseBuffer() { if (noiseB) return noiseB; const len = SR * 2, d = new Float32Array(len), r = rng(99); for (let i = 0; i < len; i++) d[i] = r(); noiseB = new AudioBuffer({ length: len, numberOfChannels: 1, sampleRate: SR }); noiseB.copyToChannel(d, 0); return noiseB; }
+function metalBuffer() { // six detuned square waves, as in classic drum machines
+  if (metalB) return metalB; const len = SR, d = new Float32Array(len); const fs = [205.3, 304.4, 369.6, 522.7, 540, 800].map((f) => f * 1.45);
+  for (let i = 0; i < len; i++) { let s = 0; for (const f of fs) s += Math.sin((2 * Math.PI * f * i) / SR) > 0 ? 1 : -1; d[i] = s / 6; }
+  metalB = new AudioBuffer({ length: len, numberOfChannels: 1, sampleRate: SR }); metalB.copyToChannel(d, 0); return metalB;
+}
+function softClip() { if (shaper) return shaper; shaper = new Float32Array(1024); for (let i = 0; i < 1024; i++) { const x = (i / 1023) * 2 - 1; shaper[i] = Math.tanh(2.2 * x) / Math.tanh(2.2); } return shaper; }
+const velCurve = (v) => 0.15 + 0.85 * Math.pow(clamp(v, 0, 1), 1.6);
+
+function synthVoice(ac, out, spec, f, when, dur, vel) {
+  const [A, D, Sus, R] = spec.amp; const a = dur != null ? Math.min(A, Math.max(0.003, dur * 0.7)) : A;
+  const peak = spec.gain * velCurve(vel); const vca = ac.createGain(); vca.gain.setValueAtTime(0, when); vca.gain.linearRampToValueAtTime(peak, when + a); vca.gain.setTargetAtTime(peak * Sus, when + a, Math.max(0.01, D / 3));
+  let dest = vca; const nodes = [];
+  if (spec.filter) {
+    const fl = ac.createBiquadFilter(); fl.type = 'lowpass'; fl.Q.value = spec.filter.q; const base = clamp(f * spec.filter.k + spec.filter.add, spec.filter.min, spec.filter.max);
+    if (spec.filter.env) { const [from, to, t] = spec.filter.env; const pk = spec.filter.peak || 1; fl.frequency.setValueAtTime(clamp(base * from, 40, 18000), when); if (pk !== 1) { fl.frequency.exponentialRampToValueAtTime(clamp(base * pk, 40, 18000), when + t); fl.frequency.setTargetAtTime(base * to, when + t, 0.15); } else fl.frequency.setTargetAtTime(clamp(base * to, 40, 18000), when, t / 2.5); }
+    else fl.frequency.value = base;
+    if (spec.filter.lfo) { const l = ac.createOscillator(); l.frequency.value = spec.filter.lfo[0]; const lg = ac.createGain(); lg.gain.value = spec.filter.lfo[1]; l.connect(lg).connect(fl.frequency); l.start(when); nodes.push(l); }
+    fl.connect(vca); dest = fl;
+  }
+  if (spec.formants) { const sum = ac.createGain(); for (const [ff, q, g] of spec.formants) { const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = ff; bp.Q.value = q; const gg = ac.createGain(); gg.gain.value = g; sum.connect(bp).connect(gg).connect(vca); } dest = sum; }
+  let vib = null; if (spec.vib) { const [rate, depth, delay] = spec.vib; const l = ac.createOscillator(); l.frequency.value = rate; vib = ac.createGain(); vib.gain.setValueAtTime(0, when); vib.gain.linearRampToValueAtTime(0, when + delay); vib.gain.linearRampToValueAtTime(depth, when + delay + 0.35); l.connect(vib); l.start(when); nodes.push(l); }
+  for (const o of spec.osc) {
+    const osc = ac.createOscillator(); if (o.wave) osc.setPeriodicWave(periodic(ac, o.wave)); else osc.type = o.type;
+    osc.frequency.value = f * (o.ratio || 1); osc.detune.value = o.detune || 0;
+    if (spec.scoop) { osc.detune.setValueAtTime((o.detune || 0) - spec.scoop, when); osc.detune.linearRampToValueAtTime(o.detune || 0, when + 0.06); }
+    if (vib) vib.connect(osc.detune);
+    const g = ac.createGain(); g.gain.value = (o.gain ?? 1) / spec.osc.length; osc.connect(g).connect(dest); osc.start(when); nodes.push(osc);
+  }
+  if (spec.perc) { const [ratio, amt, tau] = spec.perc; const o = ac.createOscillator(); o.frequency.value = f * ratio; const g = ac.createGain(); g.gain.setValueAtTime(amt, when); g.gain.setTargetAtTime(0, when, tau / 3); o.connect(g).connect(vca); o.start(when); o.stop(when + tau * 3); }
+  if (spec.click) { const s = ac.createBufferSource(); s.buffer = noiseBuffer(); const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3000; const g = ac.createGain(); g.gain.setValueAtTime(spec.click / (spec.gain || 1), when); g.gain.setTargetAtTime(0, when, 0.002); s.connect(bp).connect(g).connect(vca); s.start(when, Math.random()); s.stop(when + 0.02); }
+  if (spec.breath) { const s = ac.createBufferSource(); s.buffer = noiseBuffer(); s.loop = true; const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f * 2; bp.Q.value = 3; const g = ac.createGain(); g.gain.value = spec.breath; s.connect(bp).connect(g).connect(dest); s.start(when, Math.random()); nodes.push(s); }
+  vca.connect(out);
+  let stopped = false;
+  const stop = (at) => {
+    if (stopped) return; stopped = true; at = Math.max(at, when + 0.005);
+    if (vca.gain.cancelAndHoldAtTime) vca.gain.cancelAndHoldAtTime(at); else { vca.gain.cancelScheduledValues(at); }
+    vca.gain.setTargetAtTime(0, at, Math.max(0.008, R / 4)); const end = at + R * 1.6 + 0.05; for (const n of nodes) try { n.stop(end); } catch { /* already stopped */ }
+  };
+  if (dur != null) stop(when + Math.max(0.02, dur));
+  return { stop };
+}
+
+/* ================= Legacy pluck (keeps old beats sounding the same) ================= */
+function pluck(ac, out, freq, t, d = 0.45, vel = 0.8) {
+  const k = velCurve(vel) / velCurve(0.8);
+  const o = ac.createOscillator(); o.type = 'triangle'; o.frequency.value = freq; const o2 = ac.createOscillator(); o2.type = 'sawtooth'; o2.frequency.value = freq * 1.005;
+  const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(3200, t); f.frequency.exponentialRampToValueAtTime(400, t + d);
+  const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.28 * k, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  const mg = ac.createGain(); mg.gain.value = 0.3; o2.connect(mg).connect(f); o.connect(f).connect(g).connect(out); o.start(t); o2.start(t); o.stop(t + d + 0.05); o2.stop(t + d + 0.05);
+  return { stop: () => {} };
+}
+
+/**
+ * Play one note. dur in seconds, or null to hold until handle.stop(time). vel 0–1.
+ * Returns { stop(time) }.
+ */
+export function playNote(ac, out, id, midi, when, dur = null, vel = 0.8) {
+  const f = midiFreq(midi);
+  if (id === 'pluck') return pluck(ac, out, f, when, dur == null ? 0.45 : clamp(dur + 0.2, 0.25, 1.2), vel);
+  const sp = SAMPLED[id];
+  if (sp) {
+    const src = ac.createBufferSource(); src.buffer = noteBuffer(id, midi); let node = src;
+    if (sp.bright) { const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.5; lp.frequency.value = clamp(f * (sp.bright[0] + sp.bright[1] * vel * vel), 700, 18000); src.connect(lp); node = lp; }
+    const g = ac.createGain(); g.gain.value = sp.gain * velCurve(vel); node.connect(g).connect(out); src.start(when);
+    let stopped = false; const rings = !sp.damp || (sp.ringAbove && midi >= sp.ringAbove);
+    const stop = (at) => { if (stopped || rings) return; stopped = true; at = Math.max(at, when + 0.01); g.gain.setValueAtTime(sp.gain * velCurve(vel), at); g.gain.setTargetAtTime(0, at, sp.damp / 4); try { src.stop(at + sp.damp * 1.8 + 0.05); } catch { /* ended */ } };
+    if (dur != null) stop(when + Math.max(0.03, dur));
+    return { stop };
+  }
+  return synthVoice(ac, out, SYNTH[id] || SYNTH.strings, f, when, dur, vel);
+}
+/** Seconds a note can keep sounding after it ends (for export length). */
+export const noteTail = (id) => (SAMPLED[id] ? (SAMPLED[id].damp ? 0.4 : 5) : (SYNTH[id]?.amp[3] || 0.3) * 1.6 + 0.1);
+
+/* ================= Drum kits ================= */
+export const KITS = [
+  { id: 'classic', name: 'Classic', rows: ['Kick', 'Snare', 'Closed hat', 'Open hat', 'Clap', 'Tom', 'Rim', 'Shaker'] },
+  { id: 'acoustic', name: 'Acoustic drums', rows: ['Kick', 'Snare', 'Closed hat', 'Open hat', 'Crash', 'Tom', 'Rim', 'Ride'] },
+  { id: 'trap', name: '808 / trap', rows: ['808 kick', 'Snare', 'Closed hat', 'Open hat', 'Clap', 'Tom', 'Rim', 'Cowbell'] },
+  { id: 'house', name: 'Electronic / house', rows: ['Kick', 'Snare', 'Closed hat', 'Open hat', 'Clap', 'Tom', 'Rim', 'Shaker'] },
+  { id: 'lofi', name: 'Lo-fi', rows: ['Kick', 'Snare', 'Closed hat', 'Open hat', 'Snap', 'Tom', 'Rim', 'Shaker'] },
+];
+export const kitById = (id) => KITS.find((k) => k.id === id) || KITS[0];
+
+function classic(ac, out, kind, t, vel) { // the original Enterprise Audio kit
+  const g = ac.createGain(); g.connect(out); const env = (a, d) => { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(a * vel, t + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, t + d); };
+  const osc = (type, f0, f1, d) => { const o = ac.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, t); if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + d); o.connect(g); o.start(t); o.stop(t + d + 0.05); };
+  const noise = (type, f, d, q = 1) => { const s = ac.createBufferSource(); s.buffer = noiseBuffer(); const fl = ac.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q; s.connect(fl).connect(g); s.start(t, Math.random() * 1.5); s.stop(t + d + 0.05); };
+  switch (kind) {
+    case 0: env(1, 0.45); osc('sine', 150, 42, 0.16); break;
+    case 1: env(0.58, 0.2); noise('highpass', 1200, 0.2); osc('triangle', 190, 120, 0.1); break;
+    case 2: env(0.35, 0.05); noise('highpass', 7500, 0.05); break;
+    case 3: env(0.3, 0.32); noise('highpass', 7000, 0.32); break;
+    case 4: env(0.6, 0.18); noise('bandpass', 1500, 0.18, 0.8); break;
+    case 5: env(0.8, 0.35); osc('sine', 220, 100, 0.3); break;
+    case 6: env(0.4, 0.05); osc('square', 1700, null, 0.03); noise('bandpass', 2500, 0.04); break;
+    case 7: env(0.25, 0.08); noise('bandpass', 6000, 0.08, 2); break;
+  }
+}
+
+/** Play drum `row` (0–7) of a kit. */
+export function playDrum(ac, out, kitId, row, t, vel = 1) {
+  if (kitId === 'classic' || !KITS.some((k) => k.id === kitId)) return classic(ac, out, row, t, vel);
+  let bus = out; if (kitId === 'lofi') { const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 5200; lp.connect(out); bus = lp; }
+  const hit = (src, peak, tau, { a = 0.001, at = t, filter, clip } = {}) => {
+    const g = ac.createGain(); g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(peak * vel, at + a); g.gain.setTargetAtTime(0, at + a, tau);
+    let n = src; for (const [type, f, q] of filter || []) { const fl = ac.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q ?? 0.7; n.connect(fl); n = fl; }
+    if (clip) { const ws = ac.createWaveShaper(); ws.curve = softClip(); n.connect(ws); n = ws; }
+    n.connect(g).connect(bus); src.start(at, src.buffer ? Math.random() * 0.8 : 0); src.stop(at + a + tau * 8 + 0.02);
+  };
+  const tone = (type, f0, f1, sweep, peak, tau, o = {}) => { const s = ac.createOscillator(); s.type = type; s.frequency.setValueAtTime(f0, o.at ?? t); if (f1) s.frequency.exponentialRampToValueAtTime(f1, (o.at ?? t) + sweep); hit(s, peak, tau, o); };
+  const noise = (filter, peak, tau, o = {}) => { const s = ac.createBufferSource(); s.buffer = noiseBuffer(); s.loop = true; hit(s, peak, tau, { ...o, filter }); };
+  const metal = (hp, peak, tau, o = {}) => { const s = ac.createBufferSource(); s.buffer = metalBuffer(); s.loop = true; hit(s, peak * 4, tau, { ...o, filter: [['bandpass', o.bp || 10000, 0.8], ['highpass', hp, 0.7]] }); };
+  const clap = (f, tail) => { for (let i = 0; i < 3; i++) noise([['bandpass', f, 1.2]], 0.55, 0.006, { at: t + i * 0.011 }); noise([['bandpass', f, 1]], 0.5, tail, { at: t + 0.033 }); };
+  const K = {
+    acoustic: [
+      () => { tone('sine', 120, 48, 0.07, 0.85, 0.12); noise([['lowpass', 2500]], 0.3, 0.008); },
+      () => { tone('triangle', 185, 160, 0.03, 0.42, 0.05); tone('triangle', 330, null, 0, 0.23, 0.03); noise([['highpass', 1800]], 0.5, 0.07); noise([['bandpass', 4500, 0.8]], 0.2, 0.1); },
+      () => metal(7000, 0.35, 0.018), () => metal(7000, 0.3, 0.12),
+      () => { metal(5000, 0.16, 0.45); noise([['highpass', 6000]], 0.15, 0.5); },
+      () => { tone('sine', 165, 115, 0.18, 0.85, 0.11); noise([['lowpass', 1500]], 0.1, 0.02); },
+      () => { tone('triangle', 1650, null, 0, 0.4, 0.008); noise([['bandpass', 2200, 2]], 0.35, 0.015); },
+      () => { metal(4000, 0.09, 0.5); tone('sine', 3200, null, 0, 0.06, 0.3); },
+    ],
+    trap: [
+      () => tone('sine', 160, 45, 0.06, 0.62, 0.3, { clip: true }),
+      () => { tone('sine', 238, null, 0, 0.34, 0.04); tone('sine', 476, null, 0, 0.21, 0.03); noise([['highpass', 2000]], 0.5, 0.06); },
+      () => metal(8000, 0.32, 0.012), () => metal(7500, 0.28, 0.09), () => clap(1100, 0.06),
+      () => tone('sine', 210, 150, 0.1, 0.8, 0.12),
+      () => { tone('square', 1700, null, 0, 0.25, 0.006, { filter: [['bandpass', 1700, 4]] }); noise([['bandpass', 2500]], 0.2, 0.01); },
+      () => { tone('square', 540, null, 0, 0.22, 0.08, { filter: [['bandpass', 1500, 1.5]] }); tone('square', 800, null, 0, 0.22, 0.08, { filter: [['bandpass', 1500, 1.5]] }); },
+    ],
+    house: [
+      () => { tone('sine', 200, 55, 0.03, 0.88, 0.1); noise([['highpass', 1000]], 0.22, 0.004); },
+      () => { tone('triangle', 200, 180, 0.03, 0.38, 0.035); noise([['highpass', 1500]], 0.5, 0.06); noise([['bandpass', 7000]], 0.17, 0.08); },
+      () => { metal(7500, 0.3, 0.02); noise([['highpass', 9000]], 0.1, 0.015); }, () => metal(7000, 0.3, 0.1), () => clap(1300, 0.09),
+      () => tone('sine', 180, 120, 0.12, 0.75, 0.1),
+      () => { tone('triangle', 1800, null, 0, 0.35, 0.007); noise([['bandpass', 2400, 2]], 0.3, 0.012); },
+      () => noise([['bandpass', 6000, 2]], 0.25, 0.025, { a: 0.01 }),
+    ],
+    lofi: [
+      () => { tone('sine', 95, 48, 0.08, 0.9, 0.1); noise([['lowpass', 1200]], 0.15, 0.01); },
+      () => { tone('triangle', 180, null, 0, 0.35, 0.04); noise([['bandpass', 2000, 0.6]], 0.45, 0.06); },
+      () => metal(2800, 0.2, 0.015, { bp: 4300 }), () => metal(2600, 0.18, 0.07, { bp: 4000 }),
+      () => { noise([['highpass', 2500]], 0.45, 0.012); tone('sine', 1100, null, 0, 0.1, 0.01); },
+      () => tone('sine', 150, 110, 0.12, 0.7, 0.1),
+      () => { tone('triangle', 1500, null, 0, 0.25, 0.008); noise([['bandpass', 2000, 2]], 0.22, 0.012); },
+      () => noise([['bandpass', 5000, 1.5]], 0.2, 0.02, { a: 0.008 }),
+    ],
+  };
+  K[kitId][row]?.();
+}
+
+/** Metronome click. */
+export function click(ac, out, t, accent = false) {
+  const o = ac.createOscillator(); o.frequency.value = accent ? 2400 : 1600; const g = ac.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(accent ? 0.5 : 0.32, t + 0.001); g.gain.setTargetAtTime(0, t + 0.001, 0.012);
+  o.connect(g).connect(out); o.start(t); o.stop(t + 0.12);
+}
+
+/* Master limiter: a look-ahead limiter on the audio thread (AudioWorklet). Until its module has loaded in a
+   context (or where worklets are missing) a soft clipper stands in. */
+const limiterLoads = new WeakMap(), limiterReady = new WeakSet();
+export function loadLimiter(ctx) {
+  let p = limiterLoads.get(ctx);
+  if (!p) { p = (ctx.audioWorklet ? ctx.audioWorklet.addModule(new URL('./limiter-worklet.js', import.meta.url).href).then(() => { limiterReady.add(ctx); return true; }) : Promise.resolve(false)).catch(() => false); limiterLoads.set(ctx, p); }
+  return p;
+}
+/** Connect a limiter to dest and return its input. Call loadLimiter(ctx) first (await it for offline renders). */
+export function masterLimit(ctx, dest) {
+  if (limiterReady.has(ctx)) { try { const n = new AudioWorkletNode(ctx, 'enterprise-limiter', { outputChannelCount: [2] }); n.connect(dest); return n; } catch { /* use the clipper */ } }
+  return softLimit(ctx, dest);
+}
+let limitCurve = null;
+/** A safety limiter for mixes: untouched below 0.8, then a soft knee that never passes full scale (for input up to ±2). Returns the input node. */
+export function softLimit(ac, dest) {
+  if (!limitCurve) { const n = 4097; limitCurve = new Float32Array(n); for (let i = 0; i < n; i++) { const x = ((i / (n - 1)) * 2 - 1) * 2, a = Math.abs(x); limitCurve[i] = Math.sign(x) * (a <= 0.8 ? a : 0.8 + 0.2 * Math.tanh((a - 0.8) / 0.2)); } }
+  const pre = ac.createGain(); pre.gain.value = 0.5; const ws = ac.createWaveShaper(); ws.curve = limitCurve; ws.oversample = '2x'; pre.connect(ws).connect(dest); return pre;
+}
