@@ -8,8 +8,15 @@ import { autoEnhance, smartCrop } from '../../vision/adjust.js';
 import { imageDataFrom } from '../../vision/core.js';
 import { MaskTracker, maskIoU } from '../../vision/track.js';
 
-async function seekVideo(v, t) { if (Math.abs(v.currentTime - t) < 0.01) return; v.currentTime = t; await new Promise((r) => { const d = () => { v.removeEventListener('seeked', d); r(); }; v.addEventListener('seeked', d); setTimeout(d, 1500); }); }
-async function videoFor(project, assetId) {
+export async function seekVideo(v, t) { if (Math.abs(v.currentTime - t) < 0.01) return; v.currentTime = t; await new Promise((r) => { const d = () => { v.removeEventListener('seeked', d); r(); }; v.addEventListener('seeked', d); setTimeout(d, 1500); }); }
+/** Seeks a paused video; resolves with the timestamp of the frame it then shows (null if the browser can't tell). */
+export async function seekFrame(v, t) {
+  if (!('requestVideoFrameCallback' in v)) { await seekVideo(v, t); return null; }
+  let pts = null; const shown = new Promise((r) => { v.requestVideoFrameCallback((now, md) => { pts = md.mediaTime; r(); }); setTimeout(r, 300); });
+  v.currentTime = t; await new Promise((r) => { const d = () => { v.removeEventListener('seeked', d); r(); }; v.addEventListener('seeked', d); setTimeout(d, 1500); });
+  await shown; return pts;
+}
+export async function videoFor(project, assetId) {
   const v = document.createElement('video'); v.src = await project.assets.url(assetId); v.muted = true; v.preload = 'auto';
   await new Promise((r) => { v.onloadeddata = r; v.onerror = r; setTimeout(r, 8000); }); await realDuration(v); return v;
 }
@@ -147,7 +154,7 @@ export async function trackSubject(E, clip, point, { fps = 10 } = {}) {
     }
     const blob = await canvasToBlob(atlas, 'image/png');
     const rec = await project.assets.add(blob, { name: 'Subject mask', type: 'image', internal: true });
-    if (clip.mask?.assetId) { E.engine.forgetMask(clip.mask.assetId); project.assets.remove(clip.mask.assetId); }
+    if (clip.mask?.assetId) E.engine.forgetMask(clip.mask.assetId); // the old mask's data stays until the project is reopened, for Undo
     E.edit('Track subject', () => { clip.mask = { assetId: rec.id, fps, start: srcStart, count, cols, fw, fh }; });
     const secs = (performance.now() - started) / 1000;
     toast(`Subject tracked in ${secs < 10 ? secs.toFixed(1) : Math.round(secs)} s. Add an AI effect (background blur, remove background, color pop…) to this clip.`, { kind: 'ok', ms: 6000 });
@@ -214,11 +221,11 @@ function startTracker({ fw, fh, fps, img0, mask0, masks, onProgress }) {
  * the playback rate adapts so steps are not missed, and slow work can pause playback with pauseWhile(fn).
  * Returns false if playback delivered no frames (the caller then seeks instead).
  */
-async function captureByPlayback(v, { start, end, fps, count, grab, onFrame, cancelled }) {
+export async function captureByPlayback(v, { start, end, fps, count, grab, onFrame, onTime, cancelled, rate: rate0 = 3, maxRate = 6 }) {
   if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) return false;
   await seekVideo(v, start);
   v.muted = true; v.playsInline = true;
-  let rate = 3, next = 1, frames = 0, dups = 0, lastPF = null; v.playbackRate = rate;
+  let rate = rate0, next = 1, frames = 0, dups = 0, steady = 0, lastPF = null; v.playbackRate = rate;
   return new Promise((resolve) => {
     let done = false, watchdog = 0;
     const finish = (ok) => { if (done) return; done = true; clearTimeout(watchdog); v.pause(); v.onended = null; resolve(ok); };
@@ -228,13 +235,14 @@ async function captureByPlayback(v, { start, end, fps, count, grab, onFrame, can
       if (done) return;
       arm();
       if (cancelled()) { finish(false); return; }
-      const t = meta.mediaTime; const i = Math.round((t - start) * fps);
+      const t = meta.mediaTime; const i = Math.round((t - start) * fps); onTime?.(t);
       const missed = lastPF == null ? 0 : meta.presentedFrames - lastPF - 1; lastPF = meta.presentedFrames;
       if (i >= next && i < count) {
         // Skipped a step while frames went by unseen: play slower. Seeing the same step again and again: faster.
-        if (i > next && missed > 0) rate = Math.max(0.5, rate * 0.85); else if (dups >= 2) rate = Math.min(6, rate * 1.1);
+        if (i > next && missed > 0) { rate = Math.max(0.5, rate * 0.85); steady = 0; }
+        else if (dups >= 2 || ++steady >= 24) { rate = Math.min(maxRate, rate * 1.1); steady = 0; }
         dups = 0; v.playbackRate = rate; frames++;
-        await onFrame(grab(), i, pauseWhile);
+        await onFrame(grab(), i, pauseWhile, t);
         next = i + 1;
       } else dups++;
       if (done) return;

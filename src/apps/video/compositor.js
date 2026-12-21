@@ -3,16 +3,17 @@
 import { effectById } from './effects-lib.js';
 import { defaultAdjust } from '../../vision/adjust.js';
 import { hexToRgb } from '../../core/dom.js';
+import { mul3, inv3 } from '../../vision/camtrack.js';
 
 const VS = `#version 300 es
 in vec2 a_pos; uniform mat3 u_m; out vec2 v_uv;
-void main() { v_uv = a_pos; vec3 p = u_m * vec3(a_pos, 1.0); gl_Position = vec4(p.xy, 0.0, 1.0); }`;
+void main() { v_uv = a_pos; vec3 p = u_m * vec3(a_pos, 1.0); gl_Position = vec4(p.xy, 0.0, p.z); }`; // p.z ≠ 1 for perspective (pinned to a tracked surface)
 const HEAD = `#version 300 es
 precision highp float;
 in vec2 v_uv; out vec4 out_c; uniform sampler2D u_tex; uniform vec2 res; uniform float time; uniform vec2 u_dir;
 uniform sampler2D u_mask; uniform vec4 u_maskCell; uniform float u_hasMask; uniform mat3 u_srcFromFrame;
 float rand(vec2 co) { return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453); }
-float maskAt(vec2 fuv) { if (u_hasMask < 0.5) return 1.0; vec2 s = (u_srcFromFrame * vec3(fuv, 1.0)).xy; if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 0.0; return texture(u_mask, u_maskCell.xy + s * u_maskCell.zw).a; }
+float maskAt(vec2 fuv) { if (u_hasMask < 0.5) return 1.0; vec3 s3 = u_srcFromFrame * vec3(fuv, 1.0); vec2 s = s3.xy / s3.z; if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 0.0; return texture(u_mask, u_maskCell.xy + s * u_maskCell.zw).a; }
 `;
 const COPY_FS = HEAD + `uniform float u_alpha; void main() { vec2 uv = v_uv; vec4 c = texture(u_tex, uv); out_c = vec4(c.rgb, c.a * u_alpha); }`;
 const PLACE_FS = HEAD + `uniform vec4 u_crop; void main() { vec2 uv = v_uv; vec2 s = u_crop.xy + uv * u_crop.zw; out_c = texture(u_tex, s); }`;
@@ -193,7 +194,11 @@ const FULL = new Float32Array([2, 0, 0, 0, 2, 0, -1, -1, 1]);
 function effectUniforms(fx) { return fx.params.map((p) => `uniform ${p.type === 'color' ? 'vec3' : 'float'} p_${p.id};\n`).join(''); }
 function isNeutralGrade(g) { for (const k in g) { if (k === 'shadowTint' || k === 'highlightTint') continue; if (+g[k]) return false; } return true; }
 
-/** Matrix mapping the unit quad to clip space for a layer, plus the inverse (frame uv -> source uv). */
+/**
+ * Matrix mapping the unit quad to clip space for a layer, plus the inverse (frame uv -> source uv).
+ * Optional L.pre (in the layer's own quad space, e.g. stabilizing) and L.post (in frame pixels with y up, e.g.
+ * following a tracked surface) are 3×3 column-major matrices; post may add perspective.
+ */
 export function placeMatrix(L, W, H) {
   const sw = L.sw || W, sh = L.sh || H; const t = L.transform || {};
   const cr = L.crop || {}; const cw = sw * (1 - ((cr.l || 0) + (cr.r || 0)) / 100), ch = sh * (1 - ((cr.t || 0) + (cr.b || 0)) / 100);
@@ -207,12 +212,10 @@ export function placeMatrix(L, W, H) {
   // quad (u,v) in [0,1] -> pixel: center + R * ((u-0.5)*w, (v-0.5)*hh)
   const m00 = cos * w, m01 = sin * w, m10 = -sin * hh, m11 = cos * hh;
   const tx = cx - 0.5 * (m00 + m10), ty = cy - 0.5 * (m01 + m11);
-  // to clip: x' = 2x/W - 1
-  const m = new Float32Array([2 * m00 / W, 2 * m01 / H, 0, 2 * m10 / W, 2 * m11 / H, 0, 2 * tx / W - 1, 2 * ty / H - 1, 1]);
-  // inverse for frame-uv (0..1) -> source-uv
-  const det = m00 * m11 - m10 * m01;
-  const i00 = m11 / det, i01 = -m01 / det, i10 = -m10 / det, i11 = m00 / det;
-  // pixel p = (fu*W, fv*H); src = inv * (p - t)
-  const inv = new Float32Array([i00 * W, i01 * W, 0, i10 * H, i11 * H, 0, -(i00 * tx + i10 * ty), -(i01 * tx + i11 * ty), 1]);
-  return { m, inv, rect: { cx, cy, w, h: hh, rot: t.rotation || 0 } };
+  let A = [m00, m01, 0, m10, m11, 0, tx, ty, 1]; // quad -> frame pixels (y up)
+  if (L.pre) A = mul3(A, L.pre);
+  if (L.post) A = mul3(L.post, A);
+  const m = new Float32Array(mul3([2 / W, 0, 0, 0, 2 / H, 0, -1, -1, 1], A));
+  const inv = new Float32Array(inv3(mul3([1 / W, 0, 0, 0, 1 / H, 0, 0, 0, 1], A)) || [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  return { m, inv, A, rect: { cx, cy, w, h: hh, rot: t.rotation || 0 } };
 }

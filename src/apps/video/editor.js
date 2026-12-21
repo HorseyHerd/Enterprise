@@ -92,10 +92,24 @@ export async function createEditor(ctx, mode) {
   new ResizeObserver(fitPreview).observe(previewArea);
   const overlayDraw = rafThrottle(() => {
     const x = overlay.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, overlay.width, overlay.height);
-    const c = E.primary(); const s = seqCtx.seq; if (!c || c.type === 'audio' || engine.time < c.start || engine.time >= clipEnd(c)) return;
     if (tool !== 'select' && tool !== 'move') { E.drawToolOverlay?.(x, overlay); return; }
+    E.drawUnder?.(x, overlay); // e.g. camera track points in Effects
+    const c = E.primary(); const s = seqCtx.seq; if (!c || c.type === 'audio' || engine.time < c.start || engine.time >= clipEnd(c)) return;
     const L = layerGeom(c); if (!L) return;
-    const k = overlay.width / s.w; x.save(); x.scale(k, k); x.translate(L.cx, s.h - L.cy); x.rotate((L.rot * Math.PI) / 180);
+    const k = overlay.width / s.w;
+    const post = c.follow ? engine.followPost(c, engine.time) : null;
+    if (post) {
+      // Pinned to a tracked surface: outline where it really is (in perspective). Drag to move it on the surface.
+      const r = (L.rot * Math.PI) / 180, cos = Math.cos(r), sin = Math.sin(r), cyd = s.h - L.cy;
+      x.save(); x.strokeStyle = '#4fd1ff'; x.lineWidth = 2; x.setLineDash([8, 6]); x.beginPath();
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([a, b], i) => {
+        const lx = (a * L.w) / 2, ly = (b * L.h) / 2; const X = L.cx + lx * cos - ly * sin, Y = cyd + lx * sin + ly * cos;
+        const w = post[2] * X + post[5] * (s.h - Y) + post[8]; const px = (post[0] * X + post[3] * (s.h - Y) + post[6]) / w, py = s.h - (post[1] * X + post[4] * (s.h - Y) + post[7]) / w;
+        if (i) x.lineTo(px * k, py * k); else x.moveTo(px * k, py * k);
+      });
+      x.closePath(); x.stroke(); x.restore(); return;
+    }
+    x.save(); x.scale(k, k); x.translate(L.cx, s.h - L.cy); x.rotate((L.rot * Math.PI) / 180);
     x.strokeStyle = '#4fd1ff'; x.lineWidth = 2 / k; x.setLineDash([8 / k, 6 / k]); x.strokeRect(-L.w / 2, -L.h / 2, L.w, L.h); x.setLineDash([]);
     const perCss = s.w / (overlay.width / devicePixelRatio); const hs = 5 * perCss, ry = rotHandleY(L, perCss);
     x.strokeStyle = '#4fd1ff'; x.lineWidth = 1.5 * perCss; x.beginPath(); x.moveTo(0, -L.h / 2); x.lineTo(0, ry); x.stroke();
@@ -138,7 +152,7 @@ export async function createEditor(ctx, mode) {
     if (tool !== 'select' && tool !== 'move') { E.onPreviewPointer?.(e, toSeq(e)); return; }
     const c = E.primary(); if (!c || c.type === 'audio') return;
     const s = seqCtx.seq; const k = s.w / overlay.getBoundingClientRect().width; const t0 = { scale: 1, rotation: 0, x: 0, y: 0, ...(c.transform || {}) };
-    const p0 = toSeq(e); const handle = handleAt(c, p0); const L = layerGeom(c); const center = L ? { x: L.cx, y: s.h - L.cy } : p0;
+    const p0 = toSeq(e); const handle = c.follow ? null : handleAt(c, p0); const L = layerGeom(c); const center = L ? { x: L.cx, y: s.h - L.cy } : p0;
     let started = false;
     dragHelper(e, (dx, dy, ev) => {
       if (!started) { seqCtx.history.checkpoint(handle === 'scale' ? 'Resize on preview' : handle === 'rotate' ? 'Rotate on preview' : 'Move on preview', { merge: false }); started = true; }
@@ -152,13 +166,14 @@ export async function createEditor(ctx, mode) {
     }, () => { if (started) { seqCtx.changed('transform'); } });
   });
   overlay.addEventListener('pointermove', (e) => {
-    if (e.buttons || (tool !== 'select' && tool !== 'move')) return; const c = E.primary(); const hnd = c && c.type !== 'audio' ? handleAt(c, toSeq(e)) : null;
+    if (e.buttons || (tool !== 'select' && tool !== 'move')) return; const c = E.primary(); const hnd = c && c.type !== 'audio' && !c.follow ? handleAt(c, toSeq(e)) : null;
     overlay.style.cursor = hnd === 'scale' ? 'nwse-resize' : hnd === 'rotate' ? 'grab' : c && c.type !== 'audio' ? 'move' : '';
   });
   overlay.addEventListener('dblclick', () => { const c = E.primary(); if (c?.type === 'text') focusTextEditor(); });
   overlay.addEventListener('contextmenu', (e) => { e.preventDefault(); if (E.onPreviewContext) return E.onPreviewContext(e); const c = E.primary(); if (c) contextMenu(e, clipMenu(c)); });
   overlay.addEventListener('wheel', (e) => { const c = E.primary(); if (!c || !e.altKey) return; e.preventDefault(); seqCtx.edit('Scale', () => { c.transform.scale = clamp((c.transform.scale || 1) * Math.exp(-e.deltaY * 0.002), 0.05, 20); }); }, { passive: false });
   const toSeq = (e) => { const r = overlay.getBoundingClientRect(); const s = seqCtx.seq; return { x: ((e.clientX - r.left) / r.width) * s.w, y: ((e.clientY - r.top) / r.height) * s.h }; };
+  E.toSeq = toSeq; E.redrawOverlay = () => overlayDraw();
 
   /* ---------- Clip operations ---------- */
   async function addAsset(assetId, { track, start } = {}) {

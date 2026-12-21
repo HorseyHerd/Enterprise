@@ -7,6 +7,7 @@ import { createEditor } from './editor.js';
 import { TEXT_STYLES } from './engine.js';
 import { inspectorHeader, textSection, transformSection, cropSection, colorSection, audioSection, speedSection, transitionSection, elementSection, projectSettings } from './panels.js';
 import { detectScenes, removeSilences, markBeats, autoColor, autoCaptions, smartReframe } from './ai-video.js';
+import { stabilizeSection, stabilizeClip, cameraSection } from './camera.js';
 import { exportDialog } from './export.js';
 import { clipEnd, makeClip, findGap, splitClip } from './sequence.js';
 import { ai } from '../../ai/ai.js';
@@ -83,10 +84,14 @@ export default async function create(ctx) {
     if (['video', 'image', 'adjustment', 'color', 'particles'].includes(c.type)) secs.push(colorSection(E, c, { onAuto: () => autoColor(E, c) }));
     if (c.type === 'video' || c.type === 'audio') secs.push(audioSection(E, c), speedSection(E, c));
     if (c.type === 'video' || c.type === 'image') secs.push(cropSection(E, c));
+    if (c.type === 'video') secs.push(stabilizeSection(E, c));
+    else if (c.follow) secs.push(cameraSection(E, c, {}));
     if (c.type !== 'audio') secs.push(transitionSection(E, c));
     secs.push(h('div.pad', button({ label: 'Open in Effects', icon: 'wand-sparkles', size: 'sm', onClick: () => shell.open('effects') })));
     host.append(...secs.filter(Boolean));
   };
+
+  E.extraClipMenu = (c) => c.type === 'video' ? ['-', { label: c.stab ? 'Stabilize again' : 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : [];
 
   /* ---------- Empty state ---------- */
   ed.empty.append(emptyState({ icon: 'clapperboard', title: 'Start your video', text: 'Import or drop clips, music and photos. Click a clip in the library to add it at the playhead, then cut with S and add text.', actions: [button({ label: 'Import media', icon: 'upload', variant: 'primary', onClick: ed.importMedia }), button({ label: 'Add a title', icon: 'type', onClick: () => E.addText('title') })] }));
@@ -139,6 +144,7 @@ export default async function create(ctx) {
   const tool_ = (name, title, description, properties, run, required = []) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates: true });
   return {
     el: ed.el,
+    editor: E, // the shared editor API (timeline, engine, selection)
     onShow: () => { ed.show(); renderLeft(); },
     onHide: () => ed.hide(),
     onProject: () => ed.onProject(),
@@ -166,6 +172,7 @@ export default async function create(ctx) {
       { id: 'video.autocolor', title: 'Auto color clip', icon: 'palette', keywords: ['color correct', 'white balance', 'fix colors'], run: () => autoColor(E, E.primary() || firstOf('video', 'image')) },
       { id: 'video.warmer', title: 'Make clip warmer', keywords: ['temperature', 'warm'], run: () => { const c = E.primary() || firstOf('video', 'image'); if (c) E.edit('Warmer', () => { c.color = { ...(c.color || {}), temperature: (c.color?.temperature || 0) + 15 }; }); } },
       { id: 'video.brighter', title: 'Make clip brighter', keywords: ['brightness', 'exposure'], run: () => { const c = E.primary() || firstOf('video', 'image'); if (c) E.edit('Brighter', () => { c.color = { ...(c.color || {}), exposure: (c.color?.exposure || 0) + 0.25 }; }); } },
+      { id: 'video.stabilize', title: 'Stabilize shaky video', icon: 'focus', keywords: ['steady', 'shake', 'handheld', 'smooth'], run: async () => { const p = E.primary(); const c = p?.type === 'video' ? p : firstOf('video'); if (!c) return toast('Add a video clip first.', { kind: 'warn' }); await stabilizeClip(E, c); E.refresh(); } },
       { id: 'video.vertical', title: 'Reframe to vertical (9:16)', icon: 'smartphone', keywords: ['tiktok', 'shorts', 'reels', 'portrait'], run: () => smartReframe(E, 9 / 16) },
     ],
     aiPlaceholder: 'Ask for help with your edit…',

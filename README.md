@@ -11,8 +11,8 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 | App | What it's for | Highlights |
 | --- | --- | --- |
 | **Enterprise AI** | Ask anything, write, plan, code | Chat with local or cloud models; it can create documents, spreadsheets, slides, code projects and images in the other apps |
-| **Enterprise Video** | Cutting, titles, color | Multi-track timeline, transitions, 8 title styles, color presets, scene detection, auto-captions, silence removal, smart reframe, MP4 export |
-| **Enterprise Effects** | Special effects on the same timeline | Green screen, ~38 GPU effects, particles, keyframes, **AI Select** to track a person and blur/replace/recolor the background |
+| **Enterprise Video** | Cutting, titles, color | Multi-track timeline, transitions, 8 title styles, color presets, scene detection, auto-captions, silence removal, smart reframe, stabilize shaky clips, MP4 export |
+| **Enterprise Effects** | Special effects on the same timeline | Green screen, ~38 GPU effects, particles, keyframes, **AI Select** to track a person and blur/replace/recolor the background, **camera tracking** to pin text, images or video to a wall, sign or screen in the shot (with its perspective) and to stabilize shaky footage |
 | **Enterprise Photo** | Photo editing | Layers, adjustments, 18 looks and 13 filters, retouch/heal/clone, **AI Select** (right-click it to choose the engine), remove background, remove objects, upscale |
 | **Enterprise 3D** | Modeling, lighting, rendering | Shapes, 3D text, terrain, booleans (merge/cut/intersect), 18 materials, 7 environments, procedural forests/cities/rocks, HD/4K renders, turntable videos, GLB/OBJ/STL import and export |
 | **Enterprise Audio** | Recording and sound | Multitrack recording and editing, voice and music effect presets, beat maker, remove pauses, noise reduction, loudness, transcription, WAV export |
@@ -35,10 +35,12 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 
 Honest summary, so you know what runs where:
 
-1. **Built-in tools that run on your computer with no download and no account.** AI Select and subject detection, background removal, sky selection, object removal (inpainting), auto enhance, smart crop, upscaling, scene detection, subject tracking, silence removal, noise reduction and beat detection are algorithms written for Enterprise (superpixels, graph cuts, PatchMatch, signal processing). An offline assistant understands simple commands even with no model installed.
+1. **Built-in tools that run on your computer with no download and no account.** AI Select and subject detection, background removal, sky selection, object removal (inpainting), auto enhance, smart crop, upscaling, scene detection, subject tracking, camera tracking and stabilizing, silence removal, noise reduction and beat detection are algorithms written for Enterprise (superpixels, graph cuts, PatchMatch, signal processing). An offline assistant understands simple commands even with no model installed.
 2. **Local language models** — private and unlimited. Settings → AI downloads an open-weight model (for example Qwen 2.5/3, Llama 3.2, Gemma 3 — each with its own license, shown before download) from Hugging Face and runs it with [llama.cpp](https://github.com/ggml-org/llama.cpp) via [node-llama-cpp](https://github.com/withcatai/node-llama-cpp), on your CPU or GPU (Metal on Macs, Vulkan on Windows/Linux). Enterprise also finds **Ollama** and **LM Studio** if you use them. These models are made by their publishers, not by Enterprise.
 3. **Bring your own key** for Anthropic (Claude), OpenAI, Google Gemini, Mistral, Groq, OpenRouter, DeepSeek, xAI, Together, or any OpenAI-compatible server. Image generation works with OpenAI, Gemini, Stability AI or a local Stable Diffusion WebUI.
 4. **Optional in-app neural models** (Segment Anything, portrait matting, depth, Whisper speech-to-text) download on first use through transformers.js from jsDelivr/Hugging Face and then run locally.
+
+Camera tracking follows flat surfaces (planar tracking): it keeps pinned text, images and video on a wall, floor, sign or screen, perspective included, and steadies shaky shots. It does not rebuild the scene in 3D, so it can't place 3D objects in a shot.
 
 AI helps rather than taking over: selections you can refine, drafts you can edit, code changes shown as diffs you approve, and every AI action can be undone.
 

@@ -8,6 +8,19 @@ import { zip, unzip, zipText } from './zip.js';
 const LAST = 'enterprise.lastProject';
 const urlCache = new Map();
 
+/**
+ * Hidden analysis data (camera tracks, stabilizing, subject masks) that no clip uses any more. Re-tracking and
+ * removing keep the old data while the project is open, so Undo can bring it back; it is dropped on the next open.
+ */
+async function pruneHidden(p) {
+  const used = JSON.stringify(p.data || {});
+  const drop = (p.assets || []).filter((a) => a.internal && !a.id.startsWith('photo-') && !used.includes(a.id));
+  if (!drop.length) return;
+  for (const a of drop) { try { await store.del('blobs', a.id); } catch { /* already gone */ } }
+  const gone = new Set(drop.map((a) => a.id)); p.assets = p.assets.filter((a) => !gone.has(a.id));
+  try { await store.put('projects', p.id, p); } catch { /* saved with the next change */ }
+}
+
 function blank(name) {
   const t = Date.now();
   return { id: uid('prj'), name, created: t, modified: t, version: 1, data: {}, assets: [] };
@@ -39,6 +52,7 @@ export const project = {
     if (project.dirty) await project.save();
     const p = await store.get('projects', id); if (!p) throw new Error('Project not found');
     revokeAll(); project.current = p; remember(id);
+    await pruneHidden(p);
     bus.emit('project:open', p);
     return p;
   },

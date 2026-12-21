@@ -1,5 +1,7 @@
 // Playback engine: turns the sequence into composited frames and mixed audio.
-import { Compositor } from './compositor.js';
+import { Compositor, placeMatrix } from './compositor.js';
+import { mul3, inv3 } from '../../vision/camtrack.js';
+import { sampleFrame, sourceToQuad, stabPre, hom8 } from './motion.js';
 import { makeCanvas, loadImage, hexToRgb } from '../../core/dom.js';
 import { evalProp } from './sequence.js';
 
@@ -8,7 +10,7 @@ export class Engine {
     this.seqCtx = seqCtx; this.project = project; this.canvas = canvas;
     this.media = new Map();   // clipId -> {el, kind, src, gain, node}
     this.images = new Map();  // assetId -> ImageBitmap
-    this.textCanvases = new Map(); this.particles = new Map(); this.masks = new Map();
+    this.textCanvases = new Map(); this.particles = new Map(); this.masks = new Map(); this.data = new Map();
     this.playing = false; this.time = 0; this.rate = 1; this.loop = false; this.quality = 0.5;
     this.comp = new Compositor(canvas, 960, 540);
     this.audio = null; this.listeners = new Set();
@@ -40,6 +42,24 @@ export class Engine {
     m = { el, assetId: clip.assetId, kind: clip.type, ready: false };
     el.addEventListener('loadeddata', () => { m.ready = true; this.requestRender(); });
     el.addEventListener('seeked', () => this.requestRender());
+    if (clip.type === 'video' && 'requestVideoFrameCallback' in el) {
+      // Remember which frame is on screen (the browser reports its timestamp), so stabilizing, pinning and AI
+      // masks line up with that exact frame, also while playing and exporting.
+      // With motion data, keep a copy of that frame taken right now, so the picture drawn and the timestamp used for
+      // its motion can never be one frame apart (the video may move on before the next frame is composited).
+      const onFrame = (now, md) => {
+        if (this.media.get(clip.id) !== m) return;
+        el.requestVideoFrameCallback(onFrame);
+        const uses = this.usesFrames(clip.id);
+        if (uses && el.videoWidth) {
+          let cv = m.snap; if (!cv || cv.width !== el.videoWidth || cv.height !== el.videoHeight) cv = m.snap = makeCanvas(el.videoWidth, el.videoHeight);
+          cv.getContext('2d').drawImage(el, 0, 0); cv._version = (cv._version || 0) + 1;
+        } else m.snap = null;
+        m.pts = md.mediaTime;
+        if (!this.playing && uses) this.requestRender(); // a seek landed: redraw with the exact frame
+      };
+      el.requestVideoFrameCallback(onFrame);
+    }
     try {
       const a = this.ensureAudio(); m.node = a.ctx.createMediaElementSource(el); m.gain = a.ctx.createGain(); m.node.connect(m.gain); m.gain.connect(a.master);
     } catch { /* audio routing unavailable */ }
@@ -68,6 +88,57 @@ export class Engine {
     return rec;
   }
   forgetMask(assetId) { const r = this.masks.get(assetId); if (r?.tex) this.comp.gl.deleteTexture(r.tex); this.masks.delete(assetId); }
+  /** Per-frame motion data (Float32 rows) from a hidden asset. The first call waits for it; later calls are instant. */
+  async dataFor(assetId) {
+    let rec = this.data.get(assetId); if (rec) return rec.loading ? rec.loading : rec.arr;
+    rec = { arr: null }; this.data.set(assetId, rec);
+    rec.loading = (async () => { try { const b = await this.project.assets.blob(assetId); rec.arr = b ? new Float32Array(await b.arrayBuffer()) : null; } catch { rec.arr = null; } rec.loading = null; this.requestRender(); return rec.arr; })();
+    return rec.loading;
+  }
+  dataSync(assetId) { const rec = this.data.get(assetId); if (!rec) { this.dataFor(assetId); return null; } return rec.loading ? null : rec.arr; }
+  forgetData(assetId) { this.data.delete(assetId); }
+
+  /* ---------- Motion: stabilizing and pinning to tracked surfaces ---------- */
+  clipTransform(c, local) {
+    const tr = {
+      x: evalProp(c, 'transform.x', local, c.transform?.x || 0), y: evalProp(c, 'transform.y', local, c.transform?.y || 0),
+      scale: evalProp(c, 'transform.scale', local, c.transform?.scale ?? 1), rotation: evalProp(c, 'transform.rotation', local, c.transform?.rotation || 0),
+      opacity: evalProp(c, 'transform.opacity', local, c.transform?.opacity ?? 1), flipH: !!c.transform?.flipH,
+    };
+    if (c.anim?.in && c.anim.in !== 'none') applyAnim(tr, c.anim.in, Math.min(1, local / (c.anim.inDur || 0.6)), this.seq);
+    if (c.anim?.out && c.anim.out !== 'none') applyAnim(tr, c.anim.out, Math.min(1, (c.dur - local) / (c.anim.outDur || 0.5)), this.seq);
+    return tr;
+  }
+  /** The frame of clip c's video on screen: {pts, trust} (trust: playing, so it is surely the frame drawn), or null. */
+  shownFrame(c) { const m = this.media.get(c.id); return m?.pts != null ? { pts: m.pts, trust: this.playing } : null; }
+  usesFrames(id) { return this.seq.clips.some((c) => (c.id === id && (c.stab || c.mask)) || c.follow?.clipId === id); }
+  /** The stabilizing L.pre for clip c at source time srcT (null when off or not loaded yet). */
+  stabFor(c, L, srcT, shown = this.shownFrame(c)) {
+    const st = c.stab; if (!st?.assetId || st.on === false) return null;
+    const d = this.dataSync(st.assetId); if (!d) return null;
+    return stabPre(L, sampleFrame(d, 7, st, srcT, shown), st.autoZoom === false ? 1 : st.zoom || 1);
+  }
+  /** Matrix from a video clip's normalized source coordinates to frame pixels (y up) at its local time. */
+  sourcePixels(fc, local, srcT, shown = this.shownFrame(fc)) {
+    const m = this.media.get(fc.id); const sw = m?.el.videoWidth || fc.camera?.vw || this.seq.w, sh = m?.el.videoHeight || fc.camera?.vh || this.seq.h;
+    const Lf = { transform: this.clipTransform(fc, local), fit: fc.fit || 'contain', crop: fc.crop, sw, sh };
+    Lf.pre = this.stabFor(fc, Lf, srcT, shown);
+    return mul3(placeMatrix(Lf, this.seq.w, this.seq.h).A, sourceToQuad(Lf));
+  }
+  /** L.post for a clip pinned to a surface tracked in another clip, at timeline time t (null if unavailable). */
+  followPost(c, t) {
+    const f = c.follow; if (!f?.assetId) return null;
+    const fc = this.seq.clips.find((x) => x.id === f.clipId); if (!fc) return null;
+    const d = this.dataSync(f.assetId); if (!d) return null;
+    const sp = fc.speed || 1, fin = fc.in || 0;
+    const lt = Math.max(0, Math.min(fc.dur - 1e-3, t - fc.start)), srcT = fin + lt * sp;
+    const lref = Math.max(0, Math.min(fc.dur - 1e-3, (f.ref - fin) / sp));
+    const shown = this.shownFrame(fc);
+    const H = hom8(sampleFrame(d, 9, f, srcT, shown)); if (!H) return null;
+    // Where the footage sat when the pin was made (in frame fractions), else where it sits now at the reference frame.
+    const P0 = inv3(f.place ? f.place.map((v, i) => (i % 3 === 0 ? v * this.seq.w : i % 3 === 1 ? v * this.seq.h : v)) : this.sourcePixels(fc, lref, f.ref, null)); if (!P0) return null;
+    return mul3(mul3(this.sourcePixels(fc, lt, srcT, shown), H), P0);
+  }
 
   /* ---------- Frame building ---------- */
   activeClips(t) {
@@ -90,14 +161,7 @@ export class Engine {
     const layers = [];
     for (const a of this.activeClips(t)) {
       const c = a.clip; const local = a.local;
-      const tr = {
-        x: evalProp(c, 'transform.x', local, c.transform?.x || 0), y: evalProp(c, 'transform.y', local, c.transform?.y || 0),
-        scale: evalProp(c, 'transform.scale', local, c.transform?.scale ?? 1), rotation: evalProp(c, 'transform.rotation', local, c.transform?.rotation || 0),
-        opacity: evalProp(c, 'transform.opacity', local, c.transform?.opacity ?? 1), flipH: !!c.transform?.flipH,
-      };
-      // Text/clip intro & outro animations
-      if (c.anim?.in && c.anim.in !== 'none') applyAnim(tr, c.anim.in, Math.min(1, local / (c.anim.inDur || 0.6)), this.seq);
-      if (c.anim?.out && c.anim.out !== 'none') applyAnim(tr, c.anim.out, Math.min(1, (c.dur - local) / (c.anim.outDur || 0.5)), this.seq);
+      const tr = this.clipTransform(c, local); // includes intro & outro animations
       const L = { key: c.id, transform: tr, fit: c.fit || 'contain', crop: c.crop, blend: c.blend || 'normal', grade: c.color || null, effects: (c.effects || []).map((e) => ({ id: e.type, enabled: e.enabled, params: resolveParams(c, e, local) })) };
       if (a.transP != null) {
         const ty = c.transitionIn.type; L.transition = { type: ty, p: easeInOut(a.transP) };
@@ -107,7 +171,8 @@ export class Engine {
       if (c.type === 'video') {
         const m = await this.mediaFor(c); if (!m) continue;
         const el = m.el; if (!el.videoWidth) { continue; }
-        Object.assign(L, { source: el, sw: el.videoWidth, sh: el.videoHeight, dynamic: true });
+        const snap = m.snap && this.usesFrames(c.id) ? m.snap : null; // the exact frame shown, with motion data
+        Object.assign(L, { source: snap || el, sw: el.videoWidth, sh: el.videoHeight, dynamic: !snap });
       } else if (c.type === 'image') {
         const bmp = await this.imageFor(c.assetId); if (!bmp) continue;
         Object.assign(L, { source: bmp, sw: bmp.width, sh: bmp.height });
@@ -120,11 +185,19 @@ export class Engine {
       } else if (c.type === 'adjustment') {
         continue; // adjustment layers are applied below as a full-frame pass
       }
+      // Motion: stabilize this clip, and/or keep it pinned to a surface tracked in another clip.
+      if (c.stab?.assetId && c.stab.on !== false) { await this.dataFor(c.stab.assetId); L.pre = this.stabFor(c, L, (c.in || 0) + local * (c.speed || 1)); }
+      if (c.follow?.assetId) {
+        await this.dataFor(c.follow.assetId); const fc = this.seq.clips.find((x) => x.id === c.follow.clipId);
+        if (fc?.stab?.assetId) await this.dataFor(fc.stab.assetId);
+        L.post = this.followPost(c, t);
+      }
       if (c.mask?.assetId) {
         const mk = await this.maskFor(c);
         if (mk) {
           const meta = c.mask; const srcT = (c.in || 0) + local * (c.speed || 1);
-          let idx = Math.round((srcT - meta.start) * meta.fps); idx = Math.max(0, Math.min(meta.count - 1, idx));
+          const sh = this.shownFrame(c); const ft = sh?.trust ? sh.pts : srcT; // while playing: the frame on screen
+          let idx = Math.round((ft - meta.start) * meta.fps); idx = Math.max(0, Math.min(meta.count - 1, idx));
           const col = idx % meta.cols, row = Math.floor(idx / meta.cols);
           L.mask = { tex: mk.tex, cell: [col * meta.fw / mk.aw, row * meta.fh / mk.ah, meta.fw / mk.aw, meta.fh / mk.ah] };
           // Mask atlas rows are stored top-down; flip the cell vertically within itself
@@ -186,7 +259,9 @@ export class Engine {
       const c = a.clip; if (c.type !== 'video') continue;
       const m = await this.mediaFor(c); if (!m) continue;
       const target = (c.in || 0) + a.local * (c.speed || 1);
-      if (Math.abs(m.el.currentTime - target) > 0.02) {
+      if (Math.abs(m.el.currentTime - target) > 0.003) {
+        // With motion data (stabilizing, pins, masks), also wait until the browser says which frame is shown.
+        if (exact && 'requestVideoFrameCallback' in m.el && this.usesFrames(c.id)) waits.push(new Promise((res) => { m.el.requestVideoFrameCallback(() => res()); setTimeout(res, 250); }));
         m.el.currentTime = Math.min(target, (m.el.duration || 1e9) - 0.01);
         if (exact) waits.push(new Promise((res) => { const done = () => { m.el.removeEventListener('seeked', done); res(); }; m.el.addEventListener('seeked', done); setTimeout(done, 600); }));
       }
