@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('enterpriseDesktop', {
   token: cfg.token,
   version: cfg.version,
   platform: cfg.platform,
+  unstablePort: !!cfg.unstablePort,
   saveFile: (opts) => ipcRenderer.invoke('enterprise:save-file', opts),
   pickFile: (opts) => ipcRenderer.invoke('enterprise:pick-file', opts || {}),
   printPDF: (opts) => ipcRenderer.invoke('enterprise:print-pdf', opts),

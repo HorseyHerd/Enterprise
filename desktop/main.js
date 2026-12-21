@@ -30,9 +30,22 @@ if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 app.setName('Enterprise');
 
+// The window's saved data (projects, settings, keys, downloaded AI models) belongs to the page's address,
+// port included, so the app always uses the same local port. A few fixed alternatives cover a port that
+// another program holds; a random port is the last resort, and the app warns that its data is elsewhere then.
+const STABLE_PORTS = [43117, 43217, 43317, 43417];
+async function startService() {
+  const opts = { modelsDir: path.join(app.getPath('userData'), 'models'), log: (...a) => console.log(...a) };
+  for (const port of STABLE_PORTS) {
+    try { return await startServer({ ...opts, port }); } catch (e) { if (e?.code !== 'EADDRINUSE' && e?.code !== 'EACCES') throw e; }
+  }
+  const s = await startServer({ ...opts, port: 0 });
+  s.unstablePort = true; return s;
+}
+
 async function createWindow() {
   loadShellPath();
-  service = await startServer({ port: 0, modelsDir: path.join(app.getPath('userData'), 'models'), log: (...a) => console.log(...a) });
+  service = await startService();
   win = new BrowserWindow({
     width: 1480, height: 920, minWidth: 880, minHeight: 560, show: false,
     title: 'Enterprise', backgroundColor: nativeTheme.shouldUseDarkColors ? '#0d0e11' : '#eceef2',
@@ -59,7 +72,7 @@ async function createWindow() {
 }
 
 /* ---------- IPC bridge (used by desktop/preload.cjs) ---------- */
-ipcMain.on('enterprise:config', (e) => { e.returnValue = { token: service?.token, version: app.getVersion(), platform: process.platform, port: service?.port }; });
+ipcMain.on('enterprise:config', (e) => { e.returnValue = { token: service?.token, version: app.getVersion(), platform: process.platform, port: service?.port, unstablePort: !!service?.unstablePort }; });
 ipcMain.on('enterprise:quit-ready', () => { quitting = true; win?.close(); });
 ipcMain.handle('enterprise:save-file', async (_e, { defaultPath, data, filters }) => {
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), defaultPath || 'Untitled'), filters: filters || autoFilters(defaultPath) });

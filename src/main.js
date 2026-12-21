@@ -59,6 +59,7 @@ function setupDragAndDrop() {
 /* Native menu items from the desktop app. */
 function setupDesktopBridge() {
   const D = platform.desktop; if (!D?.onMenu) return;
+  if (D.unstablePort) setTimeout(() => toast('Another program is using the local port Enterprise keeps your work under, so your saved projects and settings are not shown this time. Close that program and restart Enterprise to see them again.', { kind: 'warn', ms: 0 }), 1500);
   D.onMenu(async (action) => {
     if (action === 'before-quit') { try { await project.save(); } catch { } D.quitReady(); return; }
     if (action.startsWith('open:')) return shell.open(action.slice(5));
