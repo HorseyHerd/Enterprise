@@ -4,6 +4,7 @@ import { icon } from '../core/icons.js';
 import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, popover, closePopovers, colorInput, textInput, emptyState, sep, spinner, tabs } from '../core/ui.js';
 import { zip, unzip, zipText } from '../core/zip.js';
 import { ai } from '../ai/ai.js';
+import { learn } from '../core/learn.js';
 
 const CSS = `
 .wr { display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; height: 100%; }
@@ -196,14 +197,16 @@ export default async function create(ctx) {
     const rect = range.getBoundingClientRect(); const anchor = h('div', { style: `position:fixed;left:${rect.left}px;top:${rect.bottom}px;width:${Math.max(10, rect.width)}px;height:1px` }); document.body.append(anchor);
     const out = h('div.wr-sugg-text', spinner(16)); const ctrl = new AbortController();
     const pop = popover(anchor, h('div.wr-sugg', h('div.row', icon('sparkles', 14), h('b', label), h('div.spacer'), h('span.small.muted', 'Suggestion')), out,
-      h('div.row', button({ label: 'Replace', icon: 'check', variant: 'primary', size: 'sm', onClick: () => { s.removeAllRanges(); s.addRange(range); exec('insertText', out.textContent); pop.close(); } }),
-        button({ label: 'Insert below', size: 'sm', onClick: () => { range.collapse(false); s.removeAllRanges(); s.addRange(range); exec('insertHTML', '<p>' + escapeHtml(out.textContent).replace(/\n/g, '<br>') + '</p>'); pop.close(); } }),
+      h('div.row', button({ label: 'Replace', icon: 'check', variant: 'primary', size: 'sm', onClick: () => { s.removeAllRanges(); s.addRange(range); exec('insertText', out.textContent); pop.close(); learn.signal('writings.suggestion-used'); } }),
+        button({ label: 'Insert below', size: 'sm', onClick: () => { range.collapse(false); s.removeAllRanges(); s.addRange(range); exec('insertHTML', '<p>' + escapeHtml(out.textContent).replace(/\n/g, '<br>') + '</p>'); pop.close(); learn.signal('writings.suggestion-used'); } }),
         button({ label: 'Copy', size: 'sm', variant: 'ghost', onClick: () => copyText(out.textContent) }), h('div.spacer'), button({ label: 'Discard', size: 'sm', variant: 'ghost', onClick: () => pop.close() }))), { width: 480, onClose: () => { ctrl.abort(); anchor.remove(); } });
     try {
-      let txt = ''; await ai.chat({ purpose: 'chat', effort: 'low', signal: ctrl.signal, system: 'You are a skilled editor. Return only the rewritten text, with no preamble, quotes or explanation.', messages: [{ role: 'user', content: `${instruction}\n\nText:\n${original}` }], onText: (d, full) => { txt = full; out.textContent = full; } });
+      let txt = ''; await ai.chat({ purpose: 'chat', effort: 'low', signal: ctrl.signal, system: 'You are a skilled editor. Return only the rewritten text, with no preamble, quotes or explanation.' + toneNote(), messages: [{ role: 'user', content: `${instruction}\n\nText:\n${original}` }], onText: (d, full) => { txt = full; out.textContent = full; } });
       out.textContent = txt.trim().replace(/^["“](.*)["”]$/s, '$1');
     } catch (e) { if (!ctrl.signal.aborted) out.textContent = '⚠ ' + e.message; }
   }
+  // How the user said AI suggestions should sound (a quick question after they first use one).
+  const toneNote = () => { const n = learn.note('writings.tone'); return n ? ' Unless the request asks for a particular tone, follow this preference of the writer: ' + n : ''; };
   let ghost = null;
   async function continueWriting() {
     if (!ai.hasAny('chat')) { toast('Set up an AI model in Settings to continue writing.', { kind: 'warn' }); return; }
@@ -212,11 +215,11 @@ export default async function create(ctx) {
     const before = page.textContent.slice(-2500);
     dropGhost(); ghost = h('span.wr-ghost', '…'); range.insertNode(ghost);
     try {
-      await ai.chat({ purpose: 'chat', effort: 'low', system: 'Continue the user’s text naturally with 1-3 sentences in the same voice. Output only the continuation.', messages: [{ role: 'user', content: before }], onText: (d, full) => { if (ghost) ghost.textContent = (full.startsWith(' ') ? '' : ' ') + full; } });
+      await ai.chat({ purpose: 'chat', effort: 'low', system: 'Continue the user’s text naturally with 1-3 sentences in the same voice. Output only the continuation.' + toneNote(), messages: [{ role: 'user', content: before }], onText: (d, full) => { if (ghost) ghost.textContent = (full.startsWith(' ') ? '' : ' ') + full; } });
       if (ghost) toast('Press Tab to accept, Esc to discard', { ms: 2500 });
     } catch (e) { dropGhost(); toast(e.message, { kind: 'error' }); }
   }
-  function acceptGhost() { if (!ghost) return; const t = document.createTextNode(ghost.textContent); ghost.replaceWith(t); ghost = null; const r = document.createRange(); r.setStartAfter(t); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); save(); }
+  function acceptGhost() { if (!ghost) return; const t = document.createTextNode(ghost.textContent); ghost.replaceWith(t); ghost = null; const r = document.createRange(); r.setStartAfter(t); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); save(); learn.signal('writings.suggestion-used'); }
   function dropGhost() { ghost?.remove(); ghost = null; }
 
   /* ---------- Right panel: stats, outline, offline proofreading ---------- */

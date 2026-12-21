@@ -3,7 +3,7 @@ import { Compositor, placeMatrix } from './compositor.js';
 import { mul3, inv3 } from '../../vision/camtrack.js';
 import { sampleFrame, sourceToQuad, stabPre, hom8 } from './motion.js';
 import { makeCanvas, loadImage, hexToRgb } from '../../core/dom.js';
-import { evalProp } from './sequence.js';
+import { evalProp, duckAt } from './sequence.js';
 
 export class Engine {
   constructor(canvas, seqCtx, project) {
@@ -305,7 +305,7 @@ export class Engine {
       this.mediaFor(c).then((m) => {
         if (!m) return; const el = m.el; const local = t - c.start; const target = (c.in || 0) + Math.max(0, local) * (c.speed || 1);
         const muted = track?.muted || c.muted || (track?.kind === 'video' && track?.hidden);
-        if (m.gain) { let v = muted ? 0 : (c.volume ?? 1); if (c.fadeIn && local < c.fadeIn) v *= Math.max(0, local / c.fadeIn); if (c.fadeOut && c.dur - local < c.fadeOut) v *= Math.max(0, (c.dur - local) / c.fadeOut); m.gain.gain.value = v; } else el.muted = !!muted;
+        if (m.gain) { let v = muted ? 0 : (c.volume ?? 1); if (c.fadeIn && local < c.fadeIn) v *= Math.max(0, local / c.fadeIn); if (c.fadeOut && c.dur - local < c.fadeOut) v *= Math.max(0, (c.dur - local) / c.fadeOut); if (c.type === 'video') v *= duckAt(s, t); m.gain.gain.value = v; } else el.muted = !!muted;
         el.playbackRate = (c.speed || 1) * this.rate;
         if (local < 0) { if (Math.abs(el.currentTime - (c.in || 0)) > 0.05) el.currentTime = c.in || 0; return; }
         if (force || Math.abs(el.currentTime - target) > 0.18) el.currentTime = target;

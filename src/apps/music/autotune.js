@@ -34,14 +34,15 @@ export const TUNE_PRESETS = {
  * Open the autotune dialog. channels/sr: the clip's audio. key: the song key. onApply(channels, settings).
  * mode 'shift' starts as a pure pitch change (no tuning).
  */
-export async function openAutotune({ name, channels, sr, key, ac, onApply, mode = 'tune' }) {
+export async function openAutotune({ name, channels, sr, key, ac, onApply, mode = 'tune', preset = 'pop' }) {
+  if (!TUNE_PRESETS[preset]) preset = 'pop';
   const wait = toast('Listening to the pitch…', { ms: 0 });
   let track, detected;
   try { const r = await pitchJob('track', { channels, sr }); track = r.track; detected = r.key; } catch (e) { wait(); toast('Could not read the pitch: ' + e.message, { kind: 'error' }); return; }
   wait();
   const voicedCount = track.voiced.reduce((s, v) => s + v, 0);
   if (voicedCount < 10) { toast('No singing or other clear pitch found in this clip.', { kind: 'warn' }); return; }
-  const set = { key: { ...key }, ...(mode === 'shift' ? { speed: 0.05, amount: 0, shift: 0 } : { ...TUNE_PRESETS.pop, shift: 0 }) }; delete set.label;
+  const set = { key: { ...key }, ...(mode === 'shift' ? { speed: 0.05, amount: 0, shift: 0 } : { ...TUNE_PRESETS[preset], shift: 0 }) }; delete set.label;
   let curve = tuneCurve(track, set), tuned = null, tunedFor = '', src = null, playT0 = 0, playFrom = 0, raf = 0, startAt = 0;
   const dur = channels[0].length / sr;
 
@@ -52,7 +53,7 @@ export async function openAutotune({ name, channels, sr, key, ac, onApply, mode 
   const speed = slider({ label: 'Speed', min: 0, max: 0.25, step: 0.005, value: set.speed, format: (v) => (v === 0 ? 'Instant (robot)' : v < 0.06 ? `${Math.round(v * 1000)} ms (tight)` : `${Math.round(v * 1000)} ms (natural)`), onInput: (v) => { set.speed = v; update(); } });
   const amount = slider({ label: 'Amount', min: 0, max: 1, step: 0.01, value: set.amount, format: (v) => Math.round(v * 100) + '%', onInput: (v) => { set.amount = v; update(); } });
   const shift = slider({ label: 'Change pitch', min: -12, max: 12, step: 1, value: set.shift, format: (v) => (v ? (v > 0 ? '+' : '') + v + ' semitones' : 'Same'), onInput: (v) => { set.shift = v; update(); } });
-  const presets = segmented({ value: mode === 'shift' ? '' : 'pop', options: Object.entries(TUNE_PRESETS).map(([id, p]) => ({ value: id, label: p.label })), onChange: (id) => { const p = TUNE_PRESETS[id]; set.speed = p.speed; set.amount = p.amount; speed.set(p.speed); amount.set(p.amount); update(); } });
+  const presets = segmented({ value: mode === 'shift' ? '' : preset, options: Object.entries(TUNE_PRESETS).map(([id, p]) => ({ value: id, label: p.label })), onChange: (id) => { const p = TUNE_PRESETS[id]; set.speed = p.speed; set.amount = p.amount; speed.set(p.speed); amount.set(p.amount); update(); } });
   const playOrig = button({ icon: 'play', label: 'Original', size: 'sm', onClick: () => play(false) });
   const playTuned = button({ icon: 'play', label: 'Tuned', size: 'sm', variant: 'primary', onClick: () => play(true) });
   const info = h('div.small.muted', { style: 'min-height:18px' });

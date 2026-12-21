@@ -84,6 +84,24 @@ export function rippleRemoveRange(seq, trackIds, a, b) {
   seq.clips = out;
 }
 
+/* ---------- Voiceover ducking ---------- */
+// An audio clip with duck set (0..1) turns the video clips' own sound down to that level while it plays.
+export const DUCK = { keep: null, lower: 0.3, mute: 0 };
+export const duckName = (d) => (d == null ? 'keep' : d <= 0.001 ? 'mute' : 'lower');
+const DUCK_RAMP = 0.25; // seconds to fade down before and back up after
+/** How much of the video's own sound plays at time t (1 = all of it). */
+export function duckAt(seq, t) {
+  let f = 1;
+  for (const x of seq.clips) {
+    if (x.duck == null || x.type !== 'audio' || x.muted) continue;
+    const a = x.start, b = x.start + x.dur; if (t < a - DUCK_RAMP || t > b + DUCK_RAMP) continue;
+    if (seq.tracks.find((r) => r.id === x.track)?.muted) continue;
+    const k = t < a ? (a - t) / DUCK_RAMP : t > b ? (t - b) / DUCK_RAMP : 0;
+    f = Math.min(f, x.duck + (1 - x.duck) * k);
+  }
+  return f;
+}
+
 /* ---------- Keyframes ---------- */
 const EASE = { linear: (t) => t, ease: (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2), in: (t) => t * t * t, out: (t) => 1 - (1 - t) ** 3, hold: () => 0 };
 export function evalProp(clip, path, local, base) {

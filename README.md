@@ -45,6 +45,8 @@ Camera tracking follows flat surfaces (planar tracking): it keeps pinned text, i
 
 AI helps rather than taking over: selections you can refine, drafts you can edit, code changes shown as diffs you approve, and every AI action can be undone.
 
+**Quick questions.** Now and then, right after you use an AI tool, Enterprise may ask one short, optional question in the corner of the screen, such as whether AI Select should draw sharper or softer edges, or what should happen to a video's own sound under a voiceover. You can answer, ignore or close it without stopping your work. Answers only change how AI helps from then on (the starting choice in a dialog, how an AI writes or explains); they never edit your work, and a question you answered is not asked again. Questions are rare (never while a dialog is open or you're typing, dragging or playing media, and at most a few per session). Turn them off, or see, change and forget your answers, in Settings → General → How AI helps.
+
 ## Run it
 
 You need [Node.js](https://nodejs.org) 20 or newer.
@@ -102,7 +104,8 @@ Pushing a tag like `v1.2.0`, or creating a release with a new tag on the GitHub 
 ## Privacy and security
 
 - Your projects live in the app's own storage on your computer. Nothing is uploaded unless you use a cloud AI provider (then only what you send to it goes to that provider).
-- The desktop app talks to a small built-in service on `127.0.0.1` with a random port and a secret token, which runs code, hosts sites and serves local AI. Requests from other origins and hostnames are refused.
+- The desktop app talks to a small built-in service on `127.0.0.1` (port 43117, or the next of a few fixed ports if that one is busy) with a secret token, which runs code, hosts sites and serves local AI. Requests from other origins and hostnames are refused.
+- Your answers to quick questions are kept with the app's settings on this computer. When you chat with an AI, they are included in its instructions so it can follow them; with a cloud provider, that means they are sent along with your message.
 - Website previews run on a separate origin, and games run in a locked-down sandboxed frame with no access to your files, keys or the service. Imported documents and slides are cleaned of scripts.
 - Only the app itself can use the microphone; games get pointer lock and fullscreen only.
 - API keys are stored in the app's local storage on this computer, not encrypted. Use your operating system's account security, and revoke a key at its provider if a computer is lost.

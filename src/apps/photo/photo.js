@@ -12,6 +12,7 @@ import { inpaint } from '../../vision/inpaint.js';
 import { runAISelect, engineMenu, engineLabel, currentEngine, smartImageFor } from '../../vision/aiselect.js';
 import { smartLive, maskPolys, unionMasks, fullMask } from '../../vision/smartselect.js';
 import { maskTint, outlinePath } from '../../vision/outline.js';
+import { learn } from '../../core/learn.js';
 import { ai } from '../../ai/ai.js';
 import { CSS } from './photo-css.js';
 
@@ -301,12 +302,14 @@ export default async function create(ctx) {
       smartHover(null);
       const busy = shown ? () => { } : toast('AI Select is working… (' + engineLabel() + ')', { ms: 0 });
       try {
-        const mask = shown ? fullMask(shown, doc.w, doc.h, doc.composite)
-          : await runAISelect({ image: compositeData(), canvas: doc.composite, points, box, prompt, cacheKey: smartKey(), onProgress: (p, t) => t && ctx.setStatus(t) });
+        const edge = learn.pref('photo.selectEdges', 'natural');
+        const mask = shown ? fullMask(shown, doc.w, doc.h, doc.composite, { edge })
+          : await runAISelect({ image: compositeData(), canvas: doc.composite, points, box, prompt, edge, cacheKey: smartKey(), onProgress: (p, t) => t && ctx.setStatus(t) });
         let m = mask;
         if (doc.selection && e && (e.shiftKey || e.altKey)) { const s = doc.selection; m = new Float32Array(mask.length); for (let i = 0; i < m.length; i++) m[i] = e.altKey ? Math.max(0, s[i] - mask[i]) : Math.max(s[i], mask[i]); }
         doc.setSelection(m, 'AI Select'); renderOptions(); view.draw();
         ctx.setStatus('Selected. Try Remove background, Blur background or Generative fill.');
+        learn.signal('photo.ai-select');
       } catch (err) { toast(err.message, { kind: 'error' }); }
       finally { busy(); }
     });
@@ -398,7 +401,8 @@ export default async function create(ctx) {
         const list = si.objects.filter((o) => o.kind === kind);
         if (!list.length) { toast(kind === 'person' ? 'No people were found in this picture.' : 'No animals were found in this picture.', { kind: 'warn' }); return; }
         const m = unionMasks((await Promise.all(list.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
-        doc.setSelection(fullMask(m, doc.w, doc.h, doc.composite), kind === 'person' ? 'Select people' : 'Select animals'); renderOptions(); view.draw();
+        doc.setSelection(fullMask(m, doc.w, doc.h, doc.composite, { edge: learn.pref('photo.selectEdges', 'natural') }), kind === 'person' ? 'Select people' : 'Select animals'); renderOptions(); view.draw();
+        learn.signal('photo.ai-select');
       } catch (err) { toast(err.message, { kind: 'error' }); } finally { busy(); }
     });
   }
@@ -406,7 +410,7 @@ export default async function create(ctx) {
   async function selectSubject() {
     await withDoc(async () => {
       const busy = toast('Finding the main subject…', { ms: 0 });
-      try { const eng = currentEngine(); const mask = await runAISelect({ engine: eng === 'sam' ? 'subject' : eng, image: compositeData(), canvas: doc.composite, cacheKey: smartKey() }); doc.setSelection(mask, 'Select subject'); renderOptions(); view.draw(); }
+      try { const eng = currentEngine(); const mask = await runAISelect({ engine: eng === 'sam' ? 'subject' : eng, image: compositeData(), canvas: doc.composite, cacheKey: smartKey(), edge: learn.pref('photo.selectEdges', 'natural') }); doc.setSelection(mask, 'Select subject'); learn.signal('photo.ai-select'); renderOptions(); view.draw(); }
       catch (err) { toast(err.message, { kind: 'error' }); } finally { busy(); }
     });
   }
@@ -765,6 +769,7 @@ export default async function create(ctx) {
   const tool_ = (name, title, description, parameters, run, extra = {}) => ({ name, title, description, parameters: { type: 'object', properties: parameters, required: extra.required || [] }, run, mutates: extra.mutates ?? true, summarize: extra.summarize });
   return {
     el,
+    get doc() { return doc; },
     onShow: () => { view.resize(); },
     onHide: () => { clearPreview(); saveSoon.flush?.(); },
     onProject: async () => { docs = []; Object.assign(state, project.data('photo', () => ({ docs: [], activeId: null }))); await loadState(); },

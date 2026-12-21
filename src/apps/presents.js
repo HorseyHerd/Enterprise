@@ -4,6 +4,7 @@ import { icon, iconSvg } from '../core/icons.js';
 import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, colorInput, slider, segmented, field, textArea, section, sep, num, tabs } from '../core/ui.js';
 import { JsonHistory } from '../core/history.js';
 import { ai } from '../ai/ai.js';
+import { learn } from '../core/learn.js';
 
 const W = 1920, H = 1080;
 export const THEMES = [
@@ -338,10 +339,19 @@ export default async function create(ctx) {
     if (!ai.hasAny('chat')) { toast('Set up an AI model in Settings first.', { kind: 'warn' }); return; }
     const busy = toast('Drafting your deck…', { ms: 0 });
     try {
-      const res = await ai.json(`Create a slide deck outline for: ${topic}\nReturn JSON: {"title": "...", "theme": one of ${THEMES.map((t) => t.id).join('|')}, "slides": [{"layout": one of title|content|two|section|number|quote, "title": "...", "subtitle": "optional", "bullets": ["3-5 short bullets"], "notes": "speaker notes, 2-3 sentences"}]}. Keep bullets under 10 words. First slide uses the title layout.`, { purpose: 'chat' });
+      const tx = slideText();
+      const res = await ai.json(`Create a slide deck outline for: ${topic}\nReturn JSON: {"title": "...", "theme": one of ${THEMES.map((t) => t.id).join('|')}, "slides": [{"layout": one of title|content|two|section|number|quote, "title": "...", "subtitle": "optional", "bullets": ["${tx.bullets}"], "notes": "speaker notes, 2-3 sentences"}]}. ${tx.rule} First slide uses the title layout.`, { purpose: 'chat' });
       newDeck(res.title || topic, THEMES.some((t) => t.id === res.theme) ? res.theme : 'graphite', res.slides || []);
       toast('Deck drafted. Everything is editable.', { kind: 'ok' });
+      learn.signal('presents.ai-deck');
     } catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+  }
+  // How much text the user said they like on a slide (a quick question after their first AI draft).
+  function slideText() {
+    const v = learn.pref('presents.slideText', 'points');
+    if (v === 'few') return { bullets: '0-3 bullets of 1-4 words', rule: 'Keep slides minimal: a short title and at most 3 bullets of a few words each.', max: 'max 4 words each' };
+    if (v === 'full') return { bullets: '2-4 complete sentences', rule: 'Write bullets as clear, complete sentences of up to 20 words.', max: 'complete sentences, max 20 words each' };
+    return { bullets: '3-5 short bullets', rule: 'Keep bullets under 10 words.', max: 'max 8 words each' };
   }
   async function aiNotes() {
     if (!ai.hasAny('chat')) { toast('Set up an AI model in Settings first.', { kind: 'warn' }); return; }
@@ -355,7 +365,7 @@ export default async function create(ctx) {
   async function aiImproveText(e) {
     if (!ai.hasAny('chat')) { toast('Set up an AI model in Settings first.', { kind: 'warn' }); return; }
     const plain = e.html.replace(/<li>/g, '\n• ').replace(/<[^>]+>/g, '').trim();
-    try { const out = await ai.complete(`Rewrite this slide text to be punchier and clearer for a presentation. Keep the same format (bullets stay bullets, max 8 words each). Return only the text.\n\n${plain}`, { purpose: 'fast', effort: 'low' }); const lines = out.trim().split('\n').map((l) => l.replace(/^[-•*]\s*/, '').trim()).filter(Boolean); edit('AI text', () => { e.html = /<ul>/.test(e.html) ? bullets(lines) : escapeHtml(lines.join(' ')); }); }
+    try { const out = await ai.complete(`Rewrite this slide text to be punchier and clearer for a presentation. Keep the same format (bullets stay bullets, ${slideText().max}). Return only the text.\n\n${plain}`, { purpose: 'fast', effort: 'low' }); const lines = out.trim().split('\n').map((l) => l.replace(/^[-•*]\s*/, '').trim()).filter(Boolean); edit('AI text', () => { e.html = /<ul>/.test(e.html) ? bullets(lines) : escapeHtml(lines.join(' ')); }); }
     catch (err) { toast(err.message, { kind: 'error' }); }
   }
   function autoDesign() {

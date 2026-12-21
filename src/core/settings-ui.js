@@ -6,6 +6,7 @@ import { settings } from './settings.js';
 import { platform } from './platform.js';
 import { storageEstimate, persistent } from './store.js';
 import { commands } from './commands.js';
+import { learn, QUESTIONS } from './learn.js';
 
 const TABS = [
   { id: 'general', label: 'General', icon: 'settings' },
@@ -30,6 +31,29 @@ export function openSettings(tab = 'general') {
   show(tab);
 }
 
+/** Quick questions (learn.js): turn them off, see and change every answer, or forget them all. */
+function learnSettings() {
+  const list = h('div.learn-answers');
+  const paint = () => {
+    clear(list);
+    for (const q of QUESTIONS) {
+      const sel = select({ options: [{ value: '', label: 'Not set' }, ...q.options], value: learn.pref(q.id, ''), onChange: (v) => learn.set(q.id, v || null) }); sel.style.width = '230px';
+      list.append(field(q.label, sel));
+    }
+  };
+  paint();
+  return [
+    field('Ask me quick questions', toggle({ value: learn.enabled(), onChange: (v) => learn.setEnabled(v) })),
+    h('p.muted.small', 'Now and then, right after you use an AI tool, AI may ask one short, optional question about how you like it to help, like softer or sharper selection edges. You can ignore it. Your answers only change how AI helps from then on; they never edit your work.'),
+    h('div.small', { style: 'margin-top:4px;font-weight:600' }, 'What you told AI so far'),
+    list,
+    h('div.row', button({ label: 'Forget my answers', icon: 'rotate-ccw', size: 'sm', onClick: async () => {
+      if (!(await confirmDialog({ title: 'Forget your answers?', message: 'AI goes back to its usual way of helping, and may ask its quick questions again.', okLabel: 'Forget' }))) return;
+      learn.forgetAll(); paint(); toast('Your answers are forgotten.', { kind: 'ok' });
+    } })),
+  ];
+}
+
 const PAGES = {
   general: () => [
     h('h3', 'Appearance'),
@@ -39,6 +63,7 @@ const PAGES = {
     h('h3', 'How AI helps'),
     h('p.muted', 'Enterprise AI is designed to help, not take over. Choose how AI suggestions are applied.'),
     field('AI changes', segmented({ options: [{ value: 'suggest', label: 'Suggest, I approve' }, { value: 'apply', label: 'Apply directly (undoable)' }], value: settings.get('ai.helpStyle'), onChange: (v) => settings.set('ai.helpStyle', v) })),
+    ...learnSettings(),
     h('h3', 'Projects'),
     field('Autosave', toggle({ value: settings.get('autosave'), onChange: (v) => settings.set('autosave', v) }), { hint: 'Your work is saved to this computer as you go.' }),
   ],

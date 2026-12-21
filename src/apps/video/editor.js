@@ -178,7 +178,7 @@ export async function createEditor(ctx, mode) {
   E.toSeq = toSeq; E.redrawOverlay = () => overlayDraw();
 
   /* ---------- Clip operations ---------- */
-  async function addAsset(assetId, { track, start } = {}) {
+  async function addAsset(assetId, { track, start, props = {} } = {}) {
     const a = project.assets.get(assetId); if (!a) return;
     const s = seqCtx.seq; const info = await probeMedia(project, a);
     const type = a.type === 'audio' ? 'audio' : a.type === 'video' ? 'video' : a.type === 'image' ? 'image' : null; if (!type) { toast('That file type cannot go on the timeline.', { kind: 'warn' }); return; }
@@ -187,7 +187,7 @@ export async function createEditor(ctx, mode) {
     const dur = type === 'image' ? 5 : info.duration;
     let st = start ?? (s.clips.length ? engine.time : 0);
     st = findGap(s, tr.id, st, dur);
-    const c = makeClip(type, { track: tr.id, start: st, dur, assetId, name: a.name.replace(/\.\w+$/, ''), fit: 'contain' });
+    const c = makeClip(type, { track: tr.id, start: st, dur, assetId, name: a.name.replace(/\.\w+$/, ''), fit: 'contain', ...props });
     // First video sets the project size and frame rate if the timeline is empty.
     if (!s.clips.length && type === 'video' && info.w && info.h) { s.w = Math.round(info.w / 2) * 2; s.h = Math.round(info.h / 2) * 2; engine.applySize(); fitPreview(); }
     seqCtx.edit('Add clip', (sq) => { sq.clips.push(c); sq.selection = [c.id]; });

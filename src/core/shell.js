@@ -8,6 +8,7 @@ import { commands } from './commands.js';
 import { settings } from './settings.js';
 import { platform } from './platform.js';
 import { APPS, appById } from '../apps/registry.js';
+import './learn.js'; // quick questions: starts its quiet period when Enterprise starts
 
 const instances = new Map();   // appId -> instance
 const loading = new Map();     // appId -> promise

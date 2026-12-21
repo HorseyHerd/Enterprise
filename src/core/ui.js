@@ -18,7 +18,9 @@ export const toolbar = (...items) => h('div.toolbar', items);
 
 /* ---------------- Inputs ---------------- */
 export function field(label, control, { hint, inline = true } = {}) {
-  return h('label', { class: 'field' + (inline ? ' inline' : '') }, h('span.field-label', label), control, hint ? h('span.field-hint', hint) : null);
+  // A <label> passes clicks on its text to the first button inside, so groups of buttons get a plain box.
+  const hasButton = control instanceof Element && (control.matches('button') || control.querySelector('button'));
+  return h(hasButton ? 'div' : 'label', { class: 'field' + (inline ? ' inline' : '') }, h('span.field-label', label), control, hint ? h('span.field-hint', hint) : null);
 }
 
 export function slider({ label, min = 0, max = 100, step = 1, value = 0, onInput, onChange, format, unit = '', reset, cls = '' } = {}) {

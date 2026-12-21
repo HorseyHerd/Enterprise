@@ -129,6 +129,14 @@ export const effectById = (id) => EFFECTS.find((e) => e.id === id);
 export function defaultParams(fx) { return Object.fromEntries(fx.params.map((p) => [p.id, p.value])); }
 
 /** One-click looks that stack several effects (Effects presets). */
+/** Starting strengths for AI effects, for people who told Enterprise the look they usually go for ('balanced' = the defaults). */
+export const AI_LOOKS = {
+  ai_bgblur: { subtle: { radius: 8 }, strong: { radius: 34 } },
+  ai_colorpop: { subtle: { amount: 55 } },
+  ai_glow: { subtle: { size: 7, intensity: 70 }, strong: { size: 20, intensity: 165 } },
+  ai_spotlight: { subtle: { dim: 35 }, strong: { dim: 82 } },
+};
+
 export const EFFECT_PRESETS = [
   { id: 'cyberpunk', name: 'Cyberpunk', stack: [['huecycle', { speed: 0, shift: 300 }], ['glow', { threshold: 55, intensity: 140, radius: 14, color: '#ff4fd8' }], ['rgbsplit', { amount: 18 }], ['scanlines', { amount: 25, density: 360 }]], grade: { contrast: 20, shadowTint: 265, shadowAmt: 45, highlightTint: 185, highlightAmt: 30 } },
   { id: 'dreamy', name: 'Dreamy', stack: [['glow', { threshold: 45, intensity: 90, radius: 20, color: '#ffe8f0' }], ['lightleak', { color: '#ffb38a', intensity: 35 }]], grade: { exposure: 0.15, contrast: -12, saturation: -10, fade: 18 } },

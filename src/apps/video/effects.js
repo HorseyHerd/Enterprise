@@ -4,7 +4,8 @@ import { h, clear, uid, fmtTime, clamp, drag as dragHelper } from '../../core/do
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, dropdown, contextMenu, tabs, textInput, toggle, select, colorInput, section, emptyState, toast, sep, slider } from '../../core/ui.js';
 import { createEditor } from './editor.js';
-import { EFFECTS, EFFECT_CATEGORIES, EFFECT_PRESETS, effectById, defaultParams } from './effects-lib.js';
+import { EFFECTS, EFFECT_CATEGORIES, EFFECT_PRESETS, AI_LOOKS, effectById, defaultParams } from './effects-lib.js';
+import { learn } from '../../core/learn.js';
 import { inspectorHeader, textSection, transformSection, propSlider, colorSection, elementSection } from './panels.js';
 import { autoColor } from './ai-video.js';
 import { trackCamera, stabilizeClip, pinToSurface, drawTrackPoints, cameraSection } from './camera.js';
@@ -61,11 +62,17 @@ export default async function create(ctx) {
     if (!c || c.type === 'audio') { toast('Select a video, image or text clip first.', { kind: 'warn' }); return null; }
     return c;
   }
+  learn.busyWhen(() => E.engine.playing); // no quick question while the video plays
   function addEffect(id) {
     const c = target(); if (!c) return; const fx = effectById(id);
-    if (fx.needsMask && !c.mask?.assetId) { toast('AI effects need the subject tracked first. Click AI Select, then click the person in the preview.', { kind: 'warn', ms: 6000 }); }
-    E.edit('Add ' + fx.name, () => { (c.effects ||= []).push({ id: uid('fx'), type: id, params: defaultParams(fx), enabled: true }); });
+    const tracked = !!c.mask?.assetId;
+    if (fx.needsMask && !tracked) { toast('AI effects need the subject tracked first. Click AI Select, then click the person in the preview.', { kind: 'warn', ms: 6000 }); }
+    // New AI effects start at the strength the user said they usually like (they can change it right away).
+    const look = fx.needsMask ? learn.pref('effects.aiLook') : null; const tuned = AI_LOOKS[id]?.[look];
+    E.edit('Add ' + fx.name, () => { (c.effects ||= []).push({ id: uid('fx'), type: id, params: { ...defaultParams(fx), ...(tuned || {}) }, enabled: true }); });
     E.select([c.id]);
+    if (tuned && tracked) toast(`Added with your usual ${look} look. Adjust it on the right.`, { ms: 3500 });
+    if (fx.needsMask && tracked) learn.signal('effects.ai-effect');
   }
   function applyPreset(p) {
     const c = target(); if (!c) return;

@@ -9,8 +9,9 @@ import { inspectorHeader, textSection, transformSection, cropSection, colorSecti
 import { detectScenes, removeSilences, markBeats, autoColor, autoCaptions, smartReframe } from './ai-video.js';
 import { stabilizeSection, stabilizeClip, cameraSection } from './camera.js';
 import { exportDialog } from './export.js';
-import { clipEnd, makeClip, findGap, splitClip } from './sequence.js';
+import { clipEnd, makeClip, findGap, splitClip, DUCK } from './sequence.js';
 import { ai } from '../../ai/ai.js';
+import { learn } from '../../core/learn.js';
 
 const TRANSITIONS = [['fade', 'Fade'], ['dissolve', 'Dissolve'], ['dip', 'Dip to black'], ['wipe-right', 'Wipe'], ['slide-left', 'Slide'], ['zoom', 'Zoom'], ['circle', 'Circle'], ['pixel', 'Pixelate']];
 
@@ -96,22 +97,42 @@ export default async function create(ctx) {
   /* ---------- Empty state ---------- */
   ed.empty.append(emptyState({ icon: 'clapperboard', title: 'Start your video', text: 'Import or drop clips, music and photos. Click a clip in the library to add it at the playhead, then cut with S and add text.', actions: [button({ label: 'Import media', icon: 'upload', variant: 'primary', onClick: ed.importMedia }), button({ label: 'Add a title', icon: 'type', onClick: () => E.addText('title') })] }));
 
+  learn.busyWhen(() => E.engine.playing); // no quick question while the video plays
+
   /* ---------- Voiceover ---------- */
+  // You choose what happens to the video's own sound while the voiceover plays. The choice it starts on is the one
+  // you told Enterprise you usually want (a quick question after your first voiceover); nothing changes without you.
+  function soundChoice() {
+    let v = learn.pref('video.voiceoverSound', 'keep');
+    const el = field('Video’s own sound while the voice plays', segmented({ options: [{ value: 'keep', label: 'Keep' }, { value: 'lower', label: 'Quieter' }, { value: 'mute', label: 'Mute' }], value: v, onChange: (x) => { v = x; } }), { inline: false });
+    return { el, get: () => v };
+  }
+  async function placeVoice(assetId, start, sound) {
+    const tr = E.seq.tracks.find((t) => t.kind === 'audio');
+    const c = await E.addAsset(assetId, { track: tr.id, start, props: DUCK[sound] == null ? {} : { duck: DUCK[sound] } }); if (!c) return;
+    // A question about this is only relevant when there is video with its own sound under the voice.
+    if (E.seq.clips.some((x) => x.type === 'video' && !x.muted && x.start < c.start + c.dur && x.start + x.dur > c.start)) learn.signal('video.voiceover');
+  }
   async function voiceover() {
     let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch { toast('Microphone access was blocked. Allow it in your system settings.', { kind: 'error' }); return; }
     const rec = new MediaRecorder(stream); const chunks = []; rec.ondataavailable = (e) => chunks.push(e.data);
     const startAt = E.engine.time; const timer = h('div', { style: 'font:600 28px var(--mono);text-align:center' }, '0:00'); let t0 = performance.now(); const iv = setInterval(() => { timer.textContent = fmtTime((performance.now() - t0) / 1000).replace(/\.\d+$/, ''); }, 200);
+    const sound = soundChoice();
     rec.start(); E.engine.play();
-    modal({ title: 'Recording voiceover…', icon: 'mic', width: 360, closable: false, body: h('div.stack', timer, h('div.small.muted', 'The video plays so you can speak along. Click Stop when you are done.')), actions: [{ label: 'Stop', primary: true, onClick: async () => {
+    modal({ title: 'Recording voiceover…', icon: 'mic', width: 380, closable: false, body: h('div.stack', timer, h('div.small.muted', 'The video plays so you can speak along. Click Stop when you are done.'), sound.el), actions: [{ label: 'Stop', primary: true, onClick: async () => {
       clearInterval(iv); E.engine.pause(); rec.stop(); stream.getTracks().forEach((t) => t.stop()); await new Promise((r) => (rec.onstop = r));
       const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' }); const a = await project.assets.add(blob, { name: 'Voiceover ' + new Date().toLocaleTimeString() + '.webm', type: 'audio' });
-      const tr = E.seq.tracks.find((t) => t.kind === 'audio'); await E.addAsset(a.id, { track: tr.id, start: startAt });
+      await placeVoice(a.id, startAt, sound.get());
     } }] });
   }
-  async function ttsVoiceover() {
-    const text = await ask({ title: 'AI voiceover', label: 'Type what the voice should say.', multiline: true, okLabel: 'Create voice' }); if (!text?.trim()) return;
-    try { const blob = await ai.speak(text, { engine: 'openai', voice: 'alloy' }); const a = await project.assets.add(blob, { name: 'AI voice.mp3', type: 'audio' }); const tr = E.seq.tracks.find((t) => t.kind === 'audio'); await E.addAsset(a.id, { track: tr.id, start: E.engine.time }); }
-    catch (e) { toast(e.message, { kind: 'error' }); }
+  function ttsVoiceover() {
+    const text = textArea({ rows: 5, placeholder: 'Welcome back! Today we are making…' }); const sound = soundChoice();
+    modal({ title: 'AI voiceover', icon: 'mic', width: 460, body: h('div.stack', field('Type what the voice should say.', text, { inline: false }), sound.el), actions: [{ label: 'Cancel' }, { label: 'Create voice', primary: true, onClick: async () => {
+      if (!text.value.trim()) { text.focus(); return false; }
+      const at = E.engine.time; const busy = toast('Creating the voice…', { ms: 0 });
+      try { const blob = await ai.speak(text.value, { engine: 'openai', voice: 'alloy' }); const a = await project.assets.add(blob, { name: 'AI voice.mp3', type: 'audio' }); await placeVoice(a.id, at, sound.get()); }
+      catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+    } }] });
   }
   async function genImage() {
     const prompt = await ask({ title: 'Generate an image clip', label: 'Describe the image.', placeholder: 'a cozy cabin in snowy mountains at dusk, cinematic' }); if (!prompt?.trim()) return;

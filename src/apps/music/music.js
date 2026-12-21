@@ -6,6 +6,7 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, slider, toggle, sep, progress, popover } from '../../core/ui.js';
 import { JsonHistory } from '../../core/history.js';
 import { ai } from '../../ai/ai.js';
+import { learn } from '../../core/learn.js';
 import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById, playNote, prepareNotes, needsRender, noteTail, KITS, kitById, playDrum, click, loadLimiter, masterLimit } from './instruments.js';
 import { NOTE_NAMES, SCALES, DEFAULT_KEY, keyName, scaleSteps, progressionChords, voiceChord, bassNote, parseChord, PROGRESSIONS, midiName, pc, identifyChord, parseKey, detectKey } from './theory.js';
 import { createPianoRoll, chordPattern, RHYTHMS } from './pianoroll.js';
@@ -201,6 +202,8 @@ export default async function create(ctx) {
   const isNotes = (c) => c?.type === 'notes';
   const history = new JsonHistory(() => S, (s) => { Object.assign(S, s); render(); restart(); }, {});
   const edit = (label, fn, opts) => { history.checkpoint(label, opts); fn(); project.touch('audio'); render(); };
+
+  learn.busyWhen(() => !!playing || !!recording); // no quick question while music plays or records
 
   /* ---------- Layout ---------- */
   const timeText = h('span', '0:00.0'), barText = h('span.bb', '1.1'); const timeEl = h('div.au-time', { title: 'Time, and bar.beat' }, barText, timeText);
@@ -859,11 +862,13 @@ export default async function create(ctx) {
     if (!c || isNotes(c)) return; const data = await clipChannels(c); if (!data) { toast('This clip has no sound I can read', { kind: 'warn' }); return; }
     if (data.channels[0].length / data.sr > 600) { toast('Autotune works on clips up to 10 minutes. Split the clip first.', { kind: 'warn' }); return; }
     stop();
-    await openAutotune({ name: c.name || 'Clip', channels: data.channels, sr: data.sr, key: S.key, ac: AC(), mode,
+    // The window starts on the sound the user said they usually want (they pick and preview it there).
+    await openAutotune({ name: c.name || 'Clip', channels: data.channels, sr: data.sr, key: S.key, ac: AC(), mode, preset: learn.pref('music.tuneStyle', 'pop'),
       onApply: async (channels, set) => {
         const suffix = set.amount > 0 ? 'tuned' : `pitch ${set.shift > 0 ? '+' : ''}${set.shift}`;
         await replaceClipAudio(c, channels, data.sr, suffix, mode === 'shift' ? 'Change pitch' : 'Autotune');
         toast(mode === 'shift' ? 'Pitch changed. Undo to compare.' : `Tuned to ${keyName(set.key)}. Undo to compare.`, { kind: 'ok' });
+        if (mode !== 'shift' && set.amount > 0) learn.signal('music.autotune');
       } });
   }
   async function findKeyTempo(c, { quiet } = {}) {
@@ -1109,7 +1114,7 @@ export default async function create(ctx) {
       T('make_beat', 'Make a beat', `Make a drum beat and add it to the song. style: ${Object.keys(BEAT_STYLES).join(', ')}. bars: 1, 2, 4 or 8. Sets the tempo too when the song is empty or set_tempo is true.`, { style: { type: 'string' }, bars: { type: 'number' }, set_tempo: { type: 'boolean' }, start_bar: { type: 'number' } },
         async (a) => { if (!BEAT_STYLES[a.style]) return { error: 'Unknown style' }; applyBeatStyle(a.style, { tempo: a.set_tempo || !S.clips.length }); S.beat.bars = [1, 2, 4, 8].includes(+a.bars) ? +a.bars : 4; const c = await bounceBeat({ at: Math.max(0, ((a.start_bar || 1) - 1) * 4 * spb()) }); return c ? { ok: true, bpm: S.bpm, clip: c.name } : { error: 'Empty beat' }; }, ['style']),
       T('autotune_clip', 'Autotune a clip', 'Tune a recorded clip to the song key (or key). preset: natural, pop or robot. amount 0-1.', { clip: { type: 'string' }, preset: { type: 'string', enum: ['natural', 'pop', 'robot'] }, key: { type: 'string' }, amount: { type: 'number' } },
-        async (a) => { const c = (a.clip && findClip(a.clip)) || selectedAudio() || S.clips.find((x) => !isNotes(x)); if (!c || isNotes(c)) return { error: 'No recorded clip found' }; const key = (a.key && parseKey(a.key)) || S.key; const data = await clipChannels(c); if (!data) return { error: 'Could not read the clip' }; const out = await autotuneDirect({ channels: data.channels, sr: data.sr, key, preset: a.preset || 'pop', amount: a.amount }); await replaceClipAudio(c, out, data.sr, 'tuned', 'AI: autotune'); return { ok: true, clip: c.name, key: keyName(key) }; }),
+        async (a) => { const c = (a.clip && findClip(a.clip)) || selectedAudio() || S.clips.find((x) => !isNotes(x)); if (!c || isNotes(c)) return { error: 'No recorded clip found' }; const key = (a.key && parseKey(a.key)) || S.key; const data = await clipChannels(c); if (!data) return { error: 'Could not read the clip' }; const out = await autotuneDirect({ channels: data.channels, sr: data.sr, key, preset: a.preset || learn.pref('music.tuneStyle', 'pop'), amount: a.amount }); await replaceClipAudio(c, out, data.sr, 'tuned', 'AI: autotune'); return { ok: true, clip: c.name, key: keyName(key) }; }),
       T('find_key_tempo', 'Find key and tempo', 'Listen to a recorded clip and report its key and tempo (does not change anything).', { clip: { type: 'string' } },
         async (a) => { const c = (a.clip && findClip(a.clip)) || selectedAudio() || S.clips.find((x) => !isNotes(x)); if (!c || isNotes(c)) return { error: 'No recorded clip found' }; const r = await findKeyTempo(c, { quiet: true }); return r ? { key: r.keyName, relative: r.relative, bpm: r.bpm, tempo_confidence: r.tempoConfidence } : { error: 'Could not analyze' }; }, [], false),
       T('start_song_idea', 'Start a song idea', `Make a new song with chords, bass and drums. style: ${SONG_STYLES.map((s) => s.id).join(', ')}.`, { style: { type: 'string' } }, async (a) => startSong(a.style), ['style']),

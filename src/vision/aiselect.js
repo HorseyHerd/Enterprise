@@ -3,7 +3,7 @@
 import { settings } from '../core/settings.js';
 import { ai } from '../ai/ai.js';
 import { selectObject } from './segment.js';
-import { resizeMask } from './core.js';
+import { resizeMask, feather } from './core.js';
 import { SmartImage, fullMask, unionMasks, SMART_DOWNLOAD_MB } from './smartselect.js';
 import { toast } from '../core/ui.js';
 
@@ -41,10 +41,23 @@ export function engineMenu(onPick) {
  * points: [{x, y, positive}] in image pixels; prompt: optional text ("the dog")
  * Returns Float32Array mask (0..1) at image size.
  */
-export async function runAISelect({ engine = currentEngine(), image, canvas, points = [], box = null, prompt, onProgress, cacheKey }) {
+export async function runAISelect({ edge = 'natural', ...opts }) {
+  const m = await selectWith(opts, edge);
+  return m && !m.edgeDone ? edgeStyle(m, opts.image.width, opts.image.height, edge) : m;
+}
+/**
+ * How selection edges look (a preference the user can give): 'natural' leaves the AI's edges as they are,
+ * 'sharp' makes the transition crisper, 'soft' feathers it a little.
+ */
+export function edgeStyle(mask, W, H, edge = 'natural') {
+  if (!mask || edge === 'natural') return mask;
+  if (edge === 'sharp') { const out = new Float32Array(mask.length); for (let i = 0; i < out.length; i++) out[i] = Math.min(1, Math.max(0, (mask[i] - 0.5) * 2.2 + 0.5)); return out; }
+  return feather(mask, W, H, Math.max(1, Math.round(Math.max(W, H) / 600)));
+}
+async function selectWith({ engine = currentEngine(), image, canvas, points = [], box = null, prompt, onProgress, cacheKey }, edge) {
   const W = image.width, H = image.height;
   if (engine === 'smart') {
-    try { return await smartSelect({ image, canvas, points, box, prompt, onProgress, cacheKey }); }
+    try { const m = await smartSelect({ image, canvas, points, box, prompt, onProgress, cacheKey, edge }); if (m) m.edgeDone = true; return m; }
     catch (e) {
       if (!e.fallback) throw e;
       if (!smartWarned) { smartWarned = true; toast(e.message + ' Using Enterprise Subject for now.', { kind: 'warn', ms: 8000 }); }
@@ -100,7 +113,7 @@ export async function smartPick(source, { point = null, box = null, cacheKey = n
   const subs = si.subjects(); if (!subs.length) return null;
   return unionMasks((await Promise.all(subs.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
 }
-async function smartSelect({ image, canvas, points, box, prompt, onProgress, cacheKey }) {
+async function smartSelect({ image, canvas, points, box, prompt, onProgress, cacheKey, edge }) {
   const W = image.width, H = image.height;
   const si = smartImageFor(canvas, cacheKey);
   try { await si.analyze({ onProgress }); }
@@ -114,17 +127,17 @@ async function smartSelect({ image, canvas, points, box, prompt, onProgress, cac
   } else if (prompt) {
     const found = si.match(prompt);
     if (!found.length) {
-      if (ai.engines('vision').length) return visionSelect({ image, canvas, prompt, onProgress });
+      if (ai.engines('vision').length) return edgeStyle(await visionSelect({ image, canvas, prompt, onProgress }), W, H, edge);
       throw new Error(`Could not find "${prompt}" in the picture. Click it instead, or add a vision AI in Settings to select by description.`);
     }
     m = unionMasks((await Promise.all(found.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
   } else {
     const subj = si.subjects();
-    if (!subj.length) return (await selectObject(image, { points: [] })).mask; // no person, animal or object found: the classic subject finder
+    if (!subj.length) return edgeStyle((await selectObject(image, { points: [] })).mask, W, H, edge); // no person, animal or object found: the classic subject finder
     m = unionMasks((await Promise.all(subj.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
   }
   if (!m || !m.area) throw new Error('Nothing was found there. Try clicking nearer the middle of it.');
-  return fullMask(m, W, H, canvas);
+  return fullMask(m, W, H, canvas, { edge });
 }
 
 function scaledCanvas(src, max) {

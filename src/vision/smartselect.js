@@ -6,7 +6,7 @@
 // interactive segmenter (MediaPipe "magic touch" v2) traces each one. Hovering shows what you'd select;
 // clicking selects it. Clicking anything else (sky, a wall, a shirt) traces that instead.
 // Models download once (about 38 MB) from Google's model storage and stay cached.
-import { resizeMask, guidedFilterColor } from './core.js';
+import { resizeMask, guidedFilterColor, feather } from './core.js';
 import { maskOutline, maskBounds } from './outline.js';
 
 const MODELS = {
@@ -284,9 +284,14 @@ function finishMask(m, box) {
  * Turn a traced mask (analysis size, 0..255) into a selection at full size (Float32 0..1), with edges snapped
  * to the picture (hair and fur keep soft, natural edges). guide: the full picture (canvas/image) or null.
  */
-export function fullMask(m, W, H, guide = null) {
+export function fullMask(m, W, H, guide = null, { edge = 'natural' } = {}) {
   const f = new Float32Array(m.w * m.h); for (let i = 0; i < f.length; i++) f[i] = m.data[i] / 255;
-  if (!guide) return resizeMask(f, m.w, m.h, W, H);
+  if (!guide) {
+    const r = resizeMask(f, m.w, m.h, W, H); if (edge === 'soft') return feather(r, W, H, Math.max(1, Math.round(Math.max(W, H) / 600)));
+    if (edge === 'sharp') for (let i = 0; i < r.length; i++) r[i] = Math.min(1, Math.max(0, (r[i] - 0.5) * 2.2 + 0.5));
+    return r;
+  }
+  const slope = edge === 'sharp' ? 2.6 : edge === 'soft' ? 0.85 : 1.5; // how quickly the edge goes from out to in
   const s = Math.min(1, 1600 / Math.max(W, H)); const rw = Math.max(1, Math.round(W * s)), rh = Math.max(1, Math.round(H * s));
   const c = new OffscreenCanvas(rw, rh); const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(guide, 0, 0, rw, rh);
   const img = x.getImageData(0, 0, rw, rh);
@@ -295,10 +300,10 @@ export function fullMask(m, W, H, guide = null) {
   const q = guidedFilterColor(img.data, rw, rh, p, r, 4e-4);
   // Keep the model's confident inside and outside; let the guided filter decide the edge band only.
   for (let i = 0; i < q.length; i++) {
-    const v = p[i]; const e = v > 0.96 ? 1 : v < 0.04 ? 0 : Math.min(1, Math.max(0, (q[i] - 0.5) * 1.5 + 0.5));
+    const v = p[i]; const e = v > 0.96 ? 1 : v < 0.04 ? 0 : Math.min(1, Math.max(0, (q[i] - 0.5) * slope + 0.5));
     q[i] = e;
   }
-  return resizeMask(q, rw, rh, W, H);
+  return resizeMask(edge === 'soft' ? feather(q, rw, rh, Math.max(1, Math.round(Math.max(rw, rh) / 700))) : q, rw, rh, W, H);
 }
 
 /** Union of several traced masks (same size). */

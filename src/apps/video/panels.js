@@ -4,7 +4,7 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, slider, select, toggle, segmented, colorInput, section, field, textArea, num, toast } from '../../core/ui.js';
 import { ADJ, PRESETS, presetParams, defaultAdjust } from '../../vision/adjust.js';
 import { TEXT_STYLES } from './engine.js';
-import { evalProp, setKeyframe, removeKeyframe, hasKeyframes } from './sequence.js';
+import { evalProp, setKeyframe, removeKeyframe, hasKeyframes, DUCK, duckName } from './sequence.js';
 
 const TYPE_ICON = { video: 'film', image: 'image', audio: 'music', text: 'type', color: 'square', particles: 'sparkles', adjustment: 'sliders-horizontal' };
 
@@ -100,6 +100,7 @@ export function audioSection(E, c) {
     slider({ label: 'Fade in', min: 0, max: 5, step: 0.1, value: c.fadeIn || 0, unit: 's', onInput: (v) => E.edit('Fade in', () => { c.fadeIn = v; }, { merge: true }) }).el,
     slider({ label: 'Fade out', min: 0, max: 5, step: 0.1, value: c.fadeOut || 0, unit: 's', onInput: (v) => E.edit('Fade out', () => { c.fadeOut = v; }, { merge: true }) }).el,
     toggle({ label: 'Mute this clip', value: !!c.muted, onChange: (v) => E.edit('Mute', () => { c.muted = v; }) }),
+    c.type === 'audio' ? field('Video’s sound while this plays', segmented({ options: [{ value: 'keep', label: 'Keep' }, { value: 'lower', label: 'Quieter' }, { value: 'mute', label: 'Mute' }], value: duckName(c.duck), onChange: (v) => E.edit('Video sound under this clip', () => { if (DUCK[v] == null) delete c.duck; else c.duck = DUCK[v]; }) }), { inline: false, hint: 'For voiceovers: turns the video’s own sound down only while this clip plays.' }) : null,
   ], { open: c.type === 'audio' });
 }
 

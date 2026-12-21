@@ -8,6 +8,7 @@ import { ai, modelLabel } from './ai.js';
 import { renderMarkdown } from './markdown.js';
 import { helpAnswer, interpret } from './assist.js';
 import { commands } from '../core/commands.js';
+import { learn } from '../core/learn.js';
 
 /**
  * opts: {purpose, getSystem(), getTools(), placeholder, empty(), codeActions, compact, onChange(messages), initial, attachContext}
@@ -135,9 +136,11 @@ export function createConversation(opts) {
     const history = messages.slice(0, -1).filter((m) => !m.uiOnly).map((m) => ({ role: m.role, content: m.content, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id, name: m.name, _raw: m._raw, _toolResults: m._toolResults }));
     try {
       const tools = opts.getTools?.() || [];
-      const applyAll = { on: false };
+      const applyAll = { on: false }; let changed = false;
+      // What the user told Enterprise about how they like AI to help (answers to its quick questions) rides along.
+      const learned = learn.context(); const system = (opts.getSystem?.() || DEFAULT_SYSTEM) + (learned ? '\n\n' + learned : '');
       const res = await ai.chat({
-        engine: eng, purpose: opts.purpose || 'chat', system: opts.getSystem?.() || DEFAULT_SYSTEM, messages: history, tools, signal: ctrl.signal,
+        engine: eng, purpose: opts.purpose || 'chat', system, messages: history, tools, signal: ctrl.signal,
         onText: (d) => { am.content += d; if (!pending) { pending = true; requestAnimationFrame(paint); } },
         onThinking: (t) => {
           am.thinking = (am.thinking || '') + t;
@@ -148,6 +151,7 @@ export function createConversation(opts) {
         onToolResult: (call, result) => {
           const t = am.tools.find((x) => x.id === call.id); if (!t) return;
           t.state = result?.error ? 'error' : result?.skipped ? 'skipped' : 'done'; if (result?.error) t.summary = result.error;
+          if (t.state === 'done' && tools.find((x) => x.name === call.name)?.mutates) changed = true;
           const old = body.querySelector(`.tool-card[data-id="${call.id}"]`); if (old) { const nc = toolCard(t); nc.dataset.id = call.id; old.replaceWith(nc); }
         },
         approve: (call, tool) => settings.get('ai.helpStyle') === 'apply' || applyAll.on ? true : askApproval(body, call, tool, applyAll),
@@ -165,6 +169,7 @@ export function createConversation(opts) {
       // the merged text of every step is just what the chat shows.
       Object.assign(finalMsg, { hidden: false, display: am.content, thinking: am.thinking, tools: am.tools, engine: am.engine });
       messages.push(finalMsg);
+      learn.signal(changed ? 'ai.change' : 'ai.reply');
     } catch (e) {
       typing.remove(); statusEl.remove();
       if (e.name === 'AbortError' || /abort/i.test(e.message)) { am.content += am.content ? '\n\n_Stopped._' : '_Stopped._'; }
