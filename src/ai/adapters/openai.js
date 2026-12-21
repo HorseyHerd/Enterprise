@@ -4,8 +4,9 @@ import { platform } from '../../core/platform.js';
 import { readSSE, errorFrom } from './sse.js';
 
 export function supportsTools(engine) {
-  // Local llama.cpp, Ollama and LM Studio models use Enterprise's text tool protocol (works with any model).
-  return !['local', 'ollama', 'lmstudio', 'custom'].includes(engine.provider);
+  // Enterprise Local AI calls tools in each model's own trained format, with the arguments held to the tool's
+  // settings by a grammar. Ollama, LM Studio and custom servers use Enterprise's text tool protocol (works with any model).
+  return !['ollama', 'lmstudio', 'custom'].includes(engine.provider);
 }
 
 function toOpenAIMessages(system, messages) {
@@ -26,12 +27,14 @@ function toOpenAIMessages(system, messages) {
 }
 const textOf = (parts) => Array.isArray(parts) ? parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n') : String(parts || '');
 
-export async function turn({ engine, conf, system, messages, tools, signal, json, onText, onThinking, maxTokens }) {
+export async function turn({ engine, conf, system, messages, tools, signal, json, onText, onThinking, maxTokens, steady }) {
   const body = { model: engine.model, messages: toOpenAIMessages(system, messages), stream: true };
   if (tools?.length) body.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters || { type: 'object', properties: {} } } }));
   if (json && engine.provider !== 'anthropic') body.response_format = { type: 'json_object' };
   if (engine.provider === 'openai') body.stream_options = { include_usage: true };
   if (maxTokens && engine.provider !== 'openai') body.max_tokens = maxTokens;
+  // Models on this computer follow the tool format and JSON more reliably with less randomness.
+  if (conf.local && steady) body.temperature = 0.3;
   const headers = { 'content-type': 'application/json', ...(conf.headers || {}) };
   if (conf.key) headers.authorization = 'Bearer ' + conf.key;
   if (engine.provider === 'openrouter') { headers['X-Title'] = 'Enterprise'; }

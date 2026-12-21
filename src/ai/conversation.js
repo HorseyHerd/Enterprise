@@ -141,7 +141,7 @@ export function createConversation(opts) {
       const learned = learn.context(); const system = (opts.getSystem?.() || DEFAULT_SYSTEM) + (learned ? '\n\n' + learned : '');
       const res = await ai.chat({
         engine: eng, purpose: opts.purpose || 'chat', system, messages: history, tools, signal: ctrl.signal,
-        onText: (d) => { am.content += d; if (!pending) { pending = true; requestAnimationFrame(paint); } },
+        onText: (d, full) => { am.content = full ?? am.content + d; if (!pending) { pending = true; requestAnimationFrame(paint); } },
         onThinking: (t) => {
           am.thinking = (am.thinking || '') + t;
           if (!thinkEl) { thinkEl = h('details.msg-think', h('summary', icon('brain', 13), 'Thinking…'), h('div.msg-think-text')); body.insertBefore(thinkEl, body.firstChild); }
@@ -224,7 +224,7 @@ export function createConversation(opts) {
 }
 
 /** Hide tool-call markup (used by local models) from the visible reply, including a block still streaming in. */
-function visibleText(t) { return String(t).replace(/<tool\s+name="[\w.-]+"\s*>[\s\S]*?<\/tool>/g, '').replace(/<tool[\s\S]*$/, '').replace(/\n{3,}/g, '\n\n').trim(); }
+function visibleText(t) { return String(t).replace(/<tool\s+name="[\w.-]+"\s*>[\s\S]*?<\/tool>/g, '').replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '').replace(/<tool[\s\S]*$/, '').replace(/\n{3,}/g, '\n\n').trim(); }
 
 export const DEFAULT_SYSTEM = `You are Enterprise AI, the assistant built into Enterprise, an all-in-one creative and productivity suite (video, effects, photo, 3D, audio, code, game engine, servers, documents, spreadsheets and slides).
 Be warm, clear and genuinely useful. Prefer short answers with concrete steps; use Markdown (headings sparingly, lists, code blocks with a language tag).

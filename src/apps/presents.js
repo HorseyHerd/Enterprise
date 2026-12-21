@@ -80,6 +80,8 @@ const LAYOUT_NAMES = { title: 'Title', content: 'Title & bullets', two: 'Two col
 function txt(html, x, y, w, hh, style) { return { id: uid('el'), type: 'text', x, y, w, h: hh, rot: 0, html: escapeHtmlKeep(html), style: { size: 40, color: '#fff', font: 'Inter', weight: 400, align: 'left', ...style } }; }
 function shape(kind, x, y, w, hh, style) { return { id: uid('el'), type: 'shape', shape: kind, x, y, w, h: hh, rot: 0, style: { fill: '#4f86ff', stroke: 'none', strokeW: 0, radius: 12, opacity: 1, ...style } }; }
 const bullets = (arr) => '<ul>' + arr.map((b) => `<li>${escapeHtml(b)}</li>`).join('') + '</ul>';
+// Slide text as words (for the AI): tags out, entities such as &#39; and &amp; read back as characters.
+const plainText = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/&(#\d+|#x[\da-f]+|amp|lt|gt|quot|apos|nbsp);/gi, (m, e) => e[0] === '#' ? String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : +e.slice(1)) : { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }[e.toLowerCase()]).replace(/\s+/g, ' ').trim();
 const escapeHtmlKeep = (s) => (/^<ul>/.test(s) ? s : escapeHtml(s));
 
 export default async function create(ctx) {
@@ -438,9 +440,13 @@ export default async function create(ctx) {
     aiPlaceholder: 'Ask for slide ideas or edits…',
     aiSuggestions: ['Add a slide summarizing the key points', 'Make the titles punchier', 'Suggest a theme for this topic', 'Write a strong closing slide'],
     aiGuide: 'You can add slides, change the theme and write speaker notes with tools. Keep slide text short.',
-    getContext: () => deck ? `Deck "${deck.title}" (theme ${deck.theme}), current slide ${slideIdx + 1} of ${deck.slides.length}. Slides: ${deck.slides.map((sl, i) => `${i + 1}) ${sl.elements.filter((e) => e.type === 'text').map((e) => e.html.replace(/<[^>]+>/g, ' ').trim()).join(' | ').slice(0, 160)}`).join('; ')}` : 'No deck open.',
+    getContext: () => deck ? `Deck "${deck.title}" (theme ${deck.theme}), current slide ${slideIdx + 1} of ${deck.slides.length}. Slides: ${deck.slides.map((sl, i) => `${i + 1}) ${sl.elements.filter((e) => e.type === 'text').map((e) => plainText(e.html)).join(' | ').slice(0, 160)}`).join('; ')}` : 'No deck open.',
     aiTools: () => [
-      T('add_slide', 'Add a slide', 'Add a slide at the end of the deck (or right after the current slide with after_current=true). layout: title|content|two|section|number|quote|imageText|blank.', { layout: { type: 'string' }, title: { type: 'string' }, subtitle: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } }, notes: { type: 'string' }, after_current: { type: 'boolean' } }, async (a) => { addSlide(LAYOUTS[a.layout] ? a.layout : 'content', a, a.after_current ? null : deck.slides.length); return { ok: true, slide: slideIdx + 1 }; }, ['title']),
+      T('add_slide', 'Add a slide', 'Add a slide at the end of the deck (or right after the current slide with after_current=true). Layouts: content = a title with bullet points (the usual choice), title = an opening title slide with a subtitle, two = two columns of bullets, section = a section header, number = one big number, quote, imageText, blank.', { layout: { type: 'string', enum: Object.keys(LAYOUTS) }, title: { type: 'string' }, subtitle: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' }, description: 'the bullet points, each a short phrase' }, notes: { type: 'string' }, after_current: { type: 'boolean' } }, async (a) => {
+        // Bullet points need a layout that shows them: a title or section slide would drop them without a word.
+        const layout = a.bullets?.length && !['content', 'two', 'imageText'].includes(a.layout) ? 'content' : LAYOUTS[a.layout] ? a.layout : 'content';
+        addSlide(layout, a, a.after_current ? null : deck.slides.length); return { ok: true, slide: slideIdx + 1, layout, bullets: a.bullets?.length || 0 };
+      }, ['title']),
       T('set_theme', 'Change the theme', 'Themes: ' + THEMES.map((t) => t.id).join(', '), { theme: { type: 'string' } }, async ({ theme }) => { if (!THEMES.some((t) => t.id === theme)) return { error: 'Unknown theme' }; applyTheme(theme); return { ok: true }; }, ['theme']),
       T('set_notes', 'Write speaker notes', 'Set speaker notes for a slide (1-based number).', { slide: { type: 'number' }, notes: { type: 'string' } }, async ({ slide: n, notes: nt }) => { const sl = deck.slides[n - 1]; if (!sl) return { error: 'No such slide' }; edit('AI notes', () => { sl.notes = nt; }); return { ok: true }; }, ['slide', 'notes']),
     ],

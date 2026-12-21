@@ -47,7 +47,7 @@ export function mountPanel(root, shell) {
     return DEFAULT_SYSTEM + `\n\nThe user is currently in ${def?.name || 'Enterprise'}. ${def?.desc || ''}` +
       (inst?.aiGuide ? '\n' + inst.aiGuide : '') +
       (ctx ? `\n\nWhat the user is working on right now:\n${ctx}` : '') +
-      `\n\nWhen tools are available, use them to make changes the user asks for, in small steps, then briefly say what you changed. Changes may be shown to the user for approval first.`;
+      `\n\nWhen tools are available, use them to make changes the user asks for, in small steps, then briefly say what you changed. Make only the changes the user asked for: no extra edits, looks or effects they did not request. If a request is unclear, ask a short question instead of guessing. Changes may be shown to the user for approval first.`;
   }
   function emptyFor(appId, ask) {
     const def = appById(appId); const inst = shell.instance(appId);
