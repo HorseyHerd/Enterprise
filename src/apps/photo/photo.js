@@ -4,6 +4,7 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, slider, select, toggle, segmented, colorInput, tabs, section, contextMenu, dropdown, modal, ask, toast, progress, emptyState, num, textInput, sep, field, swatchRow } from '../../core/ui.js';
 import { PhotoDoc, BLEND_MODES, cloneCanvas, renderTextLayer } from './doc.js';
 import { Viewport, createTools, selectionCanvas } from './tools.js';
+import { WARP_PRESETS } from './transform.js';
 import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FILTERS, applyFilter, upscale, smartCrop, isNeutral } from '../../vision/adjust.js';
 import { selectObject, selectSky, colorRange } from '../../vision/segment.js';
 import { morph, feather, resizeMask } from '../../vision/core.js';
@@ -12,7 +13,7 @@ import { runAISelect, engineMenu, engineLabel, currentEngine } from '../../visio
 import { ai } from '../../ai/ai.js';
 import { CSS } from './photo-css.js';
 
-const TOOL_ORDER = ['move', 'aiselect', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
+const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
 
 export default async function create(ctx) {
   injectCSS('photo', CSS);
@@ -44,6 +45,7 @@ export default async function create(ctx) {
     wandTolerance: 28, wandContiguous: true, wandAllLayers: true,
     cropRect: null, cropAspect: 0, cloneSource: null, cloneOffset: null, cloneAligned: true, cloneSampleAll: true,
     shapeKind: 'rectangle', shapeStroke: 0, shapeRadius: 0, cursor: null,
+    tfKeep: true, warpN: 4, liquifyMode: 'push', liquifySize: 120, liquifyStrength: 0.6,
     toast: (m, k) => toast(m, { kind: k || 'info' }),
     setFg: (c) => { T.fg = c; renderTools(); }, setBg: (c) => { T.bg = c; renderTools(); },
     canPaint: () => { const l = doc?.active; if (!l) return false; if (l.locked) { toast('This layer is locked.', { kind: 'warn' }); return false; } if (!l.visible) { toast('This layer is hidden.', { kind: 'warn' }); return false; } return true; },
@@ -79,9 +81,12 @@ export default async function create(ctx) {
   const onKey = (e) => {
     if (shell.current !== 'photo' || isTyping(e) || document.querySelector('.modal-backdrop')) return;
     if (e.key === ' ' && !spaceHand) { spaceHand = true; view.canvas.style.cursor = 'grab'; e.preventDefault(); return; }
+    if (mod(e) && !e.shiftKey && e.key.toLowerCase() === 't') { e.preventDefault(); withDoc(() => setTool('transform')); return; }
+    if (e.key === 'Enter' && tools[tool].apply) { tools[tool].apply(); return; }
+    if (e.key === 'Escape' && tools[tool].cancel) { tools[tool].cancel(); return; }
     if (mod(e) || e.altKey) return;
-    if (e.key === '[') { T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
-    if (e.key === ']') { T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
+    if (e.key === '[') { if (tool === 'liquify') T.liquifySize = Math.max(10, Math.round(T.liquifySize * 0.85)); else T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
+    if (e.key === ']') { if (tool === 'liquify') T.liquifySize = Math.min(2000, Math.round(T.liquifySize * 1.18 + 1)); else T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
     if (e.key === 'Enter' && tool === 'crop' && T.cropRect) { applyCrop(); return; }
     if (e.key === 'Escape') { if (tool === 'crop') { T.cropRect = null; view.draw(); } return; }
     if (e.key === 'x') { [T.fg, T.bg] = [T.bg, T.fg]; renderTools(); return; }
@@ -101,7 +106,7 @@ export default async function create(ctx) {
   });
 
   /* ---------- Tools column ---------- */
-  function setTool(id) { tool = id; T.cursor = null; view.canvas.style.cursor = tools[id].cursor || 'default'; if (id === 'crop' && !T.cropRect && doc) T.cropRect = { x: 0, y: 0, w: doc.w, h: doc.h }; renderTools(); renderOptions(); view.draw(); }
+  function setTool(id) { if (id !== tool) tools[tool]?.leave?.(); tool = id; T.cursor = null; tools[id].enter?.(); view.canvas.style.cursor = tools[id].cursor || 'default'; if (id === 'crop' && !T.cropRect && doc) T.cropRect = { x: 0, y: 0, w: doc.w, h: doc.h }; renderTools(); renderOptions(); view.draw(); }
   function renderTools() {
     clear(vtools);
     for (const id of TOOL_ORDER) {
@@ -156,6 +161,43 @@ export default async function create(ctx) {
           sep(), button({ label: 'Apply crop', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyCrop() }), button({ label: 'Cancel', size: 'sm', variant: 'ghost', onClick: () => { T.cropRect = null; setTool('move'); } }));
         break;
       }
+      case 'transform': {
+        const st = tools.transform.state();
+        if (!st) { optionsBar.append(h('span.opt-hint', 'Choose a layer with something on it, then drag the corners to resize it.')); break; }
+        const pct = (v) => Math.round(v * 1000) / 10;
+        const wI = num({ value: pct(st.w / st.w0), min: 1, max: 5000, step: 1, width: 62, suffix: '%', title: 'Width', onChange: (v) => { const k = v / 100; tools.transform.set(T.tfKeep || st.text ? { w: st.w0 * k, h: st.h0 * k } : { w: st.w0 * k }); renderOptions(); } });
+        const hI = num({ value: pct(st.h / st.h0), min: 1, max: 5000, step: 1, width: 62, suffix: '%', title: 'Height', onChange: (v) => { const k = v / 100; tools.transform.set(T.tfKeep || st.text ? { w: st.w0 * k, h: st.h0 * k } : { h: st.h0 * k }); renderOptions(); } });
+        const items = [h('span.opt-label', 'Width'), wI, h('span.opt-label', 'Height'), hI,
+          st.text ? null : h('span.opt-label', 'Angle'), st.text ? null : num({ value: Math.round(((st.rot * 180) / Math.PI) * 10) / 10, min: -360, max: 360, width: 58, suffix: '°', title: 'Rotation', onChange: (v) => { tools.transform.set({ rot: (v * Math.PI) / 180 }); renderOptions(); } }),
+          toggle({ label: 'Keep proportions', value: T.tfKeep, onChange: (v) => (T.tfKeep = v) }),
+          st.text ? null : iconBtn('flip-horizontal-2', 'Flip horizontally', () => { tools.transform.set({ flipX: !st.flipX }); renderOptions(); }, { size: 'sm' }),
+          st.text ? null : iconBtn('flip-vertical-2', 'Flip vertically', () => { tools.transform.set({ flipY: !st.flipY }); renderOptions(); }, { size: 'sm' }),
+          button({ label: 'Fit to canvas', size: 'sm', variant: 'ghost', onClick: () => tools.transform.fitCanvas() }),
+          button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => tools.transform.reset() }), sep(),
+          button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', title: 'Apply (Enter)', onClick: () => tools.transform.apply() }),
+          button({ label: 'Cancel', size: 'sm', variant: 'ghost', title: 'Cancel (Esc)', onClick: () => tools.transform.cancel() })];
+        optionsBar.append(...items.filter(Boolean));
+        break;
+      }
+      case 'warp': {
+        optionsBar.append(
+          h('span.opt-label', 'Grid'), segmented({ options: [3, 4, 5].map((n) => ({ value: String(n), label: `${n}×${n}` })), value: String(T.warpN), onChange: (v) => tools.warp.setGrid(+v) }),
+          h('span.opt-label', 'Shape'), select({ options: [{ value: '', label: 'Custom' }, ...Object.entries(WARP_PRESETS).map(([k, p]) => ({ value: k, label: p.label }))], value: T.warpPreset || '', onChange: (v) => { T.warpPreset = v; if (v) tools.warp.preset(v, T.warpAmount ?? 0.5); else tools.warp.reset(); } }),
+          h('span.opt-label', 'Amount'), slider({ min: -100, max: 100, value: Math.round((T.warpAmount ?? 0.5) * 100), unit: '%', cls: 'opt-slider sm', onInput: (v) => { T.warpAmount = v / 100; if (T.warpPreset) tools.warp.preset(T.warpPreset, T.warpAmount); } }).el,
+          button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => { T.warpPreset = ''; tools.warp.reset(); renderOptions(); } }), sep(),
+          button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', title: 'Apply (Enter)', onClick: () => tools.warp.apply() }),
+          button({ label: 'Cancel', size: 'sm', variant: 'ghost', title: 'Cancel (Esc)', onClick: () => tools.warp.cancel() }),
+          h('span.opt-hint', 'Drag a point, or drag between points to bend smoothly.'));
+        break;
+      }
+      case 'liquify': {
+        optionsBar.append(
+          segmented({ options: [['push', 'Push', 'move'], ['bloat', 'Enlarge', 'maximize-2'], ['pinch', 'Shrink', 'minimize-2'], ['twirl', 'Twirl', 'rotate-cw']].map(([value, label, ic]) => ({ value, label, icon: ic })), value: T.liquifyMode, onChange: (v) => (T.liquifyMode = v) }),
+          h('span.opt-label', 'Size'), slider({ min: 10, max: 800, value: T.liquifySize, onInput: (v) => { T.liquifySize = v; view.draw(); }, cls: 'opt-slider' }).el,
+          h('span.opt-label', 'Strength'), slider({ min: 5, max: 100, value: Math.round(T.liquifyStrength * 100), unit: '%', onInput: (v) => (T.liquifyStrength = v / 100), cls: 'opt-slider sm' }).el,
+          h('span.opt-hint', 'Hold the mouse down to keep enlarging, shrinking or twirling. Alt twirls the other way.'));
+        break;
+      }
       default: optionsBar.append(h('span.opt-hint', t.tip));
     }
   }
@@ -173,14 +215,17 @@ export default async function create(ctx) {
   /* ---------- Documents ---------- */
   function withDoc(fn) { if (!doc) { toast('Open an image first.', { kind: 'warn' }); return; } return fn(); }
   function openDoc(d, { activate = true } = {}) {
-    docs.push(d); d.onChange = (selOnly) => { if (d === doc) { if (!selOnly) view.draw(); else view.draw(); if (!selOnly) renderPanel(false); renderOptions(); saveSoon(); } };
+    docs.push(d); d.onChange = (selOnly) => { if (d === doc) { view.draw(); if (!selOnly) { renderPanel(false); docStatus(); } renderOptions(); saveSoon(); } };
     if (activate) activate_(d); renderTabs(); saveSoon(); return d;
   }
+  let lastStatus = '';
+  function docStatus() { const d = doc; const t = d ? `${d.name} · ${d.w} × ${d.h}px · ${d.layers.length} layer${d.layers.length > 1 ? 's' : ''}` : ''; if (t !== lastStatus) { lastStatus = t; ctx.setStatus(t); } }
   function activate_(d) {
+    if (d !== doc) tools[tool]?.leave?.();
     doc = d; previewSrc = null; adjust = defaultAdjust(); filterSel = null; T.cropRect = null;
-    view.setDoc(d); zoomLabel.textContent = Math.round(view.zoom * 100) + '%';
+    view.setDoc(d); zoomLabel.textContent = Math.round(view.zoom * 100) + '%'; if (d) tools[tool]?.enter?.();
     empty.style.display = d ? 'none' : ''; zoomLabel.style.display = d ? '' : 'none';
-    renderTabs(); renderPanel(); renderOptions(); ctx.setStatus(d ? `${d.name} · ${d.w} × ${d.h}px · ${d.layers.length} layer${d.layers.length > 1 ? 's' : ''}` : '');
+    renderTabs(); renderPanel(); renderOptions(); docStatus();
     state.activeId = d?.id || null;
   }
   async function closeDoc(d) {
@@ -386,6 +431,40 @@ export default async function create(ctx) {
       doc.w = nw; doc.h = nh; doc.selection = null; doc.pushStruct({ cw: 'Rotate right', ccw: 'Rotate left', fliph: 'Flip horizontal', flipv: 'Flip vertical' }[kind], before, true); doc.changed(); view.fit();
     });
   }
+  /** Add pictures to the open image as new layers (fitted inside the canvas), then show the Transform handles. */
+  async function placeImages(files) {
+    if (!files?.length) return;
+    if (!doc) { for (const f of files) openDoc(await PhotoDoc.fromImage(f, (f.name || 'Image').replace(/\.\w+$/, ''))); return; }
+    tools[tool]?.leave?.();
+    for (const f of files) {
+      let img; try { img = await loadImage(f); } catch { toast(`Could not read “${f.name || 'that file'}”`, { kind: 'error' }); continue; }
+      const k = Math.min(1, (doc.w * 0.9) / img.width, (doc.h * 0.9) / img.height); const w = img.width * k, hh = img.height * k;
+      const l = doc.addLayer({ name: (f.name || 'Image').replace(/\.\w+$/, '') });
+      const x = l.canvas.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, (doc.w - w) / 2, (doc.h - hh) / 2, w, hh);
+      if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+      if (f instanceof File) project.assets.add(f).catch(() => { });
+    }
+    doc.render(); renderPanel(); setTool('transform');
+    toast(files.length > 1 ? `Added ${files.length} images as layers. Drag the corners to resize, then press Enter.` : 'Added as a new layer. Drag the corners to resize it, then press Enter.', { kind: 'ok', ms: 4000 });
+  }
+  async function addImageLayer() { const files = await platform.openFiles({ accept: 'image/*', multiple: true }); if (files.length) await placeImages(files); }
+  async function placeAsset(id) { const a = project.assets.get(id); const b = await project.assets.blob(id); if (!b) return; const f = new File([b], a?.name || 'Image.png', { type: b.type }); await placeImages([f]); }
+  function canvasSizeDialog() {
+    withDoc(() => {
+      let w = doc.w, hh = doc.h, anchor = 'center';
+      const wI = num({ value: w, min: 1, max: 16000, width: 90, onChange: (v) => (w = v) }); const hI = num({ value: hh, min: 1, max: 16000, width: 90, onChange: (v) => (hh = v) });
+      const anchors = ['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right'];
+      const grid = h('div', { style: 'display:grid;grid-template-columns:repeat(3,28px);gap:4px' }, anchors.map((a) => h('button', { type: 'button', class: 'btn btn-sm' + (a === anchor ? ' btn-primary' : ''), dataset: { a }, style: 'width:28px;height:28px;padding:0', onclick: (e) => { anchor = a; grid.querySelectorAll('button').forEach((b) => b.classList.toggle('btn-primary', b.dataset.a === a)); } }, '')));
+      modal({ title: 'Canvas size', width: 420, body: h('div.stack', h('div.small.muted', 'Make the canvas bigger (adds empty space) or smaller (trims the edges) without stretching the picture.'), h('div.row', field('Width', wI), field('Height', hI)), h('div.row', h('span.small.muted', 'Keep the picture at'), grid)), actions: [{ label: 'Cancel' }, { label: 'Change canvas', primary: true, onClick: () => {
+        tools[tool]?.leave?.();
+        const ox = anchor.includes('left') ? 0 : anchor.includes('right') ? w - doc.w : Math.round((w - doc.w) / 2);
+        const oy = anchor.startsWith('top') ? 0 : anchor.startsWith('bottom') ? hh - doc.h : Math.round((hh - doc.h) / 2);
+        const before = doc.structSnap(true);
+        for (const l of doc.layers) { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(l.canvas, ox, oy); l.canvas = c; if (l.type === 'text' && l.text) { l.text.x += ox; l.text.y += oy; } }
+        doc.w = w; doc.h = hh; doc.selection = null; doc.pushStruct('Canvas size', before, true); doc.changed(); view.fit();
+      } }] });
+    });
+  }
   function resizeDialog() {
     withDoc(() => {
       let w = doc.w, hh = doc.h, lock = true; const ratio = doc.w / doc.h;
@@ -428,7 +507,7 @@ export default async function create(ctx) {
     const list = h('div.layer-list');
     for (const L of [...doc.layers].reverse()) {
       const thumb = makeCanvas(44, 30); const tx = thumb.getContext('2d'); const s = Math.min(44 / doc.w, 30 / doc.h); tx.drawImage(L.canvas, (44 - doc.w * s) / 2, (30 - doc.h * s) / 2, doc.w * s, doc.h * s);
-      list.append(h('div', { class: 'layer-row' + (L === l ? ' sel' : ''), onclick: () => { doc.activeId = L.id; renderPanel(false); renderOptions(); }, ondblclick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); }, oncontextmenu: (e) => contextMenu(e, layerMenu(L)) },
+      list.append(h('div', { class: 'layer-row' + (L === l ? ' sel' : ''), onclick: () => { if (doc.activeId === L.id) return; doc.activeId = L.id; tools[tool]?.layerChanged?.(); renderPanel(false); renderOptions(); }, ondblclick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); }, oncontextmenu: (e) => contextMenu(e, layerMenu(L)) },
         iconBtn(L.visible ? 'eye' : 'eye-off', L.visible ? 'Hide' : 'Show', (e) => { e.stopPropagation(); doc.setProp(L, 'visible', !L.visible, L.visible ? 'Hide layer' : 'Show layer'); }, { size: 'sm' }),
         h('div.layer-thumb', thumb), h('div.layer-name', L.type === 'text' ? icon('type', 12) : null, L.name),
         L.locked ? icon('lock', 12) : null));
@@ -437,7 +516,7 @@ export default async function create(ctx) {
     panelBody.append(h('div.pad.stack',
       field('Blend', select({ options: BLEND_MODES.map(([v, label]) => ({ value: v, label })), value: l.blend, onChange: (v) => doc.setProp(l, 'blend', v, 'Blend mode') })), opS.el),
       list,
-      h('div.layer-actions', iconBtn('plus', 'New layer', () => { doc.addLayer({}); view.draw(); }), iconBtn('copy', 'Duplicate (Ctrl+J)', () => doc.duplicateLayer(l.id)), iconBtn('arrow-up', 'Move up', () => doc.moveLayer(l.id, 1)), iconBtn('arrow-down', 'Move down', () => doc.moveLayer(l.id, -1)), iconBtn('merge', 'Merge down', () => doc.mergeDown(l.id)), iconBtn(l.locked ? 'lock-open' : 'lock', l.locked ? 'Unlock' : 'Lock', () => doc.setProp(l, 'locked', !l.locked, 'Lock layer')), h('div.spacer'), iconBtn('trash-2', 'Delete layer', () => doc.removeLayer(l.id))));
+      h('div.layer-actions', iconBtn('plus', 'New layer', () => { doc.addLayer({}); view.draw(); }), iconBtn('image-plus', 'Add an image as a new layer', () => addImageLayer()), iconBtn('copy', 'Duplicate (Ctrl+J)', () => doc.duplicateLayer(l.id)), iconBtn('arrow-up', 'Move up', () => doc.moveLayer(l.id, 1)), iconBtn('arrow-down', 'Move down', () => doc.moveLayer(l.id, -1)), iconBtn('merge', 'Merge down', () => doc.mergeDown(l.id)), iconBtn(l.locked ? 'lock-open' : 'lock', l.locked ? 'Unlock' : 'Lock', () => doc.setProp(l, 'locked', !l.locked, 'Lock layer')), h('div.spacer'), iconBtn('trash-2', 'Delete layer', () => doc.removeLayer(l.id))));
   }
   function layerMenu(L) {
     return [{ label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); } },
@@ -535,12 +614,12 @@ export default async function create(ctx) {
     const labels = doc.history.labels();
     const list = h('div.history-list', h('div.list-row', { onclick: () => { while (doc.history.canUndo) doc.history.undo(); renderPanel(); } }, icon('image', 14), 'Opened'));
     labels.forEach((lbl, i) => list.append(h('div', { class: 'list-row' + (i === labels.length - 1 ? ' sel' : ''), onclick: () => { let n = labels.length - 1 - i; while (n-- > 0) doc.history.undo(); renderPanel(); } }, icon('history', 14), lbl)));
-    panelBody.append(h('div.pad', list, h('div.row', { style: 'margin-top:8px' }, button({ label: 'Undo', icon: 'undo-2', size: 'sm', onClick: () => { doc.history.undo(); renderPanel(); } }), button({ label: 'Redo', icon: 'redo-2', size: 'sm', onClick: () => { doc.history.redo(); renderPanel(); } }))));
+    panelBody.append(h('div.pad', list, h('div.row', { style: 'margin-top:8px' }, button({ label: 'Undo', icon: 'undo-2', size: 'sm', onClick: undoAction }), button({ label: 'Redo', icon: 'redo-2', size: 'sm', onClick: redoAction }))));
   }
 
   function canvasMenu() {
     return [
-      { label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', disabled: !doc.history.canUndo, onClick: () => doc.history.undo() },
+      { label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', disabled: !doc.history.canUndo && !tools[tool]?.pending?.(), onClick: undoAction },
       '-', { label: 'Select subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Select all', shortcut: 'Ctrl+A', onClick: () => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all') },
       doc.selection ? { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => doc.setSelection(null, 'Deselect') } : null,
       doc.selection ? { label: 'Invert selection', onClick: invertSelection } : null,
@@ -569,15 +648,19 @@ export default async function create(ctx) {
     async function sendBack(mode) { const blob = await d.toBlob(); const rec = await project.assets.add(blob, { name: d.name + '.png' }); banner?.remove(); banner = null; shell.send('video', { kind: 'frame-return', assetId: rec.id, mode, source: src }); }
   }
 
+  // Undo/redo that knows about an unfinished Transform/Warp session: the first undo
+  // cancels the session (nothing was committed yet), later ones walk the history.
+  function undoAction() { const t = tools[tool]; if (t?.pending?.()) { t.cancel(); return; } t?.cancel?.(); doc?.history.undo(); renderPanel(); t?.enter?.(); }
+  function redoAction() { const t = tools[tool]; t?.cancel?.(); doc?.history.redo(); renderPanel(); t?.enter?.(); }
   const tool_ = (name, title, description, parameters, run, extra = {}) => ({ name, title, description, parameters: { type: 'object', properties: parameters, required: extra.required || [] }, run, mutates: extra.mutates ?? true, summarize: extra.summarize });
   return {
     el,
     onShow: () => { view.resize(); },
     onHide: () => { clearPreview(); saveSoon.flush?.(); },
     onProject: async () => { docs = []; Object.assign(state, project.data('photo', () => ({ docs: [], activeId: null }))); await loadState(); },
-    undo: () => { doc?.history.undo(); renderPanel(); },
-    redo: () => { doc?.history.redo(); renderPanel(); },
-    acceptFiles: async (files) => { const imgs = files.filter((f) => f.type.startsWith('image/')); if (!imgs.length) return false; for (const f of imgs) { openDoc(await PhotoDoc.fromImage(f, f.name.replace(/\.\w+$/, ''))); project.assets.add(f); } return true; },
+    undo: undoAction,
+    redo: redoAction,
+    acceptFiles: async (files) => { const imgs = files.filter((f) => f.type.startsWith('image/')); if (!imgs.length) return false; await placeImages(imgs); return true; },
     async receive(p) {
       if (p.kind === 'image' || p.kind === 'video-frame') { const d = openDoc(await PhotoDoc.fromImage(p.blob, p.name || 'Image')); if (p.source) { d.source = p.source; showReturnBanner(d, p.source); } }
       else if (p.kind === 'asset') await openAsset(p.assetId);
@@ -591,9 +674,9 @@ export default async function create(ctx) {
       { app: '3d', label: 'Use as a texture in 3D', run: async () => { const rec = await project.assets.add(await doc.toBlob(), { name: doc.name + '.png' }); shell.send('3d', { kind: 'texture', assetId: rec.id }); } },
     ] : [],
     menus: () => [
-      { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
-      { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: () => doc?.history.undo() }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: () => doc?.history.redo() }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: clearSelectionArea }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) }] },
-      { label: 'Image', items: [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-', { label: 'Resize image…', onClick: resizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
+      { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Add image as layer…', icon: 'image-plus', onClick: () => withDoc(addImageLayer) }, { label: 'Add image from media library', icon: 'images', disabled: !doc, submenu: () => { const list = project.assets.list('image').slice(-20).reverse(); return list.length ? list.map((a) => ({ label: a.name, icon: 'image', onClick: () => placeAsset(a.id) })) : [{ label: 'No images in the media library yet', disabled: true }]; } }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
+      { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: undoAction }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: redoAction }, '-', { label: 'Transform (resize, rotate)', icon: 'scaling', shortcut: 'Ctrl+T', onClick: () => withDoc(() => setTool('transform')) }, { label: 'Warp', icon: 'spline', onClick: () => withDoc(() => setTool('warp')) }, { label: 'Liquify', icon: 'waves', onClick: () => withDoc(() => setTool('liquify')) }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: clearSelectionArea }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) }] },
+      { label: 'Image', items: [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
       { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) }, { label: 'Duplicate layer', icon: 'copy', onClick: () => withDoc(() => doc.duplicateLayer(doc.active.id)) }, { label: 'Layer from selection', shortcut: 'Ctrl+J', onClick: layerFromSelection }, { label: 'Merge down', icon: 'merge', onClick: () => withDoc(() => doc.mergeDown(doc.active.id)) }, { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }, '-', { label: 'Delete layer', icon: 'trash-2', onClick: () => withDoc(() => doc.removeLayer(doc.active.id)) }] },
       { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }] },
       { label: 'Filter', items: FILTERS.map((f) => ({ label: f.name, onClick: () => { panel = 'filters'; renderPanel(); setTimeout(() => panelBody.querySelector(`[data-id="${f.id}"]`)?.click(), 0); } })) },

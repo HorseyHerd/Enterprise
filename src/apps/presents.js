@@ -87,7 +87,14 @@ export default async function create(ctx) {
   let st = project.data('presents', () => ({ decks: [], active: null }));
   let deck = null, slideIdx = 0, selId = null;
   const history = new JsonHistory(() => deck, (d) => { Object.assign(deck, d); slideIdx = clamp(slideIdx, 0, deck.slides.length - 1); renderAll(); }, {});
-  const edit = (label, fn, opts) => { history.checkpoint(label, opts); fn(); project.touch('presents'); renderAll(); };
+  // Edits made while someone drags a slider or picks a color in the right panel are "soft": the slide updates,
+  // but the panel is not rebuilt until they let go (rebuilding would drop the drag or close the color picker).
+  let rightInput = false, softDirty = false;
+  const edit = (label, fn, opts) => {
+    const soft = rightInput || opts?.soft; history.checkpoint(label, soft ? { merge: true, ...opts } : opts); fn(); project.touch('presents');
+    if (soft) { softDirty = true; renderStage(); thumbsSoon(); } else renderAll();
+  };
+  const thumbsSoon = debounce(() => renderThumbs(), 250);
   const slide = () => deck?.slides[slideIdx];
 
   /* ---------- Layout ---------- */
@@ -95,6 +102,10 @@ export default async function create(ctx) {
   const stage = h('div.pr-stage'); const stageWrap = h('div.pr-stage-wrap', stage);
   const notes = h('textarea', { placeholder: 'Speaker notes… (only you see these when presenting)' });
   const right = h('aside.pr-right');
+  right.addEventListener('input', () => { rightInput = true; }, true);
+  right.addEventListener('input', () => { rightInput = false; });
+  right.addEventListener('change', (e) => { if (softDirty && (e.target.type === 'range' || e.target.type === 'color')) setTimeout(() => { softDirty = false; renderRight(); }, 0); });
+  right.addEventListener('focusout', (e) => { if (softDirty && !right.contains(e.relatedTarget)) setTimeout(() => { if (softDirty && !right.contains(document.activeElement)) { softDirty = false; renderRight(); } }, 0); });
   const deckBtn = h('button.chip', { type: 'button', onclick: (e) => dropdown(e.currentTarget, deckMenu(), { minWidth: 240 }) });
   const toolbar = h('div.pr-toolbar', deckBtn, sep(),
     iconBtn('undo-2', 'Undo', () => history.undo()), iconBtn('redo-2', 'Redo', () => history.redo()), sep(),

@@ -19,12 +19,13 @@ export async function createEditor(ctx, mode) {
   const previewArea = h('div.ed-preview', previewBox);
   let engine = new Engine(preview, seqCtx, project);
   let clipboard = null; let tool = 'select';
+  let inspectorInput = false, softDirty = false; // see renderInspector()
 
   const E = { // shared editor API used by panels
     mode, ctx, get seqCtx() { return seqCtx; }, get seq() { return seqCtx.seq; }, get engine() { return engine; },
     selected: () => seqCtx.seq.clips.filter((c) => (seqCtx.seq.selection || []).includes(c.id)),
     primary: () => { const s = seqCtx.seq; return s.clips.find((c) => c.id === (s.selection || [])[0]) || null; },
-    edit: (label, fn, opts) => seqCtx.edit(label, fn, opts),
+    edit: (label, fn, opts) => seqCtx.edit(label, fn, inspectorInput ? { merge: true, ...opts, soft: true } : opts),
     refresh: () => { timeline.render(); engine.requestRender(); renderInspector(); },
     addAsset, addText, addGenerated, splitAtPlayhead, deleteSelected, select: (ids) => timeline.select(ids),
     setTool: (t) => { tool = t; overlayDraw(); E.onTool?.(t); },
@@ -77,7 +78,7 @@ export async function createEditor(ctx, mode) {
     if (ev.type === 'play') { clear(playBtn).append(icon('pause', 16)); }
     if (ev.type === 'pause' || ev.type === 'ended') { clear(playBtn).append(icon('play', 16)); }
   });
-  const onSeqChange = (reason) => { if (shell.current !== mode) return; durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); if (reason !== 'drag') timeline.render(); engine.requestRender(); renderInspector(); updateEmpty(); };
+  const onSeqChange = (reason, opts) => { if (shell.current !== mode) return; durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); if (reason !== 'drag') timeline.render(); engine.requestRender(); if (opts?.soft) softDirty = true; else renderInspector(); updateEmpty(); overlayDraw(); };
   let unsub = seqCtx.on(onSeqChange);
 
   /* ---------- Preview sizing & on-canvas transform ---------- */
@@ -96,9 +97,29 @@ export async function createEditor(ctx, mode) {
     const L = layerGeom(c); if (!L) return;
     const k = overlay.width / s.w; x.save(); x.scale(k, k); x.translate(L.cx, s.h - L.cy); x.rotate((L.rot * Math.PI) / 180);
     x.strokeStyle = '#4fd1ff'; x.lineWidth = 2 / k; x.setLineDash([8 / k, 6 / k]); x.strokeRect(-L.w / 2, -L.h / 2, L.w, L.h); x.setLineDash([]);
-    x.fillStyle = '#fff'; for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) x.fillRect(a * L.w / 2 - 5 / k, b * L.h / 2 - 5 / k, 10 / k, 10 / k);
+    const perCss = s.w / (overlay.width / devicePixelRatio); const hs = 5 * perCss, ry = rotHandleY(L, perCss);
+    x.strokeStyle = '#4fd1ff'; x.lineWidth = 1.5 * perCss; x.beginPath(); x.moveTo(0, -L.h / 2); x.lineTo(0, ry); x.stroke();
+    x.fillStyle = '#fff'; x.strokeStyle = '#1b6fa8';
+    for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { x.fillRect(a * L.w / 2 - hs, b * L.h / 2 - hs, hs * 2, hs * 2); x.strokeRect(a * L.w / 2 - hs, b * L.h / 2 - hs, hs * 2, hs * 2); }
+    x.beginPath(); x.arc(0, ry, hs * 1.2, 0, Math.PI * 2); x.fill(); x.stroke();
     x.restore();
   });
+  /** Local y of the rotate handle: above the box, or just inside it when above would be off the preview. */
+  function rotHandleY(L, perCss) {
+    const s = seqCtx.seq; const r = (L.rot * Math.PI) / 180; const out = -L.h / 2 - 28 * perCss;
+    const wx = L.cx - out * Math.sin(r), wy = s.h - L.cy + out * Math.cos(r);
+    return wx < 0 || wx > s.w || wy < 0 || wy > s.h ? -L.h / 2 + 28 * perCss : out;
+  }
+  /** Which on-preview handle is under a point (sequence pixels): 'scale', 'rotate' or null. */
+  function handleAt(c, p) {
+    const L = layerGeom(c); if (!L) return null; const s = seqCtx.seq; const perCss = s.w / overlay.getBoundingClientRect().width;
+    const cx = L.cx, cy = s.h - L.cy, r = (L.rot * Math.PI) / 180, cos = Math.cos(r), sin = Math.sin(r);
+    const at = (lx, ly) => ({ x: cx + lx * cos - ly * sin, y: cy + lx * sin + ly * cos });
+    const near = (q) => Math.hypot(p.x - q.x, p.y - q.y) < 12 * perCss;
+    if (near(at(0, rotHandleY(L, perCss)))) return 'rotate';
+    for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) if (near(at((a * L.w) / 2, (b * L.h) / 2))) return 'scale';
+    return null;
+  }
   function layerGeom(c) {
     const s = seqCtx.seq; let sw = s.w, sh = s.h;
     if (c.type === 'video') { const m = engine.media.get(c.id); if (m?.el.videoWidth) { sw = m.el.videoWidth; sh = m.el.videoHeight; } }
@@ -116,16 +137,25 @@ export async function createEditor(ctx, mode) {
   overlay.addEventListener('pointerdown', (e) => {
     if (tool !== 'select' && tool !== 'move') { E.onPreviewPointer?.(e, toSeq(e)); return; }
     const c = E.primary(); if (!c || c.type === 'audio') return;
-    const s = seqCtx.seq; const k = s.w / overlay.getBoundingClientRect().width; const t0 = { ...(c.transform || { x: 0, y: 0, scale: 1 }) };
+    const s = seqCtx.seq; const k = s.w / overlay.getBoundingClientRect().width; const t0 = { scale: 1, rotation: 0, x: 0, y: 0, ...(c.transform || {}) };
+    const p0 = toSeq(e); const handle = handleAt(c, p0); const L = layerGeom(c); const center = L ? { x: L.cx, y: s.h - L.cy } : p0;
     let started = false;
     dragHelper(e, (dx, dy, ev) => {
-      if (!started) { seqCtx.history.checkpoint('Move on preview', { merge: false }); started = true; }
+      if (!started) { seqCtx.history.checkpoint(handle === 'scale' ? 'Resize on preview' : handle === 'rotate' ? 'Rotate on preview' : 'Move on preview', { merge: false }); started = true; }
       c.transform ||= { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
-      if (ev.shiftKey) c.transform.scale = clamp(t0.scale * Math.exp(-dy * 0.005), 0.05, 20);
+      const p = toSeq(ev);
+      if (handle === 'scale') { const d0 = Math.hypot(p0.x - center.x, p0.y - center.y) || 1; c.transform.scale = clamp(Math.round(t0.scale * (Math.hypot(p.x - center.x, p.y - center.y) / d0) * 1000) / 1000, 0.05, 20); }
+      else if (handle === 'rotate') { let r = (t0.rotation || 0) + ((Math.atan2(p.y - center.y, p.x - center.x) - Math.atan2(p0.y - center.y, p0.x - center.x)) * 180) / Math.PI; r = ((r + 540) % 360) - 180; if (ev.shiftKey) r = Math.round(r / 15) * 15; c.transform.rotation = Math.round(r * 10) / 10; }
+      else if (ev.shiftKey) c.transform.scale = clamp(t0.scale * Math.exp(-dy * 0.005), 0.05, 20);
       else { c.transform.x = Math.round(t0.x + dx * k); c.transform.y = Math.round(t0.y + dy * k); }
       engine.requestRender(); overlayDraw();
     }, () => { if (started) { seqCtx.changed('transform'); } });
   });
+  overlay.addEventListener('pointermove', (e) => {
+    if (e.buttons || (tool !== 'select' && tool !== 'move')) return; const c = E.primary(); const hnd = c && c.type !== 'audio' ? handleAt(c, toSeq(e)) : null;
+    overlay.style.cursor = hnd === 'scale' ? 'nwse-resize' : hnd === 'rotate' ? 'grab' : c && c.type !== 'audio' ? 'move' : '';
+  });
+  overlay.addEventListener('dblclick', () => { const c = E.primary(); if (c?.type === 'text') focusTextEditor(); });
   overlay.addEventListener('contextmenu', (e) => { e.preventDefault(); if (E.onPreviewContext) return E.onPreviewContext(e); const c = E.primary(); if (c) contextMenu(e, clipMenu(c)); });
   overlay.addEventListener('wheel', (e) => { const c = E.primary(); if (!c || !e.altKey) return; e.preventDefault(); seqCtx.edit('Scale', () => { c.transform.scale = clamp((c.transform.scale || 1) * Math.exp(-e.deltaY * 0.002), 0.05, 20); }); }, { passive: false });
   const toSeq = (e) => { const r = overlay.getBoundingClientRect(); const s = seqCtx.seq; return { x: ((e.clientX - r.left) / r.width) * s.w, y: ((e.clientY - r.top) / r.height) * s.h }; };
@@ -153,7 +183,13 @@ export async function createEditor(ctx, mode) {
     const start = findGap(s, tr.id, engine.time, 4);
     const c = makeClip('text', { track: tr.id, start, dur: props.dur || 4, text: { content: props.content || (styleId === 'lower' ? 'Your Name' : 'Your title'), ...st.text, ...(props.text || {}) }, anim: { in: styleId === 'caption' ? 'none' : 'fade', out: styleId === 'caption' ? 'none' : 'fade', inDur: 0.5, outDur: 0.4 }, fit: 'none' });
     seqCtx.edit('Add text', (sq) => { sq.clips.push(c); sq.selection = [c.id]; });
-    engine.seek(start + 0.6); return c;
+    engine.seek(start + 0.6);
+    if (props.focus !== false) focusTextEditor(true);
+    return c;
+  }
+  /** Put the cursor in the selected title's text box (selectAll: replace the placeholder as you type). */
+  function focusTextEditor(selectAll = false) {
+    requestAnimationFrame(() => { const ta = inspector.querySelector('textarea.ed-text-input'); if (!ta) return; ta.focus({ preventScroll: false }); ta.scrollIntoView({ block: 'nearest' }); if (selectAll) ta.select(); else ta.setSelectionRange(ta.value.length, ta.value.length); });
   }
   function addGenerated(type, props = {}) {
     const s = seqCtx.seq; const tr = props.track ? s.tracks.find((t) => t.id === props.track) : s.tracks.find((t) => t.kind === 'video' && t.id === 'v2') || s.tracks.find((t) => t.kind === 'video');
@@ -231,7 +267,14 @@ export async function createEditor(ctx, mode) {
   ctx.bus.on('assets:changed', () => { if (shell.current === mode) renderMedia(); });
 
   /* ---------- Inspector hook ---------- */
-  function renderInspector() { clear(inspector); E.renderInspector?.(inspector); }
+  function renderInspector() { softDirty = false; clear(inspector); E.renderInspector?.(inspector); }
+  // While someone types in a text box or drags a slider in the inspector, edits are "soft": the video updates
+  // but the inspector is not rebuilt (rebuilding would take away the text cursor or the slider being dragged).
+  // When they finish (the control fires "change": slider released, text box left), it is rebuilt once.
+  inspector.addEventListener('input', () => { inspectorInput = true; }, true);
+  inspector.addEventListener('input', () => { inspectorInput = false; });
+  inspector.addEventListener('change', (e) => { if (softDirty && (e.target.type === 'range' || e.target.type === 'color')) setTimeout(renderInspector, 0); });
+  inspector.addEventListener('focusout', (e) => { if (softDirty && !inspector.contains(e.relatedTarget)) setTimeout(() => { if (softDirty && !inspector.contains(document.activeElement)) renderInspector(); }, 0); });
 
   /* ---------- Empty state ---------- */
   const empty = h('div.ed-empty');

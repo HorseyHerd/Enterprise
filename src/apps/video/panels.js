@@ -33,7 +33,7 @@ export function propSlider(E, c, path, label, { min, max, step = 1, base, set, u
 export function textSection(E, c) {
   const t = c.text || (c.text = {});
   const upd = (fn, label = 'Edit text') => E.edit(label, () => fn(t), { merge: true });
-  const ta = textArea({ value: t.content || '', rows: 3, onInput: (v) => upd((x) => { x.content = v; }) });
+  const ta = textArea({ value: t.content || '', rows: 3, cls: 'ed-text-input', placeholder: 'Type your text', onInput: (v) => upd((x) => { x.content = v; }) });
   const fonts = ['Inter', 'Georgia', 'Times New Roman', 'Impact', 'Arial Black', 'Courier New', 'Trebuchet MS', 'Verdana', 'Comic Sans MS'];
   return section('Text', [
     ta,
@@ -62,7 +62,7 @@ export function transformSection(E, c, { keyframes = false } = {}) {
     P('transform.opacity', 'Opacity', { min: 0, max: 1, step: 0.01, format: (v) => Math.round(v * 100) + '%' }),
     c.type !== 'text' ? field('Fit', segmented({ options: [{ value: 'contain', label: 'Fit' }, { value: 'cover', label: 'Fill' }, { value: 'fill', label: 'Stretch' }], value: c.fit || 'contain', onChange: (v) => E.edit('Fit', () => { c.fit = v; }) })) : null,
     c.type === 'video' || c.type === 'image' ? h('div.row.wrap', button({ label: 'Flip', icon: 'flip-horizontal-2', size: 'sm', onClick: () => E.edit('Flip', () => { T.flipH = !T.flipH; }) }), button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => E.edit('Reset transform', () => { c.transform = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 }; for (const k of Object.keys(c.keyframes || {})) if (k.startsWith('transform.')) delete c.keyframes[k]; }) })) : null,
-    h('div.small.muted', 'Tip: drag the clip on the preview to move it. Shift-drag to resize.'),
+    h('div.small.muted', 'Tip: on the preview, drag the clip to move it, drag a corner to resize it, and drag the round handle to rotate it (hold Shift to snap).'),
   ], { open: c.type !== 'audio' });
 }
 

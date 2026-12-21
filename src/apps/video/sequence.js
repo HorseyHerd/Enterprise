@@ -26,8 +26,10 @@ export function sequenceContext(project) {
     seq,
     history: new JsonHistory(() => ({ ...c.seq, selection: undefined }), (s) => { Object.assign(c.seq, s); c.seq.selection = (c.seq.selection || []).filter((id) => c.seq.clips.some((x) => x.id === id)); c.changed('undo'); }, { onChange: () => bus.emit('seq:history') }),
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    changed(reason) { project.touch('sequence'); for (const f of listeners) f(reason); },
-    edit(label, fn, opts) { c.history.checkpoint(label, opts); fn(c.seq); c.changed(label); },
+    changed(reason, opts) { project.touch('sequence'); for (const f of listeners) f(reason, opts); },
+    // opts.soft: the change comes from a control the user is still using (typing, dragging a slider),
+    // so editors must not rebuild that control.
+    edit(label, fn, opts) { c.history.checkpoint(label, opts); fn(c.seq); c.changed(label, opts); },
   };
   contexts.set(pid, c);
   return c;

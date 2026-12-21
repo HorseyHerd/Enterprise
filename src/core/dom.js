@@ -38,7 +38,7 @@ export function append(el, children) {
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-export function clear(el) { while (el.firstChild) el.firstChild.remove(); return el; }
+export function clear(el) { el.replaceChildren(); return el; } // removes all at once, so blur handlers fired by removed inputs cannot re-enter mid-way
 export function on(el, ev, fn, opts) { el.addEventListener(ev, fn, opts); return () => el.removeEventListener(ev, fn, opts); }
 
 export function debounce(fn, ms = 200) {

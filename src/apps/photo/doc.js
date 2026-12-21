@@ -93,19 +93,22 @@ export class PhotoDoc {
     this.history.push({ label, undo: () => this.restoreStruct(before), redo: () => this.restoreStruct(after) });
   }
 
+  layerById(id) { return this.layers.find((l) => l.id === id); }
   /** Record a pixel edit on one layer: call before modifying, then call the returned commit(). */
   beginEdit(layer, label) {
     const before = cloneCanvas(layer.canvas); const beforeText = layer.text ? { ...layer.text } : undefined; const beforeType = layer.type;
     return () => {
       const after = cloneCanvas(layer.canvas); const afterText = layer.text ? { ...layer.text } : undefined; const afterType = layer.type;
-      const put = (c, t, ty) => { const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, layer.canvas.width, layer.canvas.height); x.drawImage(c, 0, 0); layer.text = t ? { ...t } : undefined; layer.type = ty; this.changed(); };
+      // Look the layer up by id: undoing a structure change (canvas size, delete…) puts copies of the layers back.
+      const put = (c, t, ty) => { const L = this.layerById(layer.id) || layer; const x = L.canvas.getContext('2d'); x.clearRect(0, 0, L.canvas.width, L.canvas.height); x.drawImage(c, 0, 0); L.text = t ? { ...t } : undefined; L.type = ty; this.changed(); };
       this.history.push({ label, undo: () => put(before, beforeText, beforeType), redo: () => put(after, afterText, afterType) });
       this.changed();
     };
   }
   setProp(layer, prop, value, label) {
     const old = layer[prop]; if (old === value) return; layer[prop] = value;
-    this.history.push({ label: label || 'Change ' + prop, undo: () => { layer[prop] = old; this.changed(); }, redo: () => { layer[prop] = value; this.changed(); } });
+    const L = () => this.layerById(layer.id) || layer;
+    this.history.push({ label: label || 'Change ' + prop, undo: () => { L()[prop] = old; this.changed(); }, redo: () => { L()[prop] = value; this.changed(); } });
     this.changed();
   }
   setSelection(mask, label = 'Selection') {

@@ -3,6 +3,8 @@ export const CSS = `
 .photo .app-layout { flex: 1; min-height: 0; }
 .photo-options { min-height: 44px; gap: 6px; }
 .photo-options > * { flex: none; }
+.photo-options .select { width: auto; min-width: 110px; max-width: 180px; height: 28px; }
+.photo-options { overflow-x: auto; scrollbar-width: thin; }
 .photo-tool-name { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); white-space: nowrap; padding: 0 4px; }
 .opt-label { color: var(--text-3); font-size: 12px; white-space: nowrap; }
 .opt-hint { color: var(--text-3); font-size: 12px; white-space: nowrap; }

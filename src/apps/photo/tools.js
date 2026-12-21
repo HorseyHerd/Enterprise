@@ -1,5 +1,6 @@
 // Enterprise Photo: viewport (zoom/pan, marching ants) and the editing tools.
 import { h, clamp, makeCanvas, hexToRgb, rgbToHex } from '../../core/dom.js';
+import { createTransformTools } from './transform-tools.js';
 import { maskContours, resizeMask } from '../../vision/core.js';
 import { magicWand } from '../../vision/segment.js';
 import { renderTextLayer, textBounds, cloneCanvas } from './doc.js';
@@ -308,6 +309,7 @@ export function createTools(T) {
       down(e) { const r = T.view.canvas.getBoundingClientRect(); T.view.setZoom(T.view.zoom * (e.altKey ? 0.5 : 2), e.clientX - r.left, e.clientY - r.top); },
     },
   };
+  Object.assign(tools, createTransformTools(T));
   return tools;
 }
 
