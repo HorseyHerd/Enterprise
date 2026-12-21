@@ -6,11 +6,11 @@ import { button, iconBtn, dropdown, contextMenu, tabs, textInput, toggle, select
 import { createEditor } from './editor.js';
 import { EFFECTS, EFFECT_CATEGORIES, EFFECT_PRESETS, effectById, defaultParams } from './effects-lib.js';
 import { inspectorHeader, textSection, transformSection, propSlider, colorSection, elementSection } from './panels.js';
-import { trackSubject, autoColor } from './ai-video.js';
+import { autoColor } from './ai-video.js';
 import { trackCamera, stabilizeClip, pinToSurface, drawTrackPoints, cameraSection } from './camera.js';
-import { placeMatrix } from './compositor.js';
 import { exportDialog } from './export.js';
-import { engineMenu, engineLabel } from '../../vision/aiselect.js';
+import { engineMenu, engineLabel, currentEngine } from '../../vision/aiselect.js';
+import { createSmartPreview } from './smart-preview.js';
 import { clipEnd, hasKeyframes, evalProp } from './sequence.js';
 
 export default async function create(ctx) {
@@ -19,7 +19,7 @@ export default async function create(ctx) {
   let search = '';
 
   /* ---------- Toolbar ---------- */
-  const aiSelBtn = button({ icon: 'ai-select', label: 'AI Select', size: 'sm', title: 'Click a person or object in the preview to track it. Right-click to choose the AI.', onClick: () => startAISelect() });
+  const aiSelBtn = button({ icon: 'ai-select', label: 'AI Select', size: 'sm', title: 'Point at a person, animal or object in the preview and click to track it. Right-click to choose the AI.', onClick: () => startAISelect() });
   aiSelBtn.addEventListener('contextmenu', (e) => contextMenu(e, engineMenu(() => toast('AI Select will use ' + engineLabel()))));
   ed.toolbar.append(
     iconBtn('undo-2', 'Undo (Ctrl+Z)', () => ed.undo()), iconBtn('redo-2', 'Redo (Ctrl+Shift+Z)', () => ed.redo()), sep(),
@@ -86,8 +86,14 @@ export default async function create(ctx) {
   }
 
   /* ---------- AI Select on the preview ---------- */
-  function startAISelect() { E.setTool('aiselect'); toast('AI Select: click the person or object in the preview. (' + engineLabel() + ')', { ms: 4000 }); }
-  E.onTool = (t) => { aiSelBtn.classList.toggle('active', t === 'aiselect'); if (t !== 'surface') pinBox = null; };
+  const smart = createSmartPreview(E, ed);
+  function startAISelect() { E.setTool('aiselect'); toast((currentEngine() === 'smart' ? 'AI Select: point at a person, animal or object in the preview to see it in blue, then click to track it (or drag a box around it).' : 'AI Select: click the person or object in the preview.') + ' (' + engineLabel() + ')', { ms: 5000 }); }
+  E.onTool = (t) => { aiSelBtn.classList.toggle('active', t === 'aiselect'); if (t !== 'surface') pinBox = null; if (t !== 'aiselect') smart.reset(); };
+  E.onPreviewHover = (p) => { if (E.tool === 'aiselect') smart.hover(p); };
+  // Animate the ants and the preview's moving dashes while they show.
+  let animating = false;
+  const animate = () => { if (!animating) { animating = true; requestAnimationFrame(function tick() { if (shell.current !== 'effects' || document.hidden || !needsAnim()) { animating = false; return; } ed.overlayDraw(); requestAnimationFrame(tick); }); } };
+  let wantAnim = false; const needsAnim = () => wantAnim;
   const hint = (x, text) => { const d = devicePixelRatio; x.font = `600 ${13 * d}px Inter, sans-serif`; const w = x.measureText(text).width; x.fillStyle = 'rgba(8,12,18,.72)'; x.fillRect(8 * d, 8 * d, w + 16 * d, 26 * d); x.fillStyle = '#4fd1ff'; x.fillText(text, 16 * d, 26 * d); };
   E.drawToolOverlay = (x, cv) => {
     if (E.tool === 'surface') {
@@ -98,25 +104,18 @@ export default async function create(ctx) {
       hint(x, quad ? `${n} point${n === 1 ? '' : 's'} on this surface` : 'Drag a box over a flat surface: a wall, the floor, a sign or a screen');
       return;
     }
-    x.fillStyle = 'rgba(79,209,255,.08)'; x.fillRect(0, 0, cv.width, cv.height); hint(x, 'Click a person or object to track it');
+    wantAnim = smart.draw(x, cv); if (wantAnim) animate();
+    hint(x, currentEngine() === 'smart' ? 'Point at a person, animal or object · click to track it · or drag a box around it' : 'Click a person or object to track it');
   };
-  E.drawUnder = (x, cv) => { const c = E.primary(); if (c?.camera?.assetId && c.camera.show !== false) drawTrackPoints(E, x, cv, c, { redraw: ed.overlayDraw }); };
+  E.drawUnder = (x, cv) => {
+    const c = E.primary(); if (c?.camera?.assetId && c.camera.show !== false) drawTrackPoints(E, x, cv, c, { redraw: ed.overlayDraw });
+    wantAnim = smart.drawTracked(x, cv) && !E.engine.playing; if (wantAnim) animate();
+  };
   E.onPreviewContext = (e) => { if (E.tool === 'aiselect') contextMenu(e, engineMenu(() => toast('AI Select will use ' + engineLabel()))); else if (E.tool === 'surface') E.setTool('select'); else { const c = E.primary(); if (c) contextMenu(e, ed.clipMenu(c)); } };
   E.onPreviewPointer = async (e, p) => {
     if (E.tool === 'surface') return surfacePointer(e, p);
-    if (E.tool !== 'aiselect') return;
-    const s = E.seq; const t = E.engine.time;
-    const c = [...E.seq.clips].reverse().find((x) => x.type === 'video' && t >= x.start && t < clipEnd(x) && hitsClip(x, p));
-    if (!c) { toast('Click on a video clip under the playhead.', { kind: 'warn' }); return; }
-    const m = E.engine.media.get(c.id); const vw = m?.el.videoWidth || s.w, vh = m?.el.videoHeight || s.h;
-    const { inv } = placeMatrix({ sw: vw, sh: vh, transform: c.transform, fit: c.fit || 'contain', crop: c.crop }, s.w, s.h);
-    const fu = p.x / s.w, fv = 1 - p.y / s.h; const su = inv[0] * fu + inv[3] * fv + inv[6], sv = inv[1] * fu + inv[4] * fv + inv[7];
-    const point = { x: su * vw, y: (1 - sv) * vh };
-    E.setTool('select');
-    const mask = await trackSubject(E, c, point, { fps: 10 });
-    if (mask && !(c.effects || []).some((x) => effectById(x.type)?.needsMask)) { E.select([c.id]); }
+    if (E.tool === 'aiselect') smart.pointer(e, p);
   };
-  function hitsClip(c, p) { const s = E.seq; const m = E.engine.media.get(c.id); const { rect } = placeMatrix({ sw: m?.el.videoWidth || s.w, sh: m?.el.videoHeight || s.h, transform: c.transform, fit: c.fit || 'contain', crop: c.crop }, s.w, s.h); const cy = s.h - rect.cy; return Math.abs(p.x - rect.cx) <= rect.w / 2 && Math.abs(p.y - cy) <= rect.h / 2; }
 
   /* ---------- Camera tracking ---------- */
   let pinBox = null, pinClipId = null; // the box being dragged (timeline pixels) and the tracked clip it is on
@@ -172,7 +171,7 @@ export default async function create(ctx) {
     // AI mask status (video clips)
     if (c.type === 'video') host.append(section('AI Select', [
       c.mask?.assetId ? h('div.row', icon('circle-check', 14), h('span.grow', `Subject tracked (${c.mask.count} frames)`), button({ label: 'Re-track', size: 'sm', onClick: startAISelect }), iconBtn('trash-2', 'Remove tracking', () => E.edit('Remove tracking', () => { delete c.mask; }), { size: 'sm' }))
-        : h('div.stack', h('div.small.muted', 'Track a person or object to use AI effects (background blur, remove background, color pop, glow, spotlight).'), h('div.row', button({ label: 'AI Select subject', icon: 'ai-select', size: 'sm', variant: 'primary', onClick: startAISelect }), button({ label: engineLabel(), size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, engineMenu(() => E.refresh()), { minWidth: 330 }) }))),
+        : h('div.stack', h('div.small.muted', 'Track a person, animal or object to use AI effects (background blur, remove background, color pop, glow, spotlight).'), h('div.row', button({ label: 'AI Select subject', icon: 'ai-select', size: 'sm', variant: 'primary', onClick: startAISelect }), button({ label: engineLabel(), size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, engineMenu(() => E.refresh()), { minWidth: 330 }) }))),
     ], { open: true }));
     // Effect stack
     const stack = h('div.pad');

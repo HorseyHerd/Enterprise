@@ -166,9 +166,11 @@ export async function createEditor(ctx, mode) {
     }, () => { if (started) { seqCtx.changed('transform'); } });
   });
   overlay.addEventListener('pointermove', (e) => {
-    if (e.buttons || (tool !== 'select' && tool !== 'move')) return; const c = E.primary(); const hnd = c && c.type !== 'audio' && !c.follow ? handleAt(c, toSeq(e)) : null;
+    if (tool !== 'select' && tool !== 'move') { overlay.style.cursor = 'crosshair'; if (!e.buttons) E.onPreviewHover?.(toSeq(e), e); return; }
+    if (e.buttons) return; const c = E.primary(); const hnd = c && c.type !== 'audio' && !c.follow ? handleAt(c, toSeq(e)) : null;
     overlay.style.cursor = hnd === 'scale' ? 'nwse-resize' : hnd === 'rotate' ? 'grab' : c && c.type !== 'audio' ? 'move' : '';
   });
+  overlay.addEventListener('pointerleave', () => E.onPreviewHover?.(null));
   overlay.addEventListener('dblclick', () => { const c = E.primary(); if (c?.type === 'text') focusTextEditor(); });
   overlay.addEventListener('contextmenu', (e) => { e.preventDefault(); if (E.onPreviewContext) return E.onPreviewContext(e); const c = E.primary(); if (c) contextMenu(e, clipMenu(c)); });
   overlay.addEventListener('wheel', (e) => { const c = E.primary(); if (!c || !e.altKey) return; e.preventDefault(); seqCtx.edit('Scale', () => { c.transform.scale = clamp((c.transform.scale || 1) * Math.exp(-e.deltaY * 0.002), 0.05, 20); }); }, { passive: false });

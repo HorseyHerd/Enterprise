@@ -9,7 +9,9 @@ import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FI
 import { selectObject, selectSky, colorRange } from '../../vision/segment.js';
 import { morph, feather, resizeMask } from '../../vision/core.js';
 import { inpaint } from '../../vision/inpaint.js';
-import { runAISelect, engineMenu, engineLabel, currentEngine } from '../../vision/aiselect.js';
+import { runAISelect, engineMenu, engineLabel, currentEngine, smartImageFor } from '../../vision/aiselect.js';
+import { smartLive, maskPolys, unionMasks, fullMask } from '../../vision/smartselect.js';
+import { maskTint, outlinePath } from '../../vision/outline.js';
 import { ai } from '../../ai/ai.js';
 import { CSS } from './photo-css.js';
 
@@ -49,7 +51,8 @@ export default async function create(ctx) {
     toast: (m, k) => toast(m, { kind: k || 'info' }),
     setFg: (c) => { T.fg = c; renderTools(); }, setBg: (c) => { T.bg = c; renderTools(); },
     canPaint: () => { const l = doc?.active; if (!l) return false; if (l.locked) { toast('This layer is locked.', { kind: 'warn' }); return false; } if (!l.visible) { toast('This layer is hidden.', { kind: 'warn' }); return false; } return true; },
-    runAISelect: (points, e) => doAISelect(points, e),
+    runAISelect: (points, e, prompt, box) => doAISelect(points, e, prompt, box),
+    smartHover: (p, e) => smartHover(p, e),
     healFrom: (mc) => healWith(mc),
     editText: (l, isNew) => editText(l, isNew),
     refreshOptions: () => renderOptions(),
@@ -66,7 +69,7 @@ export default async function create(ctx) {
   });
   view.canvas.addEventListener('pointermove', (e) => { if (!doc) return; const t = spaceHand || (pointerDown && e.buttons === 4) ? 'hand' : tool; tools[t].move?.(e, view.toDoc(e)); });
   view.canvas.addEventListener('pointerup', (e) => { if (!doc) return; pointerDown = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); });
-  view.canvas.addEventListener('pointerleave', () => { T.cursor = null; view.draw(); });
+  view.canvas.addEventListener('pointerleave', () => { T.cursor = null; if (tool === 'aiselect') smartHover(null); view.draw(); });
   view.canvas.addEventListener('wheel', (e) => {
     if (!doc) return; e.preventDefault(); const r = view.canvas.getBoundingClientRect();
     if (e.ctrlKey || e.metaKey) view.setZoom(view.zoom * Math.exp(-e.deltaY * 0.0022), e.clientX - r.left, e.clientY - r.top);
@@ -97,6 +100,8 @@ export default async function create(ctx) {
   };
   window.addEventListener('keydown', onKey);
   window.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceHand = false; view.canvas.style.cursor = tools[tool].cursor || 'default'; } });
+  const modsChanged = (e) => { if ((e.key === 'Alt' || e.key === 'Shift') && tool === 'aiselect' && smart.last && shell.current === 'photo') { if (e.key === 'Alt') e.preventDefault(); smartHover(smart.last.p, e); } };
+  window.addEventListener('keydown', modsChanged); window.addEventListener('keyup', modsChanged);
   window.addEventListener('paste', async (e) => {
     if (shell.current !== 'photo' || isTyping(e)) return;
     const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/')); if (!f) return;
@@ -135,9 +140,10 @@ export default async function create(ctx) {
     switch (tool) {
       case 'aiselect': {
         optionsBar.append(
-          button({ label: engineLabel(), icon: 'brain', iconRight: 'chevron-down', size: 'sm', title: 'Choose the AI (or right-click the tool)', onClick: (e) => dropdown(e.currentTarget, engineMenu(() => renderOptions()), { minWidth: 340 }) }),
-          doc?.selection ? null : h('span.opt-hint', 'Click a person or object. Shift adds, Alt removes.'), sep(),
+          button({ label: engineLabel(), icon: 'brain', iconRight: 'chevron-down', size: 'sm', title: 'Choose the AI (or right-click the tool)', onClick: (e) => dropdown(e.currentTarget, engineMenu(() => { smartHover(null); renderOptions(); }), { minWidth: 340 }) }),
+          doc?.selection ? null : h('span.opt-hint', currentEngine() === 'smart' ? 'Point at something to see it in blue, then click. Drag a box around it, too. Shift adds, Alt removes.' : 'Click a person or object. Shift adds, Alt removes.'), sep(),
           button({ label: 'Select subject', icon: 'scan-face', size: 'sm', onClick: () => selectSubject() }),
+          ...smartKindButtons(),
           button({ label: 'Select sky', icon: 'cloud', size: 'sm', onClick: () => withDoc(() => { const img = compositeData(); doc.setSelection(selectSky(img), 'Select sky'); view.draw(); }) }),
           h('div.opt-prompt', textInput({ placeholder: 'Or type what to select…', onEnter: (v) => v.trim() && doAISelect([], null, v.trim()) })),
           ...selectionActions());
@@ -200,6 +206,15 @@ export default async function create(ctx) {
       }
       default: optionsBar.append(h('span.opt-hint', t.tip));
     }
+  }
+  /** "People" / "Animals" buttons once Smart Select has found some in this picture. */
+  function smartKindButtons() {
+    const si = smartOn() && smart.key === smartKey() ? smart.si : null; if (!si?.objects.length) return [];
+    const n = (k) => si.objects.filter((o) => o.kind === k).length; const people = n('person'), animals = n('animal');
+    return [
+      people ? button({ label: people > 1 ? `People (${people})` : 'Person', icon: 'users', size: 'sm', title: 'Select every person Smart Select found', onClick: () => selectKind('person') }) : null,
+      animals ? button({ label: animals > 1 ? `Animals (${animals})` : 'Animal', icon: 'rabbit', size: 'sm', title: 'Select every animal Smart Select found', onClick: () => selectKind('animal') }) : null,
+    ].filter(Boolean);
   }
   function selectionActions() {
     if (!doc?.selection) return [];
@@ -279,12 +294,15 @@ export default async function create(ctx) {
 
   /* ---------- Selection helpers ---------- */
   function compositeData() { return doc.composite.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h); }
-  async function doAISelect(points, e, prompt) {
+  async function doAISelect(points, e, prompt, box) {
     await withDoc(async () => {
-      const busy = toast('AI Select is working… (' + engineLabel() + ')', { ms: 0 });
+      // Smart Select: use exactly what the preview showed, when it showed something.
+      const shown = !box && !prompt && points.length === 1 ? smartShownAt(points[0]) : null;
+      smartHover(null);
+      const busy = shown ? () => { } : toast('AI Select is working… (' + engineLabel() + ')', { ms: 0 });
       try {
-        const img = compositeData();
-        const mask = await runAISelect({ image: img, canvas: doc.composite, points, prompt, cacheKey: doc.id + ':' + doc.version, onProgress: (p, t) => t && ctx.setStatus(t) });
+        const mask = shown ? fullMask(shown, doc.w, doc.h, doc.composite)
+          : await runAISelect({ image: compositeData(), canvas: doc.composite, points, box, prompt, cacheKey: smartKey(), onProgress: (p, t) => t && ctx.setStatus(t) });
         let m = mask;
         if (doc.selection && e && (e.shiftKey || e.altKey)) { const s = doc.selection; m = new Float32Array(mask.length); for (let i = 0; i < m.length; i++) m[i] = e.altKey ? Math.max(0, s[i] - mask[i]) : Math.max(s[i], mask[i]); }
         doc.setSelection(m, 'AI Select'); renderOptions(); view.draw();
@@ -293,10 +311,102 @@ export default async function create(ctx) {
       finally { busy(); }
     });
   }
+  /* ---------- Smart Select: live preview of what a click would select ---------- */
+  const smart = { si: null, key: null, last: null, live: null, timer: 0, toast: null, failedKey: null };
+  const smartKey = () => (doc ? doc.id + ':' + doc.pixelVersion : '');
+  const smartOn = () => !!doc && tool === 'aiselect' && currentEngine() === 'smart';
+  /** The analyzed picture for the current image (analysis starts the first time it's needed). */
+  function smartImage() {
+    if (!smartOn()) return null;
+    const key = smartKey();
+    if (smart.failedKey === key) return null; // it could not start (offline?): clicking still works with the fallback
+    if (smart.key !== key || !smart.si || smart.si.disposed) {
+      const si = smartImageFor(doc.composite, key); smart.si = si; smart.key = key; smart.live = null;
+      si.analyze({
+        onProgress: (p, text) => {
+          if (!smart.toast) smart.toast = toast(text, { ms: 0 });
+          ctx.setStatus(`${text} ${Math.round(p * 100)}%`);
+        },
+      }).then(() => {
+        if (smart.toast) { smart.toast(); smart.toast = null; ctx.setStatus(''); }
+        if (smart.si !== si) return;
+        si.prefetch(); renderOptions();
+        if (smart.last) smartHover(smart.last.p, smart.last.mods);
+      }, (err) => {
+        if (smart.toast) { smart.toast(); smart.toast = null; ctx.setStatus(''); }
+        if (smart.si === si) { smart.si = null; smart.key = null; smart.failedKey = key; view.setHover(null); }
+        toast(err.message, { kind: 'warn', ms: 8000 });
+      });
+    }
+    return smart.si;
+  }
+  const insideMask = (m, p) => { const x = Math.floor((p.x / doc.w) * m.w), y = Math.floor((p.y / doc.h) * m.h); return x >= 0 && y >= 0 && x < m.w && y < m.h && m.data[y * m.w + x] >= 128; };
+  /** What the preview currently shows under point p (a traced mask), so a click selects exactly that. */
+  function smartShownAt(p) {
+    if (!smartOn() || !smart.si || smart.key !== smartKey()) return null;
+    const o = smart.si.objectAt(p.x, p.y); if (o?.mask) return o.mask;
+    if (!o && smart.live?.key === smart.key && insideMask(smart.live.m, p)) return smart.live.m;
+    return null;
+  }
+  function hoverOf(m, label, p, subtract) {
+    const c = (m._hover ||= {});
+    const tintKey = subtract ? 'red' : 'blue';
+    if (!c[tintKey]) c[tintKey] = maskTint(m.data, m.w, m.h, subtract ? { color: [255, 80, 80], alpha: 0.32 } : {});
+    c.path ||= outlinePath(maskPolys(m), doc.w / m.w, doc.h / m.h);
+    const hv = (c.hv ||= { path: c.path });
+    hv.tint = c[tintKey]; hv.subtract = subtract; hv.label = label; hv.at = p; hv.box = null; hv.pending = false; hv.animate = false;
+    return hv;
+  }
+  /** Pointer moved with AI Select (p in image pixels, or null when it left the picture or the tool). */
+  function smartHover(p, e) {
+    clearTimeout(smart.timer);
+    if (!p) { smart.last = null; if (view.hover) view.setHover(null); return; }
+    const mods = { altKey: !!e?.altKey, shiftKey: !!e?.shiftKey };
+    smart.last = { p, mods };
+    const si = smartImage(); if (!si) { if (view.hover) view.setHover(null); return; }
+    if (p.x < 0 || p.y < 0 || p.x >= doc.w || p.y >= doc.h) { view.setHover(null); return; }
+    const subtract = mods.altKey && !!doc.selection, adding = mods.shiftKey && !!doc.selection;
+    const verb = subtract ? 'click to remove' : adding ? 'click to add' : 'click to select';
+    if (!si.ready) { view.setHover({ label: 'Finding people, animals and objects…', at: p, subtract }); return; }
+    const o = si.objectAt(p.x, p.y);
+    if (o) {
+      if (o.mask) { view.setHover(hoverOf(o.mask, `${o.name} · ${verb}`, p, subtract)); return; }
+      view.setHover({ box: o.box, pending: true, animate: true, label: `${o.name} · finding the edges…`, at: p, subtract });
+      si.maskFor(o, { prio: 3 }).then(() => { if (smart.last?.p === p) smartHover(p, mods); }, () => { });
+      return;
+    }
+    // Not a person, animal or object the detector found: trace whatever is here (sky, wall, a shirt…).
+    if (smart.live?.key === smart.key && insideMask(smart.live.m, p)) { view.setHover(hoverOf(smart.live.m, verb[0].toUpperCase() + verb.slice(1), p, subtract)); return; }
+    if (smartLive()) {
+      smart.timer = setTimeout(() => {
+        si.segment({ points: [p], hover: true }).then((m) => {
+          if (!m || smart.si !== si || !m.area) return;
+          smart.live = { m, key: smart.key };
+          if (smart.last) smartHover(smart.last.p, smart.last.mods);
+        }, () => { });
+      }, 35);
+      if (view.hover?.tint) view.setHover({ label: verb[0].toUpperCase() + verb.slice(1), at: p, subtract });
+    } else view.setHover({ label: subtract ? 'Click to remove what is here' : 'Click to select what is here', at: p, subtract });
+  }
+  /** Select every found person or every found animal (or whatever matches a kind). */
+  async function selectKind(kind) {
+    await withDoc(async () => {
+      const si = smartImage(); if (!si) return;
+      const busy = toast(kind === 'person' ? 'Selecting everyone…' : 'Selecting the animals…', { ms: 0 });
+      try {
+        await si.analyze();
+        const list = si.objects.filter((o) => o.kind === kind);
+        if (!list.length) { toast(kind === 'person' ? 'No people were found in this picture.' : 'No animals were found in this picture.', { kind: 'warn' }); return; }
+        const m = unionMasks((await Promise.all(list.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
+        doc.setSelection(fullMask(m, doc.w, doc.h, doc.composite), kind === 'person' ? 'Select people' : 'Select animals'); renderOptions(); view.draw();
+      } catch (err) { toast(err.message, { kind: 'error' }); } finally { busy(); }
+    });
+  }
+
   async function selectSubject() {
     await withDoc(async () => {
       const busy = toast('Finding the main subject…', { ms: 0 });
-      try { const eng = currentEngine(); const mask = await runAISelect({ engine: eng === 'sam' ? 'subject' : eng, image: compositeData(), canvas: doc.composite }); doc.setSelection(mask, 'Select subject'); renderOptions(); view.draw(); }
+      try { const eng = currentEngine(); const mask = await runAISelect({ engine: eng === 'sam' ? 'subject' : eng, image: compositeData(), canvas: doc.composite, cacheKey: smartKey() }); doc.setSelection(mask, 'Select subject'); renderOptions(); view.draw(); }
       catch (err) { toast(err.message, { kind: 'error' }); } finally { busy(); }
     });
   }
@@ -333,13 +443,13 @@ export default async function create(ctx) {
       doc.addLayer({ name: src.name + ' (selection)', canvas: c }); view.draw();
     });
   }
-  async function subjectMask() { return doc.selection || (await runAISelect({ engine: currentEngine() === 'sam' ? 'subject' : currentEngine(), image: compositeData(), canvas: doc.composite })); }
+  async function subjectMask() { return doc.selection || (await runAISelect({ engine: currentEngine() === 'sam' ? 'subject' : currentEngine(), image: compositeData(), canvas: doc.composite, cacheKey: smartKey() })); }
 
   /* ---------- AI actions ---------- */
   async function removeBackground() {
     await withDoc(async () => {
       const busy = toast('Removing background on this computer…', { ms: 0 });
-      try { const m = await runAISelect({ engine: currentEngine() === 'sam' ? 'subject' : currentEngine(), image: compositeData(), canvas: doc.composite }); doc.selection = m; keepSelectionOnly(); toast('Background removed. Export as PNG to keep transparency.', { kind: 'ok' }); }
+      try { const m = await runAISelect({ engine: currentEngine() === 'sam' ? 'subject' : currentEngine(), image: compositeData(), canvas: doc.composite, cacheKey: smartKey() }); doc.selection = m; keepSelectionOnly(); toast('Background removed. Export as PNG to keep transparency.', { kind: 'ok' }); }
       catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
     });
   }
@@ -599,7 +709,7 @@ export default async function create(ctx) {
     const act = (ic, label, desc, fn, local = true) => h('button.ai-action', { type: 'button', onclick: fn }, h('div.ai-action-icon', icon(ic, 18)), h('div', h('div.ai-action-title', label, local ? h('span.badge.ok', { style: 'margin-left:6px' }, 'on device') : null), h('div.small.muted', desc)));
     const hasImg = ai.hasAny('image'), hasVis = ai.hasAny('vision');
     panelBody.append(h('div.pad.stack',
-      act('ai-select', 'AI Select', 'Click any person or object. Right-click the tool to choose the AI.', () => setTool('aiselect')),
+      act('ai-select', 'AI Select', 'Point at any person, animal or object to see it in blue, then click. Right-click the tool to choose the AI.', () => setTool('aiselect')),
       act('eraser', 'Remove background', 'Cut out the main subject.', removeBackground),
       act('focus', 'Blur background', 'Portrait mode: keep the subject sharp.', () => blurBackground()),
       act('droplet', 'Color pop', 'Black & white everywhere except the subject.', colorPop),

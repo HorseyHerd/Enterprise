@@ -3,9 +3,10 @@ import { makeCanvas, canvasToBlob, fmtTime } from '../../core/dom.js';
 import { progress, toast } from '../../core/ui.js';
 import { waveform, splitClip, clipEnd, rippleRemoveRange, makeClip, findGap, realDuration } from './sequence.js';
 import { selectObject } from '../../vision/segment.js';
-import { runAISelect, currentEngine } from '../../vision/aiselect.js';
+import { runAISelect, currentEngine, smartPick } from '../../vision/aiselect.js';
+import { SmartImage, smartLive } from '../../vision/smartselect.js';
 import { autoEnhance, smartCrop } from '../../vision/adjust.js';
-import { imageDataFrom } from '../../vision/core.js';
+import { imageDataFrom, resizeMask } from '../../vision/core.js';
 import { MaskTracker, maskIoU } from '../../vision/track.js';
 
 export async function seekVideo(v, t) { if (Math.abs(v.currentTime - t) < 0.01) return; v.currentTime = t; await new Promise((r) => { const d = () => { v.removeEventListener('seeked', d); r(); }; v.addEventListener('seeked', d); setTimeout(d, 1500); }); }
@@ -101,10 +102,16 @@ export async function autoColor(E, clip) {
  * AI Select on the current frame for a video clip, then track the subject through the clip.
  * Produces a mask atlas (one cell per analyzed frame) stored as a hidden image asset.
  */
-export async function trackSubject(E, clip, point, { fps = 10 } = {}) {
+/**
+ * Track a person, animal or object through a video clip. It starts on the frame you clicked (at: source
+ * seconds; default the clip's first frame), then follows the subject forward to the end of the clip and back
+ * to its start. mask: the exact shape already picked on that frame (Smart Select: {data 0..255, w, h} covering
+ * the whole frame); otherwise point/box (source pixels) are traced with the AI you chose.
+ */
+export async function trackSubject(E, clip, point, { fps = 10, at = null, mask = null, box = null } = {}) {
   if (clip?.type !== 'video') { toast('AI subject tracking works on video clips.', { kind: 'warn' }); return null; }
   const project = E.ctx.project; const p = progress({ title: 'AI Select: tracking the subject…' });
-  const started = performance.now(); let worker = null;
+  const started = performance.now(); const trackers = [];
   try {
     const v = await videoFor(project, clip.assetId); const vw = v.videoWidth, vh = v.videoHeight;
     const s = Math.min(1, 320 / Math.max(vw, vh)); const fw = Math.max(2, Math.round(vw * s)), fh = Math.max(2, Math.round(vh * s));
@@ -113,36 +120,50 @@ export async function trackSubject(E, clip, point, { fps = 10 } = {}) {
     if (count > maxCells) { fps = Math.max(1, Math.floor(maxCells / (srcEnd - srcStart))); count = Math.ceil((srcEnd - srcStart) * fps); }
     const frame = makeCanvas(fw, fh); const fx = frame.getContext('2d', { willReadFrequently: true });
     const grab = () => { fx.drawImage(v, 0, 0, fw, fh); return fx.getImageData(0, 0, fw, fh); };
+    const tAt = (i) => Math.min(srcStart + i / fps, Math.max(srcStart, srcEnd - 0.01));
+    const anchor = at == null ? 0 : Math.max(0, Math.min(count - 1, Math.round((at - srcStart) * fps)));
 
-    // First frame: the full AI Select engine you chose, from your click.
-    await seekVideo(v, srcStart); const img0 = grab();
-    const engine = currentEngine(); const pts = point ? [{ x: point.x * s, y: point.y * s, positive: true }] : [];
-    const mask0 = engine === 'sam' || engine === 'portrait' || engine.startsWith('vision:') ? await runAISelect({ engine, image: img0, canvas: frame, points: pts }) : (await selectObject(img0, { points: pts, work: 320 })).mask;
-    const masks = new Array(count); masks[0] = toAlpha(mask0);
-    let last = 0; // highest frame index handed to the tracker
-    const fill = () => { for (let i = 1; i < count; i++) if (!masks[i]) masks[i] = masks[i - 1]; }; // frames playback skipped reuse the previous mask
+    // The frame you clicked: the exact shape you picked, or the AI you chose traces it from your click.
+    await seekVideo(v, tAt(anchor)); const img0 = grab();
+    const mask0 = mask ? maskToSize(mask, fw, fh) : await firstMask(v, img0, frame, { point, box, s });
+    if (!mask0 || !mask0.some((a) => a > 0.5)) throw new Error('Nothing was selected there. Click right on the person, animal or object.');
+    const masks = new Array(count); masks[anchor] = toAlpha(mask0);
+    // On a fast graphics chip, Smart Select also re-checks the shape every second or so as the subject moves.
+    const smart = (mask || currentEngine() === 'smart') && smartLive() ? { slow: 0 } : null;
 
-    // Every later frame goes through the fast tracker, in a background worker when possible.
-    let shown = 0; // repaint the progress bar a few times a second, not per frame: on software rendering every repaint slows playback
-    const tracker = startTracker({ fw, fh, fps, img0, mask0, masks, onProgress: (n) => { const t = performance.now(); if (t - shown > 250 || n >= count) { shown = t; p.set(n / count, `Frame ${n} of ${count}`); } } });
-    worker = tracker.worker;
-    const send = async (img, i, pauseWhile) => {
-      last = i;
-      await tracker.push(img, i, pauseWhile);
-    };
-    const ok = await captureByPlayback(v, { start: srcStart, end: srcEnd, fps, count, grab, onFrame: send, cancelled: () => p.cancelled });
-    if (p.cancelled) return null;
-    if (!ok || last < count - 1) {
-      // Playback stopped early (unusual codec or no decoder): seek to the remaining frames one by one.
-      for (let i = last + 1; i < count; i++) {
+    let doneF = 0, doneB = 0, shown = 0; const total = Math.max(1, count - 1);
+    const report = () => { const t = performance.now(); const n = doneF + doneB; if (t - shown > 250 || n >= total) { shown = t; p.set(n / total, `Frame ${Math.min(count, n + 1)} of ${count}`); } };
+    const opts = { fw, fh, fps, img0, mask0, masks, smart, refined: !!mask || currentEngine() === 'smart' };
+
+    // Forward, from the clicked frame to the end (frames come from playing the video: much faster than seeking).
+    if (anchor < count - 1) {
+      const fwd = startTracker({ ...opts, onProgress: (n) => { doneF = n - 1; report(); } }); trackers.push(fwd);
+      let last = anchor;
+      const ok = await captureByPlayback(v, { start: tAt(anchor), end: srcEnd, fps, count: count - anchor, grab, cancelled: () => p.cancelled, onFrame: async (img, j, pauseWhile) => { last = anchor + j; await fwd.push(img, anchor + j, pauseWhile); } });
+      if (p.cancelled) return null;
+      for (let i = last + 1; i < count && (!ok || last < count - 1); i++) { // playback stopped early (unusual codec): seek the rest
         if (p.cancelled) return null;
-        await seekVideo(v, Math.min(srcStart + i / fps, srcEnd - 0.01));
-        await send(grab(), i, (fn) => fn());
+        await seekVideo(v, tAt(i)); await fwd.push(grab(), i, (fn) => fn());
       }
     }
-    await tracker.finish();
+    // Backward, from the clicked frame to the start: play a short stretch, then hand it over newest first.
+    if (anchor > 0) {
+      const back = startTracker({ ...opts, onProgress: (n) => { doneB = n - 1; report(); } }); trackers.push(back);
+      for (let e = anchor; e > 0;) {
+        const b = Math.max(0, e - 30); const part = new Array(e - b);
+        await seekVideo(v, tAt(b)); part[0] = grab();
+        if (e - b > 1) await captureByPlayback(v, { start: tAt(b), end: tAt(e), fps, count: e - b, grab, cancelled: () => p.cancelled, onFrame: (img, j) => { part[j] = img; } });
+        if (p.cancelled) return null;
+        for (let j = 1; j < part.length; j++) if (!part[j]) { await seekVideo(v, tAt(b + j)); part[j] = grab(); }
+        for (let i = e - 1; i >= b; i--) { if (p.cancelled) return null; await back.push(part[i - b], i, (fn) => fn()); part[i - b] = null; }
+        e = b;
+      }
+    }
+    await Promise.all(trackers.map((t) => t.finish()));
     if (p.cancelled) return null;
-    fill();
+    // Frames playback skipped reuse their neighbor toward the clicked frame.
+    for (let i = anchor + 1; i < count; i++) if (!masks[i]) masks[i] = masks[i - 1];
+    for (let i = anchor - 1; i >= 0; i--) if (!masks[i]) masks[i] = masks[i + 1];
 
     const cols = Math.min(count, Math.floor(8192 / fw)); const rows = Math.ceil(count / cols);
     const atlas = makeCanvas(cols * fw, rows * fh); const ax = atlas.getContext('2d');
@@ -160,7 +181,32 @@ export async function trackSubject(E, clip, point, { fps = 10 } = {}) {
     toast(`Subject tracked in ${secs < 10 ? secs.toFixed(1) : Math.round(secs)} s. Add an AI effect (background blur, remove background, color pop…) to this clip.`, { kind: 'ok', ms: 6000 });
     return clip.mask;
   } catch (e) { toast(e.message, { kind: 'error' }); return null; }
-  finally { worker?.terminate(); p.close(); }
+  finally { for (const t of trackers) t.worker?.terminate(); p.close(); }
+}
+
+/** A Smart Select shape ({data 0..255, w, h}) as a 0..1 mask at w×h. */
+function maskToSize(m, w, h) { const f = new Float32Array(m.w * m.h); for (let i = 0; i < f.length; i++) f[i] = m.data[i] / 255; return m.w === w && m.h === h ? f : resizeMask(f, m.w, m.h, w, h); }
+/** The first mask when nothing was picked beforehand: Smart Select on the full frame, or the AI you chose. */
+async function firstMask(v, img0, frame, { point, box, s }) {
+  const engine = currentEngine();
+  if (engine === 'smart') {
+    try { const m = await smartPick(v, { point, box }); if (m) return maskToSize(m, img0.width, img0.height); }
+    catch (e) { if (!e.fallback) throw e; toast(e.message + ' Using Enterprise Subject for now.', { kind: 'warn', ms: 7000 }); }
+  }
+  const pts = point ? [{ x: point.x * s, y: point.y * s, positive: true }] : [];
+  const bx = box ? { x: box.x * s, y: box.y * s, w: box.w * s, h: box.h * s } : null;
+  if (engine === 'sam' || engine === 'portrait' || engine.startsWith('vision:')) return runAISelect({ engine, image: img0, canvas: frame, points: pts, box: bx });
+  return (await selectObject(img0, { points: pts, box: bx || undefined, work: 320 })).mask;
+}
+
+/** Re-check the subject's shape on a tracked frame with Smart Select (a box around where the tracker has it). */
+async function smartAnchor(buf, w, h, box) {
+  const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf), w, h), 0, 0);
+  const si = new SmartImage(c);
+  try {
+    const m = await si.segment({ box, prio: 4 }); if (!m || m.area < 16) return null;
+    return maskToSize(m, w, h);
+  } finally { si.dispose(); }
 }
 
 const toAlpha = (m) => { const a = new Uint8Array(m.length); for (let k = 0; k < m.length; k++) a[k] = m[k] * 255 + 0.5; return a; };
@@ -169,20 +215,25 @@ const toAlpha = (m) => { const a = new Uint8Array(m.length); for (let k = 0; k <
  * The tracker behind trackSubject: a Web Worker (track-worker.js) when the browser allows it, otherwise the same
  * code on this thread. push() hands over frames in order; finish() resolves once every frame has a mask.
  */
-function startTracker({ fw, fh, fps, img0, mask0, masks, onProgress }) {
+function startTracker({ fw, fh, fps, img0, mask0, masks, onProgress, smart = null, refined = false }) {
   let worker = null;
   try { worker = new Worker(new URL('../../vision/track-worker.js', import.meta.url), { type: 'module' }); } catch { worker = null; }
   if (worker) {
     let sent = 0, received = 0, failed = null, onDone = null, onDrain = null;
-    worker.onmessage = (e) => {
+    worker.onmessage = async (e) => {
       const m = e.data;
       if (m.type === 'mask') { masks[m.i] = new Uint8Array(m.mask); received++; onProgress(received + 1); if (onDrain && sent - received < 8) { onDrain(); onDrain = null; } }
+      else if (m.type === 'anchor') { // the worker asks Smart Select to re-check the shape on this frame
+        let out = null; const t = performance.now();
+        if (smart && smart.slow < 2) { try { out = await smartAnchor(m.img, fw, fh, m.box); } catch { out = null; } if (performance.now() - t > 1500) smart.slow++; }
+        const buf = out ? out.buffer : null; worker.postMessage({ type: 'anchor-mask', i: m.i, mask: buf }, buf ? [buf] : []);
+      }
       else if (m.type === 'done') onDone?.();
       else if (m.type === 'error') { failed = new Error(m.message); onDone?.(); onDrain?.(); }
     };
     worker.onerror = (e) => { failed = new Error(e.message || 'The tracking worker stopped.'); e.preventDefault?.(); onDone?.(); onDrain?.(); };
     const buf0 = img0.data.slice().buffer, m0 = Float32Array.from(mask0).buffer;
-    worker.postMessage({ type: 'init', w: fw, h: fh, fps, img: buf0, mask: m0 }, [buf0, m0]);
+    worker.postMessage({ type: 'init', w: fw, h: fh, fps, img: buf0, mask: m0, smart: !!smart, refined }, [buf0, m0]);
     return {
       worker,
       async push(img, i, pauseWhile) {
@@ -205,7 +256,7 @@ function startTracker({ fw, fh, fps, img0, mask0, masks, onProgress }) {
         const box = boundsOf(mask, fw, fh);
         if (box) await pauseWhile(async () => {
           const fresh = (await selectObject(img, { box, points: [{ x: box.x + box.w / 2, y: box.y + box.h / 2, positive: true }], work: 320 })).mask;
-          if (lost || maskIoU(fresh, mask) > 0.45) { tracker.reset(img, fresh); mask = fresh; }
+          if (lost || maskIoU(fresh, mask) > (refined ? 0.6 : 0.45)) { tracker.reset(img, fresh); mask = fresh; }
         });
         sinceAnchor = 0;
       }
@@ -295,15 +346,18 @@ export async function smartReframe(E, aspect = 9 / 16) {
     const oldW = seq.w, oldH = seq.h; const nh = oldH; const nw = Math.round((nh * aspect) / 2) * 2;
     const vids = seq.clips.filter((c) => c.type === 'video' || c.type === 'image');
     const plans = [];
-    let i = 0;
+    let i = 0; let smart = currentEngine() === 'smart'; // follow the people and animals Smart Select finds
     for (const c of vids) {
       const kfs = [];
       if (c.type === 'video') {
         const v = await videoFor(project, c.assetId); const samples = Math.max(2, Math.min(12, Math.ceil(c.dur / 1.5)));
         for (let k = 0; k < samples; k++) {
           if (p.cancelled) return; const local = (c.dur * k) / (samples - 1); await seekVideo(v, (c.in || 0) + local * (c.speed || 1));
-          const img = imageDataFrom(v, 320); const crop = smartCrop(img, aspect); const cx = (crop.x + crop.w / 2) / img.width; // 0..1 center
-          const scale = Math.max(nw / v.videoWidth, nh / v.videoHeight); const dispW = v.videoWidth * scale; const x = (0.5 - cx) * dispW;
+          const scale = Math.max(nw / v.videoWidth, nh / v.videoHeight); const dispW = v.videoWidth * scale;
+          let cx = null; // 0..1 center of what to keep in frame
+          if (smart) { try { cx = await subjectCenter(v, nw / scale); } catch { smart = false; } }
+          if (cx == null) { const img = imageDataFrom(v, 320); const crop = smartCrop(img, aspect); cx = (crop.x + crop.w / 2) / img.width; }
+          const x = (0.5 - cx) * dispW;
           kfs.push({ t: local, v: Math.max(-(dispW - nw) / 2, Math.min((dispW - nw) / 2, x)) });
         }
       }
@@ -317,5 +371,19 @@ export async function smartReframe(E, aspect = 9 / 16) {
     E.engine.applySize(); E.refresh();
     toast(`Reframed to ${nw}×${nh}. The camera follows the subject; adjust any keyframe in Effects.`, { kind: 'ok', ms: 6000 });
   } finally { p.close(); }
+}
+/**
+ * Where the subject is (0..1 across the frame): the most prominent person or animal, plus any others that still fit
+ * in a frame visW source pixels wide. null when Smart Select finds no one.
+ */
+async function subjectCenter(v, visW) {
+  const si = new SmartImage(v);
+  try {
+    await si.analyze(); const subs = si.subjects().sort((a, b) => b.box.w * b.box.h * b.score - a.box.w * a.box.h * a.score);
+    if (!subs.length) return null;
+    let x0 = subs[0].box.x, x1 = subs[0].box.x + subs[0].box.w;
+    for (const o of subs.slice(1)) { const nx0 = Math.min(x0, o.box.x), nx1 = Math.max(x1, o.box.x + o.box.w); if (nx1 - nx0 <= visW * 0.92) { x0 = nx0; x1 = nx1; } }
+    return (x0 + x1) / 2 / si.W;
+  } finally { si.dispose(); }
 }
 function smoothKfs(k) { return k.map((kf, i) => ({ ...kf, v: (((k[i - 1]?.v ?? kf.v) + kf.v * 2 + (k[i + 1]?.v ?? kf.v)) / 4), ease: 'ease' })); }

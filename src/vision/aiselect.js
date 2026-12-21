@@ -4,20 +4,23 @@ import { settings } from '../core/settings.js';
 import { ai } from '../ai/ai.js';
 import { selectObject } from './segment.js';
 import { resizeMask } from './core.js';
+import { SmartImage, fullMask, unionMasks, SMART_DOWNLOAD_MB } from './smartselect.js';
+import { toast } from '../core/ui.js';
 
 export const AI_SELECT_ENGINES = [
+  { id: 'smart', name: 'Enterprise Smart Select', desc: `People, animals and objects, on this computer (${SMART_DOWNLOAD_MB} MB, first use)`, icon: 'sparkles' },
   { id: 'subject', name: 'Enterprise Subject', desc: 'Instant, runs on this computer', icon: 'scan-face' },
   { id: 'precise', name: 'Enterprise Precise', desc: 'Cleaner edges, a little slower', icon: 'focus' },
   { id: 'sam', name: 'Segment Anything', desc: 'Neural model on this computer (14 MB, first use)', icon: 'brain' },
   { id: 'portrait', name: 'Portrait matting', desc: 'People and hair, on this computer (26 MB, first use)', icon: 'user' },
 ];
 
-export const currentEngine = () => settings.get('aiSelect.engine', 'subject');
+export const currentEngine = () => settings.get('aiSelect.engine', 'smart');
 export const setEngine = (id) => settings.set('aiSelect.engine', id);
 export function engineLabel(id = currentEngine()) {
   const e = AI_SELECT_ENGINES.find((x) => x.id === id); if (e) return e.name;
   if (id.startsWith('vision:')) { const v = ai.engines('vision').find((x) => x.id === id.slice(7)); return 'Vision AI · ' + (v?.label || 'model'); }
-  return 'Enterprise Subject';
+  return 'Enterprise Smart Select';
 }
 
 /** Menu items for choosing the AI (used for right-click on the AI Select tool). */
@@ -38,8 +41,16 @@ export function engineMenu(onPick) {
  * points: [{x, y, positive}] in image pixels; prompt: optional text ("the dog")
  * Returns Float32Array mask (0..1) at image size.
  */
-export async function runAISelect({ engine = currentEngine(), image, canvas, points = [], prompt, onProgress, cacheKey }) {
+export async function runAISelect({ engine = currentEngine(), image, canvas, points = [], box = null, prompt, onProgress, cacheKey }) {
   const W = image.width, H = image.height;
+  if (engine === 'smart') {
+    try { return await smartSelect({ image, canvas, points, box, prompt, onProgress, cacheKey }); }
+    catch (e) {
+      if (!e.fallback) throw e;
+      if (!smartWarned) { smartWarned = true; toast(e.message + ' Using Enterprise Subject for now.', { kind: 'warn', ms: 8000 }); }
+      engine = 'subject';
+    }
+  }
   if (engine === 'subject' || engine === 'precise') {
     if (prompt && !points.length) return visionSelect({ image, canvas, prompt, onProgress });
     return (await selectObject(image, { points, mode: engine === 'precise' ? 'precise' : 'fast' })).mask;
@@ -60,6 +71,60 @@ export async function runAISelect({ engine = currentEngine(), image, canvas, poi
   }
   if (engine.startsWith('vision:')) return visionSelect({ image, canvas, points, prompt, engineId: engine.slice(7), onProgress });
   return (await selectObject(image, { points })).mask;
+}
+
+/* ---------------- Enterprise Smart Select ---------------- */
+let smartWarned = false;
+const smartImages = new Map(); // cacheKey -> SmartImage (the last few pictures stay analyzed)
+/** The analyzed picture for a canvas (shared by hover previews and clicks). Pass the same cacheKey while it is unchanged. */
+export function smartImageFor(canvas, cacheKey) {
+  let si = cacheKey ? smartImages.get(cacheKey) : null;
+  if (si && !si.disposed) return si;
+  si = new SmartImage(canvas);
+  if (cacheKey) {
+    smartImages.set(cacheKey, si);
+    while (smartImages.size > 3) { const [k, old] = smartImages.entries().next().value; old.dispose(); smartImages.delete(k); }
+  }
+  return si;
+}
+/**
+ * Smart Select on any picture (a video frame, a canvas…): the shape at a point or in a box (source pixels), or the
+ * main subjects when neither is given. Resolves with {data 0..255, w, h, area} at analysis size, or null.
+ * Errors that mean Smart Select can't run here (offline on first use…) carry fallback: true.
+ */
+export async function smartPick(source, { point = null, box = null, cacheKey = null, onProgress } = {}) {
+  const si = smartImageFor(source, cacheKey);
+  try { await si.analyze({ onProgress }); } catch (e) { throw Object.assign(new Error(e.message), { fallback: true }); }
+  if (box) { const o = si.objectForBox(box); return o ? si.maskFor(o, { prio: 5 }) : si.segment({ box, prio: 5 }); }
+  if (point) { const o = si.objectAt(point.x, point.y); return o ? si.maskFor(o, { prio: 5 }) : si.segment({ points: [{ x: point.x, y: point.y, positive: true }], prio: 5 }); }
+  const subs = si.subjects(); if (!subs.length) return null;
+  return unionMasks((await Promise.all(subs.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
+}
+async function smartSelect({ image, canvas, points, box, prompt, onProgress, cacheKey }) {
+  const W = image.width, H = image.height;
+  const si = smartImageFor(canvas, cacheKey);
+  try { await si.analyze({ onProgress }); }
+  catch (e) { throw Object.assign(new Error(e.message), { fallback: true }); }
+  let m = null;
+  if (box || points.length) {
+    const pos = points.filter((p) => p.positive !== false);
+    const o = !box && points.length === 1 && pos.length === 1 ? si.objectAt(pos[0].x, pos[0].y) : box && !points.length ? si.objectForBox(box) : null;
+    onProgress?.(0.5, 'Selecting…');
+    m = o ? await si.maskFor(o, { prio: 5 }) : await si.segment({ points, box });
+  } else if (prompt) {
+    const found = si.match(prompt);
+    if (!found.length) {
+      if (ai.engines('vision').length) return visionSelect({ image, canvas, prompt, onProgress });
+      throw new Error(`Could not find "${prompt}" in the picture. Click it instead, or add a vision AI in Settings to select by description.`);
+    }
+    m = unionMasks((await Promise.all(found.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
+  } else {
+    const subj = si.subjects();
+    if (!subj.length) return (await selectObject(image, { points: [] })).mask; // no person, animal or object found: the classic subject finder
+    m = unionMasks((await Promise.all(subj.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
+  }
+  if (!m || !m.area) throw new Error('Nothing was found there. Try clicking nearer the middle of it.');
+  return fullMask(m, W, H, canvas);
 }
 
 function scaledCanvas(src, max) {

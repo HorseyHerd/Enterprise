@@ -43,7 +43,7 @@ export default async function create(ctx) {
       { label: 'Auto color', icon: 'palette', onClick: () => autoColor(E, c || firstOf('video', 'image')) },
       { label: 'Smart reframe', icon: 'smartphone', submenu: [['Vertical 9:16', 9 / 16], ['Square 1:1', 1], ['Portrait 4:5', 4 / 5]].map(([l, a]) => ({ label: l, onClick: () => smartReframe(E, a) })) },
       '-',
-      { label: 'AI Select a person (Effects)', icon: 'ai-select', onClick: () => { shell.open('effects').then((inst) => inst?.startAISelect?.()); } },
+      { label: 'AI Select a person, animal or object (Effects)', icon: 'ai-select', onClick: () => { shell.open('effects').then((inst) => inst?.startAISelect?.()); } },
       { label: 'Edit this frame in Photo', icon: 'image', onClick: () => ed.editFrameInPhoto() },
       ai.hasAny('image') ? { label: 'Generate an image clip…', icon: 'image-plus', onClick: genImage } : null,
       ai.ready('openai') ? { label: 'AI voiceover from text…', icon: 'mic', onClick: ttsVoiceover } : null,

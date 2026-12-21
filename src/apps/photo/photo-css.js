@@ -24,6 +24,7 @@ export const CSS = `
 .photo-stage-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
 .photo-stage { touch-action: none; }
 .photo-canvas { display: block; position: absolute; inset: 0; }
+.photo-over { display: block; position: absolute; inset: 0; pointer-events: none; }
 .photo-empty { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); }
 .photo-zoom { position: absolute; left: 12px; bottom: 12px; background: var(--bg-2); }
 .photo-side { width: 300px; }

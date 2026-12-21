@@ -1,29 +1,34 @@
 // Enterprise Photo: viewport (zoom/pan, marching ants) and the editing tools.
 import { h, clamp, makeCanvas, hexToRgb, rgbToHex } from '../../core/dom.js';
 import { createTransformTools } from './transform-tools.js';
-import { maskContours, resizeMask } from '../../vision/core.js';
+import { resizeMask } from '../../vision/core.js';
+import { maskOutline, outlinePath, drawAnts } from '../../vision/outline.js';
 import { magicWand } from '../../vision/segment.js';
 import { renderTextLayer, textBounds, cloneCanvas } from './doc.js';
 
 /* ============================ Viewport ============================ */
+// Two stacked canvases: the picture below, and an overlay with the selection's marching ants, the
+// AI Select preview and tool guides. The ants move every frame; only the overlay redraws for that.
 export class Viewport {
   constructor(host) {
-    this.host = host; this.canvas = h('canvas.photo-canvas'); host.append(this.canvas);
-    this.ctx = this.canvas.getContext('2d'); this.zoom = 1; this.panX = 0; this.panY = 0; this.doc = null; this.overlay = null;
-    this.antsOffset = 0; this.selPath = null; this.selVersion = -1;
+    this.host = host; this.canvas = h('canvas.photo-canvas'); this.over = h('canvas.photo-over'); host.append(this.canvas, this.over);
+    this.ctx = this.canvas.getContext('2d'); this.octx = this.over.getContext('2d');
+    this.zoom = 1; this.panX = 0; this.panY = 0; this.doc = null; this.overlay = null; this.hover = null;
+    this.sel = null; // cached outline of the selection: {for, polys, k, path, screen, sx}
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(host);
-    this.pattern = this.makeAntsPattern();
-    const tick = () => { if (this.doc?.selection && this.host.isConnected && this.host.offsetParent) { this.antsOffset = (this.antsOffset + 0.6) % 16; this.draw(); } requestAnimationFrame(tick); };
+    const tick = (t) => {
+      if ((this.doc?.selection || this.hover?.animate) && this.host.isConnected && this.host.offsetParent && !document.hidden) this.drawOverlay(t);
+      requestAnimationFrame(tick);
+    };
     requestAnimationFrame(tick);
   }
-  makeAntsPattern() { const c = makeCanvas(8, 8); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 8, 8); x.fillStyle = '#000'; x.beginPath(); x.moveTo(0, 0); x.lineTo(4, 0); x.lineTo(0, 4); x.fill(); x.beginPath(); x.moveTo(8, 0); x.lineTo(8, 4); x.lineTo(4, 8); x.lineTo(0, 8); x.fill(); return this.ctx.createPattern(c, 'repeat'); }
   resize() {
     const r = this.host.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
-    this.canvas.width = Math.max(1, Math.round(r.width * dpr)); this.canvas.height = Math.max(1, Math.round(r.height * dpr));
-    this.canvas.style.width = r.width + 'px'; this.canvas.style.height = r.height + 'px'; this.dpr = dpr;
+    for (const c of [this.canvas, this.over]) { c.width = Math.max(1, Math.round(r.width * dpr)); c.height = Math.max(1, Math.round(r.height * dpr)); c.style.width = r.width + 'px'; c.style.height = r.height + 'px'; }
+    this.dpr = dpr;
     if (!this.fitted && this.doc) this.fit(); this.draw();
   }
-  setDoc(doc) { this.doc = doc; this.selVersion = -1; this.fitted = false; if (doc) this.fit(); this.draw(); }
+  setDoc(doc) { this.doc = doc; this.sel = null; this.hover = null; this.fitted = false; if (doc) this.fit(); this.draw(); }
   fit() {
     if (!this.doc) return; const r = this.host.getBoundingClientRect(); if (!r.width) return;
     this.zoom = Math.min((r.width - 60) / this.doc.w, (r.height - 60) / this.doc.h, 4);
@@ -39,32 +44,68 @@ export class Viewport {
   draw() {
     const { ctx, doc } = this; if (!ctx) return; const dpr = this.dpr || 1;
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    if (doc) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const x = this.panX, y = this.panY, w = doc.w * this.zoom, hh = doc.h * this.zoom;
+      ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 18; ctx.fillStyle = '#fff'; ctx.fillRect(x, y, w, hh); ctx.restore();
+      // checkerboard for transparency
+      const cs = 10; ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, hh); ctx.clip(); ctx.fillStyle = '#d9dce1';
+      const sx = Math.max(x, 0), sy = Math.max(y, 0), ex = Math.min(x + w, this.canvas.width / dpr), ey = Math.min(y + hh, this.canvas.height / dpr);
+      for (let yy = sy - ((sy - y) % (cs * 2)); yy < ey; yy += cs) for (let xx = sx - ((sx - x) % (cs * 2)) + (((yy - y) / cs) % 2 ? cs : 0); xx < ex; xx += cs * 2) ctx.fillRect(xx, yy, cs, cs);
+      ctx.restore();
+      ctx.imageSmoothingEnabled = this.zoom < 2; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(doc.composite, x, y, w, hh);
+    }
+    this.drawOverlay();
+  }
+  /** The AI Select preview: {tint (canvas), path (Path2D in doc pixels), label, box, pending, subtract, at} or null. */
+  setHover(hv) { this.hover = hv; this.drawOverlay(); }
+  drawOverlay(time = performance.now()) {
+    const { octx: ctx, doc } = this; if (!ctx) return; const dpr = this.dpr || 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this.over.width, this.over.height);
     if (!doc) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const x = this.panX, y = this.panY, w = doc.w * this.zoom, hh = doc.h * this.zoom;
-    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 18; ctx.fillStyle = '#fff'; ctx.fillRect(x, y, w, hh); ctx.restore();
-    // checkerboard for transparency
-    const cs = 10; ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, hh); ctx.clip(); ctx.fillStyle = '#d9dce1';
-    const sx = Math.max(x, 0), sy = Math.max(y, 0), ex = Math.min(x + w, this.canvas.width / dpr), ey = Math.min(y + hh, this.canvas.height / dpr);
-    for (let yy = sy - ((sy - y) % (cs * 2)); yy < ey; yy += cs) for (let xx = sx - ((sx - x) % (cs * 2)) + (((yy - y) / cs) % 2 ? cs : 0); xx < ex; xx += cs * 2) ctx.fillRect(xx, yy, cs, cs);
-    ctx.restore();
-    ctx.imageSmoothingEnabled = this.zoom < 2; ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(doc.composite, x, y, w, hh);
-    if (doc.selection) this.drawSelection();
+    if (this.hover) this.drawHover(ctx, this.hover, time);
+    if (doc.selection) this.drawSelection(ctx, time);
     this.overlay?.(ctx, this);
   }
-  drawSelection() {
-    const { ctx, doc } = this;
-    if (this.selVersion !== doc.version || !this.selPath || this.selDoc !== doc.selection) {
-      const s = Math.min(1, 900 / Math.max(doc.w, doc.h)); const mw = Math.max(2, Math.round(doc.w * s)), mh = Math.max(2, Math.round(doc.h * s));
+  /** Screen-space copy of a doc-space path (dashes and line widths stay the same at every zoom). */
+  toScreenPath(path, cache) {
+    const key = this.zoom + ',' + this.panX + ',' + this.panY;
+    if (cache && cache.screenFor === path && cache.screenKey === key) return cache.screen;
+    const p = new Path2D(); p.addPath(path, new DOMMatrix([this.zoom, 0, 0, this.zoom, this.panX, this.panY]));
+    if (cache) { cache.screen = p; cache.screenFor = path; cache.screenKey = key; }
+    return p;
+  }
+  drawSelection(ctx, time) {
+    const { doc } = this;
+    if (!this.sel || this.sel.for !== doc.selection) {
+      const s = Math.min(1, 1400 / Math.max(doc.w, doc.h)); const mw = Math.max(2, Math.round(doc.w * s)), mh = Math.max(2, Math.round(doc.h * s));
       const m = s < 1 ? resizeMask(doc.selection, doc.w, doc.h, mw, mh) : doc.selection;
-      const segs = maskContours(m, mw, mh); const p = new Path2D(); const k = 1 / s;
-      for (const [a, b] of segs) { p.moveTo(a[0] * k, a[1] * k); p.lineTo(b[0] * k, b[1] * k); }
-      this.selPath = p; this.selVersion = doc.version; this.selDoc = doc.selection;
+      this.sel = { for: doc.selection, path: outlinePath(maskOutline(m, mw, mh), doc.w / mw, doc.h / mh) };
     }
-    ctx.save(); ctx.translate(this.panX, this.panY); ctx.scale(this.zoom, this.zoom);
-    ctx.lineWidth = 1.5 / this.zoom; this.pattern.setTransform(new DOMMatrix().scale(1 / this.zoom).translate(this.antsOffset, 0));
-    ctx.strokeStyle = this.pattern; ctx.stroke(this.selPath); ctx.restore();
+    drawAnts(ctx, this.toScreenPath(this.sel.path, this.sel), time);
+  }
+  drawHover(ctx, hv, time) {
+    const { doc } = this; const z = this.zoom;
+    const color = hv.subtract ? 'rgba(255,96,96,' : 'rgba(64,150,255,';
+    if (hv.tint) {
+      ctx.save(); ctx.imageSmoothingEnabled = true; ctx.translate(this.panX, this.panY); ctx.scale(z, z);
+      ctx.drawImage(hv.tint, 0, 0, doc.w, doc.h); ctx.restore();
+    }
+    if (hv.path) { ctx.save(); ctx.lineWidth = 1.5; ctx.strokeStyle = color + '0.95)'; ctx.stroke(this.toScreenPath(hv.path, hv)); ctx.restore(); }
+    if (hv.box) {
+      const a = this.toScreen(hv.box.x, hv.box.y); const bw = hv.box.w * z, bh = hv.box.h * z;
+      ctx.save(); ctx.fillStyle = color + (hv.pending ? '0.12)' : '0.06)'); ctx.fillRect(a.x, a.y, bw, bh);
+      ctx.strokeStyle = color + '0.9)'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]); ctx.lineDashOffset = -((time / 60) % 10); ctx.strokeRect(a.x, a.y, bw, bh); ctx.restore();
+    }
+    if (hv.label && hv.at) {
+      const p = this.toScreen(hv.at.x, hv.at.y); const text = hv.label;
+      ctx.save(); ctx.font = '600 12px Inter, system-ui, sans-serif'; const tw = ctx.measureText(text).width;
+      const bx = Math.min(p.x + 16, this.over.width / (this.dpr || 1) - tw - 22), by = Math.max(4, p.y + 18);
+      ctx.fillStyle = 'rgba(12,16,24,.82)'; ctx.beginPath(); ctx.roundRect(bx, by, tw + 18, 24, 7); ctx.fill();
+      ctx.fillStyle = hv.subtract ? '#ffb3b3' : '#cfe3ff'; ctx.fillText(text, bx + 9, by + 16); ctx.restore();
+    }
   }
 }
 
@@ -134,7 +175,7 @@ class Stroke {
 /* ============================ Tools ============================ */
 export function createTools(T) {
   // T: {doc (getter), view, fg, bg, brush:{size, hardness, opacity, flow}, ui helpers...}
-  let drag = null;
+  let drag = null, aiDrag = null;
   const selectTool = (shape) => ({
     down(e, p) { drag = { a: p, b: p, e }; },
     move(e, p) { if (drag) { drag.b = p; T.view.draw(); } },
@@ -189,8 +230,34 @@ export function createTools(T) {
       },
     },
     aiselect: {
-      name: 'AI Select', icon: 'ai-select', key: 'a', cursor: 'crosshair', tip: 'AI Select: click a person or object (A). Right-click to choose the AI.',
-      down(e, p) { if (e.button === 0) T.runAISelect([{ x: p.x, y: p.y, positive: !e.altKey }], e); },
+      name: 'AI Select', icon: 'ai-select', key: 'a', cursor: 'crosshair', tip: 'AI Select (A): point at a person, animal or object to preview it, click to select. Drag a box around something to select it. Right-click to choose the AI.',
+      enter() { aiDrag = null; T.smartHover?.(null); },
+      leave() { aiDrag = null; T.smartHover?.(null); },
+      down(e, p) { if (e.button === 0) aiDrag = { a: p, b: p, moved: false }; },
+      move(e, p) {
+        if (aiDrag) {
+          aiDrag.b = p;
+          if (!aiDrag.moved && Math.hypot(p.x - aiDrag.a.x, p.y - aiDrag.a.y) * T.view.zoom > 6) { aiDrag.moved = true; T.smartHover?.(null); }
+          if (aiDrag.moved) T.view.drawOverlay();
+          return;
+        }
+        T.smartHover?.(p, e);
+      },
+      up(e, p) {
+        const d = aiDrag; aiDrag = null; if (!d) return;
+        if (d.moved) {
+          const W = T.doc.w, H = T.doc.h;
+          const x0 = clamp(Math.min(d.a.x, p.x), 0, W), y0 = clamp(Math.min(d.a.y, p.y), 0, H), x1 = clamp(Math.max(d.a.x, p.x), 0, W), y1 = clamp(Math.max(d.a.y, p.y), 0, H);
+          T.view.drawOverlay();
+          if (x1 - x0 >= 3 && y1 - y0 >= 3) T.runAISelect([], e, null, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+        } else T.runAISelect([{ x: p.x, y: p.y, positive: !e.altKey }], e);
+      },
+      overlay(ctx, v) {
+        if (!aiDrag?.moved) return;
+        const a = v.toScreen(Math.min(aiDrag.a.x, aiDrag.b.x), Math.min(aiDrag.a.y, aiDrag.b.y)), b = v.toScreen(Math.max(aiDrag.a.x, aiDrag.b.x), Math.max(aiDrag.a.y, aiDrag.b.y));
+        ctx.save(); ctx.fillStyle = 'rgba(64,150,255,.10)'; ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
+        ctx.strokeStyle = 'rgba(64,150,255,.95)'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]); ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y); ctx.restore();
+      },
     },
     crop: {
       name: 'Crop', icon: 'crop', key: 'c', cursor: 'crosshair', tip: 'Crop (C). Drag, then press Enter',

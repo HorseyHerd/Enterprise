@@ -143,6 +143,12 @@ export { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 await build({ entryPoints: [gameTmp], bundle: true, format: 'iife', globalName: '__T', minify: true, platform: 'browser', outfile: out('three/three-game.js'), nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning', legalComments: 'none', banner: { js: '/* three.js (MIT License, Copyright 2010-2024 three.js authors) bundled for Enterprise Engine games */' } });
 fs.unlinkSync(gameTmp);
 
+// ---- MediaPipe vision (Apache-2.0): runs Smart Select's detector and promptable segmenter in a worker ----
+// Only the ES-module build of the runtime is needed (the selection worker is a module worker).
+fs.mkdirSync(out('mediapipe/wasm'), { recursive: true });
+fs.writeFileSync(out('mediapipe/vision_bundle.mjs'), fs.readFileSync(nm('@mediapipe/tasks-vision/vision_bundle.mjs'), 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
+for (const f of ['vision_wasm_module_internal.js', 'vision_wasm_module_internal.wasm']) fs.copyFileSync(nm('@mediapipe/tasks-vision/wasm/' + f), out('mediapipe/wasm/' + f));
+
 // ---- Fonts ----
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'), out('fonts/inter.woff2'));
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2'), out('fonts/inter-ext.woff2'));
@@ -192,6 +198,7 @@ const lic = [
   ['JetBrains Mono font (OFL-1.1)', '@fontsource-variable/jetbrains-mono/LICENSE'],
   ['node-llama-cpp (MIT) - runs local AI models with llama.cpp (MIT)', 'node-llama-cpp/LICENSE'],
   ['Electron (MIT)', 'electron/LICENSE'],
+  ['MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation', '@mediapipe/tasks-vision/LICENSE'],
 ].map(([title, p]) => `==== ${title} ====\n` + (fs.existsSync(nm(p)) ? fs.readFileSync(nm(p), 'utf8') : '(see package)') + '\n').join('\n');
 fs.writeFileSync(out('LICENSES.txt'), lic);
 

@@ -1,23 +1,30 @@
 // Subject tracking off the main thread: the page only grabs frames while the video plays and sends them
 // here, so playback, the progress bar and the rest of Enterprise stay smooth while this does the math.
-// Messages in:  {type:'init', w, h, fps, img: ArrayBuffer (RGBA), mask: ArrayBuffer (Float32)}
+// Messages in:  {type:'init', w, h, fps, img: ArrayBuffer (RGBA), mask: ArrayBuffer (Float32), smart, refined}
 //               {type:'frame', i, img: ArrayBuffer (RGBA)}    frames must arrive in order
 //               {type:'end'}
+//               {type:'anchor-mask', i, mask: ArrayBuffer (Float32) | null}   the answer to an 'anchor' request
 // Messages out: {type:'mask', i, mask: ArrayBuffer (Uint8 alpha 0..255), pending}  then {type:'done'}
+//               {type:'anchor', i, box, img}   (smart: true) asks the page to re-check the shape with Smart Select
 import { MaskTracker, maskIoU } from './track.js';
 import { selectObject } from './segment.js';
 
-let tracker = null, w = 0, h = 0, fps = 10, sinceAnchor = 0;
-const queue = []; let running = false, ending = false;
+let tracker = null, w = 0, h = 0, fps = 10, sinceAnchor = 0, smart = false, refined = false;
+const queue = []; let running = false, ending = false; let anchorWait = null;
 
 self.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'init') {
-    w = m.w; h = m.h; fps = m.fps || 10; sinceAnchor = 0;
+    w = m.w; h = m.h; fps = m.fps || 10; sinceAnchor = 0; smart = !!m.smart; refined = !!m.refined;
     tracker = new MaskTracker(w, h); tracker.init(new ImageData(new Uint8ClampedArray(m.img), w, h), new Float32Array(m.mask));
   } else if (m.type === 'frame') { queue.push(m); pump(); }
+  else if (m.type === 'anchor-mask') { const r = anchorWait; anchorWait = null; r?.(m.mask ? new Float32Array(m.mask) : null); }
   else if (m.type === 'end') { ending = true; pump(); }
 };
+/** Smart Select runs on the page (it has the models): send it this frame and a box, wait for the shape. */
+function askSmart(i, frame, box) {
+  return new Promise((resolve) => { anchorWait = resolve; const img = frame.data.slice().buffer; self.postMessage({ type: 'anchor', i, box, img }, [img]); });
+}
 
 async function pump() {
   if (running) return; running = true;
@@ -27,11 +34,13 @@ async function pump() {
       const frame = new ImageData(new Uint8ClampedArray(img), w, h);
       let { mask, confidence, lost } = tracker.step(frame);
       // Re-anchor with the full segmentation every ~2 s, or as soon as the tracker is unsure.
-      if (++sinceAnchor >= fps * 2 || lost || confidence < 0.55) {
+      if (++sinceAnchor >= (smart ? fps : fps * 2) || lost || confidence < 0.55) {
         const box = boundsOf(mask);
         if (box) {
-          const fresh = (await selectObject(frame, { box, points: [{ x: box.x + box.w / 2, y: box.y + box.h / 2, positive: true }], work: 320 })).mask;
-          if (lost || maskIoU(fresh, mask) > 0.45) { tracker.reset(frame, fresh); mask = fresh; }
+          let fresh = smart ? await askSmart(i, frame, box) : null; const fromSmart = !!fresh;
+          fresh ||= (await selectObject(frame, { box, points: [{ x: box.x + box.w / 2, y: box.y + box.h / 2, positive: true }], work: 320 })).mask;
+          // A shape picked with Smart Select is only replaced by the quick re-check when they mostly agree.
+          if (lost || maskIoU(fresh, mask) > (fromSmart ? 0.3 : refined ? 0.6 : 0.45)) { tracker.reset(frame, fresh); mask = fresh; }
         }
         sinceAnchor = 0;
       }

@@ -15,7 +15,7 @@ export class PhotoDoc {
     this.id = id; this.name = name; this.w = w; this.h = h;
     this.layers = []; this.activeId = null; this.selection = null; // Float32Array(w*h) or null
     this.history = new CommandHistory({ limit: 40, onChange: () => this.onChange?.() });
-    this.version = 0; this.saved = -1; this.source = null; // e.g. {app:'video', clipId, time}
+    this.version = 0; this.pixelVersion = 0; this.saved = -1; this.source = null; // e.g. {app:'video', clipId, time}
     this.composite = makeCanvas(w, h);
     this.preview = null; // {layerId, canvas} live adjustment preview
   }
@@ -117,7 +117,7 @@ export class PhotoDoc {
     this.changed(true);
   }
 
-  changed(selectionOnly = false) { this.version++; if (!selectionOnly) { this.preview = null; this.render(); } this.onChange?.(selectionOnly); }
+  changed(selectionOnly = false) { this.version++; if (!selectionOnly) { this.pixelVersion++; this.preview = null; this.render(); } this.onChange?.(selectionOnly); }
 
   /** Composite all visible layers into this.composite. */
   render() {
