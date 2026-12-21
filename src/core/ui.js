@@ -268,6 +268,7 @@ export function progress({ title = 'Working…', cancellable = true } = {}) {
   const ctrl = new AbortController();
   const bar = h('div.progress-fill'); const label = h('div.progress-label', '');
   const m = modal({ title, width: 420, closable: false, body: h('div.stack', h('div.progress', bar), label), actions: cancellable ? [{ label: 'Cancel', onClick: () => { ctrl.abort(); } }] : [] });
+  m.el.classList.add('busy'); // no backdrop blur while work runs: re-blurring the screen on every progress update slows the work down
   return { signal: ctrl.signal, set(p, text) { if (p != null) bar.style.width = clamp(p * 100, 0, 100) + '%'; if (text != null) label.textContent = text; }, close: () => m.close(), get cancelled() { return ctrl.signal.aborted; } };
 }
 

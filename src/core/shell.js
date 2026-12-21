@@ -47,6 +47,7 @@ export const shell = {
 
     renderDock();
     updateProjectChip();
+    setTimeout(() => { if (softwareRendering()) document.documentElement.classList.add('soft-gpu'); }, 0);
     els.platformState.append(icon(platform.kind === 'desktop' ? 'monitor' : platform.kind === 'browser' ? 'server' : 'globe', 13), h('span', { desktop: 'Desktop', browser: 'Local service', web: 'Limited mode' }[platform.kind]));
     bus.on('project:dirty', () => setSave('dirty'));
     bus.on('project:saving', () => setSave('saving'));
@@ -223,6 +224,16 @@ function openProjectMenu(anchor) {
   ], { minWidth: 250, alignRight: true });
 }
 async function newProject() { const n = await ask({ title: 'New project', value: 'Untitled Project', okLabel: 'Create' }); if (n?.trim()) { await project.create(n.trim()); toast('Created “' + n.trim() + '”', { kind: 'ok' }); } }
+/** True when the page is drawn without GPU acceleration, where blur and other costly effects should be off. */
+function softwareRendering() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl'); if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const name = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /swiftshader|llvmpipe|softpipe|lavapipe|software|basic render/i.test(name);
+  } catch { return false; }
+}
 async function exportProject() { const blob = await project.exportZip(); await platform.download(blob, project.current.name.replace(/[^\w\- ]+/g, '') + '.enterprise', { filters: [{ name: 'Enterprise project', extensions: ['enterprise'] }] }); }
 async function importProject() {
   const [f] = await platform.openFiles({ accept: '.enterprise,.zip' }); if (!f) return;

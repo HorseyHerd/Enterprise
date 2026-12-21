@@ -6,6 +6,7 @@ import { selectObject } from '../../vision/segment.js';
 import { runAISelect, currentEngine } from '../../vision/aiselect.js';
 import { autoEnhance, smartCrop } from '../../vision/adjust.js';
 import { imageDataFrom } from '../../vision/core.js';
+import { MaskTracker, maskIoU } from '../../vision/track.js';
 
 async function seekVideo(v, t) { if (Math.abs(v.currentTime - t) < 0.01) return; v.currentTime = t; await new Promise((r) => { const d = () => { v.removeEventListener('seeked', d); r(); }; v.addEventListener('seeked', d); setTimeout(d, 1500); }); }
 async function videoFor(project, assetId) {
@@ -96,41 +97,162 @@ export async function autoColor(E, clip) {
 export async function trackSubject(E, clip, point, { fps = 10 } = {}) {
   if (clip?.type !== 'video') { toast('AI subject tracking works on video clips.', { kind: 'warn' }); return null; }
   const project = E.ctx.project; const p = progress({ title: 'AI Select: tracking the subject…' });
+  const started = performance.now(); let worker = null;
   try {
     const v = await videoFor(project, clip.assetId); const vw = v.videoWidth, vh = v.videoHeight;
     const s = Math.min(1, 320 / Math.max(vw, vh)); const fw = Math.max(2, Math.round(vw * s)), fh = Math.max(2, Math.round(vh * s));
     const srcStart = clip.in || 0, srcEnd = srcStart + clip.dur * (clip.speed || 1);
     let count = Math.max(1, Math.ceil((srcEnd - srcStart) * fps)); const maxCells = Math.floor(8192 / fw) * Math.floor(8192 / fh);
     if (count > maxCells) { fps = Math.max(1, Math.floor(maxCells / (srcEnd - srcStart))); count = Math.ceil((srcEnd - srcStart) * fps); }
+    const frame = makeCanvas(fw, fh); const fx = frame.getContext('2d', { willReadFrequently: true });
+    const grab = () => { fx.drawImage(v, 0, 0, fw, fh); return fx.getImageData(0, 0, fw, fh); };
+
+    // First frame: the full AI Select engine you chose, from your click.
+    await seekVideo(v, srcStart); const img0 = grab();
+    const engine = currentEngine(); const pts = point ? [{ x: point.x * s, y: point.y * s, positive: true }] : [];
+    const mask0 = engine === 'sam' || engine === 'portrait' || engine.startsWith('vision:') ? await runAISelect({ engine, image: img0, canvas: frame, points: pts }) : (await selectObject(img0, { points: pts, work: 320 })).mask;
+    const masks = new Array(count); masks[0] = toAlpha(mask0);
+    let last = 0; // highest frame index handed to the tracker
+    const fill = () => { for (let i = 1; i < count; i++) if (!masks[i]) masks[i] = masks[i - 1]; }; // frames playback skipped reuse the previous mask
+
+    // Every later frame goes through the fast tracker, in a background worker when possible.
+    let shown = 0; // repaint the progress bar a few times a second, not per frame: on software rendering every repaint slows playback
+    const tracker = startTracker({ fw, fh, fps, img0, mask0, masks, onProgress: (n) => { const t = performance.now(); if (t - shown > 250 || n >= count) { shown = t; p.set(n / count, `Frame ${n} of ${count}`); } } });
+    worker = tracker.worker;
+    const send = async (img, i, pauseWhile) => {
+      last = i;
+      await tracker.push(img, i, pauseWhile);
+    };
+    const ok = await captureByPlayback(v, { start: srcStart, end: srcEnd, fps, count, grab, onFrame: send, cancelled: () => p.cancelled });
+    if (p.cancelled) return null;
+    if (!ok || last < count - 1) {
+      // Playback stopped early (unusual codec or no decoder): seek to the remaining frames one by one.
+      for (let i = last + 1; i < count; i++) {
+        if (p.cancelled) return null;
+        await seekVideo(v, Math.min(srcStart + i / fps, srcEnd - 0.01));
+        await send(grab(), i, (fn) => fn());
+      }
+    }
+    await tracker.finish();
+    if (p.cancelled) return null;
+    fill();
+
     const cols = Math.min(count, Math.floor(8192 / fw)); const rows = Math.ceil(count / cols);
     const atlas = makeCanvas(cols * fw, rows * fh); const ax = atlas.getContext('2d');
-    const frame = makeCanvas(fw, fh); const fx = frame.getContext('2d', { willReadFrequently: true });
-    // first frame: user's click (or auto subject), using the chosen AI Select engine
-    const engine = currentEngine();
-    let box = null; let pts = point ? [{ x: point.x * s, y: point.y * s, positive: true }] : [];
+    const md = ax.createImageData(fw, fh);
+    for (let k = 0; k < fw * fh; k++) md.data[k * 4] = md.data[k * 4 + 1] = md.data[k * 4 + 2] = 255;
     for (let i = 0; i < count; i++) {
-      if (p.cancelled) return null;
-      const t = srcStart + i / fps; await seekVideo(v, Math.min(t, srcEnd - 0.01)); fx.drawImage(v, 0, 0, fw, fh);
-      const img = fx.getImageData(0, 0, fw, fh);
-      let mask;
-      if (i === 0 && (engine === 'sam' || engine === 'portrait' || engine.startsWith('vision:'))) mask = await runAISelect({ engine, image: img, canvas: frame, points: pts });
-      else mask = (await selectObject(img, box ? { box, points: pts } : { points: pts }, { work: 320 })).mask;
-      // follow the subject: next frame searches around this frame's mask
-      let x0 = fw, y0 = fh, x1 = 0, y1 = 0, sx = 0, sy = 0, n = 0;
-      for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) if (mask[y * fw + x] > 0.5) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; sx += x; sy += y; n++; }
-      if (n > 20) { const bw = x1 - x0, bh = y1 - y0; box = { x: Math.max(0, x0 - bw * 0.12), y: Math.max(0, y0 - bh * 0.12), w: Math.min(fw, bw * 1.24), h: Math.min(fh, bh * 1.24) }; pts = [{ x: sx / n, y: sy / n, positive: true }]; }
-      const md = ax.createImageData(fw, fh); for (let k = 0; k < mask.length; k++) { md.data[k * 4] = md.data[k * 4 + 1] = md.data[k * 4 + 2] = 255; md.data[k * 4 + 3] = mask[k] * 255; }
+      const a = masks[i]; for (let k = 0; k < a.length; k++) md.data[k * 4 + 3] = a[k];
       ax.putImageData(md, (i % cols) * fw, Math.floor(i / cols) * fh);
-      p.set((i + 1) / count, `Frame ${i + 1} of ${count}`);
     }
     const blob = await canvasToBlob(atlas, 'image/png');
     const rec = await project.assets.add(blob, { name: 'Subject mask', type: 'image', internal: true });
     if (clip.mask?.assetId) { E.engine.forgetMask(clip.mask.assetId); project.assets.remove(clip.mask.assetId); }
     E.edit('Track subject', () => { clip.mask = { assetId: rec.id, fps, start: srcStart, count, cols, fw, fh }; });
-    toast('Subject tracked. Add an AI effect (background blur, remove background, color pop…) to this clip.', { kind: 'ok', ms: 6000 });
+    const secs = (performance.now() - started) / 1000;
+    toast(`Subject tracked in ${secs < 10 ? secs.toFixed(1) : Math.round(secs)} s. Add an AI effect (background blur, remove background, color pop…) to this clip.`, { kind: 'ok', ms: 6000 });
     return clip.mask;
   } catch (e) { toast(e.message, { kind: 'error' }); return null; }
-  finally { p.close(); }
+  finally { worker?.terminate(); p.close(); }
+}
+
+const toAlpha = (m) => { const a = new Uint8Array(m.length); for (let k = 0; k < m.length; k++) a[k] = m[k] * 255 + 0.5; return a; };
+
+/**
+ * The tracker behind trackSubject: a Web Worker (track-worker.js) when the browser allows it, otherwise the same
+ * code on this thread. push() hands over frames in order; finish() resolves once every frame has a mask.
+ */
+function startTracker({ fw, fh, fps, img0, mask0, masks, onProgress }) {
+  let worker = null;
+  try { worker = new Worker(new URL('../../vision/track-worker.js', import.meta.url), { type: 'module' }); } catch { worker = null; }
+  if (worker) {
+    let sent = 0, received = 0, failed = null, onDone = null, onDrain = null;
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'mask') { masks[m.i] = new Uint8Array(m.mask); received++; onProgress(received + 1); if (onDrain && sent - received < 8) { onDrain(); onDrain = null; } }
+      else if (m.type === 'done') onDone?.();
+      else if (m.type === 'error') { failed = new Error(m.message); onDone?.(); onDrain?.(); }
+    };
+    worker.onerror = (e) => { failed = new Error(e.message || 'The tracking worker stopped.'); e.preventDefault?.(); onDone?.(); onDrain?.(); };
+    const buf0 = img0.data.slice().buffer, m0 = Float32Array.from(mask0).buffer;
+    worker.postMessage({ type: 'init', w: fw, h: fh, fps, img: buf0, mask: m0 }, [buf0, m0]);
+    return {
+      worker,
+      async push(img, i, pauseWhile) {
+        if (failed) throw failed;
+        worker.postMessage({ type: 'frame', i, img: img.data.buffer }, [img.data.buffer]); sent++;
+        // Don't let frames pile up (memory): if the worker falls behind, pause playback until it catches up.
+        if (sent - received > 40) await pauseWhile(() => new Promise((r) => { onDrain = r; }));
+      },
+      async finish() { await new Promise((r) => { onDone = r; worker.postMessage({ type: 'end' }); }); if (failed) throw failed; },
+    };
+  }
+  // No worker: track on this thread (slower, and the page is busier while it runs).
+  const tracker = new MaskTracker(fw, fh); tracker.init(img0, mask0);
+  let sinceAnchor = 0, done = 1;
+  return {
+    worker: null,
+    async push(img, i, pauseWhile) {
+      let { mask, confidence, lost } = tracker.step(img);
+      if (++sinceAnchor >= fps * 2 || lost || confidence < 0.55) {
+        const box = boundsOf(mask, fw, fh);
+        if (box) await pauseWhile(async () => {
+          const fresh = (await selectObject(img, { box, points: [{ x: box.x + box.w / 2, y: box.y + box.h / 2, positive: true }], work: 320 })).mask;
+          if (lost || maskIoU(fresh, mask) > 0.45) { tracker.reset(img, fresh); mask = fresh; }
+        });
+        sinceAnchor = 0;
+      }
+      masks[i] = toAlpha(mask); onProgress(++done);
+    },
+    async finish() { },
+  };
+}
+
+/**
+ * Read frames by playing the video: decoding runs straight through instead of restarting at every seek.
+ * onFrame(img, i, pauseWhile) runs for the frame closest to each 1/fps step while the video keeps playing;
+ * the playback rate adapts so steps are not missed, and slow work can pause playback with pauseWhile(fn).
+ * Returns false if playback delivered no frames (the caller then seeks instead).
+ */
+async function captureByPlayback(v, { start, end, fps, count, grab, onFrame, cancelled }) {
+  if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) return false;
+  await seekVideo(v, start);
+  v.muted = true; v.playsInline = true;
+  let rate = 3, next = 1, frames = 0, dups = 0, lastPF = null; v.playbackRate = rate;
+  return new Promise((resolve) => {
+    let done = false, watchdog = 0;
+    const finish = (ok) => { if (done) return; done = true; clearTimeout(watchdog); v.pause(); v.onended = null; resolve(ok); };
+    const arm = () => { clearTimeout(watchdog); watchdog = setTimeout(() => finish(frames > 0 && next >= count), 4000); };
+    const pauseWhile = async (fn) => { clearTimeout(watchdog); v.pause(); try { await fn(); } finally { if (!done) { arm(); await v.play().catch(() => { }); } } };
+    const onVF = async (now, meta) => {
+      if (done) return;
+      arm();
+      if (cancelled()) { finish(false); return; }
+      const t = meta.mediaTime; const i = Math.round((t - start) * fps);
+      const missed = lastPF == null ? 0 : meta.presentedFrames - lastPF - 1; lastPF = meta.presentedFrames;
+      if (i >= next && i < count) {
+        // Skipped a step while frames went by unseen: play slower. Seeing the same step again and again: faster.
+        if (i > next && missed > 0) rate = Math.max(0.5, rate * 0.85); else if (dups >= 2) rate = Math.min(6, rate * 1.1);
+        dups = 0; v.playbackRate = rate; frames++;
+        await onFrame(grab(), i, pauseWhile);
+        next = i + 1;
+      } else dups++;
+      if (done) return;
+      if (next >= count || t >= end - 0.5 / fps) { finish(true); return; }
+      v.requestVideoFrameCallback(onVF);
+    };
+    v.onended = () => finish(frames > 0);
+    v.requestVideoFrameCallback(onVF); arm();
+    v.play().catch(() => finish(false));
+  });
+}
+
+function boundsOf(mask, w, h) {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x] > 0.5) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null;
+  const bw = x1 - x0, bh = y1 - y0;
+  return { x: Math.max(0, x0 - bw * 0.12), y: Math.max(0, y0 - bh * 0.12), w: Math.min(w, bw * 1.24), h: Math.min(h, bh * 1.24) };
 }
 
 /** Auto captions: transcribe a clip and add editable caption clips on a Captions track. */

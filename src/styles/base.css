@@ -221,6 +221,9 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 
 /* ---------------- Modals ---------------- */
 .modal-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(5, 6, 8, .55); display: grid; place-items: center; padding: 12px; animation: fade .12s; backdrop-filter: blur(2px); }
+.modal-backdrop.busy { backdrop-filter: none; background: rgba(5, 6, 8, .62); }
+/* Without GPU acceleration (virtual machines, remote desktops, blocklisted drivers) blur makes every repaint slow. */
+html.soft-gpu * { backdrop-filter: none !important; }
 .modal-backdrop.closing { animation: fade .12s reverse forwards; }
 @keyframes fade { from { opacity: 0; } }
 .modal { background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; max-height: calc(100vh - 24px); animation: pop .14s ease-out; outline: none; }
