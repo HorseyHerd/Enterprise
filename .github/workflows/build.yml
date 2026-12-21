@@ -94,17 +94,20 @@ jobs:
         run: |
           ls -l dist
           tag="v${RELEASE_VERSION#v}"
+          # What's new for this version (from .github/notes/<tag>.md, if there is one) above the download help.
+          notes=.github/release-notes.md
+          if [ -f ".github/notes/$tag.md" ]; then cat ".github/notes/$tag.md" .github/release-notes.md > "$RUNNER_TEMP/notes.md"; notes="$RUNNER_TEMP/notes.md"; fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # The release already exists (for example made on the GitHub website): add the installers to it.
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
             if [ -z "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)" ]; then
-              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file .github/release-notes.md
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
             fi
           else
             gh release create "$tag" dist/* \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "Enterprise $tag" \
-              --notes-file .github/release-notes.md \
+              --notes-file "$notes" \
               --generate-notes
           fi
