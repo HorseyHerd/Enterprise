@@ -30,7 +30,7 @@ const CSS = `
 .se-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); background: rgba(20,22,27,.75); color: #d5d8de; font-size: 12px; padding: 6px 12px; border-radius: 8px; pointer-events: none; z-index: 2; white-space: nowrap; }
 .se-tree { flex: 1; overflow-y: auto; padding: 4px 6px 30px; }
 .se-row { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--text-2); user-select: none; }
-.se-row:hover { background: var(--bg-3); } .se-row.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
+.se-row:hover { background: var(--bg-3); } .se-row.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); } .se-row.on2 { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); }
 .se-row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .se-row.hidden .nm { opacity: .45; }
 .se-row .eye { opacity: 0; } .se-row:hover .eye, .se-row.hidden .eye { opacity: .8; }
 .se-row.drop { outline: 2px dashed var(--accent); }
@@ -91,6 +91,8 @@ export function createSceneEditor(ctx, opts = {}) {
   const { project, shell, platform } = ctx; const mode = opts.mode || '3d'; const me = mode + Math.random();
   let st = project.data('scenes', () => ({ scenes: [], active: null }));
   let doc = null, selId = null, visible = false, dirty = false, rightTab = 'object';
+  const extra = new Set(); // other selected objects (Shift or Ctrl+click); selId is the one with the gizmo and the inspector
+  let multi = null; // while several selected objects move together
   const S = shared(project); const history = () => shared(project).history;
 
   /* ---------- Layout ---------- */
@@ -118,11 +120,15 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Viewport ---------- */
   const vp = new Viewport(view, {
     getAssetURL: (id) => project.assets.url(id),
-    onSelect: (id) => select(id),
-    onTransformStart: () => history().checkpoint('Move', { merge: false }),
-    onTransform: (id, pose) => { const r = rec(id); if (!r) return; Object.assign(r, pose); updateTransformInputs(r); },
-    onTransformEnd: () => { touch(); bus.emit('scene:changed', { source: me }); },
-    onContext: (e, id) => { if (id) contextMenu(e, objectMenu(rec(id))); else contextMenu(e, addMenu()); },
+    onSelect: (id, e) => {
+      if (e?.button === 2) { if (id && !selIds().includes(id)) select(id); return; } // right-click keeps a selection it is part of
+      if (e && (e.shiftKey || mod(e))) { if (id) toggleSel(id); return; }
+      select(id);
+    },
+    onTransformStart: (id) => { history().checkpoint('Move', { merge: false }); startMulti(id); },
+    onTransform: (id, pose) => { const r = rec(id); if (!r) return; Object.assign(r, pose); updateTransformInputs(r); if (multi?.id === id) moveMulti(r); },
+    onTransformEnd: () => { multi = null; touch(); bus.emit('scene:changed', { source: me }); },
+    onContext: (e, id) => { if (id) contextMenu(e, objectMenu(rec(selId) || rec(id))); else contextMenu(e, [...addMenu(), '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }]); },
   });
   vp.renderer.domElement.addEventListener('dragover', (e) => e.preventDefault());
 
@@ -164,12 +170,50 @@ export function createSceneEditor(ctx, opts = {}) {
   function refresh() {
     if (!doc) return; dirty = false;
     if (selId && !rec(selId)) selId = null;
-    vp.sync(doc).then(() => { if (vp.selected !== selId) vp.select(selId); });
+    for (const x of [...extra]) if (!rec(x) || x === selId) extra.delete(x);
+    if (!selId && extra.size) { selId = [...extra].pop(); extra.delete(selId); }
+    vp.sync(doc).then(() => { if (vp.selected !== selId) vp.select(selId); vp.setExtra([...extra]); });
     clear(sceneBtn).append(icon(mode === 'engine' ? 'gamepad-2' : 'box', 14), h('span', doc.name), icon('chevron-down', 12));
     renderTree(); renderRight(); status();
   }
-  function status() { const s = rec(selId); ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}`); }
-  function select(id) { selId = id && rec(id) ? id : null; vp.select(selId); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
+  function status() { const s = rec(selId); ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
+  function select(id) { extra.clear(); selId = id && rec(id) ? id : null; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
+  /* ---------- Several selected objects ---------- */
+  const selIds = () => [selId, ...extra].filter((x) => x && rec(x));
+  function setSelection(ids, primary) {
+    const ok = [...new Set(ids)].filter((x) => rec(x)); selId = primary && ok.includes(primary) ? primary : ok[ok.length - 1] || null;
+    extra.clear(); for (const x of ok) if (x !== selId) extra.add(x);
+    vp.select(selId); vp.setExtra([...extra]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId));
+  }
+  function toggleSel(id) { const ids = selIds(); if (ids.includes(id)) setSelection(ids.filter((x) => x !== id)); else setSelection([...ids, id], id); }
+  function ancestors(id) { const out = []; let r = rec(id); while (r?.parent && rec(r.parent) && !out.includes(r.parent)) { out.push(r.parent); r = rec(r.parent); } return out; }
+  /** The selected objects without the ones inside another selected object (those move, copy and delete with it). */
+  function topSelected() { const set = new Set(selIds()); return [...set].filter((x) => !ancestors(x).some((a) => set.has(a))); }
+  function selectAll() { if (!doc) return; setSelection(doc.objects.filter((o) => o.visible !== false && !(o.parent && rec(o.parent))).map((o) => o.id), selId); }
+  /** Invert selection: everything you can see that is not selected (and not inside or around something selected). */
+  function invertSelection() {
+    if (!doc) return;
+    const cur = new Set(selIds()); const near = new Set(); for (const x of cur) { for (const a of ancestors(x)) near.add(a); for (const d of descendants(x)) near.add(d); }
+    let ids = doc.objects.filter((o) => !cur.has(o.id) && !near.has(o.id) && o.visible !== false).map((o) => o.id);
+    const set = new Set(ids); ids = ids.filter((x) => !ancestors(x).some((a) => set.has(a))); // a group stands for what is inside it
+    setSelection(ids);
+    toast(ids.length ? `Selected the other ${ids.length} object${ids.length === 1 ? '' : 's'}${ids.length > 1 ? ': move, copy or delete them together' : ''}` : 'Nothing else to select', { ms: 2500 });
+  }
+  function startMulti(id) {
+    const others = topSelected().filter((x) => x !== id && !ancestors(x).includes(id)); if (!others.length) { multi = null; return; }
+    const byId = new Map(doc.objects.map((o) => [o.id, o]));
+    multi = { id, start: recordMatrix(rec(id), byId), items: others.map((x) => ({ x, w: recordMatrix(rec(x), byId) })) };
+  }
+  function moveMulti(r) {
+    const byId = new Map(doc.objects.map((o) => [o.id, o]));
+    const delta = recordMatrix(r, byId).multiply(multi.start.clone().invert()); // how the object with the gizmo moved, in the world
+    for (const it of multi.items) {
+      const o = rec(it.x); if (!o) continue;
+      const pm = o.parent && byId.get(o.parent) ? recordMatrix(byId.get(o.parent), byId) : new THREE.Matrix4();
+      const local = pm.invert().multiply(delta.clone().multiply(it.w)); const p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3(); local.decompose(p, q, sc); const e = new THREE.Euler().setFromQuaternion(q);
+      o.position = p.toArray().map(round); o.rotation = [e.x, e.y, e.z].map((v) => round(v / DEG)); o.scale = sc.toArray().map(round); vp.pose(o.id, o);
+    }
+  }
   function addObject(r, { select: sel = true, at, ground = true } = {}) {
     edit('Add ' + (r.name || 'object'), () => {
       if (at) r.position = [round(at.x), r.position[1], round(at.z)];
@@ -182,23 +226,34 @@ export function createSceneEditor(ctx, opts = {}) {
   const round = (v) => Math.round(v * 1000) / 1000;
   function descendants(id) { const out = []; const walk = (pid) => { for (const o of doc.objects) if (o.parent === pid) { out.push(o.id); walk(o.id); } }; walk(id); return out; }
   function removeObject(id) { const r = rec(id); if (!r) return; edit('Delete ' + r.name, () => { const gone = new Set([id, ...descendants(id)]); doc.objects = doc.objects.filter((o) => !gone.has(o.id)); }); select(null); }
-  function duplicate(id) {
-    const r = rec(id); if (!r) return; const ids = [id, ...descendants(id)]; const map = new Map(ids.map((x) => [x, 'obj_' + Math.random().toString(36).slice(2, 10)]));
-    let copyRoot;
-    edit('Duplicate ' + r.name, () => { for (const x of ids) { const c = JSON.parse(JSON.stringify(rec(x))); c.id = map.get(x); if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent); if (x === id) { c.name = uniqueName(r.name); c.position = [c.position[0] + 1, c.position[1], c.position[2] + 0.5]; copyRoot = c; } doc.objects.push(c); } });
-    select(copyRoot.id);
+  function removeSelected() {
+    const ids = topSelected(); if (ids.length < 2) return ids[0] && removeObject(ids[0]);
+    edit(`Delete ${ids.length} objects`, () => { const gone = new Set(ids.flatMap((x) => [x, ...descendants(x)])); doc.objects = doc.objects.filter((o) => !gone.has(o.id)); }); select(null);
+  }
+  function duplicate(idOrIds) {
+    const roots = (Array.isArray(idOrIds) ? idOrIds : [idOrIds]).filter((x) => rec(x)); if (!roots.length) return;
+    const ids = roots.flatMap((x) => [x, ...descendants(x)]); const map = new Map(ids.map((x) => [x, 'obj_' + Math.random().toString(36).slice(2, 10)]));
+    const copies = [];
+    edit(roots.length > 1 ? `Duplicate ${roots.length} objects` : 'Duplicate ' + rec(roots[0]).name, () => { for (const x of ids) { const c = JSON.parse(JSON.stringify(rec(x))); c.id = map.get(x); if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent); if (roots.includes(x)) { c.name = uniqueName(rec(x).name); c.position = [c.position[0] + 1, c.position[1], c.position[2] + 0.5]; copies.push(c.id); } doc.objects.push(c); } });
+    if (copies.length > 1) setSelection(copies, map.get(selId) || copies[copies.length - 1]); else select(copies[0]);
   }
   function setParent(id, parentId) {
     if (id === parentId || (parentId && descendants(id).includes(parentId))) return;
-    const r = rec(id); if (!r || r.parent === parentId) return; const byId = new Map(doc.objects.map((o) => [o.id, o]));
-    edit(parentId ? 'Group' : 'Ungroup', () => {
-      // Keep the object where it is in the world.
-      const world = recordMatrix(r, byId); const pm = parentId ? recordMatrix(byId.get(parentId), byId) : new THREE.Matrix4();
-      const local = pm.invert().multiply(world); const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(); local.decompose(p, q, s); const e = new THREE.Euler().setFromQuaternion(q);
-      r.parent = parentId; r.position = p.toArray().map(round); r.rotation = [e.x, e.y, e.z].map((v) => round(v / DEG)); r.scale = s.toArray().map(round);
-    });
+    const r = rec(id); if (!r || r.parent === parentId) return;
+    edit(parentId ? 'Group' : 'Ungroup', () => reparent(r, parentId, new Map(doc.objects.map((o) => [o.id, o]))));
   }
-  function groupSelected() { const r = rec(selId); if (!r) return; const g = newRecord('empty', { name: uniqueName('Group'), position: [...r.position] }); edit('Group', () => { doc.objects.push(g); }); setParent(r.id, g.id); select(g.id); }
+  /** Move r into parentId (or out of any group), keeping it where it is in the world. */
+  function reparent(r, parentId, byId) {
+    const world = recordMatrix(r, byId); const pm = parentId ? recordMatrix(byId.get(parentId), byId) : new THREE.Matrix4();
+    const local = pm.invert().multiply(world); const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(); local.decompose(p, q, s); const e = new THREE.Euler().setFromQuaternion(q);
+    r.parent = parentId; r.position = p.toArray().map(round); r.rotation = [e.x, e.y, e.z].map((v) => round(v / DEG)); r.scale = s.toArray().map(round);
+  }
+  function groupSelected() {
+    const ids = topSelected(); const r = rec(selId); if (!r || !ids.length) return;
+    const byId = new Map(doc.objects.map((o) => [o.id, o])); const c = new THREE.Vector3(); for (const x of ids) c.add(new THREE.Vector3().setFromMatrixPosition(recordMatrix(byId.get(x), byId))); c.divideScalar(ids.length);
+    const g = newRecord('empty', { name: uniqueName('Group'), position: c.toArray().map(round) });
+    edit(ids.length > 1 ? `Group ${ids.length} objects` : 'Group', () => { doc.objects.push(g); const m = new Map(doc.objects.map((o) => [o.id, o])); for (const x of ids) reparent(m.get(x), g.id, m); }); select(g.id);
+  }
   function dropToGround(id) { const r = rec(id); const b = vp.bounds(id); if (!r || !b) return; edit('Drop to ground', () => { r.position[1] = round(r.position[1] - b.min.y); }); }
 
   /* ---------- Add menu ---------- */
@@ -240,8 +295,8 @@ export function createSceneEditor(ctx, opts = {}) {
     const row = (r, depth) => {
       const badges = mode === 'engine' ? [...(r.behaviors || []).map((b) => BEHAVIORS[b.type]?.label.split(/[:(]/)[0].trim()), (r.scripts || []).length ? 'script' : null, r.graph?.nodes?.length ? 'visual' : null, r.tags?.includes('template') ? 'template' : null].filter(Boolean).slice(0, 2) : [];
       const eye = iconBtn(r.visible === false ? 'eye-off' : 'eye', r.visible === false ? 'Show' : 'Hide', (e) => { e.stopPropagation(); edit(r.visible === false ? 'Show' : 'Hide', () => { r.visible = r.visible === false; }); }, { size: 'sm', cls: 'eye' });
-      const el2 = h('div', { class: 'se-row' + (r.id === selId ? ' on' : '') + (r.visible === false ? ' hidden' : ''), style: { paddingLeft: 6 + depth * 14 + 'px' }, draggable: true,
-        onclick: () => select(r.id), ondblclick: () => rename(r), oncontextmenu: (e) => { select(r.id); contextMenu(e, objectMenu(r)); },
+      const el2 = h('div', { class: 'se-row' + (r.id === selId ? ' on' : extra.has(r.id) ? ' on2' : '') + (r.visible === false ? ' hidden' : ''), style: { paddingLeft: 6 + depth * 14 + 'px' }, draggable: true, dataset: { tip: 'Shift or Ctrl+click to select several' },
+        onclick: (e) => (e.shiftKey || mod(e) ? toggleSel(r.id) : select(r.id)), ondblclick: () => rename(r), oncontextmenu: (e) => { if (!selIds().includes(r.id)) select(r.id); contextMenu(e, objectMenu(rec(selId) || r)); },
         ondragstart: (e) => { e.dataTransfer.setData('text/scene-obj', r.id); e.dataTransfer.effectAllowed = 'move'; },
         ondragover: (e) => { e.preventDefault(); el2.classList.add('drop'); }, ondragleave: () => el2.classList.remove('drop'),
         ondrop: (e) => { e.preventDefault(); e.stopPropagation(); el2.classList.remove('drop'); const id = e.dataTransfer.getData('text/scene-obj'); if (id && id !== r.id) setParent(id, r.id); } },
@@ -255,11 +310,19 @@ export function createSceneEditor(ctx, opts = {}) {
   function objectMenu(r) {
     if (!r) return [];
     const meshes = doc.objects.filter((o) => o.type === 'mesh' && o.id !== r.id);
+    const many = topSelected().length > 1; const n = topSelected().length;
+    if (many) return [{ header: `${n} objects selected` },
+      { label: `Duplicate all ${n}`, icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(topSelected()) },
+      { label: `Group all ${n}`, icon: 'boxes', onClick: groupSelected },
+      { label: 'Hide them', icon: 'eye-off', onClick: () => { const ids = selIds(); edit('Hide', () => { for (const x of ids) rec(x).visible = false; }); select(null); } },
+      '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection },
+      '-', { label: `Delete all ${n}`, icon: 'trash-2', danger: true, shortcut: 'Del', onClick: removeSelected }];
     return [{ label: 'Rename…', icon: 'pencil', onClick: () => rename(r) }, { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(r.id) }, { label: 'Focus', icon: 'focus', shortcut: 'F', onClick: () => vp.frame(r.id) },
       r.type === 'mesh' || r.type === 'model' ? { label: 'Drop to ground', icon: 'arrow-down', onClick: () => dropToGround(r.id) } : null,
       r.type === 'mesh' && meshes.length ? { label: 'Combine with', icon: 'squares-unite', submenu: meshes.map((o) => ({ label: o.name, submenu: [{ label: `Merge (${r.name} + ${o.name})`, icon: 'squares-unite', onClick: () => boolean('union', r.id, o.id) }, { label: `Cut ${o.name} out of ${r.name}`, icon: 'squares-subtract', onClick: () => boolean('subtract', r.id, o.id) }, { label: 'Keep only the overlap', icon: 'squares-intersect', onClick: () => boolean('intersect', r.id, o.id) }] })) } : null,
       { label: 'Group', icon: 'boxes', onClick: groupSelected }, r.parent ? { label: 'Move out of group', icon: 'corner-up-right', onClick: () => setParent(r.id, null) } : null,
       mode === 'engine' ? { label: r.tags?.includes('template') ? 'Stop being a template' : 'Use as template (for spawning)', icon: 'boxes', onClick: () => edit('Template', () => { r.tags = r.tags || []; if (r.tags.includes('template')) r.tags = r.tags.filter((t) => t !== 'template'); else r.tags.push('template'); }) } : null,
+      '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', title: 'Select everything else', onClick: invertSelection },
       '-', { label: 'Delete', icon: 'trash-2', danger: true, shortcut: 'Del', onClick: () => removeObject(r.id) }];
   }
   function boolean(op, aId, bId) {
@@ -426,8 +489,9 @@ export function createSceneEditor(ctx, opts = {}) {
     if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (opts.keyGuard?.(e)) return;
     const k = e.key.toLowerCase();
-    if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(selId); }
-    else if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); removeObject(selId); }
+    if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(topSelected()); }
+    else if (mod(e) && k === 'a' && !e.shiftKey) { e.preventDefault(); selectAll(); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); removeSelected(); }
     else if (mod(e) || e.altKey) return;
     else if (k === 'w') { modeSeg.set('translate'); vp.setMode('translate'); }
     else if (k === 'e') { modeSeg.set('rotate'); vp.setMode('rotate'); }
@@ -475,7 +539,8 @@ export function createSceneEditor(ctx, opts = {}) {
     if (!doc) return 'No scene open.';
     const r = rec(selId);
     const lines = doc.objects.slice(0, 60).map((o) => `- ${o.name} (${o.type === 'mesh' ? o.geometry?.kind : o.type}) at [${o.position.map((v) => +(+v).toFixed(2)).join(', ')}]${o.material?.color ? ' color ' + o.material.color : ''}${o.behaviors?.length ? ' behaviors: ' + o.behaviors.map((b) => b.type).join(', ') : ''}${o.scripts?.length ? ' scripts: ' + o.scripts.map((s) => s.name).join(', ') : ''}`);
-    return `Scene "${doc.name}" (environment ${doc.settings.env || 'studio'}). ${doc.objects.length} objects:\n${lines.join('\n')}${doc.objects.length > 60 ? '\n…' : ''}${r ? `\nSelected: ${r.name}` : ''}`;
+    const more = [...extra].map((x) => rec(x)?.name).filter(Boolean);
+    return `Scene "${doc.name}" (environment ${doc.settings.env || 'studio'}). ${doc.objects.length} objects:\n${lines.join('\n')}${doc.objects.length > 60 ? '\n…' : ''}${r ? `\nSelected: ${r.name}${more.length ? ` (also selected: ${more.slice(0, 20).join(', ')})` : ''}` : ''}`;
   }
 
   /* ---------- Lifecycle ---------- */
@@ -485,7 +550,8 @@ export function createSceneEditor(ctx, opts = {}) {
 
   return {
     el, vp, toolbar, toolbarRight,
-    get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, rec, findRec,
+    get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, get selectedIds() { return selIds(); }, rec, findRec,
+    setSelection, toggleSel, selectAll, invertSelection, removeSelected,
     select, edit, refresh, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,
     acceptFiles, applyTexture, addImagePlane, addModel, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,

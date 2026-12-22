@@ -44,7 +44,7 @@ const CSS = `
 .pr-el img { width: 100%; height: 100%; display: block; }
 .pr-el svg.shape { width: 100%; height: 100%; display: block; overflow: visible; }
 .pr-stage .pr-el:hover { outline: 2px dashed rgba(79,134,255,.6); outline-offset: 2px; }
-.pr-sel { position: absolute; border: 2px solid #4f86ff; pointer-events: none; z-index: 50; }
+.pr-sel { position: absolute; border: 2px solid #4f86ff; pointer-events: none; z-index: 50; } .pr-sel.extra { border: 2px dashed #7fa6ff; }
 .pr-handle { position: absolute; width: 14px; height: 14px; background: #fff; border: 2px solid #4f86ff; border-radius: 3px; pointer-events: auto; }
 .pr-handle.rot { border-radius: 50%; cursor: grab; }
 .pr-notes { height: 110px; border-top: 1px solid var(--line); background: var(--bg-1); display: flex; flex-direction: column; flex: none; }
@@ -89,6 +89,7 @@ export default async function create(ctx) {
   const { project, shell, platform } = ctx;
   let st = project.data('presents', () => ({ decks: [], active: null }));
   let deck = null, slideIdx = 0, selId = null;
+  const extra = new Set(); // other selected elements on this slide (Shift or Ctrl+click); selId has the handles
   const history = new JsonHistory(() => deck, (d) => { restoreInto(deck, d); slideIdx = clamp(slideIdx, 0, deck.slides.length - 1); renderAll(); }, {});
   // Edits made while someone drags a slider or picks a color in the right panel are "soft": the slide updates,
   // but the panel is not rebuilt until they let go (rebuilding would drop the drag or close the color picker).
@@ -135,7 +136,7 @@ export default async function create(ctx) {
     st.decks.unshift(d); openDeck(d.id); project.touch('presents'); return d;
   }
   function makeSlide(layout, t, s = {}) { return { id: uid('sl'), layout, elements: (LAYOUTS[layout] || LAYOUTS.blank)(t, s), notes: s.notes || '', transition: 'fade' }; }
-  function openDeck(id) { deck = st.decks.find((d) => d.id === id) || null; st.active = deck?.id || null; slideIdx = 0; selId = null; history.clear(); renderAll(); }
+  function openDeck(id) { deck = st.decks.find((d) => d.id === id) || null; st.active = deck?.id || null; slideIdx = 0; selId = null; extra.clear(); history.clear(); renderAll(); }
   function deckMenu() {
     return [{ header: 'Presentations in this project' }, ...st.decks.map((d) => ({ label: d.title, icon: 'presentation', checked: d === deck, onClick: () => openDeck(d.id) })), '-',
       { label: 'New presentation', icon: 'plus', onClick: () => newDeck() }, { label: 'Draft a deck with AI…', icon: 'sparkles', onClick: aiDeck },
@@ -162,7 +163,7 @@ export default async function create(ctx) {
     if (interactive) {
       node.addEventListener('pointerdown', (ev) => elPointer(ev, e, node));
       node.addEventListener('dblclick', () => { if (e.type === 'text') editText(e, node); });
-      node.addEventListener('contextmenu', (ev) => { selId = e.id; drawSel(); contextMenu(ev, elMenu(e)); });
+      node.addEventListener('contextmenu', (ev) => { if (!selIds().includes(e.id)) { selId = e.id; extra.clear(); } drawSel(); contextMenu(ev, elMenu(e)); });
     }
     return node;
   }
@@ -181,21 +182,34 @@ export default async function create(ctx) {
   let scale = 0.5;
   function fitStage() { const r = stageWrap.getBoundingClientRect(); if (!r.width) return; scale = Math.min((r.width - 60) / W, (r.height - 60) / H); stage.style.width = W * scale + 'px'; stage.style.height = H * scale + 'px'; const s0 = stage.firstChild; if (s0) { s0.style.transform = `scale(${scale})`; s0.style.transformOrigin = '0 0'; } drawSel(); }
   new ResizeObserver(fitStage).observe(stageWrap);
-  function renderStage() { clear(stage); if (!slide()) return; const s0 = renderSlide(slide(), { interactive: true }); stage.append(s0); s0.addEventListener('pointerdown', (e) => { if (e.target === s0) { selId = null; drawSel(); renderRight(); } }); fitStage(); notes.value = slide().notes || ''; }
+  function renderStage() { clear(stage); if (!slide()) return; const s0 = renderSlide(slide(), { interactive: true }); stage.append(s0); s0.addEventListener('pointerdown', (e) => { if (e.target === s0) { selId = null; extra.clear(); drawSel(); renderRight(); } }); fitStage(); notes.value = slide().notes || ''; }
   function renderThumbs() {
     clear(thumbs); if (!deck) return;
     deck.slides.forEach((sl, i) => {
       const box = h('div.pr-thumb-box'); const s0 = renderSlide(sl); box.append(s0);
-      const th = h('div', { class: 'pr-thumb' + (i === slideIdx ? ' on' : ''), draggable: true, onclick: () => { slideIdx = i; selId = null; renderAll(); }, oncontextmenu: (e) => contextMenu(e, slideMenu(i)), ondragstart: (e) => e.dataTransfer.setData('text/slide', String(i)), ondragover: (e) => e.preventDefault(), ondrop: (e) => { const from = +e.dataTransfer.getData('text/slide'); if (isNaN(from) || from === i) return; edit('Reorder slides', () => { const [s] = deck.slides.splice(from, 1); deck.slides.splice(i, 0, s); slideIdx = i; }); } }, h('div.pr-thumb-num', i + 1), box);
+      const th = h('div', { class: 'pr-thumb' + (i === slideIdx ? ' on' : ''), draggable: true, onclick: () => { slideIdx = i; selId = null; extra.clear(); renderAll(); }, oncontextmenu: (e) => contextMenu(e, slideMenu(i)), ondragstart: (e) => e.dataTransfer.setData('text/slide', String(i)), ondragover: (e) => e.preventDefault(), ondrop: (e) => { const from = +e.dataTransfer.getData('text/slide'); if (isNaN(from) || from === i) return; edit('Reorder slides', () => { const [s] = deck.slides.splice(from, 1); deck.slides.splice(i, 0, s); slideIdx = i; }); } }, h('div.pr-thumb-num', i + 1), box);
       thumbs.append(th); requestAnimationFrame(() => { const w = box.clientWidth; s0.style.transform = `scale(${w / W})`; });
     });
   }
   function renderAll() { if (!deck) return; clear(deckBtn).append(icon('presentation', 14), h('span', deck.title), icon('chevron-down', 12)); renderThumbs(); renderStage(); renderRight(); ctx.setStatus(`${deck.title} · slide ${slideIdx + 1} of ${deck.slides.length}`); }
 
   /* ---------- Selection, move, resize, rotate ---------- */
-  let selBox = null;
+  let selBox = null; const extraBoxes = [];
+  const els = () => slide()?.elements || [];
+  const selIds = () => [selId, ...extra].filter((id) => id && els().some((x) => x.id === id));
+  function setSel(ids, primary) { const ok = [...new Set(ids)].filter((id) => els().some((x) => x.id === id)); selId = primary && ok.includes(primary) ? primary : ok[ok.length - 1] || null; extra.clear(); for (const id of ok) if (id !== selId) extra.add(id); drawSel(); renderRight(); }
+  function toggleSel(id) { const ids = selIds(); if (ids.includes(id)) setSel(ids.filter((x) => x !== id)); else setSel([...ids, id], id); }
+  function selectAll() { setSel(els().map((x) => x.id), selId); }
+  /** Invert selection: every element on this slide that is not selected. */
+  function invertSelection() {
+    if (!slide()) return; const cur = new Set(selIds()); const ids = els().filter((x) => !cur.has(x.id)).map((x) => x.id); setSel(ids);
+    toast(ids.length ? `Selected the other ${ids.length} element${ids.length === 1 ? '' : 's'} on this slide` : 'Nothing else on this slide to select', { ms: 2200 });
+  }
   function drawSel() {
-    selBox?.remove(); selBox = null; const e = slide()?.elements.find((x) => x.id === selId); if (!e) return;
+    selBox?.remove(); selBox = null; for (const b of extraBoxes.splice(0)) b.remove();
+    for (const id of [...extra]) if (id === selId || !els().some((x) => x.id === id)) extra.delete(id);
+    for (const id of extra) { const x = els().find((y) => y.id === id); const b = h('div.pr-sel.extra', { style: { left: x.x * scale + 'px', top: x.y * scale + 'px', width: x.w * scale + 'px', height: x.h * scale + 'px', transform: x.rot ? `rotate(${x.rot}deg)` : '' } }); stage.append(b); extraBoxes.push(b); }
+    const e = slide()?.elements.find((x) => x.id === selId); if (!e) return;
     selBox = h('div.pr-sel', { style: { left: e.x * scale + 'px', top: e.y * scale + 'px', width: e.w * scale + 'px', height: e.h * scale + 'px', transform: e.rot ? `rotate(${e.rot}deg)` : '' } });
     for (const [hx, hy, cur] of [[0, 0, 'nwse-resize'], [1, 0, 'nesw-resize'], [0, 1, 'nesw-resize'], [1, 1, 'nwse-resize'], [0.5, 0, 'ns-resize'], [0.5, 1, 'ns-resize'], [0, 0.5, 'ew-resize'], [1, 0.5, 'ew-resize']]) {
       const hd = h('div.pr-handle', { style: { left: `calc(${hx * 100}% - 7px)`, top: `calc(${hy * 100}% - 7px)`, cursor: cur } });
@@ -205,13 +219,18 @@ export default async function create(ctx) {
     stage.append(selBox);
   }
   function elPointer(ev, e, node) {
-    if (node.isContentEditable) return; ev.stopPropagation(); selId = e.id; drawSel(); renderRight();
-    const o = { x: e.x, y: e.y }; let moved = false;
+    if (node.isContentEditable) return; ev.stopPropagation();
+    if (ev.shiftKey || mod(ev)) { toggleSel(e.id); return; }
+    const ids = selIds(); const group = ids.length > 1 && ids.includes(e.id) ? ids : [e.id];
+    setSel(group, e.id);
+    const items = group.map((id) => els().find((x) => x.id === id)).filter(Boolean).map((x) => ({ x, ox: x.x, oy: x.y, node: x === e ? node : stage.querySelector(`.pr-el[data-id="${x.id}"]`) }));
+    let moved = false;
     dragHelper(ev, (dx, dy, mev) => {
       if (!moved && Math.hypot(dx, dy) < 3) return; if (!moved) { history.checkpoint('Move', { merge: false }); moved = true; }
-      let nx = o.x + dx / scale, ny = o.y + dy / scale;
-      const cx = nx + e.w / 2, cy = ny + e.h / 2; if (Math.abs(cx - W / 2) < 12 && !mev.altKey) nx = W / 2 - e.w / 2; if (Math.abs(cy - H / 2) < 12 && !mev.altKey) ny = H / 2 - e.h / 2;
-      e.x = Math.round(nx); e.y = Math.round(ny); node.style.left = e.x + 'px'; node.style.top = e.y + 'px'; drawSel();
+      let mx = dx / scale, my = dy / scale;
+      if (items.length === 1 && !mev.altKey) { const nx = items[0].ox + mx, ny = items[0].oy + my; if (Math.abs(nx + e.w / 2 - W / 2) < 12) mx = W / 2 - e.w / 2 - items[0].ox; if (Math.abs(ny + e.h / 2 - H / 2) < 12) my = H / 2 - e.h / 2 - items[0].oy; } // snap to the middle (Alt: no snapping)
+      for (const it of items) { it.x.x = Math.round(it.ox + mx); it.x.y = Math.round(it.oy + my); if (it.node) { it.node.style.left = it.x.x + 'px'; it.node.style.top = it.x.y + 'px'; } }
+      drawSel();
     }, () => { if (moved) { project.touch('presents'); renderThumbs(); renderRight(); } });
   }
   function resizeStart(ev, e, hx, hy) {
@@ -234,7 +253,7 @@ export default async function create(ctx) {
     node.addEventListener('blur', done, { once: true });
     node.addEventListener('keydown', (k) => { k.stopPropagation(); if (k.key === 'Escape') node.blur(); });
   }
-  function addEl(e) { edit('Add element', () => { slide().elements.push(e); selId = e.id; }); }
+  function addEl(e) { edit('Add element', () => { slide().elements.push(e); selId = e.id; extra.clear(); }); }
   async function addImage(blob) {
     if (!blob) { const [f] = await platform.openFiles({ accept: 'image/*' }); if (!f) return; blob = f; }
     const a = await project.assets.add(blob, { name: blob.name || 'Slide image.png', type: 'image' });
@@ -248,16 +267,26 @@ export default async function create(ctx) {
   }
 
   /* ---------- Menus ---------- */
-  function addSlide(layout = 'content', s = {}, at = null) { edit('New slide', () => { const i = at == null ? slideIdx + 1 : clamp(at, 0, deck.slides.length); deck.slides.splice(i, 0, makeSlide(layout, themeOf(deck.theme), s)); slideIdx = i; selId = null; }); }
+  function addSlide(layout = 'content', s = {}, at = null) { edit('New slide', () => { const i = at == null ? slideIdx + 1 : clamp(at, 0, deck.slides.length); deck.slides.splice(i, 0, makeSlide(layout, themeOf(deck.theme), s)); slideIdx = i; selId = null; extra.clear(); }); }
   function slideMenu(i) { return [{ label: 'New slide after', icon: 'plus', onClick: () => { slideIdx = i; addSlide(); } }, { label: 'Duplicate', icon: 'copy', onClick: () => edit('Duplicate slide', () => { const c = JSON.parse(JSON.stringify(deck.slides[i])); c.id = uid('sl'); c.elements.forEach((e) => (e.id = uid('el'))); deck.slides.splice(i + 1, 0, c); slideIdx = i + 1; }) }, { label: 'Present from here', icon: 'play', onClick: () => present(i) }, '-', { label: 'Delete slide', icon: 'trash-2', danger: true, disabled: deck.slides.length < 2, onClick: () => edit('Delete slide', () => { deck.slides.splice(i, 1); slideIdx = clamp(slideIdx, 0, deck.slides.length - 1); }) }]; }
   function elMenu(e) {
-    const arr = slide().elements;
+    const arr = slide().elements; const ids = selIds();
+    if (ids.length > 1 && ids.includes(e.id)) {
+      const set = new Set(ids); const n = ids.length;
+      return [{ header: `${n} elements selected` },
+        { label: 'Bring to front', onClick: () => edit('Arrange', () => { const keep = arr.filter((x) => !set.has(x.id)), sel = arr.filter((x) => set.has(x.id)); arr.splice(0, arr.length, ...keep, ...sel); }) },
+        { label: 'Send to back', onClick: () => edit('Arrange', () => { const keep = arr.filter((x) => !set.has(x.id)), sel = arr.filter((x) => set.has(x.id)); arr.splice(0, arr.length, ...sel, ...keep); }) },
+        { label: `Duplicate all ${n}`, icon: 'copy', onClick: () => { const made = []; edit('Duplicate', () => { for (const x of arr.filter((y) => set.has(y.id))) { const c = JSON.parse(JSON.stringify(x)); c.id = uid('el'); c.x += 40; c.y += 40; arr.push(c); made.push(c.id); } }); setSel(made); } },
+        '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection },
+        '-', { label: `Delete all ${n}`, icon: 'trash-2', danger: true, onClick: () => deleteSel() }];
+    }
     return [{ label: 'Bring to front', onClick: () => edit('Arrange', () => { arr.splice(arr.indexOf(e), 1); arr.push(e); }) }, { label: 'Send to back', onClick: () => edit('Arrange', () => { arr.splice(arr.indexOf(e), 1); arr.unshift(e); }) },
-      { label: 'Duplicate', icon: 'copy', onClick: () => edit('Duplicate', () => { const c = JSON.parse(JSON.stringify(e)); c.id = uid('el'); c.x += 40; c.y += 40; arr.push(c); selId = c.id; }) },
+      { label: 'Duplicate', icon: 'copy', onClick: () => edit('Duplicate', () => { const c = JSON.parse(JSON.stringify(e)); c.id = uid('el'); c.x += 40; c.y += 40; arr.push(c); selId = c.id; extra.clear(); }) },
       e.type === 'text' ? { label: 'Improve this text with AI', icon: 'sparkles', onClick: () => aiImproveText(e) } : null,
+      '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', title: 'Select everything else on this slide', onClick: invertSelection },
       '-', { label: 'Delete', icon: 'trash-2', danger: true, onClick: () => deleteSel() }];
   }
-  function deleteSel() { if (!selId) return; edit('Delete', () => { slide().elements = slide().elements.filter((x) => x.id !== selId); selId = null; }); }
+  function deleteSel() { const ids = new Set(selIds()); if (!ids.size) return; edit(ids.size > 1 ? `Delete ${ids.size} elements` : 'Delete', () => { slide().elements = slide().elements.filter((x) => !ids.has(x.id)); selId = null; extra.clear(); }); }
 
   /* ---------- Inspector ---------- */
   let rightTab = 'design';
@@ -405,10 +434,11 @@ export default async function create(ctx) {
     if (shell.current !== 'presents' || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing), .pr-show')) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); deleteSel(); }
     else if (e.key === 'F5' || (mod(e) && e.key === 'Enter')) { e.preventDefault(); present(e.shiftKey ? slideIdx : 0); }
-    else if (selId && e.key.startsWith('Arrow')) { e.preventDefault(); const el2 = slide().elements.find((x) => x.id === selId); const d = e.shiftKey ? 10 : 1; edit('Nudge', () => { if (e.key === 'ArrowLeft') el2.x -= d; if (e.key === 'ArrowRight') el2.x += d; if (e.key === 'ArrowUp') el2.y -= d; if (e.key === 'ArrowDown') el2.y += d; }, { merge: true }); }
+    else if (selId && e.key.startsWith('Arrow')) { e.preventDefault(); const list = selIds().map((id) => els().find((x) => x.id === id)); const d = e.shiftKey ? 10 : 1; edit('Nudge', () => { for (const el2 of list) { if (e.key === 'ArrowLeft') el2.x -= d; if (e.key === 'ArrowRight') el2.x += d; if (e.key === 'ArrowUp') el2.y -= d; if (e.key === 'ArrowDown') el2.y += d; } }, { merge: true }); }
+    else if (mod(e) && !e.shiftKey && e.key.toLowerCase() === 'a' && slide()) { e.preventDefault(); selectAll(); }
     else if (!selId && (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown')) { slideIdx = Math.min(deck.slides.length - 1, slideIdx + 1); renderAll(); }
     else if (!selId && (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp')) { slideIdx = Math.max(0, slideIdx - 1); renderAll(); }
-    else if (e.key === 'Escape') { selId = null; drawSel(); renderRight(); }
+    else if (e.key === 'Escape') { selId = null; extra.clear(); drawSel(); renderRight(); }
   });
 
   if (!st.decks.length) newDeck('My presentation'); else openDeck(st.active || st.decks[0].id);
@@ -418,7 +448,7 @@ export default async function create(ctx) {
     el,
     onShow: () => { fitStage(); renderThumbs(); },
     onProject: () => { st = project.data('presents', () => ({ decks: [], active: null })); if (!st.decks.length) newDeck('My presentation'); else openDeck(st.active || st.decks[0].id); },
-    undo: () => history.undo(), redo: () => history.redo(),
+    undo: () => history.undo(), redo: () => history.redo(), invertSelection,
     acceptFiles: async (files) => { const imgs = files.filter((f) => f.type.startsWith('image/')); if (!imgs.length) return false; for (const f of imgs) await addImage(f); return true; },
     receive: async (p) => {
       if (p.kind === 'outline') newDeck(p.title || 'Presentation', 'graphite', p.slides || []);

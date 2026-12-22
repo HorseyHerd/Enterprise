@@ -296,6 +296,7 @@ export class Engine {
           L.mask = { tex: mk.tex, cell: [col * meta.fw / mk.aw, row * meta.fh / mk.ah, meta.fw / mk.aw, meta.fh / mk.ah] };
           // Mask atlas rows are stored top-down; flip the cell vertically within itself
           L.mask.cell = [L.mask.cell[0], L.mask.cell[1] + L.mask.cell[3], L.mask.cell[2], -L.mask.cell[3]];
+          L.mask.invert = !!meta.invert; // Invert selection: the effects work on everything except the subject
         }
       }
       layers.push(L);
@@ -319,10 +320,10 @@ export class Engine {
   maskCanvas(c, local, sw, sh) {
     const masks = this.evalMasks(c, local).filter((m) => m.points?.length > 2); if (!masks.length) return null;
     const sc = Math.min(1, 1024 / Math.max(sw, sh)); const w = Math.max(2, Math.round(sw * sc)), h = Math.max(2, Math.round(sh * sc));
-    const key = JSON.stringify(masks) + '|' + w + 'x' + h;
+    const key = JSON.stringify(masks) + '|' + w + 'x' + h + (c.maskInvert ? '|inv' : '');
     const rec = this.maskCanvases.get(c.id); if (rec?.key === key) return rec.canvas;
     const cv = rec?.canvas || makeCanvas(w, h); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
-    drawMasks(cv, masks, sw, sh); cv._version = (cv._version || 0) + 1; this.maskCanvases.set(c.id, { key, canvas: cv });
+    drawMasks(cv, masks, sw, sh, { invert: !!c.maskInvert }); cv._version = (cv._version || 0) + 1; this.maskCanvases.set(c.id, { key, canvas: cv });
     return cv;
   }
   textCanvas(c, local) {

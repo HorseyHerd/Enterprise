@@ -528,7 +528,11 @@ export default async function create(ctx) {
       catch (err) { toast(err.message, { kind: 'error' }); } finally { busy(); }
     });
   }
-  function invertSelection() { if (!doc?.selection) return; doc.setSelection(Float32Array.from(doc.selection, (v) => 1 - v), 'Invert selection'); view.draw(); }
+  function invertSelection() {
+    if (!doc) return;
+    if (!doc.selection) { toast('Nothing is selected yet. Select an area first (AI Select, the marquee or lasso), then invert it to get everything else.', { ms: 4500 }); return; }
+    doc.setSelection(Float32Array.from(doc.selection, (v) => 1 - v), 'Invert selection'); view.draw();
+  }
   function refineMenu(anchor) {
     dropdown(anchor, [
       { label: 'Feather 4 px', onClick: () => doc.setSelection(feather(doc.selection, doc.w, doc.h, 4), 'Feather') },
@@ -986,7 +990,7 @@ export default async function create(ctx) {
       { label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', disabled: !doc.history.canUndo && !tools[tool]?.pending?.(), onClick: undoAction },
       '-', { label: 'Select subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Select all', shortcut: 'Ctrl+A', onClick: () => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all') },
       doc.selection ? { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => doc.setSelection(null, 'Deselect') } : null,
-      doc.selection ? { label: 'Invert selection', onClick: invertSelection } : null,
+      doc.selection ? { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection } : null,
       doc.selection ? { label: 'Erase selected area (content-aware)', icon: 'bandage', onClick: contentAwareFill } : null,
       '-', { label: 'New layer', icon: 'plus', onClick: () => doc.addLayer({}) }, { label: 'Flatten image', onClick: () => doc.flattenAll() },
     ];
@@ -1033,7 +1037,7 @@ export default async function create(ctx) {
     onShow: () => { view.resize(); },
     onHide: () => { clearPreview(); saveSoon.flush?.(); },
     onProject: async () => { docs = []; Object.assign(state, project.data('photo', () => ({ docs: [], activeId: null }))); await loadState(); },
-    undo: undoAction,
+    undo: undoAction, invertSelection,
     redo: redoAction,
     acceptFiles: async (files) => {
       const psds = files.filter(isPSD); for (const f of psds) await openPSD(f);
@@ -1070,7 +1074,6 @@ export default async function create(ctx) {
       { id: 'photo.export', title: 'Export image', icon: 'download', shortcut: 'Ctrl+Shift+E', run: exportDialog },
       { id: 'photo.selectAll', title: 'Select all', shortcut: 'Ctrl+A', noWhileTyping: true, run: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) },
       { id: 'photo.deselect', title: 'Deselect', shortcut: 'Ctrl+D', run: () => withDoc(() => doc.setSelection(null, 'Deselect')) },
-      { id: 'photo.invert', title: 'Invert selection', shortcut: 'Ctrl+Shift+I', run: invertSelection },
       { id: 'photo.layerFromSel', title: 'New layer from selection', shortcut: 'Ctrl+J', run: layerFromSelection },
       { id: 'photo.newLayer', title: 'New layer', shortcut: 'Ctrl+Shift+N', run: () => withDoc(() => doc.addLayer({})) },
       { id: 'photo.fit', title: 'Fit image to screen', shortcut: 'Ctrl+0', run: () => view.fit() },

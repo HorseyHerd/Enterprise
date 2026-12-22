@@ -179,6 +179,14 @@ function renderMenus(inst, def) {
   const menus = [...(typeof inst.menus === 'function' ? inst.menus() : inst.menus || [])];
   // Standard Edit menu items if the app supports undo.
   if (inst.undo && !menus.some((m) => m.label === 'Edit')) menus.splice(1, 0, { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: () => inst.undo() }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: () => inst.redo?.() }] });
+  // Invert selection: every app that selects things offers it in the same place, with the same key.
+  if (inst.invertSelection) {
+    const at = Math.max(menus.findIndex((m) => m.label === 'Select'), menus.findIndex((m) => m.label === 'Edit'));
+    const item = { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: () => inst.invertSelection() };
+    const listed = (its) => its.some((it) => it && typeof it === 'object' && /invert|inverse/i.test(it.label || ''));
+    if (at >= 0) { const base = menus[at].items; menus[at] = { ...menus[at], items: () => { const its = typeof base === 'function' ? base() : base; return listed(its) ? its : [...its, '-', item]; } }; }
+    else menus.splice(1, 0, { label: 'Edit', items: [item] });
+  }
   for (const m of menus) {
     const b = h('button.menubar-item', { type: 'button', onclick: (e) => dropdown(e.currentTarget, typeof m.items === 'function' ? m.items() : m.items, { minWidth: 230 }) }, m.label);
     els.menubar.append(b);
@@ -264,6 +272,7 @@ async function openProjectsDialog() {
 function registerGlobalCommands() {
   const list = [
     { id: 'palette', title: 'Command palette', icon: 'command', shortcut: 'Ctrl+K', run: () => commands.openPalette(), category: 'General', allowWhileTyping: true },
+    { id: 'edit.invert', title: 'Invert selection', icon: 'contrast', keywords: ['select inverse', 'inverse', 'reverse selection', 'everything else', 'select the rest'], shortcut: 'Ctrl+Shift+I', run: () => instances.get(current)?.invertSelection?.(), when: () => !!instances.get(current)?.invertSelection, category: 'Edit' },
     { id: 'ai.toggle', title: 'Toggle AI assistant', icon: 'sparkles', shortcut: 'Ctrl+J', run: () => shell.toggleAI(), category: 'AI', allowWhileTyping: true },
     { id: 'settings', title: 'Settings', icon: 'settings', shortcut: 'Ctrl+,', run: () => shell.openSettings(), category: 'General' },
     { id: 'settings.ai', title: 'Set up AI models and keys', icon: 'key-round', keywords: ['api key', 'openai', 'anthropic', 'claude', 'gemini', 'ollama', 'local model', 'llama'], run: () => shell.openSettings('ai'), category: 'AI' },

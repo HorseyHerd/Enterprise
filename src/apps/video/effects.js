@@ -97,12 +97,20 @@ export default async function create(ctx) {
   async function greenScreen() {
     const c = target(); if (!c) return; if (c.type !== 'video' && c.type !== 'image') return toast('Pick a video or image clip filmed in front of a green or blue screen.');
     // Sample the frame's borders to find the screen color.
-    const frame = await E.frameBlob(); const bmp = await createImageBitmap(frame); const cv = new OffscreenCanvas(160, 90); const x = cv.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0, 160, 90);
+    // The clip's own picture, not the finished frame: a key that is already on would show what is behind it.
+    let src = null;
+    if (c.type === 'video') { const m = await E.engine.mediaFor(c); if (m?.el?.videoWidth) src = m.el; }
+    else if (c.assetId) src = await E.engine.imageFor(c.assetId);
+    if (!src) src = await createImageBitmap(await E.frameBlob());
+    const cv = new OffscreenCanvas(160, 90); const x = cv.getContext('2d', { willReadFrequently: true }); x.drawImage(src, 0, 0, 160, 90);
     const d = x.getImageData(0, 0, 160, 90).data; let r = 0, g = 0, b = 0, n = 0;
     for (let yy = 0; yy < 90; yy++) for (let xx = 0; xx < 160; xx++) { if (xx > 12 && xx < 148 && yy > 8) continue; const i = (yy * 160 + xx) * 4; const R = d[i], G = d[i + 1], B = d[i + 2]; if (G > R * 1.15 && G > B * 1.1 || B > R * 1.2 && B > G * 1.05) { r += R; g += G; b += B; n++; } }
     const key = n ? '#' + [r, g, b].map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join('') : '#22c34a';
-    E.edit('Green screen', () => { c.effects = (c.effects || []).filter((e) => e.type !== 'chromakey'); c.effects.unshift({ id: uid('fx'), type: 'chromakey', params: { ...defaultParams(effectById('chromakey')), key }, enabled: true }); });
-    E.select([c.id]); toast(n ? 'Screen color detected and removed. Put a background on the track below.' : 'Chroma key added. Pick the screen color in the effect.', { kind: 'ok', ms: 5000 });
+    E.edit('Green screen', () => {
+      const old = (c.effects || []).find((e) => e.type === 'chromakey')?.params || {}; const keepProtect = { protect: !!old.protect, protectEdge: old.protectEdge ?? 4, protectSpill: !!old.protectSpill };
+      c.effects = (c.effects || []).filter((e) => e.type !== 'chromakey'); c.effects.unshift({ id: uid('fx'), type: 'chromakey', params: { ...defaultParams(effectById('chromakey')), ...keepProtect, key }, enabled: true });
+    }, { merge: false });
+    E.select([c.id]); toast((n ? 'Screen color detected and removed. Put a background on the track below.' : 'Chroma key added. Pick the screen color in the effect.') + ' Green reflected on a person removed too? Right-click them in the preview → Exclude from green screen.', { kind: 'ok', ms: 7000 });
   }
 
   /* ---------- AI Select on the preview ---------- */
@@ -123,6 +131,41 @@ export default async function create(ctx) {
   function toggleMotionBlur(on) { const c = target(); if (!c) return; const v = on ?? !c.motionBlur?.on; E.edit('Motion blur', () => { c.motionBlur = { shutter: 180, ...(c.motionBlur || {}), on: v }; }); toast(v ? 'Motion blur is on: it shows while the clip moves.' : 'Motion blur is off.', { ms: 2500 }); }
   function setWiggle(w) { const c = target(); if (!c) return; E.edit('Wiggle: ' + w.label, () => { c.wiggle = { seed: 1, ...(c.wiggle || {}), ...w.w, on: true }; for (const k of Object.keys(c.keyframes || {})) if (k.startsWith('wiggle.')) delete c.keyframes[k]; }, { merge: false }); }
   function setBlend(v) { const c = target(); if (!c) return; E.edit('Blend mode', () => { c.blend = v; }); }
+  /** Invert selection (Ctrl+Shift+I): the AI-selected subject if the clip has one, else its masks, else the clips in the timeline. */
+  const maskActive = (c) => (c?.masks || []).some((m) => m.on !== false && m.points?.length > 2);
+  function invertSelection() {
+    const c = E.primary();
+    if (c?.type === 'video' && c.mask?.assetId) return invertSubject(c);
+    if (c && maskActive(c)) {
+      const v = !c.maskInvert; E.edit('Invert masks', () => { c.maskInvert = v; }, { merge: false });
+      toast(v ? 'Masks inverted: the clip now shows everything outside them.' : 'Masks back to normal: the clip shows what is inside them.', { ms: 3500 }); return;
+    }
+    const s = E.seq; const sel = new Set(s.selection || []); const ids = s.clips.filter((x) => !sel.has(x.id)).map((x) => x.id);
+    E.select(ids);
+    toast(ids.length ? `Selected the other ${ids.length} clip${ids.length === 1 ? '' : 's'}. To invert an area, select a clip, use AI Select or draw a mask, then press Ctrl+Shift+I.` : 'Every clip was selected, so nothing is selected now.', { ms: 4500 });
+  }
+  function invertSubject(c, on) {
+    if (!c?.mask?.assetId) return;
+    const v = on ?? !c.mask.invert; if (!!c.mask.invert === v) return;
+    E.edit(v ? 'Invert selection' : 'Selection back to the subject', () => { c.mask = { ...c.mask, invert: v }; }, { merge: false });
+    toast(v ? 'Selection inverted: everything except the subject is selected now. AI effects and the green screen use this area.' : 'Selection is the subject again.', { ms: 4000 });
+  }
+  /** Keep the AI-selected subject whole in the green screen (adds a key if there is none). Asks to pick the subject first if needed. */
+  function excludeFromKey(c, on = true) {
+    if (!c) return;
+    if (on && !c.mask?.assetId) {
+      E.select([c.id]); E.setTool('aiselect'); smart.afterTrack((cc) => excludeFromKey(cc, true)); E.refresh(); // the switch stays off until the subject is picked
+      toast('Click the person, animal or object to keep (or drag a box around it). Nothing on them will be removed by the green screen.', { ms: 6000 }); return;
+    }
+    E.edit(on ? 'Exclude from green screen' : 'Include in green screen', () => {
+      c.effects ||= []; let fx = c.effects.find((e) => e.type === 'chromakey');
+      if (!fx && on) { fx = { id: uid('fx'), type: 'chromakey', params: defaultParams(effectById('chromakey')), enabled: true }; c.effects.unshift(fx); }
+      if (fx) { fx.params.protect = on; fx.params.protectEdge ??= 4; }
+    }, { merge: false });
+    E.select([c.id]);
+    toast(on ? 'Kept whole: the green screen no longer removes anything on the selected subject. Fine-tune the edge in the Chroma key effect.' : 'The green screen applies to the whole clip again.', { kind: 'ok', ms: 5000 });
+  }
+  const keyProtected = (c) => !!c?.mask?.assetId && !!c.effects?.find((e) => e.type === 'chromakey' && e.enabled !== false && e.params?.protect);
   function startAISelect() { E.setTool('aiselect'); toast((currentEngine() === 'smart' ? 'AI Select: point at a person, animal or object in the preview to see it in blue, then click to track it (or drag a box around it).' : 'AI Select: click the person or object in the preview.') + ' (' + engineLabel() + ')', { ms: 5000 }); }
   E.onTool = (t) => { aiSelBtn.classList.toggle('active', t === 'aiselect'); if (t !== 'surface') pinBox = null; if (t !== 'aiselect') smart.reset(); if (t !== 'draw') draw.reset(); };
   E.onPreviewHover = (p) => { if (E.tool === 'aiselect') smart.hover(p); else if (E.tool === 'draw') draw.hover(p); };
@@ -149,7 +192,11 @@ export default async function create(ctx) {
     wantAnim = smart.drawTracked(x, cv) && !E.engine.playing; if (wantAnim) animate();
     draw.drawUnder(x, cv); // mask outlines and points of the selected clip
   };
-  E.onPreviewContext = (e) => { if (E.tool === 'draw') return draw.context(e); if (E.tool === 'aiselect') contextMenu(e, engineMenu(() => toast('AI Select will use ' + engineLabel()))); else if (E.tool === 'surface') E.setTool('select'); else { const c = E.primary(); if (c) contextMenu(e, ed.clipMenu(c)); } };
+  E.onPreviewContext = (e) => { if (E.tool === 'draw') return draw.context(e); if (E.tool === 'aiselect') { const p = E.toSeq(e); const c = E.primary()?.type === 'video' ? E.primary() : null; const hov = smart.hovering;
+      contextMenu(e, [
+        ...(hov ? [{ label: 'Select this and exclude it from green screen', icon: 'shield', onClick: () => { smart.afterTrack((cc) => excludeFromKey(cc, true)); smart.pick(p, null); } }, '-'] : []),
+        ...(c?.mask?.assetId ? [{ label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.mask.invert, title: 'Select everything except the subject', onClick: () => invertSubject(c) }, { label: 'Exclude the selected subject from green screen', icon: 'shield', checked: keyProtected(c), onClick: () => excludeFromKey(c, !keyProtected(c)) }, '-'] : []),
+        ...engineMenu(() => toast('AI Select will use ' + engineLabel()))]); return; } else if (E.tool === 'surface') E.setTool('select'); else { const c = E.primary(); if (c) contextMenu(e, ed.clipMenu(c)); } };
   E.onPreviewPointerSelect = (e, p) => draw.pointerSelect(e, p);
   E.onPreviewHoverSelect = (p) => draw.hoverSelect(p);
   E.onKeyFirst = (e) => draw.key(e) || graph.key(e);
@@ -214,7 +261,8 @@ export default async function create(ctx) {
     if (c.type === 'shape') { host.append(shapeSection(E, c)); const tr = trimSection(E, c); if (tr) host.append(tr); }
     // AI mask status (video clips)
     if (c.type === 'video') host.append(section('AI Select', [
-      c.mask?.assetId ? h('div.row', icon('circle-check', 14), h('span.grow', `Subject tracked (${c.mask.count} frames)`), button({ label: 'Re-track', size: 'sm', onClick: startAISelect }), iconBtn('trash-2', 'Remove tracking', () => E.edit('Remove tracking', () => { delete c.mask; }), { size: 'sm' }))
+      c.mask?.assetId ? h('div.stack', h('div.row', icon('circle-check', 14), h('span.grow', `Subject tracked (${c.mask.count} frames)`), button({ label: 'Re-track', size: 'sm', onClick: startAISelect }), iconBtn('trash-2', 'Remove tracking', () => E.edit('Remove tracking', () => { delete c.mask; }), { size: 'sm' })),
+        toggle({ label: 'Invert selection (everything except the subject)', value: !!c.mask.invert, title: 'AI effects and the green screen use everything except the subject. Shortcut: Ctrl+Shift+I', onChange: (v) => invertSubject(c, v) }))
         : h('div.stack', h('div.small.muted', 'Track a person, animal or object to use AI effects (background blur, remove background, color pop, glow, spotlight).'), h('div.row', button({ label: 'AI Select subject', icon: 'ai-select', size: 'sm', variant: 'primary', onClick: startAISelect }), button({ label: engineLabel(), size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, engineMenu(() => E.refresh()), { minWidth: 330 }) }))),
     ], { open: true }));
     // Effect stack
@@ -223,12 +271,14 @@ export default async function create(ctx) {
       const fx = effectById(fxi.type); if (!fx) return;
       const body = h('div.ed-fx-body');
       for (const p of fx.params) {
+        if (p.showIf && !p.showIf(fxi.params || {})) continue;
         const path = `fx.${fxi.id}.${p.id}`;
         if (p.type === 'color') body.append(h('div.row', h('span.field-label.grow', p.label), colorInput({ value: fxi.params[p.id], onInput: (v) => E.edit(fx.name, () => { fxi.params[p.id] = v; }, { merge: true }) })));
-        else if (p.type === 'bool') body.append(toggle({ label: p.label, value: !!fxi.params[p.id], onChange: (v) => E.edit(fx.name, () => { fxi.params[p.id] = v; }) }));
+        else if (p.type === 'bool') body.append(toggle({ label: p.label, value: !!fxi.params[p.id], title: p.tip, onChange: (v) => { if (fxi.type === 'chromakey' && p.id === 'protect' && v && !c.mask?.assetId) return excludeFromKey(c, true); E.edit(fx.name, () => { fxi.params[p.id] = v; }); } }));
         else if (p.type === 'select') body.append(h('div.row', h('span.field-label.grow', p.label), select({ options: p.options.map(([value, label]) => ({ value, label })), value: String(fxi.params[p.id]), onChange: (v) => E.edit(fx.name, () => { fxi.params[p.id] = +v; }) })));
         else body.append(propSlider(E, c, path, p.label, { min: p.min, max: p.max, step: p.step || 1, keyframes: true, base: () => fxi.params[p.id], set: (v) => { fxi.params[p.id] = v; } }));
       }
+      if (fxi.type === 'chromakey' && fxi.params?.protect && !c.mask?.assetId) body.append(h('div.ed-ai-hint', { style: 'margin:0' }, icon('info', 14), h('span.grow', 'Pick the subject to keep with AI Select.'), button({ label: 'Pick', icon: 'ai-select', size: 'sm', onClick: () => excludeFromKey(c, true) })));
       if (fx.needsMask && !c.mask?.assetId) body.prepend(h('div.ed-ai-hint', { style: 'margin:0' }, icon('info', 14), 'Track the subject with AI Select to see this effect.'));
       stack.append(h('div.ed-fx-item', h('div.ed-fx-head',
         toggle({ value: fxi.enabled !== false, onChange: (v) => E.edit('Toggle effect', () => { fxi.enabled = v; }) }), h('span.grow', fx.name),
@@ -247,7 +297,7 @@ export default async function create(ctx) {
     host.append(h('div.pad.small.muted', 'Keyframes: click the diamond next to a value to animate it from the playhead position.'));
   };
 
-  E.extraClipMenu = (c) => c.type === 'video' ? ['-', { label: c.camera ? 'Re-track camera' : 'Track camera', icon: 'move-3d', onClick: () => trackCamera(E, c) }, { label: 'Pin text or an image to a surface…', icon: 'land-plot', onClick: () => startPin(c) }, { label: 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : c.follow ? ['-', { label: 'Unpin from surface', icon: 'locate-fixed', onClick: () => E.edit('Unpin', () => { delete c.follow; }) }] : [];
+  E.extraClipMenu = (c) => c.type === 'video' ? ['-', ...(c.mask?.assetId ? [{ label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.mask.invert, title: 'Select everything except the AI-selected subject', onClick: () => invertSubject(c) }] : maskActive(c) ? [{ label: 'Invert masks', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.maskInvert, onClick: () => invertSelection() }] : []), { label: 'Exclude from green screen', icon: 'shield', checked: keyProtected(c), title: 'Keep the AI-selected person whole: green light reflected on them is not removed', onClick: () => excludeFromKey(c, !keyProtected(c)) }, { label: c.camera ? 'Re-track camera' : 'Track camera', icon: 'move-3d', onClick: () => trackCamera(E, c) }, { label: 'Pin text or an image to a surface…', icon: 'land-plot', onClick: () => startPin(c) }, { label: 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : c.follow ? ['-', { label: 'Unpin from surface', icon: 'locate-fixed', onClick: () => E.edit('Unpin', () => { delete c.follow; }) }] : [];
 
   ed.empty.append(emptyState({ icon: 'wand-sparkles', title: 'Add effects to your video', text: 'Effects works on the same timeline as Enterprise Video. Add clips there (or import here), then select a clip and add green screen, AI effects, glows, glitches and particles. Or start motion graphics from nothing with shapes.', actions: [button({ label: 'Open Enterprise Video', icon: 'clapperboard', variant: 'primary', onClick: () => shell.open('video') }), button({ label: 'Import media', icon: 'upload', onClick: ed.importMedia }), button({ label: 'Draw a shape', icon: 'shapes', onClick: () => draw.start({ kind: 'shape', shape: 'rect' }) })] }));
 
@@ -259,7 +309,7 @@ export default async function create(ctx) {
     onShow: () => { ed.show(); renderLeft(); },
     onHide: () => ed.hide(),
     onProject: () => ed.onProject(),
-    undo: () => ed.undo(), redo: () => ed.redo(),
+    undo: () => ed.undo(), redo: () => ed.redo(), invertSelection,
     startAISelect,
     receive: async (p) => { if (p.kind === 'asset') await E.addAsset(p.assetId); },
     sendTargets: () => [{ app: 'video', label: 'Back to cutting in Video', run: () => shell.open('video') }, { app: 'photo', label: 'Edit the current frame in Photo', run: () => ed.editFrameInPhoto() }],
@@ -298,12 +348,30 @@ export default async function create(ctx) {
     aiPlaceholder: 'Describe an effect, e.g. “make it look like an old film”…',
     aiSuggestions: ['Make this clip look like a 90s VHS tape', 'Blur the background behind the person', 'Add snow falling', 'How do I animate the zoom?'],
     aiGuide: 'You can add effects to clips with tools. Effects ids: ' + EFFECTS.map((f) => f.id).join(', ') + '. You can also add shape layers (add_shape), masks (add_mask), one-click animations (animate), keyframes with easing (set_keyframe), motion blur and wiggle (set_motion), blend modes (set_blend_mode) and letter-by-letter text animation (animate_letters). Help the person: make what they ask for, then tell them how to fine-tune it themselves.',
-    getContext: () => { const c = E.primary(); return c ? `Selected clip ${c.id} (${c.type}) with effects: ${(c.effects || []).map((e) => e.type).join(', ') || 'none'}; subject tracked: ${!!c.mask?.assetId}; camera tracked: ${!!c.camera?.assetId}; stabilized: ${!!c.stab && c.stab.on !== false}; pinned to a surface: ${!!c.follow}${c.type === 'shape' ? `; shape: ${c.shape?.kind} ${Math.round(c.shape?.w || 0)}×${Math.round(c.shape?.h || 0)} fill ${c.shape?.fillOn === false ? 'off' : c.shape?.fill} outline ${c.shape?.strokeOn ? c.shape.stroke : 'off'}` : ''}; masks: ${(c.masks || []).length}; motion blur: ${!!c.motionBlur?.on}; wiggle: ${c.wiggle?.on ? 'on' : 'off'}; blend: ${c.blend || 'normal'}; clip length ${c.dur.toFixed(2)} s; animated values: ${Object.keys(c.keyframes || {}).filter((k) => c.keyframes[k]?.length).map((k) => propName(c, k) + ' (' + k + ')').join(', ') || 'none'}.` : 'No clip selected.'; },
+    getContext: () => { const c = E.primary(); return c ? `Selected clip ${c.id} (${c.type}) with effects: ${(c.effects || []).map((e) => e.type).join(', ') || 'none'}; subject tracked: ${!!c.mask?.assetId}${c.mask?.invert ? ' (selection inverted: everything except the subject)' : ''}; camera tracked: ${!!c.camera?.assetId}; stabilized: ${!!c.stab && c.stab.on !== false}; pinned to a surface: ${!!c.follow}${c.type === 'shape' ? `; shape: ${c.shape?.kind} ${Math.round(c.shape?.w || 0)}×${Math.round(c.shape?.h || 0)} fill ${c.shape?.fillOn === false ? 'off' : c.shape?.fill} outline ${c.shape?.strokeOn ? c.shape.stroke : 'off'}` : ''}; green screen: ${(() => { const k = (c.effects || []).find((e) => e.type === 'chromakey'); return k ? 'on' + (k.params?.protect ? ', the AI-selected subject is kept whole' : '') : 'off'; })()}; masks: ${(c.masks || []).length}; motion blur: ${!!c.motionBlur?.on}; wiggle: ${c.wiggle?.on ? 'on' : 'off'}; blend: ${c.blend || 'normal'}; clip length ${c.dur.toFixed(2)} s; animated values: ${Object.keys(c.keyframes || {}).filter((k) => c.keyframes[k]?.length).map((k) => propName(c, k) + ' (' + k + ')').join(', ') || 'none'}.` : 'No clip selected.'; },
     aiTools: () => [
       { name: 'add_effect', title: 'Add an effect', description: 'Add an effect to the selected clip (or the clip under the playhead). Optional params override defaults.', parameters: { type: 'object', properties: { effect: { type: 'string', enum: EFFECTS.map((f) => f.id) }, params: { type: 'object' } }, required: ['effect'] }, mutates: true, summarize: (a) => effectById(a.effect)?.name || a.effect, run: async (a) => { const c = target(); if (!c) return { error: 'No clip' }; const fx = effectById(a.effect); if (!fx) return { error: 'Unknown effect' }; E.edit('AI effect', () => { (c.effects ||= []).push({ id: uid('fx'), type: fx.id, params: { ...defaultParams(fx), ...(a.params || {}) }, enabled: true }); }); return { ok: true, needsTracking: fx.needsMask && !c.mask?.assetId }; } },
       { name: 'track_camera', title: 'Track the camera', description: 'Analyze the camera motion of the selected video clip (or the one under the playhead), so things can be pinned to surfaces in it or it can be stabilized.', parameters: { type: 'object', properties: {} }, mutates: true, run: async () => { const c = cameraTarget(); if (!c) return { error: 'No video clip selected or under the playhead' }; const r = await trackCamera(E, c); return r ? { ok: true, frames: r.count } : { error: 'Tracking failed or was cancelled' }; } },
       { name: 'stabilize', title: 'Stabilize a shaky clip', description: 'Steady the selected video clip. smoothness: seconds of motion smoothing, 0.1 to 3 (default 0.6).', parameters: { type: 'object', properties: { smoothness: { type: 'number' } } }, mutates: true, run: async (a) => { const c = cameraTarget(); if (!c) return { error: 'No video clip selected or under the playhead' }; const r = await stabilizeClip(E, c, { smooth: a.smoothness ? clamp(+a.smoothness, 0.1, 3) : undefined }); E.refresh(); return r ? { ok: true, zoom: r.zoom } : { error: 'Stabilizing failed or was cancelled' }; } },
       { name: 'apply_preset', title: 'Apply an effects preset', description: 'Presets: ' + EFFECT_PRESETS.map((p) => p.id).join(', '), parameters: { type: 'object', properties: { preset: { type: 'string' } }, required: ['preset'] }, mutates: true, run: async (a) => { const p = EFFECT_PRESETS.find((x) => x.id === a.preset); if (!p) return { error: 'Unknown preset' }; applyPreset(p); return { ok: true }; } },
+      { name: 'invert_selection', title: 'Invert the selection', description: 'Invert what is selected in the selected clip: with a subject picked by AI Select, everything except the subject becomes the selection (AI effects such as background blur or remove background then work on the other part); otherwise the clip\'s masks are inverted. inverted: true or false sets it, leave it out to switch.',
+        parameters: { type: 'object', properties: { inverted: { type: 'boolean' } } }, mutates: true,
+        run: async (a) => {
+          const c = target(); if (!c) return { error: 'Select a clip first' };
+          if (c.mask?.assetId) { invertSubject(c, a.inverted ?? !c.mask.invert); return { ok: true, what: 'AI-selected subject', inverted: !!c.mask.invert }; }
+          if (maskActive(c)) { const v = a.inverted ?? !c.maskInvert; if (!!c.maskInvert !== v) E.edit('Invert masks', () => { c.maskInvert = v; }, { merge: false }); return { ok: true, what: 'masks', inverted: !!c.maskInvert }; }
+          return { error: 'Nothing is selected in this clip. Use AI Select on a person, animal or object, or add a mask (add_mask), then invert it.' };
+        } },
+      { name: 'green_screen', title: 'Remove the green screen', description: 'Detect the screen color of the selected video or image clip (or the one under the playhead) and remove it. keep_subject: true keeps the subject picked with AI Select whole, so green light reflected on a person is not removed or tinted; false applies the key to everything again.',
+        parameters: { type: 'object', properties: { keep_subject: { type: 'boolean' } } }, mutates: true,
+        run: async (a) => {
+          const c = target(); if (!c || (c.type !== 'video' && c.type !== 'image')) return { error: 'Select a video or image clip filmed in front of a green or blue screen' };
+          if (!c.effects?.some((e) => e.type === 'chromakey')) await greenScreen();
+          let note;
+          if (a.keep_subject === true && !c.mask?.assetId) note = 'The subject has not been picked yet. Tell the person to right-click them in the preview and choose Exclude from green screen (it asks them to click the subject), or use AI Select first.';
+          else if (a.keep_subject != null) excludeFromKey(c, !!a.keep_subject);
+          const fx = c.effects?.find((e) => e.type === 'chromakey'); return { ok: !!fx, key: fx?.params.key, keep_subject: !!fx?.params.protect, ...(note ? { note } : {}) };
+        } },
       { name: 'add_shape', title: 'Add a shape', description: 'Add a shape layer at the playhead. kind: ' + SHAPE_KINDS.map((k) => k.id).join(', ') + '. x, y: center in pixels from the frame center (y down). width, height in pixels. fill and outline: #rrggbb (giving outline turns the outline on). roundness: corner radius px. draw_on: animate it drawing itself on. duration: seconds (default 5).',
         parameters: { type: 'object', properties: { kind: { type: 'string', enum: SHAPE_KINDS.map((k) => k.id) }, x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' }, fill: { type: 'string' }, outline: { type: 'string' }, outline_width: { type: 'number' }, roundness: { type: 'number' }, draw_on: { type: 'boolean' }, duration: { type: 'number' } }, required: ['kind'] }, mutates: true,
         run: async (a) => {

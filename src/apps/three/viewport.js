@@ -25,15 +25,15 @@ export class Viewport {
     this.gizmo.addEventListener('dragging-changed', (e) => { this.orbit.enabled = !e.value; const id = this.gizmo.object?.userData.id; if (!id) return; if (e.value) opts.onTransformStart?.(id); else opts.onTransformEnd?.(id); });
     this.gizmo.addEventListener('objectChange', () => { const o = this.gizmo.object; if (!o) return; const id = o.userData.proxyFor || o.userData.id; const target = this.objects.get(id); if (o.userData.proxyFor && target) { target.position.copy(o.position); target.quaternion.copy(o.quaternion); } this.selBox?.update(); opts.onTransform?.(id, poseOf(o)); this.request(); });
     this.gizmo.addEventListener('change', () => this.request());
-    this.selBox = null;
+    this.selBox = null; this.extraBoxes = new Map(); this.extraIds = [];
     // Picking: a click without dragging selects.
     let down = null;
     r.domElement.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, b: e.button }; r.domElement.focus({ preventScroll: true }); });
     r.domElement.addEventListener('pointerup', (e) => {
       if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4 || this.gizmo.dragging) { down = null; return; }
       const id = this.pick(e); down = null;
-      if (e.button === 0) opts.onSelect?.(id);
-      else if (e.button === 2) { if (id) opts.onSelect?.(id); opts.onContext?.(e, id); }
+      if (e.button === 0) opts.onSelect?.(id, e); // the event says whether Shift or Ctrl adds to the selection
+      else if (e.button === 2) { if (id) opts.onSelect?.(id, e); opts.onContext?.(e, id); }
     });
     r.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
     r.domElement.addEventListener('dblclick', (e) => { const id = this.pick(e); if (id) this.frame(id); });
@@ -48,6 +48,7 @@ export class Viewport {
     if (this.animating && this.doc) { const t = (performance.now() - this.t0) / 1000; for (const rec of this.doc.objects) if (rec.anim?.length) { const o = this.objects.get(rec.id); if (o && o !== this.gizmo.object) animatePose(o, rec, t); } this.selBox?.update(); this.needs = 1; }
     if (!this.needs && !changed) return; this.needs = Math.max(0, this.needs - 1);
     if (!this.container.isConnected || !this.container.clientWidth) return;
+    for (const b of this.extraBoxes.values()) b.update();
     for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = o.visible || this.selected === id; if (p.userData.line && o.target) { p.updateMatrixWorld(); const l = p.userData.line; l.geometry.setFromPoints([new THREE.Vector3(), p.worldToLocal(o.target.position.clone())]); l.computeLineDistances(); } } }
     this.renderer.render(this.scene, this.camera);
   }
@@ -79,6 +80,7 @@ export class Viewport {
     // Parenting
     for (const rec of doc.objects) { const o = this.objects.get(rec.id); const parent = rec.parent ? this.objects.get(rec.parent) : this.content; if (o && parent && o.parent !== parent) parent.add(o); }
     if (reselect) this.select(this.selected);
+    if (this.extraIds.length) this.setExtra(this.extraIds); // rebuilt objects need new outlines
     this.grid.visible = this.showGrid; this.selBox?.update(); this.request();
   }
   removeObject(id, o) { if (this.gizmo.object === o || this.gizmo.object?.userData.proxyFor === id) this.gizmo.detach(); o.parent?.remove(o); if (o.target) this.helpers.remove(o.target); this.disposeObject(o); this.objects.delete(id); this.sigs.delete(id); const p = this.proxies.get(id); if (p) { this.helpers.remove(p); this.proxies.delete(id); } if (this.selected === id) this.select(null); }
@@ -112,6 +114,19 @@ export class Viewport {
     }
     this.request();
   }
+  /** The other selected objects (besides the one with the gizmo) get a lighter outline. */
+  setExtra(ids = []) {
+    for (const b of this.extraBoxes.values()) { this.helpers.remove(b); b.dispose?.(); }
+    this.extraBoxes.clear(); this.extraIds = ids.filter((id) => id !== this.selected && this.objects.has(id));
+    for (const id of this.extraIds) {
+      const o = this.proxies.get(id) || this.objects.get(id);
+      const b = new THREE.BoxHelper(o, 0xf59e0b); b.material.depthTest = false; b.material.transparent = true; b.material.opacity = 0.9; b.renderOrder = 998;
+      this.helpers.add(b); this.extraBoxes.set(id, b);
+    }
+    this.request();
+  }
+  /** Move one object to its record's pose right away (used while several selected objects move together). */
+  pose(id, rec) { const o = this.objects.get(id); if (!o) return; applyTransform(o, rec); this.extraBoxes.get(id)?.update(); this.request(); }
   attach(id) { const proxy = this.proxies.get(id); const o = proxy || this.objects.get(id); if (!o) return; if (proxy) { const t = this.objects.get(id); proxy.position.copy(t.position); proxy.quaternion.copy(t.quaternion); } this.gizmo.attach(o); }
   setMode(mode) { this.gizmo.setMode(mode); this.request(); }
   setSnap(on) { this.snap = on; this.gizmo.setTranslationSnap(on ? 0.25 : null); this.gizmo.setRotationSnap(on ? 15 * DEG : null); this.gizmo.setScaleSnap(on ? 0.1 : null); }

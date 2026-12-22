@@ -44,6 +44,7 @@ export default async function create(ctx) {
   let book = null, sheet = null;
   const history = new JsonHistory(() => book, (b) => { restoreInto(book, b); sheet = book.sheets.find((s) => s.id === book.active) || book.sheets[0]; invalidate(); renderAll(); }, {});
   let sel = { c: 0, r: 0, c2: 0, r2: 0 }; let editing = null; let selChart = null;
+  let moreSel = []; // other selected ranges (Ctrl+click or Invert selection); sel is the active one
   const cache = new Map(); const parsed = new Map();
 
   /* ---------- Model ---------- */
@@ -119,7 +120,9 @@ export default async function create(ctx) {
   ro.observe(gridWrap);
   scroller.addEventListener('scroll', () => { draw(); positionCharts(); if (editing) positionEditor(); });
   const draw = rafThrottle(drawNow);
+  let moreSheet = null;
   function drawNow() {
+    if (moreSheet !== sheet) { moreSel = []; moreSheet = sheet; } // other ranges belong to the sheet they were picked on
     if (!sheet || !vw) return;
     const css = getComputedStyle(el); const C = (n) => css.getPropertyValue(n).trim();
     const x = canvas.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -159,6 +162,8 @@ export default async function create(ctx) {
     // selection
     const sc1 = Math.min(sel.c, sel.c2), sc2 = Math.max(sel.c, sel.c2), sr1 = Math.min(sel.r, sel.r2), sr2 = Math.max(sel.r, sel.r2);
     const yOf = (r) => HDR_H + rowY(r) - (r < fr ? 0 : sy);
+    const allSel = [sel, ...moreSel].map(rectOf);
+    for (const q of allSel.slice(1)) { const qx = HDR_W + colX(q.c1) - sx, qy = yOf(q.r1), qw = colX(q.c2 + 1) - colX(q.c1), qh = rowY(q.r2 + 1) - rowY(q.r1); if (qx > vw || qy > vh || qx + qw < 0 || qy + qh < 0) continue; x.fillStyle = `rgba(${C('--accent-rgb')}, .12)`; x.fillRect(qx, qy, qw, qh); x.strokeStyle = `rgba(${C('--accent-rgb')}, .6)`; x.lineWidth = 1; x.strokeRect(qx + 0.5, qy + 0.5, qw - 1, qh - 1); }
     const selX = HDR_W + colX(sc1) - sx, selY = yOf(sr1), selW = colX(sc2 + 1) - colX(sc1), selH = rowY(sr2 + 1) - rowY(sr1);
     x.fillStyle = `rgba(${C('--accent-rgb')}, .12)`; x.fillRect(selX, selY, selW, selH);
     x.strokeStyle = acc; x.lineWidth = 2; x.strokeRect(selX + 1, selY + 1, selW - 1, selH - 1);
@@ -166,9 +171,9 @@ export default async function create(ctx) {
     // headers
     x.fillStyle = hdr; x.fillRect(0, 0, vw, HDR_H); x.fillRect(0, 0, HDR_W, vh);
     x.font = '600 11.5px Inter, system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
-    for (let c = c0; c < MAX_COLS; c++) { const cx = HDR_W + colX(c) - sx; if (cx > vw) break; const on = c >= sc1 && c <= sc2; if (on) { x.fillStyle = `rgba(${C('--accent-rgb')}, .2)`; x.fillRect(cx, 0, colW(c), HDR_H); } x.fillStyle = on ? text : text3; x.fillText(numToCol(c), cx + colW(c) / 2, HDR_H / 2); x.fillStyle = line; x.fillRect(cx + colW(c), 4, 1, HDR_H - 8); }
+    for (let c = c0; c < MAX_COLS; c++) { const cx = HDR_W + colX(c) - sx; if (cx > vw) break; const on = allSel.some((q) => c >= q.c1 && c <= q.c2); if (on) { x.fillStyle = `rgba(${C('--accent-rgb')}, .2)`; x.fillRect(cx, 0, colW(c), HDR_H); } x.fillStyle = on ? text : text3; x.fillText(numToCol(c), cx + colW(c) / 2, HDR_H / 2); x.fillStyle = line; x.fillRect(cx + colW(c), 4, 1, HDR_H - 8); }
     const rowsToDraw = [...Array(fr).keys(), ...Array.from({ length: 200 }, (_, i) => r0 + i).filter((r) => r >= fr)];
-    for (const r of rowsToDraw) { const y = yOf(r); if (y > vh) break; if (y + rowH(r) < HDR_H) continue; const on = r >= sr1 && r <= sr2; if (on) { x.fillStyle = `rgba(${C('--accent-rgb')}, .2)`; x.fillRect(0, y, HDR_W, rowH(r)); } x.fillStyle = on ? text : text3; x.fillText(String(r + 1), HDR_W / 2, y + rowH(r) / 2); }
+    for (const r of rowsToDraw) { const y = yOf(r); if (y > vh) break; if (y + rowH(r) < HDR_H) continue; const on = allSel.some((q) => r >= q.r1 && r <= q.r2); if (on) { x.fillStyle = `rgba(${C('--accent-rgb')}, .2)`; x.fillRect(0, y, HDR_W, rowH(r)); } x.fillStyle = on ? text : text3; x.fillText(String(r + 1), HDR_W / 2, y + rowH(r) / 2); }
     x.fillStyle = line; x.fillRect(0, HDR_H - 1, vw, 1); x.fillRect(HDR_W - 1, 0, 1, vh);
     updateStats();
   }
@@ -183,28 +188,52 @@ export default async function create(ctx) {
     if (p.py < HDR_H && p.px > HDR_W) { // column header: resize or select column
       const edgeC = colAt(p.px - HDR_W + scroller.scrollLeft - 4); const edgeX = HDR_W + colX(edgeC + 1) - scroller.scrollLeft;
       if (Math.abs(p.px - edgeX) < 5) { const w0 = colW(edgeC); history.checkpoint('Resize column'); dragHelper(e, (dx) => { sheet.colW[edgeC] = Math.max(30, w0 + dx); draw(); }, () => { project.touch('sheets'); }); return; }
-      commitEdit(); sel = { c: p.c, r: 0, c2: p.c, r2: maxRowOf(sheet) + 20 }; draw(); updateFormulaBar(); return;
+      commitEdit(); if (mod(e)) moreSel.push({ ...sel }); else moreSel = []; sel = { c: p.c, r: 0, c2: p.c, r2: maxRowOf(sheet) + 20 }; draw(); updateFormulaBar(); return;
     }
-    if (p.px < HDR_W && p.py > HDR_H) { commitEdit(); sel = { c: 0, r: p.r, c2: maxColOf(sheet) + 5, r2: p.r }; draw(); updateFormulaBar(); return; }
+    if (p.px < HDR_W && p.py > HDR_H) { commitEdit(); if (mod(e)) moreSel.push({ ...sel }); else moreSel = []; sel = { c: 0, r: p.r, c2: maxColOf(sheet) + 5, r2: p.r }; draw(); updateFormulaBar(); return; }
     if (editing && editing.value.startsWith('=') && editing.dataset.formula === '1') { insertRef(p); e.preventDefault(); return; }
     // fill handle?
     const sc2 = Math.max(sel.c, sel.c2), sr2 = Math.max(sel.r, sel.r2); const hx = HDR_W + colX(sc2 + 1) - scroller.scrollLeft, hy = HDR_H + rowY(sr2 + 1) - scroller.scrollTop;
     if (Math.abs(p.px - hx) < 6 && Math.abs(p.py - hy) < 6) { fillDrag(e); return; }
     commitEdit();
-    if (e.shiftKey) { sel.c2 = p.c; sel.r2 = p.r; } else sel = { c: p.c, r: p.r, c2: p.c, r2: p.r };
+    if (e.shiftKey) { sel.c2 = p.c; sel.r2 = p.r; } else { if (mod(e)) moreSel.push({ ...sel }); else moreSel = []; sel = { c: p.c, r: p.r, c2: p.c, r2: p.r }; }
     draw(); updateFormulaBar(); keyTarget.focus({ preventScroll: true });
     dragHelper(e, (dx, dy, ev) => { const q = cellFromEvent(ev); if (q.c !== sel.c2 || q.r !== sel.r2) { sel.c2 = q.c; sel.r2 = q.r; draw(); } }, () => updateFormulaBar());
   });
+  // Keep the keyboard on the sheet after a click: the pointerdown above focuses it, and the browser's own
+  // mousedown would move focus to the page again (then typing, Ctrl+B or Delete would do nothing).
+  scroller.addEventListener('mousedown', (e) => { if (e.button === 0 && !e.target.closest('.sh-chart, textarea, input, select, button')) e.preventDefault(); });
   scroller.addEventListener('dblclick', (e) => { if (e.target.closest('.sh-chart')) return; const p = cellFromEvent(e); if (p.py > HDR_H && p.px > HDR_W) startEdit(); });
-  scroller.addEventListener('contextmenu', (e) => { if (e.target.closest('.sh-chart')) return; e.preventDefault(); const p = cellFromEvent(e); const inSel = p.c >= Math.min(sel.c, sel.c2) && p.c <= Math.max(sel.c, sel.c2) && p.r >= Math.min(sel.r, sel.r2) && p.r <= Math.max(sel.r, sel.r2); if (!inSel) { sel = { c: p.c, r: p.r, c2: p.c, r2: p.r }; draw(); updateFormulaBar(); } contextMenu(e, cellMenu()); });
-  function eachSel(fn) { for (let r = Math.min(sel.r, sel.r2); r <= Math.max(sel.r, sel.r2); r++) for (let c = Math.min(sel.c, sel.c2); c <= Math.max(sel.c, sel.c2); c++) fn(c, r); }
+  scroller.addEventListener('contextmenu', (e) => { if (e.target.closest('.sh-chart')) return; e.preventDefault(); const p = cellFromEvent(e); const inSel = [sel, ...moreSel].map(rectOf).some((q) => p.c >= q.c1 && p.c <= q.c2 && p.r >= q.r1 && p.r <= q.r2); if (!inSel) { moreSel = []; sel = { c: p.c, r: p.r, c2: p.c, r2: p.r }; draw(); updateFormulaBar(); } contextMenu(e, cellMenu()); });
+  function rectOf(q) { return { c1: Math.min(q.c, q.c2), c2: Math.max(q.c, q.c2), r1: Math.min(q.r, q.r2), r2: Math.max(q.r, q.r2) }; }
+  function eachSel(fn) {
+    const rs = [sel, ...moreSel].map(rectOf); const seen = rs.length > 1 ? new Set() : null;
+    for (const q of rs) for (let r = q.r1; r <= q.r2; r++) for (let c = q.c1; c <= q.c2; c++) { if (seen) { const k = c + ',' + r; if (seen.has(k)) continue; seen.add(k); } fn(c, r); }
+  }
+  /** Invert selection: every cell of the data area (A1 to the last used cell) outside the selected ranges, as a few ranges. */
+  function invertSelection() {
+    commitEdit(); if (!sheet) return;
+    if (!Object.keys(sheet.cells).length) { toast('This sheet is empty. Type some data first; Invert selection then selects every cell you did not select.'); return; }
+    const MC = maxColOf(sheet), MR = maxRowOf(sheet); const rs = [sel, ...moreSel].map(rectOf);
+    const out = []; let open = new Map();
+    for (let r = 0; r <= MR; r++) {
+      const cov = rs.filter((q) => r >= q.r1 && r <= q.r2).map((q) => [Math.max(0, q.c1), Math.min(MC, q.c2)]).filter(([a, b]) => a <= b).sort((a, b) => a[0] - b[0]);
+      const spans = []; let at = 0; for (const [a, b] of cov) { if (a > at) spans.push([at, a - 1]); at = Math.max(at, b + 1); } if (at <= MC) spans.push([at, MC]);
+      const next = new Map();
+      for (const [a, b] of spans) { const k = a + ',' + b; const q = open.get(k); if (q) { q.r2 = r; next.set(k, q); } else { const nq = { c: a, r, c2: b, r2: r }; out.push(nq); next.set(k, nq); } }
+      open = next;
+    }
+    if (!out.length) { moreSel = []; sel = { c: sel.c, r: sel.r, c2: sel.c, r2: sel.r }; draw(); updateFormulaBar(); toast('Every cell with data was selected, so nothing is left to select.'); return; }
+    sel = out[0]; moreSel = out.slice(1); draw(); updateFormulaBar();
+    toast(`Selected everything else in ${addr(0, 0)}:${addr(MC, MR)}${out.length > 1 ? ` (${out.length} ranges)` : ''}. Formatting, Delete and the totals below use all of it.`, { ms: 4000 });
+  }
   const selRange = () => `${addr(Math.min(sel.c, sel.c2), Math.min(sel.r, sel.r2))}:${addr(Math.max(sel.c, sel.c2), Math.max(sel.r, sel.r2))}`;
   function scrollIntoView(c, r) { const x0 = colX(c), y0 = rowY(r); const W = vw - HDR_W, H = vh - HDR_H; if (x0 < scroller.scrollLeft) scroller.scrollLeft = x0; else if (x0 + colW(c) > scroller.scrollLeft + W) scroller.scrollLeft = x0 + colW(c) - W; if (r >= (sheet.frozenRows || 0)) { if (y0 < scroller.scrollTop + rowY(sheet.frozenRows || 0)) scroller.scrollTop = y0 - rowY(sheet.frozenRows || 0); else if (y0 + rowH(r) > scroller.scrollTop + H) scroller.scrollTop = y0 + rowH(r) - H; } }
-  function move(dc, dr, extend) { commitEdit(); if (extend) { sel.c2 = clamp(sel.c2 + dc, 0, MAX_COLS - 1); sel.r2 = clamp(sel.r2 + dr, 0, MAX_ROWS - 1); scrollIntoView(sel.c2, sel.r2); } else { sel.c = clamp(sel.c + dc, 0, MAX_COLS - 1); sel.r = clamp(sel.r + dr, 0, MAX_ROWS - 1); sel.c2 = sel.c; sel.r2 = sel.r; scrollIntoView(sel.c, sel.r); } draw(); updateFormulaBar(); }
+  function move(dc, dr, extend) { commitEdit(); if (!extend) moreSel = []; if (extend) { sel.c2 = clamp(sel.c2 + dc, 0, MAX_COLS - 1); sel.r2 = clamp(sel.r2 + dr, 0, MAX_ROWS - 1); scrollIntoView(sel.c2, sel.r2); } else { sel.c = clamp(sel.c + dc, 0, MAX_COLS - 1); sel.r = clamp(sel.r + dr, 0, MAX_ROWS - 1); sel.c2 = sel.c; sel.r2 = sel.r; scrollIntoView(sel.c, sel.r); } draw(); updateFormulaBar(); }
 
   /* ---------- Fill handle (autofill series & formulas) ---------- */
   function fillDrag(e) {
-    const c1 = Math.min(sel.c, sel.c2), c2 = Math.max(sel.c, sel.c2), r1 = Math.min(sel.r, sel.r2), r2 = Math.max(sel.r, sel.r2); let target = null;
+    moreSel = []; const c1 = Math.min(sel.c, sel.c2), c2 = Math.max(sel.c, sel.c2), r1 = Math.min(sel.r, sel.r2), r2 = Math.max(sel.r, sel.r2); let target = null;
     dragHelper(e, (dx, dy, ev) => { const q = cellFromEvent(ev); target = Math.abs(q.r - r2) >= Math.abs(q.c - c2) ? { r: Math.max(r2, q.r), c: c2 } : { r: r2, c: Math.max(c2, q.c) }; sel = { c: c1, r: r1, c2: target.c, r2: target.r }; draw(); }, () => {
       if (!target) return;
       edit('Autofill', () => {
@@ -262,9 +291,10 @@ export default async function create(ctx) {
     if (shell.current !== 'sheets' || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (mod(e)) {
       const k = e.key.toLowerCase();
+      if (k === 'i' && e.shiftKey) return; // Invert selection (the suite-wide command)
       if (k === 'b') { e.preventDefault(); toggleStyle('b', 'Bold'); } else if (k === 'i') { e.preventDefault(); toggleStyle('i', 'Italic'); } else if (k === 'u') { e.preventDefault(); toggleStyle('u', 'Underline'); }
       else if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); } else if (k === 'y') { e.preventDefault(); redo(); }
-      else if (k === 'a') { e.preventDefault(); sel = { c: 0, r: 0, c2: maxColOf(sheet), r2: maxRowOf(sheet) }; draw(); }
+      else if (k === 'a') { e.preventDefault(); moreSel = []; sel = { c: 0, r: 0, c2: maxColOf(sheet), r2: maxRowOf(sheet) }; draw(); }
       return;
     }
     const map = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], Enter: [0, 1], Tab: [1, 0] };
@@ -274,7 +304,10 @@ export default async function create(ctx) {
     if (e.key.length === 1 && !e.altKey) { e.preventDefault(); startEdit(e.key); }
   });
   keyTarget.addEventListener('copy', (e) => { e.preventDefault(); const tsv = []; for (let r = Math.min(sel.r, sel.r2); r <= Math.max(sel.r, sel.r2); r++) { const row = []; for (let c = Math.min(sel.c, sel.c2); c <= Math.max(sel.c, sel.c2); c++) row.push(formatValue(value(sheet, c, r), sheet.cells[addr(c, r)]?.st)); tsv.push(row.join('\t')); } e.clipboardData.setData('text/plain', tsv.join('\n')); clipSrc = { c: Math.min(sel.c, sel.c2), r: Math.min(sel.r, sel.r2), cells: [...Array(Math.abs(sel.r2 - sel.r) + 1)].map((_, dr) => [...Array(Math.abs(sel.c2 - sel.c) + 1)].map((_, dc) => ({ ...(sheet.cells[addr(Math.min(sel.c, sel.c2) + dc, Math.min(sel.r, sel.r2) + dr)] || { v: '' }) }))), text: tsv.join('\n') }; });
-  keyTarget.addEventListener('cut', (e) => { keyTarget.dispatchEvent(new ClipboardEvent('copy', { clipboardData: e.clipboardData })); e.preventDefault(); edit('Cut', () => eachSel((c, r) => setCell(c, r, ''))); });
+  keyTarget.addEventListener('cut', (e) => {
+    if (moreSel.length) { e.preventDefault(); toast('Cut works on one range at a time. Click a single range first (Copy and Delete work on several).'); return; }
+    keyTarget.dispatchEvent(new ClipboardEvent('copy', { clipboardData: e.clipboardData })); e.preventDefault(); edit('Cut', () => eachSel((c, r) => setCell(c, r, '')));
+  });
   let clipSrc = null;
   keyTarget.addEventListener('paste', (e) => {
     e.preventDefault(); const text = e.clipboardData.getData('text/plain'); if (!text) return;
@@ -287,7 +320,7 @@ export default async function create(ctx) {
   finput.addEventListener('focus', () => { if (!editing) { startEdit(); finput.focus(); } });
   finput.addEventListener('input', () => { if (editing) { editing.value = finput.value; editing.dataset.formula = finput.value.startsWith('=') ? '1' : ''; autoGrow(); } });
   finput.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); commitEdit(); move(0, 1); } else if (e.key === 'Escape') cancelEdit(); });
-  addrInput.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key !== 'Enter') return; const [a, b] = addrInput.value.trim().toUpperCase().split(':'); const p = parseAddr(a); if (!p) return; const q = b ? parseAddr(b) : p; sel = { c: p.c, r: p.r, c2: q?.c ?? p.c, r2: q?.r ?? p.r }; scrollIntoView(p.c, p.r); draw(); updateFormulaBar(); keyTarget.focus(); });
+  addrInput.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key !== 'Enter') return; const [a, b] = addrInput.value.trim().toUpperCase().split(':'); const p = parseAddr(a); if (!p) return; const q = b ? parseAddr(b) : p; moreSel = []; sel = { c: p.c, r: p.r, c2: q?.c ?? p.c, r2: q?.r ?? p.r }; scrollIntoView(p.c, p.r); draw(); updateFormulaBar(); keyTarget.focus(); });
   function updateFormulaBar() { if (!sheet) return; addrInput.value = sel.c === sel.c2 && sel.r === sel.r2 ? addr(sel.c, sel.r) : selRange(); if (!editing) finput.value = sheet.cells[addr(sel.c, sel.r)]?.v ?? ''; }
 
   /* ---------- Status bar stats ---------- */
@@ -328,7 +361,7 @@ export default async function create(ctx) {
     edit('Sort', () => rows.forEach((row, i) => row.cells.forEach((rec, j) => { const a = addr(c1 + j, start + i); if (rec) sheet.cells[a] = rec; else delete sheet.cells[a]; })));
   }
   function cellMenu() {
-    return [{ label: 'Cut', shortcut: 'Ctrl+X', onClick: () => document.execCommand('cut') }, { label: 'Copy', shortcut: 'Ctrl+C', onClick: () => { keyTarget.focus(); document.execCommand('copy'); } }, { label: 'Paste', shortcut: 'Ctrl+V', onClick: () => toast('Press Ctrl+V (⌘V) to paste.') }, '-',
+    return [{ label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', title: 'Select every other cell with data', onClick: invertSelection }, '-',{ label: 'Cut', shortcut: 'Ctrl+X', onClick: () => document.execCommand('cut') }, { label: 'Copy', shortcut: 'Ctrl+C', onClick: () => { keyTarget.focus(); document.execCommand('copy'); } }, { label: 'Paste', shortcut: 'Ctrl+V', onClick: () => toast('Press Ctrl+V (⌘V) to paste.') }, '-',
       { label: 'Insert row above', onClick: () => shiftRows(Math.min(sel.r, sel.r2), 1) }, { label: 'Delete row', onClick: () => shiftRows(Math.min(sel.r, sel.r2), -1) }, { label: 'Insert column left', onClick: () => shiftCols(Math.min(sel.c, sel.c2), 1) }, { label: 'Delete column', onClick: () => shiftCols(Math.min(sel.c, sel.c2), -1) }, '-',
       { label: 'Clear contents', shortcut: 'Delete', onClick: () => edit('Clear', () => eachSel((c, r) => setCell(c, r, ''))) }, { label: 'Clear formatting', onClick: () => edit('Clear formatting', () => eachSel((c, r) => { const rec = sheet.cells[addr(c, r)]; if (rec) delete rec.st; })) }, '-',
       { label: 'Explain this formula', icon: 'sparkles', disabled: !String(sheet.cells[addr(sel.c, sel.r)]?.v || '').startsWith('='), onClick: explainFormula }, { label: 'Make a chart', icon: 'chart-column', onClick: () => addChart() }];
@@ -434,7 +467,7 @@ export default async function create(ctx) {
     onShow: () => { draw(); renderCharts(); setTimeout(() => keyTarget.focus({ preventScroll: true }), 30); },
     onHide: () => commitEdit(),
     onProject: () => { st = project.data('sheets', () => ({ books: [], active: null })); if (!st.books.length) newBook('My spreadsheet'); else openBook(st.active); },
-    undo, redo,
+    undo, redo, invertSelection,
     acceptFiles: async (files) => { const f = files.find((x) => /\.(csv|tsv|xlsx)$/i.test(x.name)); if (!f) return false; if (/\.xlsx$/i.test(f.name)) { const b = await fromXlsx(f); b.id = uid('book'); b.name = f.name.replace(/\.\w+$/, ''); st.books.unshift(b); openBook(b.id); } else newBook(f.name.replace(/\.\w+$/, ''), parseCSV(await f.text())); project.touch('sheets'); return true; },
     receive: (p) => { if (p.kind === 'table') { const b = newBook(p.name || 'Spreadsheet', p.rows || []); const s = b.sheets[0]; for (let c = 0; c < (p.rows?.[0]?.length || 0); c++) if (s.cells[addr(c, 0)]) s.cells[addr(c, 0)].st = { b: true }; invalidate(); renderAll(); } else if (p.kind === 'csv') newBook(p.name || 'Imported', parseCSV(p.csv)); },
     sendTargets: () => book ? [

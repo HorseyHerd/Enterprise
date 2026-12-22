@@ -185,10 +185,11 @@ function tracePath(x, points, closed, W, H) {
  * Rasterize masks (already evaluated at this moment) into canvas cv (alpha = how much of the layer shows).
  * W, H: the layer's source size in pixels, so feather and expansion are in the clip's own pixels.
  */
-export function drawMasks(cv, masks, W, H) {
+export function drawMasks(cv, masks, W, H, { invert = false } = {}) {
   const x = cv.getContext('2d'); const cw = cv.width, ch = cv.height; const k = cw / W;
   x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1; x.filter = 'none'; x.clearRect(0, 0, cw, ch);
   const on = masks.filter((m) => m.on !== false && m.points?.length > 2);
+  if (!on.length) { x.fillStyle = '#fff'; x.fillRect(0, 0, cw, ch); x.restore(); return; } // every mask turned off: show it all
   if (on.length && on[0].mode && on[0].mode !== 'add' && on[0].mode !== 'difference') { x.fillStyle = '#fff'; x.fillRect(0, 0, cw, ch); }
   for (const m of on) {
     const feather = Math.max(0, (m.feather || 0) * k), expand = (m.expand || 0) * k;
@@ -204,5 +205,6 @@ export function drawMasks(cv, masks, W, H) {
     x.filter = feather > 0.3 ? `blur(${(feather / 2).toFixed(2)}px)` : 'none';
     x.drawImage(tmp, -mg, -mg); x.filter = 'none';
   }
+  if (invert) { x.globalAlpha = 1; x.filter = 'none'; x.globalCompositeOperation = 'xor'; x.fillStyle = '#fff'; x.fillRect(0, 0, cw, ch); } // alpha becomes 1 - alpha, soft edges too
   x.restore();
 }

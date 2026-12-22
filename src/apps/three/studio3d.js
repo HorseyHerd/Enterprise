@@ -98,7 +98,8 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
   return {
     el: E.el,
     onShow: () => E.onShow(), onHide: () => E.onHide(), onProject: () => E.onProject(),
-    undo: () => E.undo(), redo: () => E.redo(),
+    undo: () => E.undo(), redo: () => E.redo(), invertSelection: () => E.invertSelection(),
+    editor: E, // the scene editor (selection, objects)
     acceptFiles: (files) => E.acceptFiles(files),
     receive: async (p) => {
       if (p.kind === 'texture' && p.assetId) await E.applyTexture(p.assetId);

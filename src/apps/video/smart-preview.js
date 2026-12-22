@@ -98,7 +98,9 @@ export function createSmartPreview(E, ed) {
       pick(big ? null : p, big ? { x0: Math.min(d.p0.x, d.p1.x), y0: Math.min(d.p0.y, d.p1.y), x1: Math.max(d.p0.x, d.p1.x), y1: Math.max(d.p0.y, d.p1.y) } : null);
     });
   }
+  let after = null; // run once the next pick is tracked (e.g. exclude it from the green screen)
   async function pick(p, box) {
+    const then = after; after = null;
     const center = box ? { x: (box.x0 + box.x1) / 2, y: (box.y0 + box.y1) / 2 } : p;
     const c = videoAt(center); if (!c) { toast('Click on a video clip under the playhead.', { kind: 'warn' }); return; }
     const pl = clipPlacement(E, c); const at = sourceTime(c, E.engine.time);
@@ -113,7 +115,7 @@ export function createSmartPreview(E, ed) {
     }
     setHv(null); E.setTool('select');
     const r = await trackSubject(E, c, point, { fps: 10, at, mask, box: sbox });
-    if (r) E.select([c.id]);
+    if (r) { E.select([c.id]); then?.(c); }
   }
 
   /** The AI Select overlay: the blue preview, its label, the box being dragged, and a hint. */
@@ -179,10 +181,11 @@ export function createSmartPreview(E, ed) {
     const meta = c.mask; const path = atlasPath({ ...meta, _t: sourceTime(c, t) }); if (!path) return false;
     const pl = clipPlacement(E, c); const k = cv.width / E.seq.w; const d = devicePixelRatio || 1;
     const sp = new Path2D(); sp.addPath(path, new DOMMatrix(pl.maskMatrix(meta.fw, meta.fh, k)));
+    if (meta.invert) { const q = pl.quad(k); const inset = 1.5 * d; const cx = (q[0][0] + q[2][0]) / 2, cy = (q[0][1] + q[2][1]) / 2; sp.moveTo(...q.map(([a, b]) => [a + Math.sign(cx - a) * inset, b + Math.sign(cy - b) * inset])[0]); for (const [a, b] of q.slice(1)) sp.lineTo(a + Math.sign(cx - a) * inset, b + Math.sign(cy - b) * inset); sp.closePath(); } // inverted: the edge of the picture is part of the outline
     x.save(); clipTo(x, pl.quad(k)); drawAnts(x, sp, performance.now() * d, { width: d, dash: 4 * d }); x.restore();
     return true;
   }
   function reset() { clearTimeout(st.timer); st.at = null; st.drag = null; if (st.hv) setHv(null); }
 
-  return { hover, pointer, draw, drawTracked, reset, pick };
+  return { hover, pointer, draw, drawTracked, reset, pick, afterTrack: (fn) => { after = fn; }, get hovering() { return !!st.hv?.mask; } };
 }

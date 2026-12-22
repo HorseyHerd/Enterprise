@@ -138,6 +138,7 @@ export function masksSection(E, c, { onPen, onBox } = {}) {
   });
   return section('Masks', [
     ...rows,
+    masks.length ? toggle({ label: 'Invert all masks (show everything outside them)', value: !!c.maskInvert, title: 'Shortcut: Ctrl+Shift+I', onChange: (v) => E.edit('Invert masks', () => { c.maskInvert = v; }, { merge: false }) }) : null,
     !masks.length ? h('div.small.muted', 'Show only part of this layer. Draw a box, an ellipse or any shape with the pen right on the preview, then soften the edge with Feather.') : null,
     h('div.row.wrap', { style: 'gap:4px' }, button({ label: 'Rectangle', icon: 'square', size: 'sm', onClick: () => onBox?.('rect') }), button({ label: 'Ellipse', icon: 'circle', size: 'sm', onClick: () => onBox?.('ellipse') }), button({ label: 'Pen', icon: 'pen-tool', size: 'sm', onClick: () => onPen?.() })),
     masks.length ? h('div.small.muted', 'Drag the points on the preview to reshape a mask. Double-click a point to round or sharpen it. Drag its handles for curves (hold Alt to move one side).') : null,

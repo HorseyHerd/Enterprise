@@ -117,12 +117,15 @@ export function createPianoRoll(api) {
       { label: 'Join notes (legato)', icon: 'spline', disabled: !any, onClick: legato }, '-',
       { label: 'Keep new notes in the key', checked: st.lock, onClick: () => { st.lock = !st.lock; } },
       { label: 'Select all', shortcut: 'Ctrl+A', onClick: () => { for (const n of notes()) sel.add(n); draw(); } },
+      { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', disabled: !any, onClick: invertSel },
       { label: 'Delete', icon: 'trash-2', danger: true, shortcut: 'Del', disabled: !sel.size, onClick: deleteSel }];
   }
   const quantize = () => { if (!st.grid) return; edit('Fix timing', () => { for (const n of targets()) { const e = snapB(n.t + n.d); n.t = snapB(n.t); n.d = Math.max(st.grid, e - n.t); } }); };
   const transpose = (d) => edit('Transpose', () => { for (const n of targets()) n.p = clamp(n.p + d, LOW, HIGH); });
   const scaleTime = (k) => edit(k < 1 ? 'Twice as fast' : 'Twice as slow', () => { const ns = targets(); const t0 = Math.min(...ns.map((n) => n.t)); for (const n of ns) { n.t = t0 + (n.t - t0) * k; n.d *= k; } ensureLength(Math.max(...ns.map((n) => n.t + n.d))); });
   const legato = () => edit('Join notes', () => { const ns = [...targets()].sort((a, b) => a.t - b.t); for (const n of ns) { const next = ns.find((o) => o.t > n.t + 1e-6); if (next) n.d = next.t - n.t; } });
+  /** Invert selection: every note in the pattern that was not selected. */
+  function invertSel() { const all = notes(); const next = all.filter((n) => !sel.has(n)); sel.clear(); for (const n of next) sel.add(n); draw(); renderHead?.(); return next.length; }
   const deleteSel = () => { if (!sel.size) return; const kill = new Set(sel); edit('Delete notes', () => { const c = clip(); c.notes = c.notes.filter((n) => !kill.has(n)); }); sel.clear(); draw(); };
   const copySel = () => { const ns = [...sel]; if (!ns.length) return; const t0 = Math.min(...ns.map((n) => n.t)); clipboard = ns.map((n) => ({ ...n, t: n.t - t0 })); };
   function paste(at = st.cursor) { if (!clipboard.length) return; const c = clip(); const t0 = floorB(at); sel.clear(); edit('Paste notes', () => { for (const n of clipboard) { const m = { ...n, t: t0 + n.t }; c.notes.push(m); sel.add(m); } const end = t0 + Math.max(...clipboard.map((n) => n.t + n.d)); st.cursor = end; ensureLength(end); }); }
@@ -202,13 +205,15 @@ export function createPianoRoll(api) {
     const { x, y } = local(e); const n = noteAt(x, y); const at = Math.max(0, floorB(fromX(x)));
     if (n) { if (!sel.has(n)) { sel.clear(); sel.add(n); draw(); } contextMenu(e, [
       { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: duplicateSel }, { label: 'Copy', icon: 'copy', shortcut: 'Ctrl+C', onClick: copySel },
+      { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSel },
       { label: 'Loudness', icon: 'volume-2', submenu: [['Soft', 0.45], ['Medium', 0.7], ['Loud', 0.95]].map(([l, v]) => ({ label: l, onClick: () => edit('Note loudness', () => { for (const s of sel) s.v = v; }) })) },
       { label: 'Transpose', icon: 'arrow-up-down', submenu: [[1, 'Up a half step'], [-1, 'Down a half step'], [12, 'Up an octave'], [-12, 'Down an octave']].map(([d, l]) => ({ label: l, onClick: () => transpose(d) })) },
       '-', { label: 'Delete', icon: 'trash-2', danger: true, shortcut: 'Del', onClick: deleteSel }]); return; }
     const k = api.key();
     contextMenu(e, [{ label: 'Paste here', icon: 'clipboard', disabled: !clipboard.length, onClick: () => paste(at) },
       { label: 'Add a chord here', icon: 'piano', submenu: diatonicChords(k, st.sevenths).map((d) => ({ label: d.name, hint: d.roman, onClick: () => insertChords([d], at) })) },
-      { label: 'Select all', shortcut: 'Ctrl+A', onClick: () => { for (const nn of notes()) sel.add(nn); draw(); } }]);
+      { label: 'Select all', shortcut: 'Ctrl+A', onClick: () => { for (const nn of notes()) sel.add(nn); draw(); } },
+      { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', disabled: !notes().length, onClick: invertSel }]);
   });
   function velocityDrag(e, x0) {
     const c = clip(); let started = false; const top = ch - VH + 8, hgt = VH - 12;
@@ -334,6 +339,7 @@ export function createPianoRoll(api) {
     el: root, open, close, draw, renderHead,
     get clipId() { return clipId; }, get recording() { return st.recording; },
     isOpen: () => !!clipId && !!clip(),
+    invertSelection: invertSel, get selectedCount() { return sel.size; },
     /** Called while the song plays: song time → playhead inside the pattern. */
     tick(beat) { playBeat = beat; draw(); },
     stopped() { playBeat = null; if (st.recording) { st.recording = false; for (const id of [...held.keys()]) noteOff(id); } renderHead(); draw(); },

@@ -8,7 +8,11 @@ const P = (id, label, min, max, value, step) => ({ id, label, min, max, value, s
 const C = (id, label, value) => ({ id, label, value, type: 'color' });
 
 export const EFFECTS = [
-  { id: 'chromakey', name: 'Chroma key (green screen)', cat: 'Keying', icon: 'droplet', params: [C('key', 'Key color', '#22c34a'), P('tolerance', 'Tolerance', 0, 100, 32), P('softness', 'Edge softness', 0, 100, 14), P('spill', 'Spill removal', 0, 100, 60), P('choke', 'Choke', -20, 20, 0)],
+  { id: 'chromakey', name: 'Chroma key (green screen)', cat: 'Keying', icon: 'droplet', params: [C('key', 'Key color', '#22c34a'), P('tolerance', 'Tolerance', 0, 100, 32), P('softness', 'Edge softness', 0, 100, 14), P('spill', 'Spill removal', 0, 100, 60), P('choke', 'Choke', -20, 20, 0),
+    // Exclude the subject picked with AI Select: green light reflected on a person is not keyed out (or tinted)
+    { id: 'protect', label: 'Keep the AI-selected subject whole', type: 'bool', value: false, tip: 'Nothing inside the person, animal or object you picked with AI Select is removed, even green light reflected on them' },
+    { ...P('protectEdge', 'Keyed edge on the subject', 0, 30, 4), showIf: (q) => !!q.protect, tip: 'How far in from the subject\'s outline the green screen still works, for clean edges (pixels)' },
+    { id: 'protectSpill', label: 'Still remove the green tint on the subject', type: 'bool', value: false, showIf: (q) => !!q.protect }],
     glsl: `
       vec4 c = texture(u_tex, uv);
       vec3 k = p_key;
@@ -22,6 +26,14 @@ export const EFFECTS = [
       if (k.g >= k.r && k.g >= k.b) col.g = mix(col.g, min(col.g, max(col.r, col.b)), p_spill / 100.0);
       else if (k.b >= k.r) col.b = mix(col.b, min(col.b, max(col.r, col.g)), p_spill / 100.0);
       else col.r = mix(col.r, min(col.r, max(col.g, col.b)), p_spill / 100.0);
+      // the excluded subject: fully kept, shrunk a little so its outline is still keyed cleanly
+      if (p_protect > 0.5 && u_hasMask > 0.5) {
+        float m = maskAt(uv); vec2 px = 1.0 / res;
+        if (p_protectEdge > 0.0 && m > 0.0) for (int i = 0; i < 8; i++) { float an = float(i) * 0.7853982; m = min(m, maskAt(uv + vec2(cos(an), sin(an)) * p_protectEdge * px)); }
+        float keep = smoothstep(0.4, 0.9, m);
+        a = max(a, keep);
+        col = mix(col, c.rgb, keep * (1.0 - p_protectSpill));
+      }
       out_c = vec4(col, c.a * a);` },
   { id: 'lumakey', name: 'Luma key', cat: 'Keying', icon: 'contrast', params: [P('threshold', 'Threshold', 0, 100, 20), P('softness', 'Softness', 0, 100, 10), { id: 'invert', label: 'Key out bright areas', type: 'bool', value: false }],
     glsl: `vec4 c = texture(u_tex, uv); float L = dot(c.rgb, vec3(0.299,0.587,0.114)); float t = p_threshold/100.0; float s = p_softness/100.0 + 0.001; float a = smoothstep(t, t + s, L); if (p_invert > 0.5) a = 1.0 - smoothstep(1.0 - t - s, 1.0 - t, L); out_c = vec4(c.rgb, c.a * a);` },

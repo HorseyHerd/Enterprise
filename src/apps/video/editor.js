@@ -269,6 +269,7 @@ export async function createEditor(ctx, mode) {
       { label: 'Split at playhead', icon: 'scissors', shortcut: 'S', onClick: splitAtPlayhead },
       { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: duplicateSelected },
       { label: 'Copy', shortcut: 'Ctrl+C', onClick: copySel }, { label: 'Paste at playhead', shortcut: 'Ctrl+V', disabled: !clipboard, onClick: pasteClips },
+      { label: 'Select the other clips', icon: 'contrast', shortcut: mode === 'video' ? 'Ctrl+Shift+I' : undefined, title: 'Invert the clip selection', disabled: seqCtx.seq.clips.length < 2, onClick: () => { const sel = new Set(seqCtx.seq.selection || []); timeline.select(seqCtx.seq.clips.filter((x) => !sel.has(x.id)).map((x) => x.id)); } },
       '-',
       c.type === 'video' || c.type === 'audio' ? { label: 'Speed', icon: 'gauge', submenu: [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map((sp) => ({ label: sp + '×', checked: (c.speed || 1) === sp, onClick: () => setSpeed(c, sp) })) } : null,
       c.type === 'video' || c.type === 'audio' ? { label: c.muted ? 'Unmute clip' : 'Mute clip audio', icon: c.muted ? 'volume-2' : 'volume-x', onClick: () => E.edit('Mute clip', () => { c.muted = !c.muted; }) } : null,

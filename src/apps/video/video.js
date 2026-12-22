@@ -102,7 +102,14 @@ export default async function create(ctx) {
     host.append(...secs.filter(Boolean));
   };
 
-  E.extraClipMenu = (c) => c.type === 'video' ? ['-', { label: 'Detach audio', icon: 'audio-lines', onClick: () => detachAudio(E, c) }, { label: c.stab ? 'Stabilize again' : 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : [];
+  E.extraClipMenu = (c) => c.type === 'video' ? ['-', { label: 'Detach audio', icon: 'audio-lines', onClick: () => detachAudio(E, c) }, { label: c.stab ? 'Stabilize again' : 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } },
+    ...(c.mask?.assetId ? [{ label: 'Invert the AI selection', icon: 'contrast', checked: !!c.mask.invert, title: 'AI effects use everything except the subject you picked with AI Select', onClick: () => { const v = !c.mask.invert; E.edit(v ? 'Invert selection' : 'Selection back to the subject', () => { c.mask = { ...c.mask, invert: v }; }, { merge: false }); toast(v ? 'Selection inverted: AI effects now use everything except the subject.' : 'Selection is the subject again.'); } }] : [])] : [];
+  /** Invert selection (Ctrl+Shift+I): select every clip that is not selected, and nothing that is. */
+  function invertSelection() {
+    const s = E.seq; const sel = new Set(s.selection || []); const ids = s.clips.filter((c) => !sel.has(c.id)).map((c) => c.id);
+    E.select(ids);
+    toast(ids.length ? `Selected the other ${ids.length} clip${ids.length === 1 ? '' : 's'}` : 'Every clip was selected, so nothing is selected now.', { ms: 2500 });
+  }
 
   /* ---------- Empty state ---------- */
   ed.empty.append(emptyState({ icon: 'clapperboard', title: 'Start your video', text: 'Import or drop clips, music and photos. Click a clip in the library to add it at the playhead, then cut with S and add text.', actions: [button({ label: 'Import media', icon: 'upload', variant: 'primary', onClick: ed.importMedia }), button({ label: 'Add a title', icon: 'type', onClick: () => E.addText('title') })] }));
@@ -179,7 +186,7 @@ export default async function create(ctx) {
     onShow: () => { ed.show(); renderLeft(); },
     onHide: () => ed.hide(),
     onProject: () => ed.onProject(),
-    undo: () => ed.undo(), redo: () => ed.redo(),
+    undo: () => ed.undo(), redo: () => ed.redo(), invertSelection,
     receive,
     acceptFiles: async (files) => { const ok = files.filter((f) => /^(video|audio|image)\//.test(f.type)); if (!ok.length) return false; for (const f of ok) { const a = await project.assets.add(f); await E.addAsset(a.id); } return true; },
     sendTargets: () => [
@@ -189,7 +196,7 @@ export default async function create(ctx) {
     ],
     menus: () => [
       { label: 'File', items: [{ label: 'Import media…', icon: 'upload', onClick: ed.importMedia }, { label: 'Export video…', icon: 'download', shortcut: 'Ctrl+E', onClick: () => exportDialog(E) }, '-', { label: 'Save current frame', icon: 'camera', onClick: async () => { const b = await E.frameBlob(); await project.assets.add(b, { name: 'Frame.png' }); toast('Frame saved', { kind: 'ok' }); } }] },
-      { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: () => ed.undo() }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: () => ed.redo() }, '-', { label: 'Split at playhead', icon: 'scissors', shortcut: 'S', onClick: () => E.splitAtPlayhead() }, { label: 'Delete', shortcut: 'Delete', onClick: () => E.deleteSelected(false) }, { label: 'Ripple delete', shortcut: 'Shift+Delete', onClick: () => E.deleteSelected(true) }, { label: 'Select all clips', onClick: () => E.select(E.seq.clips.map((c) => c.id)) }] },
+      { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: () => ed.undo() }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: () => ed.redo() }, '-', { label: 'Split at playhead', icon: 'scissors', shortcut: 'S', onClick: () => E.splitAtPlayhead() }, { label: 'Delete', shortcut: 'Delete', onClick: () => E.deleteSelected(false) }, { label: 'Ripple delete', shortcut: 'Shift+Delete', onClick: () => E.deleteSelected(true) }, { label: 'Select all clips', onClick: () => E.select(E.seq.clips.map((c) => c.id)) }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }] },
       { label: 'Insert', items: [...TEXT_STYLES.map((s) => ({ label: 'Text: ' + s.name, icon: 'type', onClick: () => E.addText(s.id) })), '-', { label: 'Color background', icon: 'square', onClick: () => E.addGenerated('color', { fill: { type: 'solid', color: '#111827' }, track: 'v1' }) }, { label: 'Particles', icon: 'sparkles', onClick: () => E.addGenerated('particles', { particles: { kind: 'snow', amount: 60, speed: 50, size: 50, color: '#fff' } }) }, { label: 'Adjustment layer', icon: 'sliders-horizontal', onClick: () => E.addGenerated('adjustment', { color: {}, track: 'v2' }) }, { label: 'Voiceover…', icon: 'mic', onClick: voiceover }] },
       { label: 'AI', items: aiMenu() },
     ],

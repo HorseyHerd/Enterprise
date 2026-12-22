@@ -12,9 +12,9 @@ void main() { v_uv = a_pos; vec3 p = u_m * vec3(a_pos, 1.0); gl_Position = vec4(
 const HEAD = `#version 300 es
 precision highp float;
 in vec2 v_uv; out vec4 out_c; uniform sampler2D u_tex; uniform vec2 res; uniform float time; uniform vec2 u_dir;
-uniform sampler2D u_mask; uniform vec4 u_maskCell; uniform float u_hasMask; uniform mat3 u_srcFromFrame;
+uniform sampler2D u_mask; uniform vec4 u_maskCell; uniform float u_hasMask; uniform float u_maskInv; uniform mat3 u_srcFromFrame;
 float rand(vec2 co) { return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453); }
-float maskAt(vec2 fuv) { if (u_hasMask < 0.5) return 1.0; vec3 s3 = u_srcFromFrame * vec3(fuv, 1.0); vec2 s = s3.xy / s3.z; if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 0.0; return texture(u_mask, u_maskCell.xy + s * u_maskCell.zw).a; }
+float maskAt(vec2 fuv) { if (u_hasMask < 0.5) return 1.0; vec3 s3 = u_srcFromFrame * vec3(fuv, 1.0); vec2 s = s3.xy / s3.z; if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 0.0; float m = texture(u_mask, u_maskCell.xy + s * u_maskCell.zw).a; return u_maskInv > 0.5 ? 1.0 - m : m; }
 `;
 const COPY_FS = HEAD + `uniform float u_alpha; void main() { vec2 uv = v_uv; vec4 c = texture(u_tex, uv); out_c = vec4(c.rgb, c.a * u_alpha); }`;
 // Shape masks live in the layer's own (source) space, so they move, scale and turn with it.
@@ -219,7 +219,7 @@ export class Compositor {
         const passes = fx.twoPass ? [[1, 0], [0, 1]] : [[0, 0]];
         for (const [dx, dy] of passes) {
           this.use(prog); this.common(time); this.set2('u_dir', dx, dy);
-          this.set1('u_hasMask', L.mask ? 1 : 0); if (L.mask) { const c = L.mask.cell; this.set4('u_maskCell', c[0], c[1], c[2], c[3]); this.setM('u_srcFromFrame', inv); }
+          this.set1('u_hasMask', L.mask ? 1 : 0); this.set1('u_maskInv', L.mask?.invert ? 1 : 0); if (L.mask) { const c = L.mask.cell; this.set4('u_maskCell', c[0], c[1], c[2], c[3]); this.setM('u_srcFromFrame', inv); }
           for (const p of fx.params) {
             const v = e.params?.[p.id] ?? p.value;
             if (p.type === 'color') { const [r, g, b] = hexToRgb(v); this.set3('p_' + p.id, r / 255, g / 255, b / 255); }

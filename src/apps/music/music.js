@@ -1080,6 +1080,10 @@ export default async function create(ctx) {
     onHide: () => { stop(); stopBeat(); if (recording) stopRecording(); for (const m of [...midiHeld.keys()]) noteIn(m, 0, false); },
     onProject: () => { stop(); stopBeat(); dropLive(); if (dock === 'roll') roll.close(); dock = null; st = project.data('audio', () => ({ sessions: [], active: null })); buffers.clear(); decoded.clear(); peaks.clear(); if (!st.sessions.length) newSession(); else openSession(st.active || st.sessions[0].id); },
     undo: () => history.undo(), redo: () => history.redo(),
+    invertSelection: () => {
+      if (!roll.isOpen()) { toast('Invert selection works on notes: double-click a melody clip to open its notes, select some, then press Ctrl+Shift+I to select all the others.', { ms: 5000 }); return; }
+      const n = roll.invertSelection(); toast(n ? `Selected the other ${n} note${n === 1 ? '' : 's'}` : 'Every note was selected, so nothing is selected now.', { ms: 2000 });
+    },
     acceptFiles: async (files) => { const au = files.filter((f) => f.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac|aac|opus|mid|midi)$/i.test(f.name)); if (!au.length) return false; if (!S) newSession(); for (const f of au) { if (/\.midi?$/i.test(f.name)) await importMidi(f); else await addFile(f, selTrack); } return true; },
     receive: async (p) => { if (p.kind === 'asset' && p.assetId) await addAsset(p.assetId); else if (p.kind === 'audio' && p.blob) { const a = await project.assets.add(p.blob, { name: p.name || 'Audio', type: 'audio' }); await addAsset(a.id); } else if (p.kind === 'starter') songStarter(); else if (p.kind === 'beat') toggleBeat(true); },
     sendTargets: () => S?.clips.length ? [{ app: 'video', label: 'Send the mix to the Video timeline', run: () => exportMenu()[1].onClick() }] : [],

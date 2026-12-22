@@ -293,8 +293,21 @@ export default async function create(ctx) {
     T('search_files', 'Search code', 'Find lines containing text (case-insensitive) across all files.', { query: { type: 'string' } }, async ({ query }) => { const q = query.toLowerCase(); const out = []; for (const [k, v] of Object.entries(st.files)) { if (v == null) continue; v.split('\n').forEach((l, i) => { if (l.toLowerCase().includes(q) && out.length < 200) out.push(`${k}:${i + 1}: ${l.trim()}`); }); } return out.join('\n') || 'No matches'; }, { summarize: (a) => a.query }),
   ];
 
+  /** Invert selection: select all the text outside the current selection (as several selections). */
+  function invertSelection() {
+    if (!view) return;
+    const { state } = view; const len = state.doc.length;
+    const rs = state.selection.ranges.filter((r) => !r.empty).map((r) => [r.from, r.to]).sort((a, b) => a[0] - b[0]);
+    if (!rs.length) { view.dispatch({ selection: CM.EditorSelection.single(0, len) }); view.focus(); toast('Nothing was selected, so everything is selected now.', { ms: 2000 }); return; }
+    const out = []; let at = 0;
+    for (const [a, b] of rs) { if (a > at) out.push(CM.EditorSelection.range(at, a)); at = Math.max(at, b); }
+    if (at < len) out.push(CM.EditorSelection.range(at, len));
+    if (!out.length) { view.dispatch({ selection: CM.EditorSelection.cursor(state.selection.main.head) }); view.focus(); toast('Everything was selected, so nothing is selected now.', { ms: 2000 }); return; }
+    view.dispatch({ selection: CM.EditorSelection.create(out, 0), scrollIntoView: true }); view.focus();
+    toast(`Selected everything else (${out.length} part${out.length === 1 ? '' : 's'}). Typing or deleting now changes all of them.`, { ms: 3000 });
+  }
   return {
-    el,
+    el, invertSelection,
     onShow: () => { view.requestMeasure(); },
     onProject: () => { st = project.data('code', () => ({ files: {}, open: [], active: null, folder: null, runTarget: 'auto' })); states.clear(); current = null; renderTree(); renderTabs(); if (st.active) openFile(st.active); else emptyEd.style.display = ''; },
     undo: () => CM.undo(view), redo: () => CM.redo(view),

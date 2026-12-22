@@ -305,7 +305,8 @@ export default async function create(ctx) {
   return {
     el: E.el,
     onShow: () => { E.onShow(); renderBottom(); }, onHide: () => { stop(); E.onHide(); }, onProject: () => { stop(); E.onProject(); },
-    undo: () => E.undo(), redo: () => E.redo(),
+    undo: () => E.undo(), redo: () => E.redo(), invertSelection: () => E.invertSelection(),
+    editor: E, // the scene editor (selection, objects)
     acceptFiles: (files) => E.acceptFiles(files),
     receive: async (p) => {
       if (p.kind === 'script' && p.code) { let r = E.selected; if (!r) { r = E.addObject(newRecord('empty', { name: p.name || 'Script holder' }), { ground: false }); } const s = { id: 'scr_' + Math.random().toString(36).slice(2, 8), name: p.name || 'Script', code: p.code }; E.edit('Add script', () => { r.scripts = [...(r.scripts || []), s]; }); E.select(r.id); activeScript = s.id; bottomTab = 'script'; renderBottom(); }

@@ -124,7 +124,7 @@ function buildMenu() {
       { label: 'Command Palette', accelerator: 'CmdOrCtrl+K', click: send('palette') },
       { label: 'AI Assistant', accelerator: 'CmdOrCtrl+J', click: send('toggle-ai') },
       { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
-      { type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' },
+      { type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools', accelerator: isMac ? 'Alt+Cmd+I' : 'F12' }, // keeps Ctrl+Shift+I free for Invert selection
     ] },
     { label: 'Apps', submenu: [{ label: 'Home', click: send('open:home') }, { type: 'separator' }, ...APPS.map(([id, label], i) => ({ label, accelerator: i < 9 ? `CmdOrCtrl+${i + 1}` : undefined, click: send('open:' + id) }))] },
     { role: 'windowMenu' },
