@@ -106,6 +106,14 @@ export const QUESTIONS = [
     context: (v) => ({ brief: 'When drawing diagrams for them, keep to the main steps (few shapes).', balanced: 'When drawing diagrams for them, use a moderate number of steps.', detailed: 'When drawing diagrams for them, include detailed steps and branches.' })[v],
   },
   {
+    id: '3d.renderLook', app: '3d', label: 'Look of new scenes (3D)', after: { event: '3d.render', count: 2 },
+    text: 'When you render in 3D, what look do you usually want?',
+    options: [{ value: 'clean', label: 'Clean' }, { value: 'natural', label: 'Natural' }, { value: 'cinematic', label: 'Cinematic' }],
+    why: 'New scenes will start with that look, and you can change it any time on the Render tab. This scene stays as it is.',
+    learned: (v) => ({ clean: 'New scenes will start clean, without contact shadows.', natural: 'New scenes will start with soft contact shadows.', cinematic: 'New scenes will start with contact shadows and depth of field.' })[v],
+    context: (v) => `For 3D renders they like a ${{ clean: 'clean, simple', natural: 'natural', cinematic: 'cinematic (depth of field)' }[v]} look.`,
+  },
+  {
     id: 'ai.answerLength', app: '*', label: 'Length of AI answers', after: { event: 'ai.reply', count: 3 },
     text: 'Do you like my answers short or detailed?',
     options: [{ value: 'short', label: 'Short' }, { value: 'detailed', label: 'Detailed' }, { value: 'depends', label: 'Depends on the question' }],

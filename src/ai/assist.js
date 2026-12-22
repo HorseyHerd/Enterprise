@@ -2,6 +2,8 @@
 // It understands requests like "make it brighter", "add a title that says Hello" or
 // "how do I remove a green screen" by matching them to app commands and built-in help.
 
+import { APPS, appById } from '../apps/registry.js';
+
 const SYN = {
   brighter: 'brightness up increase', lighter: 'brightness up', darker: 'brightness down decrease', dim: 'brightness down',
   warmer: 'temperature warm', cooler: 'temperature cool', colder: 'temperature cool', saturated: 'saturation', vivid: 'saturation vibrance',
@@ -97,7 +99,14 @@ export const HELP = [
   { k: 'game engine make game visual scripting nodes', a: 'Open **Enterprise Engine** and pick a template. Select an object, then add behavior with the **Script** tab (JavaScript) or the **Visual Script** tab (drag nodes like On Key Pressed → Move). Press **Play** to test.' },
   { k: 'multiplayer online lan game friends', a: 'In **Enterprise Engine**, open Game Settings and turn on **Multiplayer**. Press Play, then share the room name. Friends on your network join through your computer; for internet play, set a relay address in Settings → Multiplayer.' },
   { k: 'server host website start server', a: 'Open **Enterprise Server** to host a Code project as a website, run a Node or Python server with live logs, or open multiplayer rooms. It shows the address other devices on your network can use.' },
-  { k: '3d model cube sphere material render', a: 'In **Enterprise 3D**, add shapes from the toolbar, move them with the gizmo (W move, E rotate, R scale), and set materials in the Inspector. Use **Render** to make a high-quality image you can send to Photo.' },
+  { k: '3d model cube sphere material render blender maya cinema', a: 'In **Enterprise 3D**, add shapes from the toolbar, move them with the gizmo (W move, E rotate, R scale), and set materials in the Inspector. Use **Render** to make a high-quality image you can send to Photo.' },
+  { k: 'edit mode point vertex vertices edge face extrude inset bevel loop cut merge separate polygon mesh low poly model shape', a: 'Select a shape in **Enterprise 3D** and press **Tab** (or click **Edit shape**). **1**, **2** and **3** pick points, edges or faces; Shift+click adds, Alt+click takes a whole loop. **Ctrl+E** extrudes, **I** insets, **Ctrl+B** bevels, **Ctrl+R** adds a loop cut, **M** merges and **P** separates; W, E and R move, turn and scale what you selected, and **O** turns on soft selection. Press **Tab** when you are done.' },
+  { k: 'modifier subdivide subdivision smooth round model mirror array repeat bend twist taper thickness solidify bumpy displace rock nondestructive', a: 'Select a shape in **Enterprise 3D** and use **Add modifier** in the Inspector\'s **Modifiers** section: **Smooth (subdivide)**, **Mirror** (model one half), **Repeat**, **Thickness**, **Bend**, **Twist**, **Taper**, **Bumpy surface** and more. They stay editable: turn one off, change its settings, reorder them, or **Apply** to make it part of the shape.' },
+  { k: 'sculpt sculpting clay brush draw grab inflate flatten pinch crease symmetry organic face creature zbrush', a: 'Select a shape in **Enterprise 3D** and click **Sculpt**. Drag on the shape to paint with a brush: **1–8** pick Draw, Clay, Smooth, Grab, Inflate, Flatten, Pinch or Crease. **[** and **]** change the size (with Shift, the strength), hold **Ctrl** to reverse a brush and **Shift** to smooth, and **X** turns mirroring on or off. Drag beside the shape to turn the view; **Tab** when done.' },
+  { k: 'character person people human man woman child kid mannequin robot add body hair clothes outfit skin avatar', a: 'In **Enterprise 3D** (and Engine), choose **Add ▸ Character** and pick a person, a mannequin or a robot, or a child, cartoon, tall or strong body. Change the hair, clothes, skin and colors in the Inspector (**Look and body**, **Clothes and hair**, **Colors**). Or ask the AI, for example “add a person who waves hello”.' },
+  { k: 'pose posing character arm leg hand foot joint bend ik mirror ready made preset sit wave point stand', a: 'Select a character and press **Tab** (or click **Pose**). Drag the dot on a hand or foot and the arm or leg follows; click any joint to turn it (E) or move it (W). **Mirror** swaps left and right, and **Stand straight** resets. Right-click a character for **Ready-made pose** (wave, point, cheer, sit, hero, fight and more). Press **Tab** when you are done.' },
+  { k: 'animate animation keyframe key frame add set timeline motion character render video mp4 walk run wave dance jump spin bounce playhead easing in between', a: 'In **Enterprise 3D**, use the timeline at the bottom: move the playhead, change something and press **K** to set a key, and the in-betweens are filled in smoothly. **Space** plays, the arrow keys step a frame, ↑ and ↓ jump between keys, and right-click keys to change how they move (ease in, bounce, step…). For a quick start, select an object and click **Motion** for ready-made motions; characters can walk, run, wave, dance, jump and more, and **Walk along its path** plants their feet between position keys. **Render ▸ Render animation** makes an MP4.' },
+  { k: 'render quality ambient occlusion ao contact shadow depth field dof blur background focus bokeh lens realistic photoreal cinematic', a: 'Open the **Render** tab on the right in **Enterprise 3D**. Under **Picture quality**, **Soft contact shadows** darkens creases and the places where things touch, and **Depth of field** keeps one thing sharp (pick it in **Focus on**) while softly blurring what is nearer or farther; **Blur** sets how much. They are used by Render image, Render animation and turntables.' },
   { k: 'spreadsheet formula sum average chart', a: 'In **Enterprise Spreadsheets**, type = to start a formula, like =SUM(A1:A10). Select data and click **Chart** to make a bar, line or pie chart. Ask AI to write a formula from a description.' },
   { k: 'design poster flyer social post instagram story logo card invitation thumbnail youtube graphic template canva banner certificate', a: 'Open **Enterprise Design**. Pick a size (Instagram post, story, YouTube thumbnail, A4 or Letter poster, logo, card…) or start from one of the 20 templates. Add text, shapes, lines, photo frames and 2,000+ icons from the panels on the left, then change colors, fonts and effects on the right. **Download** saves PNG, JPG, SVG or a print-ready PDF.' },
   { k: 'design resize magic resize story post size change format another size', a: 'In **Enterprise Design**, click **Resize** in the toolbar (or the size next to the name). Pick a new size and choose **Make a resized copy** (keeps the original) or **Resize this design**. Everything is scaled and moved to fit; backgrounds and bands stretch edge to edge.' },
@@ -126,18 +135,57 @@ export const HELP = [
   { k: 'document write ai rewrite improve grammar', a: 'In **Enterprise Writings**, select text and right-click → **AI** to improve, shorten, expand, fix grammar or change tone. The offline Proofread checks spelling and style with no model at all.' },
   { k: 'local ai model download offline free no limits llama', a: 'Open **Settings → AI models & keys** and download a model under **Enterprise Local AI**. It runs on your computer with llama.cpp: private, free and unlimited, and works offline after the download. Qwen2.5 Coder 7B is recommended for coding.' },
   { k: 'api key openai anthropic claude gemini bring your own', a: 'Open **Settings → AI models & keys**, choose a provider (Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter…) and paste your key. Keys are stored only on this computer and sent only to that provider.' },
-  { k: 'audio music song beat record instrument piano guitar chords melody autotune tune vocal pitch midi', a: 'Open **Enterprise Music** to record from a microphone, play 22 built-in instruments (piano, guitars, strings, synths, bells…) in the piano roll, add chords from the song key, make beats with five drum kits, and tune vocals with **Autotune**. **Song starter** sets up chords, bass and drums for you to build on. Send the mix to Enterprise Video as a music or voice track.' },
+  { k: 'audio music song beat record voice microphone sing instrument piano guitar chords melody autotune tune vocal pitch midi', a: 'Open **Enterprise Music** to record from a microphone, play 22 built-in instruments (piano, guitars, strings, synths, bells…) in the piano roll, add chords from the song key, make beats with five drum kits, and tune vocals with **Autotune**. **Song starter** sets up chords, bass and drums for you to build on. Send the mix to Enterprise Video as a music or voice track.' },
   { k: 'send to switch app carry over handoff', a: 'Every app shares one project. Use **Send to** in the top bar to carry work into another app, for example a video frame into Photo, a document into Presents, or a chart into Writings. Switching apps never loses your place.' },
   { k: 'shortcut keyboard command palette search', a: 'Press **Ctrl+K** (⌘K on Mac) to search every command, or just type what you want, like “make it brighter”. Ctrl+J opens the AI assistant.' },
   { k: 'project save export backup', a: 'Enterprise saves automatically. Use the project menu (top right) to rename, create, open, export a portable **.enterprise** file, or import one.' },
 ];
 
-export function helpAnswer(query) {
-  const qt = tokens(query); if (!qt.size) return null;
+/** A gentler word root for help questions, so "shapes", "shape" and "shaping" (or "keyframes" and "keyframe") meet. */
+function root(w) {
+  if (w.length <= 3) return w;
+  let s = w;
+  if (s.endsWith('ies')) s = s.slice(0, -3) + 'y';
+  else if (/(s|x|z|ch|sh)es$/.test(s)) s = s.slice(0, -2);
+  else if (s.endsWith('s') && !/(ss|us|is)$/.test(s)) s = s.slice(0, -1);
+  if (s.endsWith('ied') && s.length > 4) s = s.slice(0, -3) + 'y';
+  else {
+    const m = s.match(/(ing|ed|er)$/);
+    if (m && s.length - m[0].length >= 3) { s = s.slice(0, -m[0].length); if (/([^aeiouldfsz])\1$/.test(s)) s = s.slice(0, -1); }
+  }
+  if (s.length > 2 && s.endsWith('e')) s = s.slice(0, -1);
+  return s;
+}
+/** The words of a question that matter, each with its synonyms: a word counts once however many synonyms it has. */
+function wordGroups(text) {
+  const words = [...new Set(text.toLowerCase().replace(/["“”].*?["“”]/g, ' ').replace(/[^a-z0-9%\s-]/g, ' ').split(/\s+/).filter((w) => w && !STOP.has(w)))];
+  return words.map((w) => new Set([root(w), ...(SYN[w] ? SYN[w].split(' ').map(root) : [])]));
+}
+const NAMED = APPS.filter((a) => a.id !== 'home' && a.id !== 'ai').map((a) => ({ app: a, words: [a.short, ...(a.alias || [])].map((x) => root(x.toLowerCase())) }));
+const helpInfo = new Map();
+function info(e) { // its words, and the apps its answer is about
+  let i = helpInfo.get(e);
+  if (!i) helpInfo.set(e, (i = { keys: new Set(e.k.split(' ').map(root)), apps: new Set(NAMED.filter((n) => e.a.includes(n.app.name)).map((n) => n.app.id)) }));
+  return i;
+}
+/** The built-in answer to a how-to question, or null. app (an app id) is where you are: a question that names an app ("…in Video") is about that one. */
+export function helpAnswer(query, app = null) {
+  const groups = wordGroups(query); if (!groups.length) return null;
+  const said = [...query.toLowerCase().matchAll(/\b(?:in|into|inside|using|from|to|enterprise)\s+(?:the\s+)?([a-z0-9]+)|\b([a-z0-9]+)\s+app\b/g)].map((m) => root(m[1] || m[2]));
+  const named = NAMED.filter((n) => n.words.some((w) => said.includes(w))).map((n) => n.app); // "…in Video", "Enterprise Photo", "the 3D app"
+  const here = app ? appById(app) : null;
+  const target = named.length ? (named.find((a) => a.id === here?.id) || named[0]) : here;
+  const targetWords = target ? NAMED.find((n) => n.app.id === target.id)?.words || [] : [];
   let best = null, bestScore = 0;
   for (const e of HELP) {
-    const et = new Set(e.k.split(' ').map(stem)); let s = 0; for (const t of qt) if (et.has(t)) s++;
-    const score = s / Math.sqrt(qt.size);
+    const { keys, apps } = info(e);
+    let s = 0; for (const g of groups) { for (const t of g) if (keys.has(t)) { s++; break; } }
+    if (!s) continue;
+    let score = s / Math.sqrt(groups.length);
+    if (target) { // answers for the app the question is about come first; answers only about other apps count for less
+      if (apps.size ? apps.has(target.id) : targetWords.some((w) => keys.has(w))) score += 0.3;
+      else if (apps.size) score *= 0.6;
+    }
     if (score > bestScore) { bestScore = score; best = e; }
   }
   return bestScore >= 0.6 ? best.a : null;
@@ -146,7 +194,7 @@ export function helpAnswer(query) {
 export function registerAssist(commands) {
   commands.addResolver((q, app) => {
     const res = interpret(q, commands.available(), app);
-    const help = /^(how|what|where|why|can i|is there)\b/i.test(q) ? helpAnswer(q) : null;
+    const help = /^(how|what|where|why|can i|is there)\b/i.test(q) ? helpAnswer(q, app) : null;
     if (help) res.unshift({ title: 'How to: ' + q, icon: 'circle-help', hint: 'Help', run: () => import('../core/shell.js').then(({ shell }) => shell.send('ai', { kind: 'help', text: q, answer: help })) });
     return res;
   });

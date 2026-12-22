@@ -1,6 +1,6 @@
 // Editor viewport shared by Enterprise 3D and Enterprise Engine.
 import * as THREE from 'three';
-import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass } from 'three/addons';
+import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass, GTAOPass, BokehPass } from 'three/addons';
 import { buildObject, applyTransform, setupEnvironment, poseAt, DEG, loadFont, geometryKey } from './build.js';
 import { animSettings } from './anim.js';
 
@@ -227,10 +227,38 @@ export class Viewport {
     r.outputColorSpace = THREE.SRGBColorSpace; r.shadowMap.enabled = this.renderer.shadowMap.enabled; r.shadowMap.type = THREE.PCFSoftShadowMap; r.toneMapping = this.renderer.toneMapping; r.toneMappingExposure = this.renderer.toneMappingExposure;
     return r;
   }
-  composerFor(r, cam, width, height) {
-    const c = new EffectComposer(r); c.setSize(width, height); c.addPass(new RenderPass(this.scene, cam));
-    const bloom = this.doc?.settings?.bloom || 0; if (bloom > 0) c.addPass(new UnrealBloomPass(new THREE.Vector2(width, height), bloom, 0.4, 0.82));
-    c.addPass(new OutputPass()); c.addPass(new SMAAPass(width, height)); return c;
+  /**
+   * The finished look for renders: soft contact shadows (ambient occlusion, on unless settings.ao is false), glow,
+   * depth of field (settings.dof: focus on settings.dofFocus or on what the middle of the picture shows), smooth edges.
+   */
+  composerFor(r, cam, width, height, { still = false } = {}) {
+    const s = this.doc?.settings || {}; const c = new EffectComposer(r); c.setSize(width, height); c.addPass(new RenderPass(this.scene, cam));
+    if (s.ao !== false) {
+      const ao = new GTAOPass(this.scene, cam, width, height); const d = this.focusDepth(cam, null); // its reach suits what the camera is looking at
+      ao.updateGtaoMaterial({ radius: THREE.MathUtils.clamp(0.06 * d, 0.12, 1.5), distanceExponent: 1, thickness: 1, scale: 1, samples: still ? 32 : 16 });
+      ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: still ? 8 : 5, rings: 2, samples: still ? 24 : 16 }); // stills take longer for a smoother result
+      ao.blendIntensity = THREE.MathUtils.clamp(s.aoStrength ?? 1, 0, 2); c.addPass(ao);
+    }
+    const bloom = s.bloom || 0; if (bloom > 0) c.addPass(new UnrealBloomPass(new THREE.Vector2(width, height), bloom, 0.4, 0.82));
+    let bokeh = null; if (s.dof) { bokeh = new BokehPass(this.scene, cam, { focus: 5, aperture: 0.002, maxblur: 0.01 }); c.addPass(bokeh); }
+    c.addPass(new OutputPass()); c.addPass(new SMAAPass(width, height));
+    const dispose = c.dispose.bind(c); c.dispose = () => { for (const p of c.passes) p.dispose?.(); dispose(); }; // the passes' own buffers too
+    if (bokeh) { // focus again every frame: the camera and the subject can move
+      const blur = THREE.MathUtils.clamp(s.dofBlur ?? 0.5, 0, 1); const render = c.render.bind(c);
+      c.render = (dt) => { const f = this.focusDepth(cam, s.dofFocus); const u = bokeh.uniforms; u.focus.value = f; u.aperture.value = (0.02 * blur) / Math.max(0.1, f); u.maxblur.value = 0.003 + 0.017 * blur; u.nearClip.value = cam.near; u.farClip.value = cam.far; render(dt); };
+    }
+    return c;
+  }
+  /** How far in front of the camera (along its view) an object is, or what the middle of the picture shows. */
+  focusDepth(cam, id) {
+    cam.updateMatrixWorld(); const from = cam.getWorldPosition(new THREE.Vector3()), fwd = cam.getWorldDirection(new THREE.Vector3());
+    const o = id ? this.objects.get(id) : null;
+    if (o) { const b = new THREE.Box3().setFromObject(o); if (!b.isEmpty()) return Math.max(0.05, b.getCenter(new THREE.Vector3()).sub(from).dot(fwd)); }
+    const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(0, 0), cam);
+    const shown = (x) => { for (let p = x; p; p = p.parent) if (!p.visible) return false; return true; };
+    const hit = ray.intersectObjects(this.content.children, true).find((hh) => hh.object.isMesh && shown(hh.object));
+    if (hit) return Math.max(0.05, hit.point.clone().sub(from).dot(fwd));
+    return Math.max(0.5, this.orbit.target.clone().sub(from).dot(fwd));
   }
   /** Environment maps belong to the renderer that made them, so offscreen renders get their own. */
   withEnvFor(r, fn) {
@@ -246,7 +274,7 @@ export class Viewport {
     const r = this.offscreen(width, height); const cam = this.camera.clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
     for (const l of this.content.children) l.traverse((x) => { if (x.isLight && x.shadow) { x.userData.ms = x.shadow.mapSize.x; x.shadow.mapSize.set(4096, 4096); x.shadow.map?.dispose(); x.shadow.map = null; } });
     try {
-      this.withEnvFor(r, () => this.withHelpersHidden(() => { if (transparent) { this.scene.background = null; r.setClearColor(0, 0); r.render(this.scene, cam); } else { const c = this.composerFor(r, cam, width, height); c.render(); c.dispose?.(); } }));
+      this.withEnvFor(r, () => this.withHelpersHidden(() => { if (transparent) { this.scene.background = null; r.setClearColor(0, 0); r.render(this.scene, cam); } else { const c = this.composerFor(r, cam, width, height, { still: true }); c.render(); c.dispose?.(); } }));
       return await new Promise((res) => r.domElement.toBlob(res, 'image/png'));
     } finally {
       for (const l of this.content.children) l.traverse((x) => { if (x.isLight && x.shadow && x.userData.ms) { x.shadow.mapSize.set(x.userData.ms, x.userData.ms); x.shadow.map?.dispose(); x.shadow.map = null; } });

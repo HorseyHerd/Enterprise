@@ -15,6 +15,8 @@ export const commands = {
   run(id, arg) { const c = cmds.get(id); if (c && (!c.when || c.when())) return c.run(arg); },
   available() { const app = contextApp(); return [...cmds.values()].filter((c) => (!c.app || c.app === app) && (!c.when || c.when())); },
   setContext(fn) { contextApp = fn; },
+  /** The app you are working in (its id), or null. */
+  currentApp: () => contextApp(),
   addResolver(fn) { resolvers.add(fn); return () => resolvers.delete(fn); },
   openPalette: (q) => openPalette(q),
 };

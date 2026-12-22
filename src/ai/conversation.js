@@ -199,7 +199,7 @@ export function createConversation(opts) {
 
   function offlineReply(text) {
     const am = { role: 'assistant', uiOnly: true, content: '' };
-    const help = helpAnswer(text);
+    const help = helpAnswer(text, commands.currentApp());
     const acts = interpret(text, commands.available());
     if (acts.length && acts[0].score > 0.9) { acts[0].run(); am.content = `Done: **${acts[0].title}**.`; }
     else if (help) am.content = help;

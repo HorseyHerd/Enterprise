@@ -180,7 +180,7 @@ export function createSceneEditor(ctx, opts = {}) {
     doc.settings ||= {}; vp.setCameraState(doc.camera); refresh(); if (!quiet) project.touch('scenes');
   }
   function addScene(tpl) {
-    const s = tpl ? tpl.make() : newScene('Untitled scene'); if (tpl) s.name = tpl.name;
+    const s = tpl ? tpl.make() : newScene('Untitled scene'); if (tpl) s.name = tpl.name; opts.prepareScene?.(s);
     st.scenes.unshift(s); openScene(s.id); toast(`Opened “${s.name}”`, { ms: 1600 });
   }
   function sceneMenu() {
@@ -735,7 +735,7 @@ export function createSceneEditor(ctx, opts = {}) {
     const p = progress({ title: 'Rendering animation…' }); const t0 = performance.now();
     try {
       const out = await vp.renderAnimation({ width: w, height: hh, cameraId: R.camera || null, format: R.format, signal: p.signal, onProgress: (f) => { const el = (performance.now() - t0) / 1000, left = f > 0.03 ? Math.round((el / f) * (1 - f)) : null; p.set(f, `${Math.round(f * 100)}%${left != null ? ` · about ${left < 60 ? left + ' s' : Math.ceil(left / 60) + ' min'} left` : ''}`); } });
-      p.close(); if (!out || p.cancelled) return;
+      p.close(); if (!out || p.cancelled) return; opts.rendered?.('animation');
       const name = `${doc.name} animation.${out.ext}`; const url = URL.createObjectURL(out.blob);
       modal({ title: 'Your animation', width: 820, body: h('video', { src: url, controls: true, autoplay: true, loop: true, style: 'width:100%;border-radius:8px;background:#000' }), onClose: () => setTimeout(() => URL.revokeObjectURL(url), 500),
         actions: [{ label: 'Save video', icon: 'download', onClick: () => { platform.download(out.blob, name); return false; } },
@@ -837,6 +837,21 @@ export function createSceneEditor(ctx, opts = {}) {
           if (t != null) tl.expand(); if (poseMode.active) poseMode.refresh(); else renderRight();
           return { ok: true, pose: preset || 'custom', ...(t != null ? { keyedAt: t, poseKeys: (r.keys?.pose || []).map((k) => k.t) } : {}), ...(bad.length ? { skipped: bad } : {}) };
         }, ['object']),
+      T('add_modifier', 'Add a modifier', `Add a modifier to a shape: a change on top of it that stays editable. modifier: ${Object.entries(MODIFIERS).map(([k, m]) => `${k} (${m.desc.replace(/\.$/, '')}; settings ${Object.entries(m.params).map(([p, v]) => `${p}=${v}`).join(', ')})`).join('; ')}. Give settings to change them, e.g. {"levels": 3} or {"axis": "z"}. They apply in order, so add subdivide last to round off the result.`,
+        { object: { type: 'string' }, modifier: { type: 'string' }, settings: { type: 'object' } },
+        async (a) => {
+          const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
+          if (r.type !== 'mesh') return { error: `${r.name} is not a shape. Modifiers work on shapes.` };
+          const def = MODIFIERS[a.modifier]; if (!def) return { error: 'Unknown modifier. Use one of: ' + Object.keys(MODIFIERS).join(', ') };
+          const m = { type: a.modifier }; const skipped = [];
+          for (const [k, v] of Object.entries(a.settings && typeof a.settings === 'object' ? a.settings : {})) {
+            const d = def.params[k]; if (d === undefined) { skipped.push(k); continue; }
+            if (typeof d === 'boolean') m[k] = !!v; else if (k === 'axis') { if (['x', 'y', 'z'].includes(String(v).toLowerCase())) m[k] = String(v).toLowerCase(); else skipped.push(k); }
+            else if (isFinite(+v)) m[k] = k === 'levels' ? clamp(Math.round(+v), 0, 4) : k === 'count' ? clamp(Math.round(+v), 1, 200) : k === 'iterations' ? clamp(Math.round(+v), 1, 50) : +v; else skipped.push(k);
+          }
+          edit('AI: ' + def.label.toLowerCase(), () => { r.modifiers = [...(r.modifiers || []).map((x) => ({ ...x })), m]; });
+          return { ok: true, modifiers: r.modifiers.map((x) => x.type), ...(skipped.length ? { skipped } : {}) };
+        }, ['object', 'modifier']),
       T('walk_path', 'Walk a character along a path', 'Make a character walk or run through points on the ground. It gets position keys along the path and matching steps: its feet stay planted and it turns to face where it goes. points: [[x, z], ...] in meters (it starts from where it stands). speed: walk (default), run, or meters per second. start: when it sets off, in seconds (default: the playhead).',
         { object: { type: 'string' }, points: { type: 'array', items: { type: 'array', items: { type: 'number' } }, description: '[[x, z], [x, z], ...]' }, speed: { type: 'string', description: 'walk, run, or meters per second such as "2"' }, start: { type: 'number' } },
         async (a) => {
@@ -908,7 +923,7 @@ export function createSceneEditor(ctx, opts = {}) {
     // animation
     get timeline() { return tl; }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
     cameraFromView, toggleLookThrough: () => toggleLookThrough(), get lookThrough() { return vp.lookThrough; }, activeCamera, setActiveCamera, frame: (id) => vp.frame(id),
-    renderAnimationDialog: () => renderAnimationDialog(),
+    renderAnimationDialog: () => renderAnimationDialog(), renderAnimation: (o = {}) => { const st = A.animSettings(doc); return runAnimationRender({ size: o.size || st.size || '1920x1080', camera: o.camera ?? activeCamera() ?? '', format: o.format || st.format || 'mp4' }); }, activeCamera: () => activeCamera(),
   };
   const editMode = createEditMode(E);
   const poseMode = createPoseMode(E);
