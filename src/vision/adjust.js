@@ -50,8 +50,8 @@ export const PRESETS = [
 ];
 export const presetParams = (preset) => ({ ...defaultAdjust(), ...(preset.p || {}) });
 
-const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-function hueRGB(h) { h = ((h % 360) + 360) % 360 / 60; const x = 1 - Math.abs((h % 2) - 1); const [r, g, b] = h < 1 ? [1, x, 0] : h < 2 ? [x, 1, 0] : h < 3 ? [0, 1, x] : h < 4 ? [0, x, 1] : h < 5 ? [x, 0, 1] : [1, 0, x]; return [r, g, b]; }
+export const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+export function hueRGB(h) { h = ((h % 360) + 360) % 360 / 60; const x = 1 - Math.abs((h % 2) - 1); const [r, g, b] = h < 1 ? [1, x, 0] : h < 2 ? [x, 1, 0] : h < 3 ? [0, 1, x] : h < 4 ? [0, x, 1] : h < 5 ? [x, 0, 1] : [1, 0, x]; return [r, g, b]; }
 
 /** Apply adjustments to ImageData in place-safe way (returns new ImageData). mask (optional Float32) limits the effect. */
 export function applyAdjust(img, p, { mask = null } = {}) {
@@ -150,7 +150,29 @@ export const FILTERS = [
   { id: 'threshold', name: 'Threshold', params: [{ id: 'level', label: 'Level', min: 0, max: 255, value: 128 }] },
   { id: 'invert', name: 'Invert colors', params: [] },
   { id: 'halftone', name: 'Halftone', params: [{ id: 'size', label: 'Dot size', min: 3, max: 30, value: 8 }] },
+  { id: 'unsharp', name: 'Unsharp mask', params: [{ id: 'amount', label: 'Amount', min: 0, max: 300, value: 120 }, { id: 'radius', label: 'Radius', min: 0.5, max: 20, value: 1.5, step: 0.5 }, { id: 'threshold', label: 'Threshold', min: 0, max: 60, value: 3 }] },
+  { id: 'highpass', name: 'High pass', params: [{ id: 'radius', label: 'Radius', min: 0.5, max: 40, value: 4, step: 0.5 }] },
+  { id: 'median', name: 'Dust & scratches', params: [{ id: 'radius', label: 'Radius', min: 1, max: 8, value: 2 }, { id: 'threshold', label: 'Threshold', min: 0, max: 100, value: 12 }] },
+  { id: 'zoomblur', name: 'Radial zoom blur', params: [{ id: 'amount', label: 'Amount', min: 1, max: 60, value: 18 }, { id: 'cx', label: 'Center left–right', min: 0, max: 100, value: 50 }, { id: 'cy', label: 'Center top–bottom', min: 0, max: 100, value: 50 }] },
+  { id: 'vignette', name: 'Vignette', params: [{ id: 'amount', label: 'Amount', min: -100, max: 100, value: 45 }, { id: 'size', label: 'Size', min: 10, max: 100, value: 60 }] },
 ];
+
+/** Median of a (2r+1)² square around each pixel for one channel (Huang's sliding histogram). */
+function medianChannel(d, w, h, c, r) {
+  const out = new Uint8Array(w * h); const hist = new Uint32Array(256); const half = ((2 * r + 1) * (2 * r + 1)) >> 1;
+  const px = (x, y) => d[((Math.min(h - 1, Math.max(0, y))) * w + Math.min(w - 1, Math.max(0, x))) * 4 + c];
+  for (let y = 0; y < h; y++) {
+    hist.fill(0); for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) hist[px(dx, y + dy)]++;
+    let m = 0, lt = 0; // m: current median, lt: how many values are below m
+    for (let x = 0; x < w; x++) {
+      if (x > 0) for (let dy = -r; dy <= r; dy++) { const a = px(x - r - 1, y + dy), b = px(x + r, y + dy); hist[a]--; if (a < m) lt--; hist[b]++; if (b < m) lt++; }
+      while (lt > half) { m--; lt -= hist[m]; }
+      while (lt + hist[m] <= half) { lt += hist[m]; m++; }
+      out[y * w + x] = m;
+    }
+  }
+  return out;
+}
 
 /** Apply a filter to a canvas (returns a new canvas). */
 export function applyFilter(canvas, id, p = {}) {
@@ -161,6 +183,17 @@ export function applyFilter(canvas, id, p = {}) {
     case 'pixelate': { const s = Math.max(2, p.size ?? 12); const t = new OffscreenCanvas(Math.ceil(w / s), Math.ceil(h / s)); const tx = t.getContext('2d'); tx.imageSmoothingEnabled = true; tx.drawImage(canvas, 0, 0, t.width, t.height); x.imageSmoothingEnabled = false; x.drawImage(t, 0, 0, w, h); return out; }
     case 'motion': { const L = p.length ?? 24, a = ((p.angle ?? 0) * Math.PI) / 180; const steps = Math.min(48, Math.max(4, Math.round(L / 2))); x.globalAlpha = 1 / steps; for (let i = 0; i < steps; i++) { const t = (i / (steps - 1) - 0.5) * L; x.globalAlpha = 1 / (i + 1); x.drawImage(canvas, Math.cos(a) * t, Math.sin(a) * t); } x.globalAlpha = 1; return out; }
     case 'invert': x.filter = 'invert(1)'; x.drawImage(canvas, 0, 0); x.filter = 'none'; return out;
+    case 'zoomblur': { // average of copies scaled up around the center
+      const amt = (p.amount ?? 18) / 100, cx = ((p.cx ?? 50) / 100) * w, cy = ((p.cy ?? 50) / 100) * h; const steps = 28;
+      for (let i = 0; i < steps; i++) { const k = 1 + (amt * i) / (steps - 1); x.globalAlpha = 1 / (i + 1); x.setTransform(k, 0, 0, k, cx * (1 - k), cy * (1 - k)); x.drawImage(canvas, 0, 0); }
+      x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'destination-in'; x.drawImage(canvas, 0, 0); x.globalCompositeOperation = 'source-over'; return out;
+    }
+    case 'vignette': { // darken (or lighten, below 0) toward the corners; keeps transparency
+      const a = (p.amount ?? 45) / 100, size = (p.size ?? 60) / 100; const r = Math.hypot(w, h) / 2;
+      x.drawImage(canvas, 0, 0); const g = x.createRadialGradient(w / 2, h / 2, r * size * 0.6, w / 2, h / 2, r);
+      const c = a >= 0 ? '0,0,0' : '255,255,255'; g.addColorStop(0, `rgba(${c},0)`); g.addColorStop(1, `rgba(${c},${Math.abs(a)})`);
+      x.globalCompositeOperation = 'source-atop'; x.fillStyle = g; x.fillRect(0, 0, w, h); x.globalCompositeOperation = 'source-over'; return out;
+    }
   }
   const img = getData(); const n = w * h; const d = img.data; const o = new ImageData(w, h); const od = o.data;
   const conv = (k, bias = 0, gray = false) => { for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) { let r = 0, g = 0, b = 0; for (let ky = -1; ky <= 1; ky++) for (let kx = -1; kx <= 1; kx++) { const sx = Math.min(w - 1, Math.max(0, xx + kx)), sy = Math.min(h - 1, Math.max(0, y + ky)); const s = (sy * w + sx) * 4, kv = k[(ky + 1) * 3 + kx + 1]; r += d[s] * kv; g += d[s + 1] * kv; b += d[s + 2] * kv; } const j = (y * w + xx) * 4; if (gray) { const v = (r + g + b) / 3 + bias; od[j] = od[j + 1] = od[j + 2] = v; } else { od[j] = r + bias; od[j + 1] = g + bias; od[j + 2] = b + bias; } od[j + 3] = d[j + 3]; } };
@@ -184,6 +217,20 @@ export function applyFilter(canvas, id, p = {}) {
     }
     case 'noise': { const a = (p.amount ?? 20) * 1.2; for (let i = 0; i < n * 4; i += 4) { const z = (Math.random() - 0.5) * a; for (let c = 0; c < 3; c++) od[i + c] = d[i + c] + (p.mono === false ? (Math.random() - 0.5) * a : z); od[i + 3] = d[i + 3]; } break; }
     case 'emboss': conv([-2, -1, 0, -1, 1, 1, 0, 1, 2], 0); break;
+    case 'unsharp': { // sharpen only where the difference to the blurred copy is above the threshold (keeps skies and skin smooth)
+      const amt = (p.amount ?? 120) / 100; const th = p.threshold ?? 3;
+      const t = new OffscreenCanvas(w, h); const tx = t.getContext('2d', { willReadFrequently: true }); tx.filter = `blur(${p.radius ?? 1.5}px)`; tx.drawImage(canvas, 0, 0); const bl = tx.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < n * 4; i += 4) { for (let c = 0; c < 3; c++) { const diff = d[i + c] - bl[i + c]; od[i + c] = Math.abs(diff) * 2 >= th ? d[i + c] + diff * amt : d[i + c]; } od[i + 3] = d[i + 3]; } break;
+    }
+    case 'highpass': { // keeps only the detail; set the layer to Overlay or Soft light to sharpen with it
+      const t = new OffscreenCanvas(w, h); const tx = t.getContext('2d', { willReadFrequently: true }); tx.filter = `blur(${p.radius ?? 4}px)`; tx.drawImage(canvas, 0, 0); const bl = tx.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < n * 4; i += 4) { for (let c = 0; c < 3; c++) od[i + c] = 128 + d[i + c] - bl[i + c]; od[i + 3] = d[i + 3]; } break;
+    }
+    case 'median': { // dust & scratches: replace pixels that stand out from their neighborhood's median
+      const r = Math.max(1, Math.round(p.radius ?? 2)); const th = p.threshold ?? 12;
+      for (let c = 0; c < 3; c++) { const med = medianChannel(d, w, h, c, r); for (let i = 0; i < n; i++) od[i * 4 + c] = Math.abs(d[i * 4 + c] - med[i]) > th ? med[i] : d[i * 4 + c]; }
+      for (let i = 0; i < n; i++) od[i * 4 + 3] = d[i * 4 + 3]; break;
+    }
     case 'edges': { const lum = luminance(d, n); const g = gradient(lum, w, h); for (let i = 0; i < n; i++) { const v = Math.min(255, g[i] * 400); od[i * 4] = od[i * 4 + 1] = od[i * 4 + 2] = 255 - v; od[i * 4 + 3] = d[i * 4 + 3]; } break; }
     case 'posterize': { const L = p.levels ?? 5; const s = 255 / (L - 1); for (let i = 0; i < n * 4; i += 4) { for (let c = 0; c < 3; c++) od[i + c] = Math.round(d[i + c] / s) * s; od[i + 3] = d[i + 3]; } break; }
     case 'threshold': { const t = p.level ?? 128; for (let i = 0; i < n * 4; i += 4) { const v = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) >= t ? 255 : 0; od[i] = od[i + 1] = od[i + 2] = v; od[i + 3] = d[i + 3]; } break; }

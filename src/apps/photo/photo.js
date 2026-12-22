@@ -2,7 +2,11 @@
 import { h, clear, injectCSS, debounce, makeCanvas, canvasToBlob, loadImage, kbd, isTyping, mod, uid, clamp, rafThrottle } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, slider, select, toggle, segmented, colorInput, tabs, section, contextMenu, dropdown, modal, ask, toast, progress, emptyState, num, textInput, sep, field, swatchRow } from '../../core/ui.js';
-import { PhotoDoc, BLEND_MODES, cloneCanvas, renderTextLayer } from './doc.js';
+import { PhotoDoc, BLEND_MODES, cloneCanvas, renderTextLayer, makeMask } from './doc.js';
+import { adjEditor, histogramView, ADJ_CSS } from './adjust-ui.js';
+import { writePSD, readPSD } from './psd.js';
+import { writeTIFF } from './tiff.js';
+import { ADJ_KINDS, kindName, defaultParams, renderAdjustment, histogram, isIdentity, CURVE_PRESETS, BW_PRESETS, GRADIENT_MAPS, autoLevels } from '../../vision/colorops.js';
 import { Viewport, createTools, selectionCanvas } from './tools.js';
 import { WARP_PRESETS } from './transform.js';
 import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FILTERS, applyFilter, upscale, smartCrop, isNeutral } from '../../vision/adjust.js';
@@ -16,15 +20,17 @@ import { learn } from '../../core/learn.js';
 import { ai } from '../../ai/ai.js';
 import { CSS } from './photo-css.js';
 
-const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
+const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
+const isPSD = (f) => /\.psd$/i.test(f?.name || '') || f?.type === 'image/vnd.adobe.photoshop';
 
 export default async function create(ctx) {
-  injectCSS('photo', CSS);
+  injectCSS('photo', CSS); injectCSS('photo-adjust', ADJ_CSS);
   const { project, shell, platform } = ctx;
   const state = project.data('photo', () => ({ docs: [], activeId: null }));
   let docs = []; let doc = null;
   let tool = 'aiselect'; let spaceHand = false;
   let adjust = defaultAdjust(); let previewSrc = null; let filterSel = null; let filterParams = {};
+  let adjKind = 'adjust'; const opParams = {}; let histView = null; let lookName = ''; let adjEd = null;
 
   /* ---------- Layout ---------- */
   const optionsBar = h('div.app-toolbar.photo-options');
@@ -40,6 +46,12 @@ export default async function create(ctx) {
   const el = h('div.photo', optionsBar, h('div.app-layout', vtools, h('div.app-center', tabsBar, h('div.photo-stage-wrap', stage, empty, zoomLabel)), side));
   view.onZoom = (z) => (zoomLabel.textContent = Math.round(z * 100) + '%');
 
+  /* ---------- Fast drawing while you work ---------- */
+  // During a drag on a big image, adjustment layers are drawn from a smaller copy; redraw sharp when it stops.
+  function sharpen() { if (doc?._proxyUsed) { doc.interactive = false; doc.render(); view.draw(); } }
+  const settle = debounce(() => { if (doc) { doc.interactive = false; sharpen(); } }, 220);
+  function liveRender() { if (!doc) return; doc.interactive = true; doc.render(); view.draw(); settle(); }
+
   /* ---------- Tool context shared with tools.js ---------- */
   const T = {
     get doc() { return doc; }, view,
@@ -49,9 +61,26 @@ export default async function create(ctx) {
     cropRect: null, cropAspect: 0, cloneSource: null, cloneOffset: null, cloneAligned: true, cloneSampleAll: true,
     shapeKind: 'rectangle', shapeStroke: 0, shapeRadius: 0, cursor: null,
     tfKeep: true, warpN: 4, liquifyMode: 'push', liquifySize: 120, liquifyStrength: 0.6,
+    toneMode: 'dodge', toneRange: 'mid', toneStrength: 0.3, smudgeMode: 'blur', smudgeStrength: 0.5,
     toast: (m, k) => toast(m, { kind: k || 'info' }),
     setFg: (c) => { T.fg = c; renderTools(); }, setBg: (c) => { T.bg = c; renderTools(); },
-    canPaint: () => { const l = doc?.active; if (!l) return false; if (l.locked) { toast('This layer is locked.', { kind: 'warn' }); return false; } if (!l.visible) { toast('This layer is hidden.', { kind: 'warn' }); return false; } return true; },
+    // maskOk: the tool can paint on a layer mask (brush, eraser, fill, gradient).
+    canPaint: ({ maskOk = false } = {}) => {
+      const l = doc?.active; if (!l) return false;
+      if (l.locked) { toast('This layer is locked.', { kind: 'warn' }); return false; }
+      if (!l.visible) { toast('This layer is hidden.', { kind: 'warn' }); return false; }
+      if (l.mask && (doc.maskEdit || l.type === 'adjust')) {
+        if (maskOk) return true;
+        toast(l.type === 'adjust' ? 'Adjustment layers have no pixels. Paint where the adjustment shows with the Brush, Eraser, Fill or Gradient.' : 'You are editing the layer mask. Click the picture thumbnail in Layers to edit the picture.', { kind: 'warn' }); return false;
+      }
+      if (l.type === 'adjust') {
+        if (maskOk) { doc.addMask(l, 'reveal'); return true; } // painting on an adjustment layer paints where it shows
+        toast('Adjustment layers have no pixels. Choose a picture layer, or use the Brush to paint where the adjustment shows.', { kind: 'warn' }); return false;
+      }
+      return true;
+    },
+    /** Where paint goes: the active layer's pixels, or its mask. */
+    paintTarget: () => { const l = doc.active; const m = !!l.mask && (doc.maskEdit || l.type === 'adjust'); return { layer: l, canvas: m ? l.mask : l.canvas, mask: m }; },
     runAISelect: (points, e, prompt, box) => doAISelect(points, e, prompt, box),
     smartHover: (p, e) => smartHover(p, e),
     healFrom: (mc) => healWith(mc),
@@ -65,11 +94,12 @@ export default async function create(ctx) {
   let pointerDown = false;
   view.canvas.addEventListener('pointerdown', (e) => {
     if (!doc) return; if (e.button === 2) return;
-    view.canvas.setPointerCapture(e.pointerId); pointerDown = true;
+    view.canvas.setPointerCapture(e.pointerId); pointerDown = true; doc.interactive = true;
     const t = e.button === 1 || spaceHand ? 'hand' : tool; tools[t].down?.(e, view.toDoc(e));
   });
   view.canvas.addEventListener('pointermove', (e) => { if (!doc) return; const t = spaceHand || (pointerDown && e.buttons === 4) ? 'hand' : tool; tools[t].move?.(e, view.toDoc(e)); });
-  view.canvas.addEventListener('pointerup', (e) => { if (!doc) return; pointerDown = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); });
+  view.canvas.addEventListener('pointerup', (e) => { if (!doc) return; pointerDown = false; doc.interactive = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); sharpen(); });
+  view.canvas.addEventListener('pointercancel', () => { pointerDown = false; if (doc) { doc.interactive = false; sharpen(); } });
   view.canvas.addEventListener('pointerleave', () => { T.cursor = null; if (tool === 'aiselect') smartHover(null); view.draw(); });
   view.canvas.addEventListener('wheel', (e) => {
     if (!doc) return; e.preventDefault(); const r = view.canvas.getBoundingClientRect();
@@ -132,6 +162,8 @@ export default async function create(ctx) {
     clear(optionsBar);
     const t = tools[tool];
     optionsBar.append(h('div.photo-tool-name', icon(t.icon, 15), t.name), sep());
+    const onMask = doc?.active?.mask && (doc.maskEdit || doc.active.type === 'adjust');
+    if (onMask && ['brush', 'eraser', 'fill', 'gradient'].includes(tool)) optionsBar.append(h('span.chip.mask-chip', { dataset: { tip: 'You are painting on the layer mask. Click the picture thumbnail in Layers to paint on the picture.' } }, icon('square-dashed', 13), 'Mask: white shows, black hides'), sep());
     const brushOpts = () => [
       h('span.opt-label', 'Size'), num({ value: T.brush.size, min: 1, max: 1500, width: 60, onChange: (v) => { T.brush.size = v; view.draw(); } }),
       slider({ min: 1, max: 400, value: Math.min(400, T.brush.size), onInput: (v) => { T.brush.size = v; view.draw(); }, cls: 'opt-slider' }).el,
@@ -154,6 +186,24 @@ export default async function create(ctx) {
       case 'marquee': case 'ellipse': case 'lasso': optionsBar.append(h('span.opt-hint', 'Drag to select. Shift adds, Alt subtracts.'), ...selectionActions()); break;
       case 'wand': optionsBar.append(h('span.opt-label', 'Tolerance'), slider({ min: 0, max: 100, value: T.wandTolerance, onInput: (v) => (T.wandTolerance = v), cls: 'opt-slider sm' }).el, toggle({ label: 'Contiguous', value: T.wandContiguous, onChange: (v) => (T.wandContiguous = v) }), toggle({ label: 'All layers', value: T.wandAllLayers, onChange: (v) => (T.wandAllLayers = v) }), ...selectionActions()); break;
       case 'brush': optionsBar.append(...brushOpts()); break;
+      case 'tone': {
+        const dodgeBurn = T.toneMode === 'dodge' || T.toneMode === 'burn';
+        optionsBar.append(...[
+          segmented({ options: [['dodge', 'Lighten', 'sun'], ['burn', 'Darken', 'moon'], ['saturate', 'More color', 'palette'], ['desaturate', 'Less color', 'droplet']].map(([value, label, ic]) => ({ value, label, icon: ic })), value: T.toneMode, onChange: (v) => { T.toneMode = v; renderOptions(); } }),
+          dodgeBurn ? h('span.opt-label', 'Tones') : null,
+          dodgeBurn ? segmented({ options: [{ value: 'shadows', label: 'Shadows' }, { value: 'mid', label: 'Midtones' }, { value: 'highlights', label: 'Highlights' }], value: T.toneRange, onChange: (v) => (T.toneRange = v) }) : null,
+          h('span.opt-label', 'Size'), slider({ min: 1, max: 400, value: Math.min(400, T.brush.size), onInput: (v) => { T.brush.size = v; view.draw(); }, cls: 'opt-slider' }).el,
+          h('span.opt-label', 'Strength'), slider({ min: 1, max: 100, value: Math.round(T.toneStrength * 100), unit: '%', onInput: (v) => (T.toneStrength = v / 100), cls: 'opt-slider sm' }).el,
+          h('span.opt-hint', 'Hold Alt to do the opposite.')].filter(Boolean));
+        break;
+      }
+      case 'smudge':
+        optionsBar.append(
+          segmented({ options: [['blur', 'Blur', 'droplet'], ['sharpen', 'Sharpen', 'triangle'], ['smudge', 'Smudge', 'pointer']].map(([value, label, ic]) => ({ value, label, icon: ic })), value: T.smudgeMode, onChange: (v) => { T.smudgeMode = v; renderOptions(); } }),
+          h('span.opt-label', 'Size'), slider({ min: 1, max: 400, value: Math.min(400, T.brush.size), onInput: (v) => { T.brush.size = v; view.draw(); }, cls: 'opt-slider' }).el,
+          h('span.opt-label', 'Strength'), slider({ min: 5, max: 100, value: Math.round(T.smudgeStrength * 100), unit: '%', onInput: (v) => (T.smudgeStrength = v / 100), cls: 'opt-slider sm' }).el,
+          h('span.opt-hint', { blur: 'Paint to soften details, like skin or a busy background.', sharpen: 'Paint to bring out detail, like eyes.', smudge: 'Drag to push color, like a finger through wet paint.' }[T.smudgeMode]));
+        break;
       case 'eraser': optionsBar.append(...brushOpts()); break;
       case 'clone': optionsBar.append(...brushOpts(), toggle({ label: 'Aligned', value: T.cloneAligned, onChange: (v) => { T.cloneAligned = v; T.cloneOffset = null; } }), toggle({ label: 'All layers', value: T.cloneSampleAll, onChange: (v) => (T.cloneSampleAll = v) }), h('span.opt-hint', 'Alt+click sets the source')); break;
       case 'heal': optionsBar.append(h('span.opt-label', 'Size'), slider({ min: 2, max: 400, value: T.brush.size, onInput: (v) => { T.brush.size = v; view.draw(); }, cls: 'opt-slider' }).el, h('span.opt-hint', 'Paint over a blemish, wire or object. Enterprise fills it in on this computer.')); break;
@@ -257,7 +307,34 @@ export default async function create(ctx) {
   }
   function mediaItems() { const imgs = project.assets.list('image'); return imgs.length ? imgs.slice(-20).reverse().map((a) => ({ label: a.name, icon: 'image', onClick: () => openAsset(a.id) })) : [{ label: 'No images in this project yet', disabled: true }]; }
   async function openAsset(id) { const a = project.assets.get(id); const b = await project.assets.blob(id); if (b) openDoc(await PhotoDoc.fromImage(b, (a?.name || 'Image').replace(/\.\w+$/, ''))); }
-  async function openFile() { const files = await platform.openFiles({ accept: 'image/*', multiple: true }); for (const f of files) { openDoc(await PhotoDoc.fromImage(f, f.name.replace(/\.\w+$/, ''))); project.assets.add(f); } }
+  async function openFile() {
+    const files = await platform.openFiles({ accept: 'image/*,.psd', multiple: true });
+    for (const f of files) {
+      if (isPSD(f)) { await openPSD(f); continue; }
+      try { openDoc(await PhotoDoc.fromImage(f, f.name.replace(/\.\w+$/, ''))); project.assets.add(f); } catch { toast(`Could not open “${f.name}”. Enterprise Photo opens PNG, JPEG, WebP, GIF, BMP, AVIF and Photoshop (.psd) files.`, { kind: 'error', ms: 6000 }); }
+    }
+  }
+  /** Open a Photoshop file with its layers, masks, opacity and blend modes. */
+  async function openPSD(file) {
+    const busy = toast('Opening ' + file.name + '…', { ms: 0 });
+    try {
+      const psd = await readPSD(await file.arrayBuffer());
+      const d = new PhotoDoc({ name: file.name.replace(/\.psd$/i, ''), w: psd.width, h: psd.height });
+      const putMask = (l, m) => { // PSD masks: a rectangle of gray values plus a color for everything outside it
+        if (!m) return; const c = makeMask(d.w, d.h, m.def >= 128); const x = c.getContext('2d');
+        if (m.data && m.width > 0 && m.height > 0) { const id = x.createImageData(m.width, m.height); for (let i = 0; i < m.data.length; i++) { const j = i * 4; id.data[j] = id.data[j + 1] = id.data[j + 2] = 255; id.data[j + 3] = m.data[i]; } x.putImageData(id, m.left, m.top); }
+        l.mask = c; l.maskOn = !m.disabled;
+      };
+      if (!psd.layers.length) { const l = d.addLayer({ name: 'Background', record: false }); if (psd.merged) l.canvas.getContext('2d').putImageData(psd.merged, 0, 0); }
+      for (const L of psd.layers) {
+        const l = L.adj ? d.addLayer({ type: 'adjust', adj: L.adj, name: L.name, record: false }) : d.addLayer({ name: L.name || 'Layer', record: false });
+        if (!L.adj && L.pixels && L.width > 0 && L.height > 0) l.canvas.getContext('2d').putImageData(new ImageData(L.pixels, L.width, L.height), L.left, L.top);
+        l.opacity = L.opacity; l.blend = L.blend; l.visible = !L.hidden; putMask(l, L.mask);
+      }
+      d.history.clear(); d.maskEdit = false; d.render(); openDoc(d);
+      if (psd.notes.length) toast(psd.notes.join(' '), { kind: 'warn', ms: 9000 });
+    } catch (e) { toast(e.message || 'Could not open that Photoshop file.', { kind: 'error' }); } finally { busy(); }
+  }
   function newDialog() {
     const presets = [['HD 1920 × 1080', 1920, 1080], ['Square 1080 × 1080', 1080, 1080], ['Story 1080 × 1920', 1080, 1920], ['4K 3840 × 2160', 3840, 2160], ['A4 print 2480 × 3508', 2480, 3508], ['Thumbnail 1280 × 720', 1280, 720]];
     let w = 1920, hgt = 1080, bgMode = 'white', bgColor = '#ffffff';
@@ -271,14 +348,51 @@ export default async function create(ctx) {
   }
   function exportDialog() {
     withDoc(() => {
-      let fmt = 'image/png', q = 92, scale = 1;
+      let fmt = 'image/png', q = 92, scale = 1, compress = true;
       const qS = slider({ label: 'Quality', min: 30, max: 100, value: q, unit: '%', onInput: (v) => (q = v) });
-      modal({ title: 'Export image', icon: 'download', width: 440, body: h('div.stack',
-        field('Format', segmented({ options: [{ value: 'image/png', label: 'PNG' }, { value: 'image/jpeg', label: 'JPEG' }, { value: 'image/webp', label: 'WebP' }], value: fmt, onChange: (v) => (fmt = v) })),
-        field('Size', segmented({ options: [{ value: '0.5', label: '50%' }, { value: '1', label: '100%' }, { value: '2', label: '200%' }], value: '1', onChange: (v) => (scale = +v) })), qS.el,
-        h('div.muted.small', `${doc.w * scale} × ${doc.h * scale}px. PNG keeps transparency.`)),
-        actions: [{ label: 'Cancel' }, { label: 'Export', primary: true, onClick: async () => { const b = await doc.toBlob(fmt, q / 100, scale); await platform.download(b, `${doc.name}.${fmt.split('/')[1].replace('jpeg', 'jpg')}`); } }] });
+      const sizeS = segmented({ options: [{ value: '0.5', label: '50%' }, { value: '1', label: '100%' }, { value: '2', label: '200%' }], value: '1', onChange: (v) => { scale = +v; info(); } });
+      const compT = toggle({ label: 'Compress (smaller file, no quality loss)', value: true, onChange: (v) => (compress = v) });
+      const note = h('div.muted.small'); const sizeF = field('Size', sizeS);
+      const info = () => {
+        const psd = fmt === 'psd'; const lossy = fmt === 'image/jpeg' || fmt === 'image/webp';
+        qS.el.style.display = lossy ? '' : 'none'; compT.style.display = fmt === 'image/tiff' ? '' : 'none'; sizeF.style.display = psd ? 'none' : '';
+        const adj = doc.layers.some((l) => l.type === 'adjust');
+        note.textContent = psd ? `${doc.w} × ${doc.h}px with ${doc.layers.length} layer${doc.layers.length > 1 ? 's' : ''}, masks, opacity and blend modes. Opens in Photoshop, GIMP, Affinity and Krita.${adj ? ' Adjustment layers are saved as picture layers that look the same.' : ''}`
+          : `${Math.round(doc.w * scale)} × ${Math.round(doc.h * scale)}px. ` + ({ 'image/png': 'PNG keeps transparency.', 'image/jpeg': 'JPEG is smallest for photos (no transparency).', 'image/webp': 'WebP is small and keeps transparency.', 'image/tiff': 'TIFF is lossless and used for print. Keeps transparency.' }[fmt]);
+      };
+      modal({ title: 'Export image', icon: 'download', width: 480, body: h('div.stack',
+        field('Format', segmented({ options: [{ value: 'image/png', label: 'PNG' }, { value: 'image/jpeg', label: 'JPEG' }, { value: 'image/webp', label: 'WebP' }, { value: 'image/tiff', label: 'TIFF' }, { value: 'psd', label: 'PSD (layers)' }], value: fmt, onChange: (v) => { fmt = v; info(); } })),
+        sizeF, qS.el, compT, note),
+        actions: [{ label: 'Cancel' }, { label: 'Export', primary: true, onClick: () => exportAs(fmt, { q, scale, compress }) }] });
+      info();
     });
+  }
+  async function exportAs(fmt, { q = 92, scale = 1, compress = true } = {}) {
+    const busy = fmt === 'psd' || fmt === 'image/tiff' ? toast('Preparing the file…', { ms: 0 }) : null;
+    try {
+      if (fmt === 'psd') { await platform.download(psdBlob(), `${doc.name}.psd`); return; }
+      if (fmt === 'image/tiff') {
+        let c = doc.flatten(); if (scale !== 1) { const s = makeCanvas(Math.round(c.width * scale), Math.round(c.height * scale)); const x = s.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, s.width, s.height); c = s; }
+        await platform.download(await writeTIFF(c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height), { compress }), `${doc.name}.tif`); return;
+      }
+      const b = await doc.toBlob(fmt, q / 100, scale); await platform.download(b, `${doc.name}.${fmt.split('/')[1].replace('jpeg', 'jpg')}`);
+    } catch (e) { toast(e.message || 'Export failed.', { kind: 'error' }); } finally { busy?.(); }
+  }
+  /** A layered Photoshop file of the open image. */
+  function psdBlob() {
+    const get = (c) => c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h);
+    const maskOf = (l) => { if (!l.mask) return null; const d = get(l.mask).data; const m = new Uint8Array(doc.w * doc.h); for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3]; return m; };
+    const layers = [];
+    for (const l of doc.layers) {
+      let img;
+      if (l.type === 'adjust') { // other apps cannot use Enterprise's adjustment layers: save how it looks as a picture layer
+        const under = doc.compositeUnder(l); const out = makeCanvas(doc.w, doc.h); const x = out.getContext('2d'); x.drawImage(under, 0, 0);
+        if (l.adj && !isIdentity(l.adj)) { x.globalCompositeOperation = 'source-atop'; x.drawImage(renderAdjustment(under, l.adj, l.blend), 0, 0); }
+        img = get(out);
+      } else img = get(l.canvas);
+      layers.push({ name: l.type === 'adjust' ? `${l.name} (adjustment, flattened)` : l.name, imageData: img, opacity: l.opacity, blend: l.type === 'adjust' ? 'source-over' : l.blend, hidden: !l.visible, mask: maskOf(l), maskDisabled: l.maskOn === false });
+    }
+    return writePSD({ width: doc.w, height: doc.h, layers, merged: get(doc.flatten()) });
   }
   async function saveToLibrary() { await withDoc(async () => { const b = await doc.toBlob(); await project.assets.add(b, { name: doc.name + '.png' }); toast('Saved to the project’s media library', { kind: 'ok' }); }); }
 
@@ -435,14 +549,15 @@ export default async function create(ctx) {
   }
   function keepSelectionOnly() {
     withDoc(() => {
-      if (!doc.selection) return; const l = doc.active; const commit = doc.beginEdit(l, 'Remove background'); const x = l.canvas.getContext('2d');
+      if (!doc.selection || !T.canPaint()) return; const l = doc.active; const commit = doc.beginEdit(l, 'Remove background'); const x = l.canvas.getContext('2d');
       x.globalCompositeOperation = 'destination-in'; x.drawImage(selectionCanvas(doc), 0, 0); x.globalCompositeOperation = 'source-over'; commit();
       doc.setSelection(null, 'Deselect'); renderOptions();
     });
   }
   function layerFromSelection() {
     withDoc(() => {
-      const src = doc.active; const c = cloneCanvas(src.canvas); const sel = selectionCanvas(doc);
+      const src = doc.active; if (src.type === 'adjust') { toast('Choose a picture layer to copy from (this is an adjustment layer).', { kind: 'warn' }); return; }
+      const c = cloneCanvas(src.canvas); const sel = selectionCanvas(doc);
       if (sel) { const x = c.getContext('2d'); x.globalCompositeOperation = 'destination-in'; x.drawImage(sel, 0, 0); }
       doc.addLayer({ name: src.name + ' (selection)', canvas: c }); view.draw();
     });
@@ -490,7 +605,7 @@ export default async function create(ctx) {
     });
   }
   async function healWith(maskCanvas) {
-    const l = doc.active; const md = maskCanvas.getContext('2d').getImageData(0, 0, doc.w, doc.h).data;
+    if (!T.canPaint()) return; const l = doc.active; const md = maskCanvas.getContext('2d').getImageData(0, 0, doc.w, doc.h).data;
     let mask = new Float32Array(doc.w * doc.h); let any = false; for (let i = 0; i < mask.length; i++) { mask[i] = md[i * 4 + 3] > 20 ? 1 : 0; if (mask[i]) any = true; }
     if (!any) return; mask = morph(mask, doc.w, doc.h, 2);
     const busy = toast('Healing…', { ms: 0 });
@@ -524,24 +639,29 @@ export default async function create(ctx) {
       catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
     });
   }
+  /** Replace every layer's picture and mask with fn(canvas, isMask) (adjustment layers only have a mask). */
+  function eachCanvas(fn) { for (const l of doc.layers) { if (l.type !== 'adjust') l.canvas = fn(l.canvas, false); if (l.mask) l.mask = fn(l.mask, true); } }
   async function upscaleDoc() {
     await withDoc(async () => {
       if (doc.w * doc.h * 4 > 64e6) { toast('This image is already very large.', { kind: 'warn' }); return; }
-      const before = doc.structSnap(true); for (const l of doc.layers) { const up = upscale(l.canvas, 2); const c = makeCanvas(up.width, up.height); c.getContext('2d').drawImage(up, 0, 0); l.canvas = c; }
+      const before = doc.structSnap(true);
+      eachCanvas((src, isMask) => { if (isMask) { const c = makeCanvas(src.width * 2, src.height * 2); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height); return c; } const up = upscale(src, 2); const c = makeCanvas(up.width, up.height); c.getContext('2d').drawImage(up, 0, 0); return c; });
       doc.w *= 2; doc.h *= 2; doc.selection = null; doc.pushStruct('Upscale 2×', before, true); doc.changed(); view.fit(); toast(`Upscaled to ${doc.w} × ${doc.h}px`, { kind: 'ok' });
     });
   }
   function applyCrop() {
     const r = T.cropRect; if (!doc || !r) return; const x0 = Math.round(Math.max(0, r.x)), y0 = Math.round(Math.max(0, r.y)), w = Math.round(Math.min(doc.w - x0, r.w)), hh = Math.round(Math.min(doc.h - y0, r.h)); if (w < 2 || hh < 2) return;
     const before = doc.structSnap(true);
-    for (const l of doc.layers) { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(l.canvas, -x0, -y0); l.canvas = c; if (l.text) { l.text.x -= x0; l.text.y -= y0; } }
+    eachCanvas((src) => { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(src, -x0, -y0); return c; });
+    for (const l of doc.layers) if (l.text) { l.text.x -= x0; l.text.y -= y0; }
     doc.w = w; doc.h = hh; doc.selection = null; T.cropRect = null; doc.pushStruct('Crop', before, true); doc.changed(); view.fit(); setTool('move');
   }
   function transformDoc(kind) {
     withDoc(() => {
       const before = doc.structSnap(true); const rot = kind === 'cw' || kind === 'ccw';
       const nw = rot ? doc.h : doc.w, nh = rot ? doc.w : doc.h;
-      for (const l of doc.layers) { const c = makeCanvas(nw, nh); const x = c.getContext('2d'); x.translate(nw / 2, nh / 2); if (kind === 'cw') x.rotate(Math.PI / 2); if (kind === 'ccw') x.rotate(-Math.PI / 2); if (kind === 'fliph') x.scale(-1, 1); if (kind === 'flipv') x.scale(1, -1); x.drawImage(l.canvas, -doc.w / 2, -doc.h / 2); l.canvas = c; if (l.type === 'text') l.type = 'raster'; }
+      eachCanvas((src) => { const c = makeCanvas(nw, nh); const x = c.getContext('2d'); x.translate(nw / 2, nh / 2); if (kind === 'cw') x.rotate(Math.PI / 2); if (kind === 'ccw') x.rotate(-Math.PI / 2); if (kind === 'fliph') x.scale(-1, 1); if (kind === 'flipv') x.scale(1, -1); x.drawImage(src, -doc.w / 2, -doc.h / 2); return c; });
+      for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
       doc.w = nw; doc.h = nh; doc.selection = null; doc.pushStruct({ cw: 'Rotate right', ccw: 'Rotate left', fliph: 'Flip horizontal', flipv: 'Flip vertical' }[kind], before, true); doc.changed(); view.fit();
     });
   }
@@ -574,7 +694,9 @@ export default async function create(ctx) {
         const ox = anchor.includes('left') ? 0 : anchor.includes('right') ? w - doc.w : Math.round((w - doc.w) / 2);
         const oy = anchor.startsWith('top') ? 0 : anchor.startsWith('bottom') ? hh - doc.h : Math.round((hh - doc.h) / 2);
         const before = doc.structSnap(true);
-        for (const l of doc.layers) { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(l.canvas, ox, oy); l.canvas = c; if (l.type === 'text' && l.text) { l.text.x += ox; l.text.y += oy; } }
+        // New space is empty on picture layers and shown (white) on masks.
+        eachCanvas((src, isMask) => { const c = isMask ? makeMask(w, hh, true) : makeCanvas(w, hh); const x = c.getContext('2d'); if (isMask) x.clearRect(ox, oy, doc.w, doc.h); x.drawImage(src, ox, oy); return c; });
+        for (const l of doc.layers) if (l.type === 'text' && l.text) { l.text.x += ox; l.text.y += oy; }
         doc.w = w; doc.h = hh; doc.selection = null; doc.pushStruct('Canvas size', before, true); doc.changed(); view.fit();
       } }] });
     });
@@ -585,7 +707,8 @@ export default async function create(ctx) {
       const wI = num({ value: w, min: 1, max: 16000, width: 90, onChange: (v) => { w = v; if (lock) { hh = Math.round(v / ratio); hI.value = hh; } } });
       const hI = num({ value: hh, min: 1, max: 16000, width: 90, onChange: (v) => { hh = v; if (lock) { w = Math.round(v * ratio); wI.value = w; } } });
       modal({ title: 'Resize image', width: 400, body: h('div.stack', h('div.row', field('Width', wI), field('Height', hI)), toggle({ label: 'Keep proportions', value: true, onChange: (v) => (lock = v) })), actions: [{ label: 'Cancel' }, { label: 'Resize', primary: true, onClick: () => {
-        const before = doc.structSnap(true); for (const l of doc.layers) { const c = makeCanvas(w, hh); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(l.canvas, 0, 0, w, hh); l.canvas = c; if (l.type === 'text') l.type = 'raster'; }
+        const before = doc.structSnap(true); eachCanvas((src) => { const c = makeCanvas(w, hh); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, w, hh); return c; });
+        for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
         doc.w = w; doc.h = hh; doc.selection = null; doc.pushStruct('Resize image', before, true); doc.changed(); view.fit();
       } }] });
     });
@@ -610,33 +733,126 @@ export default async function create(ctx) {
   /* ---------- Right panel ---------- */
   let panel = 'layers';
   function renderPanel(full = true) {
-    if (full) clear(panelTabs).append(tabs({ items: [{ value: 'layers', label: 'Layers' }, { value: 'adjust', label: 'Adjust' }, { value: 'looks', label: 'Looks' }, { value: 'filters', label: 'Filters' }, { value: 'ai', label: 'AI' }, { value: 'history', label: 'History' }], value: panel, onChange: (v) => { if (!['adjust', 'looks', 'filters'].includes(v)) { clearPreview(); adjust = defaultAdjust(); filterSel = null; } panel = v; renderPanel(); }, cls: 'photo-tabs' }));
+    if (full) clear(panelTabs).append(tabs({ items: [{ value: 'layers', label: 'Layers' }, { value: 'adjust', label: 'Adjust' }, { value: 'looks', label: 'Looks' }, { value: 'filters', label: 'Filters' }, { value: 'ai', label: 'AI' }, { value: 'history', label: 'History' }], value: panel, onChange: (v) => { if (v !== panel) { clearPreview(); adjust = defaultAdjust(); filterSel = null; for (const k in opParams) delete opParams[k]; } panel = v; renderPanel(); }, cls: 'photo-tabs' }));
     if (!full && panel !== 'layers' && panel !== 'history') return;
-    clear(panelBody);
+    const same = panelBody.dataset.panel === panel; const scroll = panelBody.scrollTop; histView = null;
+    clear(panelBody); panelBody.dataset.panel = panel;
     if (!doc) { panelBody.append(h('div.muted.pad', 'Open an image to start.')); return; }
     ({ layers: layersPanel, adjust: adjustPanel, looks: looksPanel, filters: filtersPanel, ai: aiPanel, history: historyPanel })[panel]();
+    if (same) panelBody.scrollTop = scroll;
+  }
+  function thumbOfLayer(L, mask = false) {
+    const W = 44, H = 30; const c = makeCanvas(W, H); const x = c.getContext('2d'); const k = Math.min(W / doc.w, H / doc.h); const dx = (W - doc.w * k) / 2, dy = (H - doc.h * k) / 2;
+    if (mask) { x.fillStyle = '#000'; x.fillRect(dx, dy, doc.w * k, doc.h * k); }
+    x.drawImage(mask ? L.mask : L.canvas, dx, dy, doc.w * k, doc.h * k); return c;
+  }
+  /** Make L the active layer; onMask: paint on its mask instead of its picture. */
+  function selectLayer(L, onMask = false) {
+    onMask = !!(onMask && L.mask);
+    if (doc.activeId === L.id && doc.maskEdit === onMask) return;
+    if (doc.activeId !== L.id) { doc.activeId = L.id; doc.viewMask = false; tools[tool]?.layerChanged?.(); }
+    doc.maskEdit = onMask; doc.render(); view.draw(); renderPanel(false); renderOptions();
   }
   function layersPanel() {
     const l = doc.active;
     const list = h('div.layer-list');
     for (const L of [...doc.layers].reverse()) {
-      const thumb = makeCanvas(44, 30); const tx = thumb.getContext('2d'); const s = Math.min(44 / doc.w, 30 / doc.h); tx.drawImage(L.canvas, (44 - doc.w * s) / 2, (30 - doc.h * s) / 2, doc.w * s, doc.h * s);
-      list.append(h('div', { class: 'layer-row' + (L === l ? ' sel' : ''), onclick: () => { if (doc.activeId === L.id) return; doc.activeId = L.id; tools[tool]?.layerChanged?.(); renderPanel(false); renderOptions(); }, ondblclick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); }, oncontextmenu: (e) => contextMenu(e, layerMenu(L)) },
+      const isAdj = L.type === 'adjust'; const kind = isAdj ? ADJ_KINDS.find((k) => k.id === L.adj?.kind) : null;
+      const onMask = L === l && !!L.mask && (doc.maskEdit || isAdj);
+      const pic = isAdj ? h('div.layer-thumb.adj', { dataset: { tip: (kind?.name || 'Adjustment') + ' adjustment layer: changes the layers below it. Edit it below the list.' } }, icon(kind?.icon || 'sliders-horizontal', 16))
+        : h('div', { class: 'layer-thumb' + (L === l && L.mask && !onMask ? ' edit' : ''), onclick: (e) => { e.stopPropagation(); selectLayer(L, false); } }, thumbOfLayer(L));
+      const mk = L.mask ? h('div', { class: 'layer-thumb mask' + (onMask ? ' edit' : '') + (L.maskOn === false ? ' off' : ''), dataset: { tip: 'Layer mask: click to paint on it (white shows, black hides). Alt+click to see it. Shift+click to turn it off or on.' },
+        onclick: (e) => {
+          e.stopPropagation();
+          if (e.shiftKey) { doc.setProp(L, 'maskOn', L.maskOn === false, L.maskOn === false ? 'Turn mask on' : 'Turn mask off'); return; }
+          selectLayer(L, true); if (e.altKey) { doc.viewMask = !doc.viewMask; doc.render(); view.draw(); renderPanel(false); }
+        } }, thumbOfLayer(L, true)) : null;
+      list.append(h('div', { class: 'layer-row' + (L === l ? ' sel' : '') + (L.visible ? '' : ' off'), onclick: () => selectLayer(L, isAdj), ondblclick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); }, oncontextmenu: (e) => contextMenu(e, layerMenu(L)) },
         iconBtn(L.visible ? 'eye' : 'eye-off', L.visible ? 'Hide' : 'Show', (e) => { e.stopPropagation(); doc.setProp(L, 'visible', !L.visible, L.visible ? 'Hide layer' : 'Show layer'); }, { size: 'sm' }),
-        h('div.layer-thumb', thumb), h('div.layer-name', L.type === 'text' ? icon('type', 12) : null, L.name),
+        pic, mk, h('div.layer-name', L.type === 'text' ? icon('type', 12) : null, L.name),
         L.locked ? icon('lock', 12) : null));
     }
-    const opS = slider({ label: 'Opacity', min: 0, max: 100, value: Math.round(l.opacity * 100), unit: '%', onInput: (v) => { l.opacity = v / 100; doc.render(); view.draw(); }, onChange: (v) => { l.opacity = (l._op ?? l.opacity); doc.setProp(l, 'opacity', v / 100, 'Layer opacity'); } });
+    const opS = slider({ label: 'Opacity', min: 0, max: 100, value: Math.round(l.opacity * 100), unit: '%', onInput: (v) => { l._op ??= l.opacity; l.opacity = v / 100; liveRender(); }, onChange: (v) => { const v0 = l._op ?? l.opacity; delete l._op; l.opacity = v0; doc.setProp(l, 'opacity', v / 100, 'Layer opacity'); } });
     panelBody.append(h('div.pad.stack',
       field('Blend', select({ options: BLEND_MODES.map(([v, label]) => ({ value: v, label })), value: l.blend, onChange: (v) => doc.setProp(l, 'blend', v, 'Blend mode') })), opS.el),
       list,
-      h('div.layer-actions', iconBtn('plus', 'New layer', () => { doc.addLayer({}); view.draw(); }), iconBtn('image-plus', 'Add an image as a new layer', () => addImageLayer()), iconBtn('copy', 'Duplicate (Ctrl+J)', () => doc.duplicateLayer(l.id)), iconBtn('arrow-up', 'Move up', () => doc.moveLayer(l.id, 1)), iconBtn('arrow-down', 'Move down', () => doc.moveLayer(l.id, -1)), iconBtn('merge', 'Merge down', () => doc.mergeDown(l.id)), iconBtn(l.locked ? 'lock-open' : 'lock', l.locked ? 'Unlock' : 'Lock', () => doc.setProp(l, 'locked', !l.locked, 'Lock layer')), h('div.spacer'), iconBtn('trash-2', 'Delete layer', () => doc.removeLayer(l.id))));
+      h('div.layer-actions', iconBtn('plus', 'New layer', () => { doc.addLayer({}); view.draw(); }), iconBtn('image-plus', 'Add an image as a new layer', () => addImageLayer()),
+        iconBtn('contrast', 'New adjustment layer (Curves, Levels, Color mixer…): changes everything below it and can be edited any time', (e) => dropdown(e.currentTarget, adjMenu())),
+        iconBtn('square-dashed', l.mask ? 'This layer already has a mask' : doc.selection ? 'Add a mask that shows only the selection' : 'Add a layer mask (paint black to hide parts of this layer)', () => { if (!l.mask) doc.addMask(l, doc.selection ? 'selection' : 'reveal'); }),
+        iconBtn('copy', 'Duplicate (Ctrl+J)', () => doc.duplicateLayer(l.id)), iconBtn('arrow-up', 'Move up', () => doc.moveLayer(l.id, 1)), iconBtn('arrow-down', 'Move down', () => doc.moveLayer(l.id, -1)), iconBtn('merge', 'Merge down', () => mergeDown(l)), iconBtn(l.locked ? 'lock-open' : 'lock', l.locked ? 'Unlock' : 'Lock', () => doc.setProp(l, 'locked', !l.locked, l.locked ? 'Unlock layer' : 'Lock layer')), h('div.spacer'), iconBtn('trash-2', 'Delete layer', () => doc.removeLayer(l.id))));
+    if (l.type === 'adjust') panelBody.append(adjProps(l));
+    if (l.mask) panelBody.append(maskProps(l));
+  }
+  function mergeDown(L) { if (doc.mergeDown(L.id) === false) toast('Can not merge onto an adjustment layer. Move this layer or merge the adjustment down first.', { kind: 'warn' }); }
+  function adjMenu() { return ADJ_KINDS.map((k) => ({ label: k.name, icon: k.icon, hint: k.desc, onClick: () => newAdjLayer(k.id) })); }
+  /** Add an adjustment layer above the active layer. With a selection, it only changes the selected area. */
+  function newAdjLayer(kind, params, name) {
+    return withDoc(() => {
+      const before = doc.structSnap(false);
+      const l = doc.addAdjustment(kind, params ? JSON.parse(JSON.stringify(params)) : undefined, { name, record: false });
+      if (doc.selection) { l.mask = doc.selectionMask(); l.maskOn = true; }
+      doc.pushStruct('New ' + kindName(kind) + ' layer', before); doc.changed();
+      panel = 'layers'; renderPanel(); return l;
+    });
+  }
+  /** Settings of the active adjustment layer. The editor stays open while you work in it (it is rebuilt only when the settings change some other way, like Undo). */
+  function adjProps(l) {
+    const json = JSON.stringify(l.adj);
+    if (adjEd && adjEd.layerId === l.id && adjEd.json === json) return adjEd.el;
+    const kind = ADJ_KINDS.find((k) => k.id === l.adj.kind); let before = JSON.parse(json);
+    const live = rafThrottle(liveRender);
+    const under = () => doc.compositeUnder(l, 512);
+    const set = (p) => { l.adj.params = p; adjEd.json = JSON.stringify(l.adj); };
+    const ed = adjEditor(l.adj.kind, l.adj.params, {
+      hist: histogram(under()),
+      auto: l.adj.kind === 'adjust' ? () => { const c = under(); return autoEnhance(c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height)); } : null,
+      onInput: (p) => { set(p); live(); },
+      onCommit: (p, label) => { set(p); doc.commitAdj(l, before, label); before = JSON.parse(adjEd.json); },
+    });
+    const el = section(h('span.props-title', icon(kind?.icon || 'sliders-horizontal', 14), kindName(l.adj.kind)), h('div.pad.stack', ed), {
+      cls: 'photo-props', actions: [iconBtn('rotate-ccw', 'Reset to no change', () => { const b = JSON.parse(JSON.stringify(l.adj)); l.adj.params = defaultParams(l.adj.kind); doc.commitAdj(l, b, 'Reset ' + kindName(l.adj.kind)); }, { size: 'sm' })] });
+    adjEd = { layerId: l.id, json, el };
+    return el;
+  }
+  function maskProps(l) {
+    const isAdj = l.type === 'adjust';
+    return section('Layer mask', h('div.pad.stack',
+      h('div.small.muted', 'White shows this layer, black hides it, gray shows it partly. Paint on the mask with the Brush (white or black), Eraser, Fill or Gradient.'),
+      isAdj ? null : segmented({ options: [{ value: 'pixels', label: 'Edit picture', icon: 'image' }, { value: 'mask', label: 'Edit mask', icon: 'square-dashed' }], value: doc.maskEdit && doc.active === l ? 'mask' : 'pixels', onChange: (v) => selectLayer(l, v === 'mask') }),
+      h('div.row.wrap',
+        button({ label: doc.viewMask ? 'Back to picture' : 'View mask', icon: doc.viewMask ? 'image' : 'eye', size: 'sm', onClick: () => { doc.viewMask = !doc.viewMask; doc.render(); view.draw(); renderPanel(false); } }),
+        button({ label: l.maskOn === false ? 'Turn on' : 'Turn off', icon: l.maskOn === false ? 'toggle-left' : 'power', size: 'sm', onClick: () => doc.setProp(l, 'maskOn', l.maskOn === false, l.maskOn === false ? 'Turn mask on' : 'Turn mask off') }),
+        button({ label: 'Invert', icon: 'repeat', size: 'sm', onClick: () => doc.invertMask(l) }),
+        button({ label: 'Soften edges…', icon: 'circle-dashed', size: 'sm', onClick: () => softenMask(l) }),
+        button({ label: 'Select', icon: 'square-dashed', size: 'sm', title: 'Make a selection from the mask', onClick: () => { doc.setSelection(doc.maskToSelection(l), 'Selection from mask'); renderOptions(); view.draw(); } }),
+        isAdj ? null : button({ label: 'Apply', icon: 'check', size: 'sm', title: 'Make the hidden parts transparent and remove the mask', onClick: () => doc.applyMask(l) }),
+        button({ label: 'Delete', icon: 'trash-2', size: 'sm', variant: 'ghost', onClick: () => doc.deleteMask(l) }))), { cls: 'photo-props' });
+  }
+  async function softenMask(l) {
+    const v = await ask({ title: 'Soften mask edges', label: 'How many pixels of softness? (feather)', value: String(Math.max(2, Math.round(Math.max(doc.w, doc.h) / 300))), okLabel: 'Soften' });
+    const r = parseFloat(v); if (!(r > 0) || !l.mask) return;
+    const commit = doc.beginEdit(l, 'Soften mask edges', { mask: true }); const src = cloneCanvas(l.mask); const m = Math.ceil(r * 3);
+    // Blur with the edges repeated outward, so the borders of the picture do not fade.
+    const pad = makeCanvas(doc.w + m * 2, doc.h + m * 2); const px = pad.getContext('2d'); px.drawImage(src, m, m);
+    px.drawImage(src, 0, 0, doc.w, 1, m, 0, doc.w, m); px.drawImage(src, 0, doc.h - 1, doc.w, 1, m, doc.h + m, doc.w, m);
+    px.drawImage(pad, m, 0, 1, pad.height, 0, 0, m, pad.height); px.drawImage(pad, m + doc.w - 1, 0, 1, pad.height, m + doc.w, 0, m, pad.height);
+    const x = l.mask.getContext('2d'); x.globalCompositeOperation = 'copy'; x.filter = `blur(${r}px)`; x.drawImage(pad, -m, -m); x.filter = 'none'; x.globalCompositeOperation = 'source-over';
+    commit();
   }
   function layerMenu(L) {
+    const isAdj = L.type === 'adjust';
     return [{ label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); } },
-      { label: 'Duplicate', icon: 'copy', onClick: () => doc.duplicateLayer(L.id) }, { label: 'Merge down', icon: 'merge', onClick: () => doc.mergeDown(L.id) },
+      { label: 'Duplicate', icon: 'copy', onClick: () => doc.duplicateLayer(L.id) }, { label: 'Merge down', icon: 'merge', onClick: () => mergeDown(L) },
       L.type === 'text' ? { label: 'Edit text', icon: 'type', onClick: () => editText(L) } : null,
-      '-', { label: 'Delete', icon: 'trash-2', danger: true, onClick: () => doc.removeLayer(L.id) }];
+      '-',
+      L.mask ? { label: L.maskOn === false ? 'Turn mask on' : 'Turn mask off', onClick: () => doc.setProp(L, 'maskOn', L.maskOn === false, L.maskOn === false ? 'Turn mask on' : 'Turn mask off') } : { label: 'Add layer mask', icon: 'square-dashed', onClick: () => doc.addMask(L, 'reveal') },
+      !L.mask && doc.selection ? { label: 'Add mask from selection', icon: 'square-dashed', onClick: () => doc.addMask(L, 'selection') } : null,
+      !L.mask ? { label: 'Add mask that hides everything', onClick: () => doc.addMask(L, 'hide') } : null,
+      L.mask ? { label: 'Invert mask', icon: 'repeat', onClick: () => doc.invertMask(L) } : null,
+      L.mask ? { label: 'Selection from mask', icon: 'square-dashed', onClick: () => { doc.setSelection(doc.maskToSelection(L), 'Selection from mask'); renderOptions(); view.draw(); } } : null,
+      L.mask && !isAdj ? { label: 'Apply mask', icon: 'check', onClick: () => doc.applyMask(L) } : null,
+      L.mask ? { label: 'Delete mask', icon: 'trash-2', onClick: () => doc.deleteMask(L) } : null,
+      '-', { label: 'Delete layer', icon: 'trash-2', danger: true, onClick: () => doc.removeLayer(L.id) }].filter(Boolean);
   }
 
   // Live preview: adjustments/filters render on a downscaled copy, then apply at full resolution.
@@ -650,9 +866,16 @@ export default async function create(ctx) {
     if (!doc) return; const src = getPreviewSrc(); let out;
     const mask = doc.selection ? resizeMask(doc.selection, doc.w, doc.h, src.canvas.width, src.canvas.height) : null;
     if (panel === 'filters' && filterSel) { const scaled = scaleParams(filterParams, src.scale); out = applyFilter(src.canvas, filterSel.id, scaled); if (mask) out = maskBlend(src.canvas, out, mask); }
+    else if (panel === 'adjust' && adjKind !== 'adjust') { out = adjustOn(src.canvas, { kind: adjKind, params: opParams[adjKind] || defaultParams(adjKind) }); if (mask) out = maskBlend(src.canvas, out, mask); }
     else { const img = applyAdjust(src.data, adjust, { mask }); out = makeCanvas(img.width, img.height); out.getContext('2d').putImageData(img, 0, 0); }
-    doc.preview = { layerId: src.layerId, canvas: out }; doc.render(); view.draw();
+    doc.preview = { layerId: src.layerId, canvas: out }; liveRender();
+    if (histView && panel === 'adjust') histView.update(histogram(out));
   });
+  /** `src` changed by an adjustment (Curves, Levels…), keeping its transparency. */
+  function adjustOn(src, adj) {
+    const out = makeCanvas(src.width, src.height); const x = out.getContext('2d'); x.drawImage(src, 0, 0);
+    x.globalCompositeOperation = 'source-atop'; x.drawImage(renderAdjustment(src, adj, 'source-over'), 0, 0); x.globalCompositeOperation = 'source-over'; return out;
+  }
   function clearPreview() { if (doc?.preview) { doc.preview = null; doc.render(); view.draw(); } }
   function scaleParams(p, s) { const o = { ...p }; for (const k of ['radius', 'size', 'length']) if (k in o && filterSel.id !== 'oil' && filterSel.id !== 'posterize') o[k] = Math.max(k === 'size' ? 2 : 0.5, o[k] * s); return o; }
   function maskBlend(orig, filtered, mask) { const c = makeCanvas(orig.width, orig.height); const x = c.getContext('2d'); x.drawImage(orig, 0, 0); const f = makeCanvas(orig.width, orig.height); const fx = f.getContext('2d'); fx.drawImage(filtered, 0, 0); const m = fx.createImageData(orig.width, orig.height); for (let i = 0; i < mask.length; i++) m.data[i * 4 + 3] = mask[i] * 255; const mc = makeCanvas(orig.width, orig.height); mc.getContext('2d').putImageData(m, 0, 0); fx.globalCompositeOperation = 'destination-in'; fx.drawImage(mc, 0, 0); x.drawImage(f, 0, 0); return c; }
@@ -663,29 +886,56 @@ export default async function create(ctx) {
     x.putImageData(applyAdjust(img, p, { mask: doc.selection }), 0, 0); if (l.type === 'text') l.type = 'raster';
     doc.preview = null; commit(); adjust = defaultAdjust(); renderPanel();
   }
+  function applyOpFull(adj, label) {
+    const l = doc.active; if (!T.canPaint()) return;
+    const commit = doc.beginEdit(l, label); let out = adjustOn(l.canvas, adj); if (doc.selection) out = maskBlend(l.canvas, out, doc.selection);
+    const x = l.canvas.getContext('2d'); x.globalCompositeOperation = 'copy'; x.drawImage(out, 0, 0); x.globalCompositeOperation = 'source-over'; if (l.type === 'text') l.type = 'raster';
+    doc.preview = null; commit(); delete opParams[adj.kind]; renderPanel();
+  }
   function adjustPanel() {
-    const groups = {}; for (const a of ADJ) (groups[a.group] ||= []).push(a);
-    const body = h('div.stack');
-    for (const [g, items] of Object.entries(groups)) {
-      body.append(section(g, items.map((a) => slider({ label: a.label, min: a.min, max: a.max, step: a.step || 1, value: adjust[a.id], reset: a.id === 'shadowTint' ? 210 : a.id === 'highlightTint' ? 35 : 0, onInput: (v) => { adjust[a.id] = v; updatePreview(); } }).el), { open: g !== 'Split tone' }));
+    const l = doc.active;
+    if (l.type === 'adjust') {
+      panelBody.append(h('div.pad.stack', h('div.small.muted', `“${l.name}” is an adjustment layer. Change its settings in Layers, or choose a picture layer to adjust it here.`),
+        h('div.row', button({ label: 'Edit in Layers', icon: 'layers', size: 'sm', onClick: () => { panel = 'layers'; renderPanel(); } }))));
+      return;
     }
-    panelBody.append(h('div.pad.stack',
-      h('div.row', button({ label: 'Auto', icon: 'sparkles', size: 'sm', title: 'Analyze the photo and suggest settings you can tweak', onClick: () => { adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); toast('Suggested settings applied as a preview. Tweak them, then Apply.'); } }), h('div.spacer'),
-        button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => { adjust = defaultAdjust(); clearPreview(); renderPanel(); } }),
-        button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyAdjustFull() })),
-      doc.selection ? h('div.small.muted', 'Changes apply only inside the selection.') : null, body));
+    const src = getPreviewSrc(); const hist = histogram(src.canvas);
+    histView = histogramView(hist);
+    const kinds = h('div.adj-kinds', ADJ_KINDS.map((k) => h('button', { type: 'button', class: 'chip' + (k.id === adjKind ? ' on' : ''), dataset: { tip: k.desc }, onclick: () => { if (adjKind === k.id) return; adjKind = k.id; renderPanel(); updatePreview(); } }, icon(k.icon, 13), k.name)));
+    const params = adjKind === 'adjust' ? adjust : (opParams[adjKind] ||= defaultParams(adjKind));
+    const set = (p) => { if (adjKind === 'adjust') adjust = { ...p }; else opParams[adjKind] = p; updatePreview(); };
+    const ed = adjEditor(adjKind, params, {
+      hist,
+      auto: adjKind === 'adjust' ? () => autoEnhance(l.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)) : null,
+      onInput: set, onCommit: set,
+    });
+    const reset = () => { if (adjKind === 'adjust') adjust = defaultAdjust(); else delete opParams[adjKind]; clearPreview(); renderPanel(); };
+    panelBody.append(h('div.pad.stack', histView, kinds,
+      h('div.row.wrap', h('div.spacer'),
+        button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: reset }),
+        button({ label: 'Add as layer', icon: 'layers-plus', size: 'sm', title: 'Keep it as an adjustment layer you can change, mask or delete any time (the picture itself is not changed)', onClick: addAdjAsLayer }),
+        button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', title: 'Change the pixels of this layer', onClick: () => (adjKind === 'adjust' ? applyAdjustFull() : applyOpFull({ kind: adjKind, params: opParams[adjKind] || defaultParams(adjKind) }, kindName(adjKind))) })),
+      doc.selection ? h('div.small.muted', 'Changes apply only inside the selection.') : null, ed));
+    updatePreview();
+  }
+  function addAdjAsLayer() {
+    const kind = adjKind; const params = kind === 'adjust' ? { ...adjust } : opParams[kind] || defaultParams(kind);
+    clearPreview(); if (kind === 'adjust') adjust = defaultAdjust(); else delete opParams[kind];
+    newAdjLayer(kind, params); toast(`Added a ${kindName(kind)} layer. Change it any time in Layers, or paint black on its mask to hide it in places.`, { kind: 'ok', ms: 5000 });
   }
   function looksPanel() {
     const grid = h('div.preset-grid');
     const src = getPreviewSrc(); const ts = Math.min(1, 160 / Math.max(src.canvas.width, src.canvas.height));
     const tc = makeCanvas(src.canvas.width * ts, src.canvas.height * ts); tc.getContext('2d').drawImage(src.canvas, 0, 0, tc.width, tc.height); const tdata = tc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, tc.width, tc.height);
     for (const p of PRESETS) {
-      const thumb = h('div.preset-thumb'); const b = h('button.preset', { type: 'button', onclick: () => { adjust = p.auto ? autoEnhance(src.data) : presetParams(p); updatePreview(); for (const x of grid.children) x.classList.remove('on'); b.classList.add('on'); } }, thumb, h('span', p.name));
+      const thumb = h('div.preset-thumb'); const b = h('button.preset', { type: 'button', onclick: () => { adjust = p.auto ? autoEnhance(src.data) : presetParams(p); lookName = p.name; updatePreview(); for (const x of grid.children) x.classList.remove('on'); b.classList.add('on'); } }, thumb, h('span', p.name));
       grid.append(b);
       setTimeout(() => { const params = p.auto ? autoEnhance(tdata) : presetParams(p); const img = applyAdjust(tdata, params); const c = makeCanvas(img.width, img.height); c.getContext('2d').putImageData(img, 0, 0); thumb.style.backgroundImage = `url(${c.toDataURL('image/jpeg', 0.8)})`; }, 0);
     }
     panelBody.append(h('div.pad.stack', h('div.muted.small', 'Click a look to preview it. Fine-tune it in Adjust, then Apply.'), grid,
-      h('div.row', h('div.spacer'), button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => { adjust = defaultAdjust(); clearPreview(); } }), button({ label: 'Tweak in Adjust', size: 'sm', onClick: () => { panel = 'adjust'; renderPanel(); } }), button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyAdjustFull(adjust, 'Look') }))));
+      h('div.row.wrap', h('div.spacer'), button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => { adjust = defaultAdjust(); clearPreview(); } }), button({ label: 'Tweak in Adjust', size: 'sm', onClick: () => { panel = 'adjust'; adjKind = 'adjust'; renderPanel(); } }),
+        button({ label: 'Add as layer', icon: 'layers-plus', size: 'sm', title: 'Add the look as an adjustment layer you can change or remove later', onClick: () => { if (isNeutral(adjust)) { toast('Pick a look first.', { kind: 'warn' }); return; } const p = { ...adjust }; clearPreview(); adjust = defaultAdjust(); newAdjLayer('adjust', p, lookName || 'Look'); } }),
+        button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyAdjustFull(adjust, 'Look') }))));
   }
   function filtersPanel() {
     const list = h('div.filter-list'); const params = h('div.stack');
@@ -718,7 +968,7 @@ export default async function create(ctx) {
       act('focus', 'Blur background', 'Portrait mode: keep the subject sharp.', () => blurBackground()),
       act('droplet', 'Color pop', 'Black & white everywhere except the subject.', colorPop),
       act('cloud-sun', 'Replace sky', 'Swap in a clear, sunset or dusk sky.', (e) => dropdown(e.currentTarget, [['blue', 'Blue sky'], ['sunset', 'Sunset'], ['dusk', 'Dusk'], ['overcast', 'Overcast']].map(([k, n]) => ({ label: n, onClick: () => replaceSky(k) })))),
-      act('wand-sparkles', 'Auto enhance', 'Suggests light and color settings you can tweak.', () => { panel = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); }),
+      act('wand-sparkles', 'Auto enhance', 'Suggests light and color settings you can tweak.', () => { panel = 'adjust'; adjKind = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); }),
       act('bandage', 'Erase selected area', 'Content-aware fill from the surroundings.', contentAwareFill),
       act('maximize', 'Upscale 2×', 'Double the resolution with smart sharpening.', upscaleDoc),
       act('sparkles', 'Generative fill', hasImg ? 'Describe what to add in the selection.' : 'Needs an image AI (OpenAI, Gemini, Stability or local Stable Diffusion).', generativeFill, false),
@@ -765,6 +1015,13 @@ export default async function create(ctx) {
   // Undo/redo that knows about an unfinished Transform/Warp session: the first undo
   // cancels the session (nothing was committed yet), later ones walk the history.
   function undoAction() { const t = tools[tool]; if (t?.pending?.()) { t.cancel(); return; } t?.cancel?.(); doc?.history.undo(); renderPanel(); t?.enter?.(); }
+  /** AI edits change pixels: make sure a picture layer (not an adjustment layer or a mask) is active. */
+  function pixelLayerForAI() {
+    doc.maskEdit = false; doc.viewMask = false; const l = doc.active; if (l.type !== 'adjust') return null;
+    const below = doc.layers.slice(0, doc.layers.indexOf(l)).reverse().find((x) => x.type !== 'adjust' && x.visible && !x.locked);
+    if (!below) return { error: 'The active layer is an adjustment layer and there is no picture layer below it to edit.', fix: 'Use add_adjustment_layer instead, or ask the user to select a picture layer.' };
+    doc.activeId = below.id; renderPanel(false); return null;
+  }
   function redoAction() { const t = tools[tool]; t?.cancel?.(); doc?.history.redo(); renderPanel(); t?.enter?.(); }
   // Settings left at 0 change nothing (a tint hue matters only with its amount): keep what really changes.
   const realChanges = (a) => Object.fromEntries(Object.entries(a).filter(([k, v]) => v !== 0 && (k !== 'shadowTint' || a.shadowAmt) && (k !== 'highlightTint' || a.highlightAmt)));
@@ -772,12 +1029,17 @@ export default async function create(ctx) {
   return {
     el,
     get doc() { return doc; },
+    get view() { return view; },
     onShow: () => { view.resize(); },
     onHide: () => { clearPreview(); saveSoon.flush?.(); },
     onProject: async () => { docs = []; Object.assign(state, project.data('photo', () => ({ docs: [], activeId: null }))); await loadState(); },
     undo: undoAction,
     redo: redoAction,
-    acceptFiles: async (files) => { const imgs = files.filter((f) => f.type.startsWith('image/')); if (!imgs.length) return false; await placeImages(imgs); return true; },
+    acceptFiles: async (files) => {
+      const psds = files.filter(isPSD); for (const f of psds) await openPSD(f);
+      const imgs = files.filter((f) => f.type.startsWith('image/') && !isPSD(f)); if (imgs.length) await placeImages(imgs);
+      return !!(psds.length || imgs.length);
+    },
     async receive(p) {
       if (p.kind === 'image' || p.kind === 'video-frame') { const d = openDoc(await PhotoDoc.fromImage(p.blob, p.name || 'Image')); if (p.source) { d.source = p.source; showReturnBanner(d, p.source); } }
       else if (p.kind === 'asset') await openAsset(p.assetId);
@@ -791,10 +1053,15 @@ export default async function create(ctx) {
       { app: '3d', label: 'Use as a texture in 3D', run: async () => { const rec = await project.assets.add(await doc.toBlob(), { name: doc.name + '.png' }); shell.send('3d', { kind: 'texture', assetId: rec.id }); } },
     ] : [],
     menus: () => [
-      { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Add image as layer…', icon: 'image-plus', onClick: () => withDoc(addImageLayer) }, { label: 'Add image from media library', icon: 'images', disabled: !doc, submenu: () => { const list = project.assets.list('image').slice(-20).reverse(); return list.length ? list.map((a) => ({ label: a.name, icon: 'image', onClick: () => placeAsset(a.id) })) : [{ label: 'No images in the media library yet', disabled: true }]; } }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
+      { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Add image as layer…', icon: 'image-plus', onClick: () => withDoc(addImageLayer) }, { label: 'Add image from media library', icon: 'images', disabled: !doc, submenu: () => { const list = project.assets.list('image').slice(-20).reverse(); return list.length ? list.map((a) => ({ label: a.name, icon: 'image', onClick: () => placeAsset(a.id) })) : [{ label: 'No images in the media library yet', disabled: true }]; } }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, { label: 'Export as Photoshop (.psd)', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('psd')) }, { label: 'Export as TIFF', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('image/tiff')) }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
       { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: undoAction }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: redoAction }, '-', { label: 'Transform (resize, rotate)', icon: 'scaling', shortcut: 'Ctrl+T', onClick: () => withDoc(() => setTool('transform')) }, { label: 'Warp', icon: 'spline', onClick: () => withDoc(() => setTool('warp')) }, { label: 'Liquify', icon: 'waves', onClick: () => withDoc(() => setTool('liquify')) }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: clearSelectionArea }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) }] },
-      { label: 'Image', items: [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
-      { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) }, { label: 'Duplicate layer', icon: 'copy', onClick: () => withDoc(() => doc.duplicateLayer(doc.active.id)) }, { label: 'Layer from selection', shortcut: 'Ctrl+J', onClick: layerFromSelection }, { label: 'Merge down', icon: 'merge', onClick: () => withDoc(() => doc.mergeDown(doc.active.id)) }, { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }, '-', { label: 'Delete layer', icon: 'trash-2', onClick: () => withDoc(() => doc.removeLayer(doc.active.id)) }] },
+      { label: 'Image', items: [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjKind = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-',
+        { label: 'Adjustments', icon: 'sliders-horizontal', disabled: !doc, submenu: () => ADJ_KINDS.map((k) => ({ label: k.name, icon: k.icon, onClick: () => withDoc(() => { clearPreview(); panel = 'adjust'; adjKind = k.id; renderPanel(); }) })) }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
+      { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) }, { label: 'Duplicate layer', icon: 'copy', onClick: () => withDoc(() => doc.duplicateLayer(doc.active.id)) }, { label: 'Layer from selection', shortcut: 'Ctrl+J', onClick: layerFromSelection }, { label: 'Merge down', icon: 'merge', onClick: () => withDoc(() => mergeDown(doc.active)) }, { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }, '-',
+        { label: 'New adjustment layer', icon: 'contrast', disabled: !doc, submenu: () => adjMenu() },
+        { label: doc?.selection ? 'Add mask from selection' : 'Add layer mask', icon: 'square-dashed', disabled: !doc || !!doc.active?.mask, onClick: () => withDoc(() => doc.addMask(doc.active, doc.selection ? 'selection' : 'reveal')) },
+        { label: 'Layer mask', disabled: !doc?.active?.mask, submenu: () => layerMenu(doc.active).filter((it) => it !== '-' && /mask/i.test(it.label)) }, '-',
+        { label: 'Delete layer', icon: 'trash-2', onClick: () => withDoc(() => doc.removeLayer(doc.active.id)) }] },
       { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }] },
       { label: 'Filter', items: FILTERS.map((f) => ({ label: f.name, onClick: () => { panel = 'filters'; renderPanel(); setTimeout(() => panelBody.querySelector(`[data-id="${f.id}"]`)?.click(), 0); } })) },
     ],
@@ -811,7 +1078,7 @@ export default async function create(ctx) {
       { id: 'photo.removeBg', title: 'Remove background', icon: 'eraser', keywords: ['cutout', 'transparent', 'background'], run: removeBackground },
       { id: 'photo.blurBg', title: 'Blur background (portrait mode)', icon: 'focus', keywords: ['bokeh', 'background', 'blur'], run: () => blurBackground() },
       { id: 'photo.subject', title: 'Select subject', icon: 'scan-face', keywords: ['person', 'people', 'object'], run: selectSubject },
-      { id: 'photo.enhance', title: 'Auto enhance photo', icon: 'wand-sparkles', keywords: ['improve', 'fix', 'better'], run: () => { panel = 'adjust'; withDoc(() => { adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); }); } },
+      { id: 'photo.enhance', title: 'Auto enhance photo', icon: 'wand-sparkles', keywords: ['improve', 'fix', 'better'], run: () => { panel = 'adjust'; adjKind = 'adjust'; withDoc(() => { adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); }); } },
       { id: 'photo.brighter', title: 'Make photo brighter', icon: 'sun', keywords: ['brightness', 'lighter', 'exposure up'], run: (a) => withDoc(() => applyAdjustFull({ ...defaultAdjust(), exposure: 0.25 * Math.abs(a?.number ? a.number / 20 : 1) }, 'Brighter')) },
       { id: 'photo.darker', title: 'Make photo darker', icon: 'moon', keywords: ['brightness down', 'darken', 'exposure'], run: () => withDoc(() => applyAdjustFull({ ...defaultAdjust(), exposure: -0.25 }, 'Darker')) },
       { id: 'photo.warmer', title: 'Make photo warmer', keywords: ['temperature', 'warm'], run: () => withDoc(() => applyAdjustFull({ ...defaultAdjust(), temperature: 18 }, 'Warmer')) },
@@ -821,11 +1088,23 @@ export default async function create(ctx) {
     aiPlaceholder: 'Ask for an edit, e.g. “make it cinematic” or “remove the background”…',
     aiSuggestions: ['Make this photo look cinematic', 'Remove the background', 'Brighten the shadows and add a little warmth', 'What would improve this photo?'],
     aiGuide: 'You can edit the open image with tools. Prefer adjustments (they are reversible with undo). Describe what you changed in one sentence.',
-    getContext: () => doc ? `Image "${doc.name}", ${doc.w}x${doc.h}px, layers: ${doc.layers.map((l) => l.name).join(', ')}. Active layer: ${doc.active.name}. Selection: ${doc.selection ? 'yes' : 'none'}. Pending adjustments: ${isNeutral(adjust) ? 'none' : JSON.stringify(Object.fromEntries(Object.entries(adjust).filter(([k, v]) => v && !k.endsWith('Tint'))))}.` : 'No image open.',
+    getContext: () => doc ? `Image "${doc.name}", ${doc.w}x${doc.h}px, layers (bottom to top): ${doc.layers.map((l) => l.name + (l.type === 'adjust' ? ' [adjustment layer]' : '') + (l.mask ? ' [masked]' : '') + (l.visible ? '' : ' [hidden]')).join(', ')}. Active layer: ${doc.active.name}. Selection: ${doc.selection ? 'yes' : 'none'}. Pending adjustments: ${isNeutral(adjust) ? 'none' : JSON.stringify(Object.fromEntries(Object.entries(adjust).filter(([k, v]) => v && !k.endsWith('Tint'))))}.` : 'No image open.',
     aiTools: () => doc ? [
-      tool_('apply_adjustments', 'Adjust the photo', 'Change the light and color of the active layer (undoable). Values are changes to the image as it is now, not totals: to go a bit further, call again with a small value such as {"exposure": 0.2}. Include only the settings to change, as numbers. Examples: brighter {"exposure": 0.5}; much brighter {"exposure": 1}; slightly darker {"exposure": -0.2}; warmer {"temperature": 25}; cooler {"temperature": -25}; more contrast {"contrast": 20}; softer contrast {"contrast": -15}; more colorful {"vibrance": 25}; muted colors {"vibrance": -30}; brighten dark areas {"shadows": 30}; tone down a bright sky {"highlights": -30}; crisper {"clarity": 20}; dreamy {"clarity": -25}; dark edges {"vignette": 25}. Several at once: {"temperature": 20, "contrast": 15}.', Object.fromEntries(ADJ.map((a) => [a.id, { type: 'number', minimum: a.min, maximum: a.max }])), async (args) => { args = realChanges(args); if (!Object.keys(args).length) return { error: 'No settings given', fix: 'Include at least one setting, like {"exposure": 0.5}.' }; await applyAdjustFull({ ...defaultAdjust(), ...args }, 'AI adjustments'); return { ok: true, changed: args }; }, { summarize: (a) => Object.entries(realChanges(a)).map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`).join(', ') }),
-      tool_('apply_look', 'Apply a look', 'Apply a preset look (black and white = bw). Options: ' + PRESETS.filter((p) => !p.auto).map((p) => p.id).join(', '), { look: { type: 'string', enum: PRESETS.filter((p) => !p.auto).map((p) => p.id) } }, async ({ look }) => { const p = PRESETS.find((x) => !x.auto && (x.id === look || x.name.toLowerCase() === String(look).toLowerCase())); if (!p) return { error: `Unknown look "${look}"`, fix: 'Use one of: ' + PRESETS.filter((x) => !x.auto).map((x) => x.id).join(', ') + '.' }; await applyAdjustFull(presetParams(p), 'Look: ' + p.name); return { ok: true }; }, { required: ['look'], summarize: (a) => a.look }),
-      tool_('remove_background', 'Remove the background', 'Cut out the main subject and make the background transparent.', {}, async () => { await removeBackground(); return { ok: true }; }),
+      tool_('apply_adjustments', 'Adjust the photo', 'Change the light and color of the active layer (undoable). Values are changes to the image as it is now, not totals: to go a bit further, call again with a small value such as {"exposure": 0.2}. Include only the settings to change, as numbers. Examples: brighter {"exposure": 0.5}; much brighter {"exposure": 1}; slightly darker {"exposure": -0.2}; warmer {"temperature": 25}; cooler {"temperature": -25}; more contrast {"contrast": 20}; softer contrast {"contrast": -15}; more colorful {"vibrance": 25}; muted colors {"vibrance": -30}; brighten dark areas {"shadows": 30}; tone down a bright sky {"highlights": -30}; crisper {"clarity": 20}; dreamy {"clarity": -25}; dark edges {"vignette": 25}. Several at once: {"temperature": 20, "contrast": 15}.', Object.fromEntries(ADJ.map((a) => [a.id, { type: 'number', minimum: a.min, maximum: a.max }])), async (args) => { args = realChanges(args); if (!Object.keys(args).length) return { error: 'No settings given', fix: 'Include at least one setting, like {"exposure": 0.5}.' }; const err = pixelLayerForAI(); if (err) return err; await applyAdjustFull({ ...defaultAdjust(), ...args }, 'AI adjustments'); return { ok: true, changed: args }; }, { summarize: (a) => Object.entries(realChanges(a)).map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`).join(', ') }),
+      tool_('apply_look', 'Apply a look', 'Apply a preset look (black and white = bw). Options: ' + PRESETS.filter((p) => !p.auto).map((p) => p.id).join(', '), { look: { type: 'string', enum: PRESETS.filter((p) => !p.auto).map((p) => p.id) } }, async ({ look }) => { const p = PRESETS.find((x) => !x.auto && (x.id === look || x.name.toLowerCase() === String(look).toLowerCase())); if (!p) return { error: `Unknown look "${look}"`, fix: 'Use one of: ' + PRESETS.filter((x) => !x.auto).map((x) => x.id).join(', ') + '.' }; const err = pixelLayerForAI(); if (err) return err; await applyAdjustFull(presetParams(p), 'Look: ' + p.name); return { ok: true }; }, { required: ['look'], summarize: (a) => a.look }),
+      tool_('add_adjustment_layer', 'Add an adjustment layer', 'Add an adjustment layer above the active layer. It changes how everything below it looks without changing the pixels, so the user can tweak, mask or delete it later. kind: curves (preset: ' + CURVE_PRESETS.filter((c) => c.id !== 'linear').map((c) => c.id).join(', ') + '), levels (automatic), bw = black and white (preset: ' + BW_PRESETS.map((b) => b.id).join(', ') + '), gradientmap (preset: ' + GRADIENT_MAPS.map((g) => g.id).join(', ') + '), invert, posterize, threshold.',
+        { kind: { type: 'string', enum: ['curves', 'levels', 'bw', 'gradientmap', 'invert', 'posterize', 'threshold'] }, preset: { type: 'string', description: 'preset for curves, bw or gradientmap' } },
+        async ({ kind, preset }) => {
+          if (!ADJ_KINDS.some((k) => k.id === kind)) return { error: `Unknown kind "${kind}"`, fix: 'Use curves, levels, bw, gradientmap, invert, posterize or threshold.' };
+          const params = defaultParams(kind); const list = { curves: CURVE_PRESETS, bw: BW_PRESETS, gradientmap: GRADIENT_MAPS }[kind];
+          if (preset && list) {
+            const p = list.find((x) => x.id === preset || x.name.toLowerCase() === String(preset).toLowerCase()); if (!p) return { error: `Unknown preset "${preset}" for ${kind}`, fix: 'Use one of: ' + list.map((x) => x.id).join(', ') + ', or leave preset out.' };
+            if (kind === 'curves') params.rgb = p.pts.map((q) => [...q]); else if (kind === 'bw') params.w = [...p.w]; else params.stops = [...p.stops];
+          } else if (kind === 'curves') params.rgb = CURVE_PRESETS.find((c) => c.id === 'contrast').pts.map((q) => [...q]);
+          if (kind === 'levels') { const i = doc.layers.indexOf(doc.active); const above = doc.layers[i + 1]; Object.assign(params, autoLevels(histogram(above ? doc.compositeUnder(above, 512) : doc.flatten()))); }
+          const l = newAdjLayer(kind, params); return { ok: true, layer: l?.name };
+        }, { required: ['kind'], summarize: (a) => kindName(a.kind) + (a.preset ? ` (${a.preset})` : '') }),
+      tool_('remove_background', 'Remove the background', 'Cut out the main subject and make the background transparent.', {}, async () => { const err = pixelLayerForAI(); if (err) return err; await removeBackground(); return { ok: true }; }),
       tool_('blur_background', 'Blur the background', 'Portrait-mode background blur. amount 4-40.', { amount: { type: 'number', minimum: 4, maximum: 40 } }, async ({ amount }) => { await blurBackground(amount || 14); return { ok: true }; }),
       tool_('select_subject', 'Select the subject', 'Select the main person/object (needed before edits limited to the subject).', {}, async () => { await selectSubject(); return { ok: true, selected: !!doc.selection }; }, { mutates: false }),
       tool_('add_text', 'Add text', `Add a text layer. The image is ${doc.w}x${doc.h} pixels; x,y place the text's top-left corner (0,0 = top-left of the image).`, { text: { type: 'string', description: 'the words to show' }, x: { type: 'number', minimum: 0, maximum: doc.w }, y: { type: 'number', minimum: 0, maximum: doc.h }, size: { type: 'number', minimum: 6, maximum: Math.max(60, doc.h), description: 'letter height in pixels' }, color: { type: 'string', description: 'CSS color, like white or #ffcc00' } }, async (a) => { const l = doc.addLayer({ name: 'Text', type: 'text', text: { content: a.text, x: a.x ?? doc.w * 0.08, y: a.y ?? doc.h * 0.08, size: a.size || Math.round(doc.h * 0.07), color: a.color || '#ffffff', weight: 800, align: 'left', shadow: true } }); renderTextLayer(l, doc.w, doc.h); doc.render(); view.draw(); return { ok: true }; }, { required: ['text'], summarize: (a) => a.text }),

@@ -27,7 +27,7 @@ export const CSS = `
 .photo-over { display: block; position: absolute; inset: 0; pointer-events: none; }
 .photo-empty { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); }
 .photo-zoom { position: absolute; left: 12px; bottom: 12px; background: var(--bg-2); }
-.photo-side { width: 300px; }
+.photo-side { width: 320px; }
 .photo-tabs { padding: 0 4px; } .photo-tabs .tab { padding: 9px 7px 8px; font-size: 12px; }
 .photo-panel-body .pad { padding: 12px; }
 .pad { padding: 12px; }
@@ -37,8 +37,17 @@ export const CSS = `
 .layer-row.sel { background: rgba(var(--accent-rgb), .14); border-color: rgba(var(--accent-rgb), .4); }
 .layer-thumb { width: 46px; height: 32px; border-radius: 4px; overflow: hidden; background: var(--checker); flex: none; border: 1px solid var(--line-2); }
 .layer-thumb canvas { display: block; }
+.layer-thumb.adj { display: grid; place-items: center; background: var(--bg-3); color: var(--text-2); width: 32px; }
+.layer-thumb.mask { background: #000; cursor: pointer; }
+.layer-thumb.edit { outline: 2px solid var(--accent); outline-offset: 1px; }
+.layer-thumb.mask.off { opacity: .45; background-image: linear-gradient(45deg, transparent 46%, #e5484d 46%, #e5484d 54%, transparent 54%); }
+.layer-row.off .layer-thumb, .layer-row.off .layer-name { opacity: .5; }
+.photo-props { border-top: 1px solid var(--line); margin-top: 6px; }
+.props-title { display: inline-flex; align-items: center; gap: 6px; }
+.mask-chip { display: inline-flex; align-items: center; gap: 5px; background: rgba(var(--accent-rgb), .16); border-color: rgba(var(--accent-rgb), .5); }
 .layer-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
-.layer-actions { display: flex; gap: 2px; padding: 8px; border-top: 1px solid var(--line); margin-top: 8px; position: sticky; bottom: 0; background: var(--bg-1); }
+.layer-actions .btn-icon { width: 28px; height: 28px; }
+.layer-actions { display: flex; flex-wrap: wrap; gap: 1px; padding: 8px; border-top: 1px solid var(--line); margin-top: 8px; position: sticky; bottom: 0; background: var(--bg-1); }
 .preset.on { border-color: var(--accent); color: var(--text); }
 .preset-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-list { display: flex; flex-direction: column; gap: 1px; }

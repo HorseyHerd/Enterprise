@@ -135,12 +135,15 @@ function makeDab(size, hardness, color) {
 /* ============================ Brush engine ============================ */
 class Stroke {
   constructor(T, { mode = 'paint', color, size, hardness, opacity, flow }) {
-    this.T = T; this.doc = T.doc; this.layer = T.doc.active; this.mode = mode;
+    const tg = T.paintTarget(); this.T = T; this.doc = T.doc; this.layer = tg.layer; this.target = tg.canvas; this.isMask = tg.mask;
+    // On a mask, light colors paint "show" and dark colors paint "hide".
+    if (this.isMask && mode === 'paint') { const [r, g, b] = hexToRgb(color); if (0.2126 * r + 0.7152 * g + 0.0722 * b < 128) mode = 'erase'; color = '#ffffff'; }
+    this.mode = mode;
     this.size = size; this.flow = flow; this.opacity = opacity;
-    this.base = cloneCanvas(this.layer.canvas);
+    this.base = cloneCanvas(this.target);
     this.stroke = makeCanvas(this.doc.w, this.doc.h); this.sx = this.stroke.getContext('2d');
     this.dab = makeDab(size, hardness, mode === 'erase' ? '#000000' : color);
-    this.commit = this.doc.beginEdit(this.layer, mode === 'erase' ? 'Erase' : mode === 'clone' ? 'Clone stamp' : 'Brush');
+    this.commit = this.doc.beginEdit(this.layer, this.isMask ? (mode === 'erase' ? 'Hide with mask' : 'Show with mask') : mode === 'erase' ? 'Erase' : mode === 'clone' ? 'Clone stamp' : 'Brush', { mask: this.isMask });
     this.last = null; this.residue = 0;
     if (mode === 'clone') { this.source = cloneCanvas(T.cloneSampleAll ? this.doc.composite : this.layer.canvas); this.tmp = makeCanvas(this.dab.width, this.dab.height); }
   }
@@ -160,7 +163,7 @@ class Stroke {
     this.residue = dist - (t - spacing); this.last = p; this.render();
   }
   render() {
-    const x = this.layer.canvas.getContext('2d'); const { w, h } = this.doc;
+    const x = this.target.getContext('2d'); const { w, h } = this.doc;
     const sel = selectionCanvas(this.doc);
     let stroke = this.stroke;
     if (sel) { const m = makeCanvas(w, h); const mx = m.getContext('2d'); mx.drawImage(this.stroke, 0, 0); mx.globalCompositeOperation = 'destination-in'; mx.drawImage(sel, 0, 0); stroke = m; }
@@ -169,7 +172,106 @@ class Stroke {
     x.drawImage(stroke, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
     this.doc.render(); this.T.view.draw();
   }
-  end() { if (this.layer.type === 'text') { this.layer.type = 'raster'; } this.commit(); }
+  end() { if (!this.isMask && this.layer.type === 'text') { this.layer.type = 'raster'; } this.commit(); }
+}
+
+/* ===================== Dodge, burn, sponge, blur, sharpen ===================== */
+// The effect is worked out (tile by tile, as the brush reaches it) from the layer as it was when the stroke
+// started, then painted in through the stroke like a mask. Going over the same spot again in one stroke does
+// not build up; the strength sets how far it goes (like exposure in other editors).
+const TILE = 256;
+const FX_LABEL = { dodge: 'Dodge', burn: 'Burn', saturate: 'Saturate', desaturate: 'Desaturate', blur: 'Blur brush', sharpen: 'Sharpen brush' };
+function fxPixels(d, kind, range) {
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255; const L = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (kind === 'dodge' || kind === 'burn') {
+      // Which tones the brush works on: shadows, midtones or highlights.
+      const w = range === 'shadows' ? (1 - L) * (1 - L) : range === 'highlights' ? L * L : 4 * L * (1 - L);
+      if (kind === 'dodge') { d[i] = (r + w * (1 - r)) * 255; d[i + 1] = (g + w * (1 - g)) * 255; d[i + 2] = (b + w * (1 - b)) * 255; }
+      else { d[i] = r * (1 - w) * 255; d[i + 1] = g * (1 - w) * 255; d[i + 2] = b * (1 - w) * 255; }
+    } else { // saturate: twice as colorful at full strength; desaturate: gray
+      const k = kind === 'saturate' ? 2 : 0;
+      d[i] = (L + (r - L) * k) * 255; d[i + 1] = (L + (g - L) * k) * 255; d[i + 2] = (L + (b - L) * k) * 255;
+    }
+  }
+}
+class FxStroke {
+  constructor(T, kind, { size, hardness, strength }) {
+    const { w, h } = T.doc; this.T = T; this.doc = T.doc; this.layer = T.doc.active; this.kind = kind; this.size = size; this.opacity = strength; this.range = T.toneRange || 'mid';
+    this.base = cloneCanvas(this.layer.canvas); this.bx = this.base.getContext('2d', { willReadFrequently: true });
+    this.fx = makeCanvas(w, h); this.fxx = this.fx.getContext('2d', { willReadFrequently: true }); this.done = new Set();
+    this.stroke = makeCanvas(w, h); this.sx = this.stroke.getContext('2d'); this.tmp = makeCanvas(w, h);
+    this.dab = makeDab(size, hardness, '#ffffff'); this.sel = selectionCanvas(this.doc);
+    this.radius = clamp(size / 12, 1, 30); // blur and sharpen
+    this.commit = this.doc.beginEdit(this.layer, FX_LABEL[kind]); this.last = null; this.residue = 0;
+  }
+  ensure(x0, y0, x1, y1) {
+    const { w, h } = this.doc;
+    for (let ty = Math.max(0, Math.floor(y0 / TILE)); ty <= Math.min(Math.floor((h - 1) / TILE), Math.floor(y1 / TILE)); ty++)
+      for (let tx = Math.max(0, Math.floor(x0 / TILE)); tx <= Math.min(Math.floor((w - 1) / TILE), Math.floor(x1 / TILE)); tx++) {
+        const k = ty * 100000 + tx; if (this.done.has(k)) continue; this.done.add(k);
+        this.tile(tx * TILE, ty * TILE, Math.min(TILE, w - tx * TILE), Math.min(TILE, h - ty * TILE));
+      }
+  }
+  tile(x, y, tw, th) {
+    if (this.kind === 'blur' || this.kind === 'sharpen') {
+      const m = Math.ceil(this.radius * 3); const sx = Math.max(0, x - m), sy = Math.max(0, y - m); const ex = Math.min(this.doc.w, x + tw + m), ey = Math.min(this.doc.h, y + th + m);
+      const c = makeCanvas(ex - sx, ey - sy); const cx = c.getContext('2d', { willReadFrequently: true }); cx.filter = `blur(${this.radius}px)`; cx.drawImage(this.base, sx, sy, ex - sx, ey - sy, 0, 0, ex - sx, ey - sy); cx.filter = 'none';
+      const blurred = cx.getImageData(x - sx, y - sy, tw, th);
+      if (this.kind === 'blur') { this.fxx.putImageData(blurred, x, y); return; }
+      const orig = this.bx.getImageData(x, y, tw, th); const o = orig.data, bl = blurred.data;
+      for (let i = 0; i < o.length; i += 4) for (let j = 0; j < 3; j++) o[i + j] = o[i + j] + 1.4 * (o[i + j] - bl[i + j]);
+      this.fxx.putImageData(orig, x, y); return;
+    }
+    const img = this.bx.getImageData(x, y, tw, th); fxPixels(img.data, this.kind, this.range); this.fxx.putImageData(img, x, y);
+  }
+  dabAt(x, y) { const s = this.dab.width; const ox = x - s / 2, oy = y - s / 2; this.ensure(ox, oy, ox + s, oy + s); this.sx.drawImage(this.dab, ox, oy); }
+  add(p) {
+    if (!this.last) { this.dabAt(p.x, p.y); this.last = p; this.render(); return; }
+    const dx = p.x - this.last.x, dy = p.y - this.last.y; const dist = Math.hypot(dx, dy); const spacing = Math.max(0.5, this.size * 0.12);
+    let t = spacing - this.residue;
+    while (t <= dist) { this.dabAt(this.last.x + (dx * t) / dist, this.last.y + (dy * t) / dist); t += spacing; }
+    this.residue = dist - (t - spacing); this.last = p; this.render();
+  }
+  render() {
+    const t = this.tmp.getContext('2d');
+    t.globalCompositeOperation = 'copy'; t.drawImage(this.fx, 0, 0); t.globalCompositeOperation = 'destination-in'; t.drawImage(this.stroke, 0, 0);
+    if (this.sel) t.drawImage(this.sel, 0, 0);
+    t.globalCompositeOperation = 'source-over';
+    const x = this.layer.canvas.getContext('2d'); x.globalAlpha = 1; x.globalCompositeOperation = 'copy'; x.drawImage(this.base, 0, 0);
+    x.globalCompositeOperation = 'source-atop'; x.globalAlpha = this.opacity; x.drawImage(this.tmp, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
+    this.doc.render(); this.T.view.draw();
+  }
+  end() { if (this.layer.type === 'text') this.layer.type = 'raster'; this.commit(); }
+}
+/** Smudge: drags color along the stroke, like a finger through wet paint. */
+class SmudgeStroke {
+  constructor(T, { size, hardness, strength }) {
+    this.T = T; this.doc = T.doc; this.layer = T.doc.active; this.size = Math.max(2, Math.round(size)); this.strength = clamp(strength, 0.05, 0.98);
+    this.mask = makeDab(this.size, hardness, '#ffffff'); this.buf = makeCanvas(this.size, this.size); this.tmp = makeCanvas(this.size, this.size); this.under = makeCanvas(this.size, this.size);
+    this.lx = this.layer.canvas.getContext('2d'); this.sel = selectionCanvas(this.doc);
+    this.commit = this.doc.beginEdit(this.layer, 'Smudge'); this.last = null; this.residue = 0;
+  }
+  grab(c, x, y) { const s = this.size; const g = c.getContext('2d'); g.globalCompositeOperation = 'copy'; g.drawImage(this.layer.canvas, Math.round(x - s / 2), Math.round(y - s / 2), s, s, 0, 0, s, s); g.globalCompositeOperation = 'source-over'; }
+  dabAt(x, y) {
+    const s = this.size; const ox = Math.round(x - s / 2), oy = Math.round(y - s / 2);
+    if (this.sel) this.grab(this.under, x, y);
+    const t = this.tmp.getContext('2d'); t.globalCompositeOperation = 'copy'; t.drawImage(this.buf, 0, 0); t.globalCompositeOperation = 'destination-in'; t.drawImage(this.mask, 0, 0); t.globalCompositeOperation = 'source-over';
+    this.lx.globalAlpha = this.strength; this.lx.drawImage(this.tmp, ox, oy); this.lx.globalAlpha = 1;
+    if (this.sel) { // keep what is outside the selection as it was
+      const p = this.tmp.getContext('2d'); p.globalCompositeOperation = 'copy'; p.drawImage(this.layer.canvas, ox, oy, s, s, 0, 0, s, s); p.globalCompositeOperation = 'destination-in'; p.drawImage(this.sel, ox, oy, s, s, 0, 0, s, s); p.globalCompositeOperation = 'source-over';
+      this.lx.save(); this.lx.beginPath(); this.lx.rect(ox, oy, s, s); this.lx.clip(); this.lx.globalCompositeOperation = 'copy'; this.lx.drawImage(this.under, ox, oy); this.lx.globalCompositeOperation = 'source-over'; this.lx.drawImage(this.tmp, ox, oy); this.lx.restore();
+    }
+    this.grab(this.buf, x, y); // pick up the smudged color for the next dab
+  }
+  add(p) {
+    if (!this.last) { this.grab(this.buf, p.x, p.y); this.last = p; return; }
+    const dx = p.x - this.last.x, dy = p.y - this.last.y; const dist = Math.hypot(dx, dy); const spacing = Math.max(1, this.size * 0.1);
+    let t = spacing - this.residue;
+    while (t <= dist) { this.dabAt(this.last.x + (dx * t) / dist, this.last.y + (dy * t) / dist); t += spacing; }
+    this.residue = dist - (t - spacing); this.last = p; this.doc.render(); this.T.view.draw();
+  }
+  end() { if (this.layer.type === 'text') this.layer.type = 'raster'; this.commit(); }
 }
 
 /* ============================ Tools ============================ */
@@ -197,12 +299,18 @@ export function createTools(T) {
   const tools = {
     move: {
       name: 'Move', icon: 'move', key: 'v', cursor: 'move', tip: 'Move the selected layer (V)',
-      down(e, p) { const l = T.doc.active; if (!l || l.locked) return; drag = { start: p, base: cloneCanvas(l.canvas), layer: l, commit: T.doc.beginEdit(l, 'Move'), text: l.text ? { ...l.text } : null }; },
+      down(e, p) {
+        const l = T.doc.active; if (!l || l.locked) return; if (l.type === 'adjust' && !l.mask) return;
+        // A layer's mask moves with it (an adjustment layer only has its mask to move).
+        const isAdj = l.type === 'adjust'; const maskBase = l.mask ? cloneCanvas(l.mask) : null;
+        drag = { start: p, base: isAdj ? null : cloneCanvas(l.canvas), maskBase, layer: l, commit: isAdj ? T.doc.beginEdit(l, 'Move mask', { mask: true }) : T.doc.beginEdit(l, 'Move', { withMask: true }), text: l.text ? { ...l.text } : null };
+      },
       move(e, p) {
         if (!drag) return; let dx = p.x - drag.start.x, dy = p.y - drag.start.y; if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
         const l = drag.layer;
         if (l.type === 'text' && drag.text) { l.text.x = drag.text.x + dx; l.text.y = drag.text.y + dy; renderTextLayer(l, T.doc.w, T.doc.h); }
-        else { const x = l.canvas.getContext('2d'); x.clearRect(0, 0, T.doc.w, T.doc.h); x.drawImage(drag.base, Math.round(dx), Math.round(dy)); }
+        else if (drag.base) { const x = l.canvas.getContext('2d'); x.clearRect(0, 0, T.doc.w, T.doc.h); x.drawImage(drag.base, Math.round(dx), Math.round(dy)); }
+        if (drag.maskBase) { const x = l.mask.getContext('2d'); x.clearRect(0, 0, T.doc.w, T.doc.h); x.drawImage(drag.maskBase, Math.round(dx), Math.round(dy)); }
         T.doc.render(); T.view.draw();
       },
       up() { if (drag) { drag.commit(); drag = null; } },
@@ -286,14 +394,14 @@ export function createTools(T) {
     },
     brush: {
       name: 'Brush', icon: 'brush', key: 'b', cursor: 'none', tip: 'Brush (B). [ and ] change size',
-      down(e, p) { if (!T.canPaint()) return; drag = new Stroke(T, { mode: 'paint', color: T.fg, ...T.brush }); drag.add(p); },
+      down(e, p) { if (!T.canPaint({ maskOk: true })) return; drag = new Stroke(T, { mode: 'paint', color: T.fg, ...T.brush }); drag.add(p); },
       move(e, p) { T.cursor = p; if (drag) drag.add(p); else T.view.draw(); },
       up() { drag?.end(); drag = null; },
       overlay: (ctx, v) => brushCursor(ctx, v, T),
     },
     eraser: {
       name: 'Eraser', icon: 'eraser', key: 'e', cursor: 'none', tip: 'Eraser (E)',
-      down(e, p) { if (!T.canPaint()) return; drag = new Stroke(T, { mode: 'erase', ...T.brush }); drag.add(p); },
+      down(e, p) { if (!T.canPaint({ maskOk: true })) return; drag = new Stroke(T, { mode: 'erase', ...T.brush }); drag.add(p); },
       move(e, p) { T.cursor = p; if (drag) drag.add(p); else T.view.draw(); },
       up() { drag?.end(); drag = null; },
       overlay: (ctx, v) => brushCursor(ctx, v, T),
@@ -318,10 +426,41 @@ export function createTools(T) {
       up() { if (!drag) return; drag = null; const mc = T.healMask; T.healMask = null; T.healFrom(mc); },
       overlay(ctx, v) { if (T.healMask) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(T.healMask, v.panX, v.panY, T.doc.w * v.zoom, T.doc.h * v.zoom); ctx.restore(); } brushCursor(ctx, v, T); },
     },
+    tone: {
+      name: 'Dodge & burn', icon: 'sun-dim', key: 'o', cursor: 'none', tip: 'Dodge & burn (O): paint to lighten, darken, or change how colorful an area is. Hold Alt for the opposite',
+      down(e, p) {
+        if (!T.canPaint()) return; let kind = T.toneMode || 'dodge';
+        if (e.altKey) kind = { dodge: 'burn', burn: 'dodge', saturate: 'desaturate', desaturate: 'saturate' }[kind]; // Alt does the opposite
+        drag = new FxStroke(T, kind, { size: T.brush.size, hardness: T.brush.hardness, strength: T.toneStrength ?? 0.3 }); drag.add(p);
+      },
+      move(e, p) { T.cursor = p; if (drag) drag.add(p); else T.view.draw(); },
+      up() { drag?.end(); drag = null; },
+      overlay: (ctx, v) => brushCursor(ctx, v, T),
+    },
+    smudge: {
+      name: 'Blur & smudge', icon: 'pointer', key: 'r', cursor: 'none', tip: 'Blur & smudge (R): paint to soften, sharpen or smudge an area. Hold Alt to switch between blur and sharpen',
+      down(e, p) {
+        if (!T.canPaint()) return; let kind = T.smudgeMode || 'blur'; if (e.altKey && kind !== 'smudge') kind = kind === 'blur' ? 'sharpen' : 'blur'; const o = { size: T.brush.size, hardness: T.brush.hardness, strength: T.smudgeStrength ?? 0.5 };
+        drag = kind === 'smudge' ? new SmudgeStroke(T, o) : new FxStroke(T, kind, o); drag.add(p);
+      },
+      move(e, p) { T.cursor = p; if (drag) drag.add(p); else T.view.draw(); },
+      up() { drag?.end(); drag = null; },
+      overlay: (ctx, v) => brushCursor(ctx, v, T),
+    },
     fill: {
       name: 'Fill', icon: 'paint-bucket', key: 'g', cursor: 'crosshair', tip: 'Fill similar colors (G)',
       down(e, p) {
-        if (!T.canPaint()) return; const l = T.doc.active; const x = l.canvas.getContext('2d', { willReadFrequently: true });
+        if (!T.canPaint({ maskOk: true })) return; const l = T.doc.active;
+        const tg = T.paintTarget();
+        if (tg.mask) { // on a mask: show (light color) or hide (dark color) the selection, or everything
+          const [r, g, b] = hexToRgb(T.fg); const show = 0.2126 * r + 0.7152 * g + 0.0722 * b >= 128;
+          const commit = T.doc.beginEdit(l, show ? 'Show with mask' : 'Hide with mask', { mask: true }); const mx = tg.canvas.getContext('2d'); const sel = selectionCanvas(T.doc);
+          mx.globalCompositeOperation = show ? 'source-over' : 'destination-out';
+          if (sel) { if (show) { const t = makeCanvas(T.doc.w, T.doc.h); const tx = t.getContext('2d'); tx.drawImage(sel, 0, 0); tx.globalCompositeOperation = 'source-in'; tx.fillStyle = '#fff'; tx.fillRect(0, 0, T.doc.w, T.doc.h); mx.drawImage(t, 0, 0); } else mx.drawImage(sel, 0, 0); }
+          else { mx.fillStyle = '#fff'; mx.fillRect(0, 0, T.doc.w, T.doc.h); }
+          mx.globalCompositeOperation = 'source-over'; commit(); return;
+        }
+        const x = l.canvas.getContext('2d', { willReadFrequently: true });
         const img = x.getImageData(0, 0, T.doc.w, T.doc.h); let m = magicWand(img, p.x, p.y, { tolerance: T.wandTolerance, contiguous: true });
         if (T.doc.selection) { const s = T.doc.selection; for (let i = 0; i < m.length; i++) m[i] *= s[i]; }
         const commit = T.doc.beginEdit(l, 'Fill'); const [r, g, b] = hexToRgb(T.fg);
@@ -331,10 +470,21 @@ export function createTools(T) {
     },
     gradient: {
       name: 'Gradient', icon: 'blend', key: 'shift+g', cursor: 'crosshair', tip: 'Gradient: drag to fill from foreground to background color',
-      down(e, p) { if (T.canPaint()) drag = { a: p, b: p }; },
+      down(e, p) { if (T.canPaint({ maskOk: true })) drag = { a: p, b: p }; },
       move(e, p) { if (drag) { drag.b = p; T.view.draw(); } },
       up() {
-        if (!drag) return; const { a, b } = drag; drag = null; const l = T.doc.active; const commit = T.doc.beginEdit(l, 'Gradient');
+        if (!drag) return; const { a, b } = drag; drag = null; const l = T.doc.active;
+        const tg = T.paintTarget();
+        if (tg.mask) { // on a mask the gradient fades the layer in or out (light shows, dark hides)
+          const lum = (c) => { const [r, g, bb] = hexToRgb(c); return (0.2126 * r + 0.7152 * g + 0.0722 * bb) / 255; };
+          const commit = T.doc.beginEdit(l, 'Mask gradient', { mask: true }); const tmp = makeCanvas(T.doc.w, T.doc.h); const tx = tmp.getContext('2d');
+          const g = tx.createLinearGradient(a.x, a.y, b.x, b.y); g.addColorStop(0, `rgba(255,255,255,${lum(T.fg)})`); g.addColorStop(1, `rgba(255,255,255,${T.gradientToTransparent ? 0 : lum(T.bg)})`); tx.fillStyle = g; tx.fillRect(0, 0, T.doc.w, T.doc.h);
+          const sel = selectionCanvas(T.doc); const mx = tg.canvas.getContext('2d');
+          if (sel) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(sel, 0, 0); mx.globalCompositeOperation = 'destination-out'; mx.drawImage(sel, 0, 0); mx.globalCompositeOperation = 'source-over'; mx.drawImage(tmp, 0, 0); }
+          else { mx.globalCompositeOperation = 'copy'; mx.drawImage(tmp, 0, 0); mx.globalCompositeOperation = 'source-over'; }
+          commit(); return;
+        }
+        const commit = T.doc.beginEdit(l, 'Gradient');
         const tmp = makeCanvas(T.doc.w, T.doc.h); const tx = tmp.getContext('2d'); const g = tx.createLinearGradient(a.x, a.y, b.x, b.y); g.addColorStop(0, T.fg); g.addColorStop(1, T.gradientToTransparent ? T.fg + '00' : T.bg); tx.fillStyle = g; tx.fillRect(0, 0, T.doc.w, T.doc.h);
         const sel = selectionCanvas(T.doc); if (sel) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(sel, 0, 0); }
         l.canvas.getContext('2d').drawImage(tmp, 0, 0); commit();

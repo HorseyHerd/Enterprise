@@ -1,6 +1,7 @@
 // The Transform, Warp and Liquify tools of Enterprise Photo.
 // Transform and Warp are "sessions": the layer shows a live preview drawn from its original pixels,
 // and the change becomes one undo step when applied (Enter, the Apply button, or switching tools).
+import { makeCanvas } from '../../core/dom.js';
 import { cloneCanvas, renderTextLayer, textBounds } from './doc.js';
 import { contentBounds, cropCanvas, drawTransformed, boxCorners, toLocal, resizeFromHandle, newWarpGrid, warpPoint, drawWarped, presetGrid, Liquify } from './transform.js';
 
@@ -14,12 +15,17 @@ export function createTransformTools(T) {
   function tfStart() {
     const doc = T.doc, l = doc?.active; if (!l) return null;
     if (l.locked) { T.toast('This layer is locked.', 'warn'); return null; }
+    if (l.type === 'adjust') { T.toast('Adjustment layers have no pixels to transform. Pick a picture layer.', 'warn'); return null; }
     if (l.type === 'text') {
       const b = textBounds(l); tf = { doc, layer: l, text: { ...l.text }, bounds: b, t: { cx: b.x + b.w / 2, cy: b.y + b.h / 2, w: b.w, h: b.h, rot: 0 }, commit: doc.beginEdit(l, 'Transform text') };
     } else {
       const base = cloneCanvas(l.canvas); const b = contentBounds(base);
       if (b.empty) { T.toast('This layer is empty, so there is nothing to transform.', 'warn'); return null; }
-      tf = { doc, layer: l, base, src: cropCanvas(base, b), bounds: b, t: { cx: b.x + b.w / 2, cy: b.y + b.h / 2, w: b.w, h: b.h, rot: 0, flipX: false, flipY: false }, commit: doc.beginEdit(l, 'Transform') };
+      tf = { doc, layer: l, base, src: cropCanvas(base, b), bounds: b, t: { cx: b.x + b.w / 2, cy: b.y + b.h / 2, w: b.w, h: b.h, rot: 0, flipX: false, flipY: false }, commit: doc.beginEdit(l, 'Transform', { withMask: true }) };
+      if (l.mask) { // the mask moves, turns and stretches with the picture
+        tf.maskBase = cloneCanvas(l.mask); tf.maskSrc = cropCanvas(tf.maskBase, b);
+        tf.box = makeCanvas(b.w, b.h); const bx = tf.box.getContext('2d'); bx.fillStyle = '#fff'; bx.fillRect(0, 0, b.w, b.h);
+      }
     }
     tf.t0 = { ...tf.t }; return tf;
   }
@@ -27,14 +33,20 @@ export function createTransformTools(T) {
   function tfRender() {
     if (!tf) return; const { layer, doc } = tf;
     if (tf.text) { const s = tf.t.w / tf.t0.w; Object.assign(layer.text, { size: Math.max(1, tf.text.size * s), x: tf.t.cx - (tf.t0.cx - tf.text.x) * s, y: tf.t.cy - (tf.t0.cy - tf.text.y) * s }); renderTextLayer(layer, doc.w, doc.h); }
-    else { const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); drawTransformed(x, tf.src, tf.t); }
+    else {
+      const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); drawTransformed(x, tf.src, tf.t);
+      if (tf.maskSrc && layer.mask) { // outside the picture the mask shows (white), inside it follows the picture
+        const m = layer.mask.getContext('2d'); m.globalCompositeOperation = 'source-over'; m.fillStyle = '#fff'; m.fillRect(0, 0, doc.w, doc.h);
+        m.globalCompositeOperation = 'destination-out'; drawTransformed(m, tf.box, tf.t); m.globalCompositeOperation = 'source-over'; drawTransformed(m, tf.maskSrc, tf.t);
+      }
+    }
     doc.render(); T.view.draw();
   }
   const tfChanged = () => tf && JSON.stringify(tf.t) !== JSON.stringify(tf.t0);
   function tfApply() { if (!tf) return; if (tfChanged()) { tfRender(); tf.commit(); } tf = null; T.view.draw(); T.refreshOptions(); }
   function tfCancel() {
     if (!tf) return; const { layer, doc } = tf;
-    if (tf.text) { Object.assign(layer.text, tf.text); renderTextLayer(layer, doc.w, doc.h); } else { const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); x.drawImage(tf.base, 0, 0); }
+    if (tf.text) { Object.assign(layer.text, tf.text); renderTextLayer(layer, doc.w, doc.h); } else { const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); x.drawImage(tf.base, 0, 0); if (tf.maskBase && layer.mask) { const m = layer.mask.getContext('2d'); m.globalCompositeOperation = 'copy'; m.drawImage(tf.maskBase, 0, 0); m.globalCompositeOperation = 'source-over'; } }
     tf = null; doc.render(); T.view.draw(); T.refreshOptions();
   }
   function tfHandleAt(p, v) {
@@ -84,16 +96,31 @@ export function createTransformTools(T) {
   function wpStart(n = T.warpN || 4) {
     const doc = T.doc, l = doc?.active; if (!l) return null;
     if (l.locked) { T.toast('This layer is locked.', 'warn'); return null; }
+    if (l.type === 'adjust') { T.toast('Adjustment layers have no pixels to warp. Pick a picture layer.', 'warn'); return null; }
     if (l.type === 'text') { T.toast('Warp turns this text into pixels (Undo brings the editable text back).', 'info'); }
     const base = cloneCanvas(l.canvas); const b = contentBounds(base); if (b.empty) { T.toast('This layer is empty, so there is nothing to warp.', 'warn'); return null; }
-    wp = { doc, layer: l, base, bounds: b, grid: newWarpGrid(b, n), commit: doc.beginEdit(l, 'Warp'), wasText: l.type === 'text' };
+    wp = { doc, layer: l, base, bounds: b, grid: newWarpGrid(b, n), commit: doc.beginEdit(l, 'Warp', { withMask: true }), wasText: l.type === 'text' };
+    if (l.mask) { // the mask bends with the picture
+      wp.maskBase = cloneCanvas(l.mask); wp.box = makeCanvas(doc.w, doc.h); const bx = wp.box.getContext('2d'); bx.fillStyle = '#fff'; bx.fillRect(b.x, b.y, b.w, b.h);
+    }
     wp.grid0 = JSON.stringify(wp.grid.pts); return wp;
   }
   function wpEnsure() { if (wp && (wp.doc !== T.doc || wp.layer !== T.doc?.active)) wpApply(); return wp || wpStart(); }
-  function wpRender(fine) { if (!wp) return; const { layer, doc } = wp; const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); drawWarped(x, wp.base, wp.grid, fine ? 48 : 18); doc.render(); T.view.draw(); }
+  function wpRender(fine) {
+    if (!wp) return; const { layer, doc } = wp; const n = fine ? 48 : 18; const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); drawWarped(x, wp.base, wp.grid, n);
+    if (wp.maskBase && layer.mask) {
+      const m = layer.mask.getContext('2d'); m.globalCompositeOperation = 'source-over'; m.fillStyle = '#fff'; m.fillRect(0, 0, doc.w, doc.h);
+      m.globalCompositeOperation = 'destination-out'; drawWarped(m, wp.box, wp.grid, n); m.globalCompositeOperation = 'source-over'; drawWarped(m, wp.maskBase, wp.grid, n);
+    }
+    doc.render(); T.view.draw();
+  }
   const wpChanged = () => wp && JSON.stringify(wp.grid.pts) !== wp.grid0;
   function wpApply() { if (!wp) return; if (wpChanged()) { if (wp.layer.type === 'text') wp.layer.type = 'raster'; wpRender(true); wp.commit(); } wp = null; T.view.draw(); T.refreshOptions(); }
-  function wpCancel() { if (!wp) return; const { layer, doc } = wp; const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); x.drawImage(wp.base, 0, 0); wp = null; doc.render(); T.view.draw(); T.refreshOptions(); }
+  function wpCancel() {
+    if (!wp) return; const { layer, doc } = wp; const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); x.drawImage(wp.base, 0, 0);
+    if (wp.maskBase && layer.mask) { const m = layer.mask.getContext('2d'); m.globalCompositeOperation = 'copy'; m.drawImage(wp.maskBase, 0, 0); m.globalCompositeOperation = 'source-over'; }
+    wp = null; doc.render(); T.view.draw(); T.refreshOptions();
+  }
   const warp = {
     name: 'Warp', icon: 'spline', key: 'shift+w', cursor: 'default', tip: 'Warp (Shift+W): drag the grid points, or anywhere inside, to bend the layer. Enter applies, Esc cancels',
     enter() { wpEnsure(); T.view.draw(); },
