@@ -6,6 +6,7 @@ import { RoundedBoxGeometry, TeapotGeometry, TextGeometry, FontLoader, SimplexNo
 import { csg } from './csg.js';
 import { meshFromPrimitive, meshFromGeometry, decodeMesh, encodeMesh, applyModifiers, toGeometry, MODIFIERS } from './mesh.js';
 import { applyAnimated } from './anim.js';
+import { buildCharacter, applyPose, newCharacter, STYLES, BODIES } from './character.js';
 
 export const DEG = Math.PI / 180;
 const rid = () => 'obj_' + Math.random().toString(36).slice(2, 10);
@@ -229,6 +230,7 @@ export function buildObject(rec, ctx = {}) {
     o.castShadow = rec.castShadow !== false; o.receiveShadow = rec.receiveShadow !== false;
   } else if (rec.type === 'light') o = makeLight(rec.light);
   else if (rec.type === 'camera') o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000);
+  else if (rec.type === 'character') o = buildCharacter(rec);
   else if (rec.type === 'model') {
     o = new THREE.Group();
     loadModel(rec.model || {}, ctx).then((m) => {
@@ -315,6 +317,7 @@ export const ANIMATIONS = {
  */
 export function poseAt(o, rec, t, loops = true) {
   applyTransform(o, rec);
+  if (rec.type === 'character') applyPose(o, rec.pose); // keys (below) replace it while it has pose keys
   if (rec.keys || o.userData.animated) applyAnimated(o, rec, t);
   if (loops && rec.anim?.length) addLoops(o, rec, t);
 }
@@ -333,7 +336,7 @@ function addLoops(o, rec, t) {
 /* ============================== Records ============================== */
 const PALETTE = ['#4f86ff', '#e5484d', '#30a46c', '#f5a524', '#8e4ec6', '#12a594', '#e93d82', '#ff7a45'];
 let paletteI = 0;
-/** New scene object record. kind: a primitive name, 'sun' | 'point' | 'spot' | 'hemisphere' | 'camera' | 'empty' | 'model'. */
+/** New scene object record. kind: a primitive name, 'sun' | 'point' | 'spot' | 'hemisphere' | 'camera' | 'empty' | 'model' | 'character' (o.style, o.body). */
 export function newRecord(kind, o = {}) {
   const base = { id: o.id || rid(), name: o.name, type: 'mesh', parent: o.parent ?? null, position: o.position || [0, 0, 0], rotation: o.rotation || [0, 0, 0], scale: o.scale || [1, 1, 1], visible: true, castShadow: true, receiveShadow: true, anim: [], behaviors: [], scripts: [], graph: null, tags: o.tags || [], physics: o.physics || { body: 'auto' } };
   if (PRIMITIVES[kind]) {
@@ -348,6 +351,7 @@ export function newRecord(kind, o = {}) {
     return base;
   }
   if (kind === 'camera') return Object.assign(base, { type: 'camera', name: base.name || 'Camera', camera: { fov: 60, main: true }, position: o.position || [0, 3, 8], castShadow: false });
+  if (kind === 'character') { const c = newCharacter(o.style, o.body, o.character || {}); return Object.assign(base, { type: 'character', name: base.name || (c.body !== 'adult' ? BODIES[c.body].label : STYLES[c.style].label), character: c, pose: o.pose || {}, ...(o.posePreset ? { posePreset: o.posePreset } : {}) }); }
   if (kind === 'model') return Object.assign(base, { type: 'model', name: base.name || 'Model', model: { assetId: o.assetId, format: o.format || 'glb' }, material: o.material || { override: false, color: '#cccccc' } });
   return Object.assign(base, { type: 'group', name: base.name || 'Group' });
 }

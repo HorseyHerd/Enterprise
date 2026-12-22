@@ -1,6 +1,8 @@
 // Starter scenes for Enterprise 3D, starter games for Enterprise Engine, and procedural generators.
 import { newRecord, newScene, MATERIAL_PRESETS } from './build.js';
 import { newNode, compileGraph } from './nodes-core.js';
+import { STYLES, presetPose } from './character.js';
+import { CHANNELS, applyMotion, pathKeys, setKey, valueAt, walkAlongPath } from './anim.js';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -9,6 +11,8 @@ const R = (kind, o = {}) => { const r = newRecord(kind, o); if (o.material) r.ma
 const scene = (name, settings, objects, camera) => { const s = newScene(name); s.settings = { ...s.settings, ...settings }; s.objects = objects; if (camera) s.camera = camera; return s; };
 const lights = (sunPos = [8, 14, 6], sky = 0.55) => [R('sun', { position: sunPos }), R('hemisphere', { intensity: sky })];
 const script = (name, code) => ({ id: 'scr_' + Math.random().toString(36).slice(2, 8), name, code });
+/** A character record: style person | mannequin | robot, colors on top of the style's own, a ready-made pose. */
+const person = (o = {}) => { const style = o.style || 'person'; const r = R('character', { ...o, style, character: { ...(o.look || {}), colors: { ...STYLES[style].colors, ...(o.colors || {}) } } }); if (o.pose) { r.pose = presetPose(r.character, o.pose); r.posePreset = o.pose; } if (o.tags) r.tags = o.tags; return r; };
 
 /* ============================== Generators ============================== */
 function group(name, children, pos = [0, 0, 0]) { const g = newRecord('empty', { name, position: pos }); for (const c of children) c.parent = g.id; return [g, ...children]; }
@@ -44,6 +48,21 @@ export const SCENE_TEMPLATES = [
     R('ambient', { intensity: 0.15 }),
   ].filter((o) => o.name !== 'Ground'), { position: [0, 14, 18], target: [0, 2, 0] }) },
   { id: 'room', name: 'Cozy room', desc: 'Warm lamp light, a table and chairs.', icon: 'house', color: '#c2723b', make: () => { const floor = R('box', { name: 'Floor', params: { width: 8, height: 0.2, depth: 8 }, position: [0, -0.1, 0], material: mat('wood', { repeat: 3 }) }); const walls = [R('box', { name: 'Back wall', params: { width: 8, height: 4, depth: 0.2 }, position: [0, 2, -4], material: mat('matte', { color: '#d9cbb8' }) }), R('box', { name: 'Side wall', params: { width: 0.2, height: 4, depth: 8 }, position: [-4, 2, 0], material: mat('matte', { color: '#cfbfa9' }) })]; const table = group('Table', [R('box', { name: 'Top', params: { width: 2, height: 0.1, depth: 1.2 }, position: [0, 0.8, 0], material: mat('wood') }), ...[[-0.9, -0.5], [0.9, -0.5], [-0.9, 0.5], [0.9, 0.5]].map(([x, z]) => R('box', { name: 'Leg', params: { width: 0.08, height: 0.75, depth: 0.08 }, position: [x, 0.375, z], material: mat('wood') }))]); const chairs = [[0, 1.1, 180], [0, -1.1, 0]].flatMap(([x, z, ry]) => group('Chair', [R('box', { name: 'Seat', params: { width: 0.55, height: 0.08, depth: 0.55 }, position: [0, 0.48, 0], material: mat('carpaint', { color: '#7d2e2e', metalness: 0.1, roughness: 0.6 }) }), R('box', { name: 'Back', params: { width: 0.55, height: 0.6, depth: 0.06 }, position: [0, 0.8, -0.25], material: mat('wood') }), ...[[-0.24, -0.24], [0.24, -0.24], [-0.24, 0.24], [0.24, 0.24]].map(([lx, lz]) => R('cylinder', { name: 'Leg', params: { radiusTop: 0.025, radiusBottom: 0.025, height: 0.46, detail: 8 }, position: [lx, 0.23, lz], material: mat('wood') }))], [x, 0, z]).map((r, i) => { if (i === 0) r.rotation = [0, ry, 0]; return r; })); return scene('Cozy room', { env: 'night', exposure: 1.1 }, [floor, ...walls, ...table, ...chairs, R('sphere', { name: 'Lamp shade', params: { radius: 0.25, detail: 24 }, position: [0, 2.6, 0], material: mat('neon', { color: '#ffd9a0', emissive: '#ffb45c', emissiveIntensity: 2 }), castShadow: false }), R('point', { name: 'Lamp', position: [0, 2.4, 0], intensity: 2.2, color: '#ffc98a' }), R('hemisphere', { intensity: 0.25 })], { position: [4.5, 2.8, 5], target: [0, 1, 0] }); } },
+  { id: 'people', name: 'People', desc: 'Characters to pose and animate: one waves, one walks over, a robot dances.', icon: 'users', color: '#3e7bfa', make: () => {
+    const ava = person({ name: 'Ava', position: [-1.7, 0, 0.2], rotation: [0, 18, 0], look: { hair: 'long' }, colors: { top: '#e5484d', skin: '#e0ac85', hair: '#3b2a20' } });
+    const sam = person({ name: 'Sam', body: 'strong', position: [3.6, 0, -4.5], look: { sleeves: 'long' }, colors: { top: '#30a46c', skin: '#a66d45', hair: '#1f1a17' } });
+    const robo = person({ name: 'Robo', style: 'robot', position: [0.1, 0, -1.4] });
+    const model = person({ name: 'Mannequin', style: 'mannequin', position: [-3.4, 0, -1.8], rotation: [0, 35, 0], pose: 'think' });
+    applyMotion(ava, 'wave', 2.8, { length: 7 }); applyMotion(robo, 'dance', 0, { length: 7 });
+    const walk = pathKeys([[3.6, -4.5], [2.6, -1.6], [1.7, 0.4]], { v: 1.35, t0: 0.4 }); for (const k of walk.keys) setKey(sam, 'position', k.t, k.v);
+    walkAlongPath(sam); applyMotion(sam, 'nod', 0.4 + walk.duration + 0.3, { length: 7 });
+    const s = scene('People', { env: 'studio' }, [
+      R('plane', { name: 'Floor', params: { width: 40, depth: 40 }, material: mat('matte', { color: '#d9dde3' }) }),
+      ava, sam, robo, model, ...lights([5, 12, 8], 0.6),
+    ], { position: [0.2, 1.75, 6.4], target: [-0.2, 0.95, -1.2] });
+    for (const r of s.objects) for (const ch of Object.keys(r.keys || {})) CHANNELS[ch].set(r, valueAt(r, ch, 0)); // show the first frame
+    s.anim = { length: 7, fps: 30, loop: false }; return s;
+  } },
   { id: 'city', name: 'Night city', desc: 'Procedural buildings with neon glow.', icon: 'building', color: '#e93d82', make: () => scene('Night city', { env: 'night', bloom: 0.9 }, [R('plane', { name: 'Ground', params: { width: 60, depth: 60 }, material: mat('grid', { color: '#1a1f2a', repeat: 12 }) }), ...GENERATORS[1].make(), ...Array.from({ length: 8 }, () => R('box', { name: 'Neon sign', params: { width: rnd(0.8, 1.6), height: 0.25, depth: 0.05 }, position: [rnd(-7, 7), rnd(1, 4), rnd(-7, 7)], material: mat('neon', { color: pick(['#ff3cac', '#22d3ee', '#a3e635', '#ffd84d']), emissive: pick(['#ff3cac', '#22d3ee', '#a3e635', '#ffd84d']) }), castShadow: false })), R('hemisphere', { intensity: 0.3, color: '#7aa2ff' }), R('sun', { position: [10, 18, 6], intensity: 0.25, color: '#9ab4ff' })], { position: [16, 12, 18], target: [0, 2, 0] }) },
 ];
 
@@ -99,5 +118,14 @@ export const GAME_TEMPLATES = [
     ...lights([10, 16, 8], 0.55),
   ], { position: [8, 8, 16], target: [0, 1, 0] }) },
   { id: 'blocks', name: 'Visual scripting demo', desc: 'A clicker made only with blocks: click the cube 10 times to win.', icon: 'blocks', color: '#8e4ec6', make: () => { const cube = R('roundedBox', { name: 'Clicky cube', params: { width: 1.4, height: 1.4, depth: 1.4, radius: 0.15 }, position: [0, 1.5, 0], material: mat('plastic', { color: '#8e4ec6' }), physics: { body: 'static' } }); cube.graph = clickerGraph(); cube.graphCode = compileGraph(cube.graph).code; const label = R('text', { name: 'Title', params: { text: 'Click the cube!', size: 0.45, depth: 0.12, bevel: true }, position: [0, 3.2, 0], material: mat('neon', { color: '#ffd84d', emissive: '#ffb800', emissiveIntensity: 0.6 }), physics: { body: 'none' } }); return scene('Visual scripting demo', { env: 'studio', bloom: 0.4 }, [R('plane', { name: 'Floor', params: { width: 20, depth: 20 }, material: mat('checker', { repeat: 6 }) }), cube, label, ...lights()], { position: [0, 2.5, 7], target: [0, 1.6, 0] }); } },
+  { id: 'adventure', name: 'Character adventure', desc: 'Play as a person who walks, runs and jumps by themselves. Collect the coins and say hi to the robot.', icon: 'person-running', color: '#3e7bfa', make: () => scene('Character adventure', { env: 'daylight' }, [
+    R('box', { name: 'Ground', params: { width: 40, height: 1, depth: 40 }, position: [0, -0.5, 0], material: mat('grass') }),
+    person({ name: 'Player', position: [0, 0, 6], rotation: [0, 180, 0], look: { hair: 'bun' }, colors: { top: '#3e7bfa', skin: '#c98d64', hair: '#1f1a17' }, behaviors: [{ type: 'player', speed: 4.5, jump: 6.5, camera: 'third-person' }], tags: ['player'], physics: { body: 'auto' } }),
+    person({ name: 'Robot friend', style: 'robot', position: [5, 0, -2], rotation: [0, -40, 0], scripts: [script('Say hi', `// The robot waves when you come close.\nfunction update(dt) {\n  const p = scene.player;\n  if (!p) return;\n  const d = self.distanceTo(p);\n  if (d < 3 && !self.data.waved) {\n    self.data.waved = true;\n    self.face(p);\n    self.playAnimation('wave');\n    ui.message('Robot: Hi there! Grab all the coins!', 2.5);\n    audio.sfx('powerup');\n  }\n  if (d > 6) self.data.waved = false; // ready to wave again\n}`)] }),
+    ...[[-3, 0.6, 0], [-5, 1.2, -3], [-3, 1.8, -6], [0, 2.4, -8]].map((p, i) => R('roundedBox', { name: 'Step ' + (i + 1), params: { width: 2.4, height: 0.4, depth: 2.4, radius: 0.08 }, position: p, material: mat('plastic', { color: '#f5a524' }) })),
+    ...[[-3, 1.4, 0], [-5, 2, -3], [-3, 2.6, -6], [0, 3.2, -8], [3, 0.7, 2], [6, 0.7, 3], [2, 0.7, -5]].map((p) => coin(p)),
+    RULES(`function start() {\n  ui.message('WASD or arrow keys to move, Shift to run, Space to jump.', 4);\n  game.on('allCollected', () => game.win('You found every coin!'));\n}`),
+    ...lights(),
+  ], { position: [0, 4, 14], target: [0, 1, 4] }) },
   { id: 'blank-game', name: 'Blank game', desc: 'A ground and a player you can walk around with. Build from here.', icon: 'gamepad-2', color: '#5b6270', make: () => scene('My game', { env: 'daylight' }, [R('box', { name: 'Ground', params: { width: 30, height: 1, depth: 30 }, position: [0, -0.5, 0], material: mat('grass') }), player(), ...lights()], { position: [6, 6, 14], target: [0, 1, 0] }) },
 ];

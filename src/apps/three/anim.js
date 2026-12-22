@@ -2,12 +2,14 @@
 // Keys live on scene records: rec.keys = { position: [{ t, v, e }], rotation: [...], ... }
 // t is the time in seconds, v the value at that time and e how it moves on to the next key (see EASINGS).
 // Scene settings: doc.anim = { length (seconds), fps, loop }.
+// Characters also have a pose channel (every joint's angles, see character.js), which keys like any other.
 import * as THREE from 'three';
+import { applyPose, cleanPose, clonePose, samePose, CHAR_MOTIONS, motionKeys, walkKeys } from './character.js';
 
 const D2R = Math.PI / 180;
 const round = (v, d = 4) => { const f = 10 ** d; return Math.round(v * f) / f; };
 const clamp01 = (u) => (u < 0 ? 0 : u > 1 ? 1 : u);
-const copy = (v) => (Array.isArray(v) ? v.slice() : v);
+const copy = (v) => (Array.isArray(v) ? v.slice() : v && typeof v === 'object' ? clonePose(v) : v);
 
 /** Everything that can have keys. get(rec): the value without animation. */
 export const CHANNELS = {
@@ -20,6 +22,7 @@ export const CHANNELS = {
   lightColor: { label: 'Light color', type: 'color', when: (r) => r.type === 'light', get: (r) => r.light?.color || '#ffffff', set: (r, v) => { r.light = { ...(r.light || {}), color: v }; } },
   fov: { label: 'Field of view', type: 'number', min: 5, max: 150, when: (r) => r.type === 'camera', get: (r) => r.camera?.fov || 60, set: (r, v) => { r.camera = { ...(r.camera || {}), fov: v }; } },
   visible: { label: 'Visible', type: 'bool', get: (r) => r.visible !== false, set: (r, v) => { r.visible = !!v; } },
+  pose: { label: 'Pose', type: 'pose', when: (r) => r.type === 'character', get: (r) => r.pose || {}, set: (r, v) => { r.pose = cleanPose(v); } },
 };
 export const TRANSFORM = ['position', 'rotation', 'scale'];
 export const channelsFor = (rec) => Object.keys(CHANNELS).filter((c) => !CHANNELS[c].when || CHANNELS[c].when(rec));
@@ -52,10 +55,10 @@ export const ease = (name, u) => (EASE[name] || EASE.linear)(clamp01(u));
 /* ---------------- Evaluation ---------------- */
 const comp = (v, c) => (Array.isArray(v) ? +v[c] || 0 : +v || 0);
 /** Slope at key i for a smooth curve (Steffen's method: smooth through the keys, flat at the ends and at peaks, never overshoots). */
-function slope(keys, i, c) {
+function slope(keys, i, c, get = (k) => comp(k.v, c)) {
   if (i <= 0 || i >= keys.length - 1) return 0;
   const k0 = keys[i - 1], k1 = keys[i], k2 = keys[i + 1]; const h0 = k1.t - k0.t, h1 = k2.t - k1.t; if (h0 <= 0 || h1 <= 0) return 0;
-  const y0 = comp(k0.v, c), y1 = comp(k1.v, c), y2 = comp(k2.v, c); const d0 = (y1 - y0) / h0, d1 = (y2 - y1) / h1;
+  const y0 = get(k0), y1 = get(k1), y2 = get(k2); const d0 = (y1 - y0) / h0, d1 = (y2 - y1) / h1;
   if (d0 * d1 <= 0) return 0;
   const p = (d0 * h1 + d1 * h0) / (h0 + h1); return 2 * Math.sign(d0) * Math.min(Math.abs(d0), Math.abs(d1), 0.5 * Math.abs(p));
 }
@@ -72,6 +75,18 @@ export function evalChannel(name, keys, t) {
   const i = findSeg(keys, t); const k0 = keys[i], k1 = keys[i + 1]; const e = k0.e || 'smooth'; const h = k1.t - k0.t; const u = h > 0 ? (t - k0.t) / h : 1;
   if (type === 'bool' || e === 'step') return copy(k0.v);
   if (type === 'color') return lerpColor(k0.v, k1.v, ease(e, u));
+  if (type === 'pose') { // every joint's angles, each moving like a number
+    const out = {}; const ue = e === 'smooth' ? 0 : ease(e, u); const u2 = u * u, u3 = u2 * u;
+    for (const j of new Set([...Object.keys(k0.v || {}), ...Object.keys(k1.v || {})])) {
+      const r = [0, 0, 0];
+      for (let c = 0; c < 3; c++) {
+        const get = (k) => (k.v?.[j] ? +k.v[j][c] || 0 : 0); const y0 = get(k0), y1 = get(k1);
+        r[c] = e === 'smooth' ? (2 * u3 - 3 * u2 + 1) * y0 + (u3 - 2 * u2 + u) * h * slope(keys, i, c, get) + (-2 * u3 + 3 * u2) * y1 + (u3 - u2) * h * slope(keys, i + 1, c, get) : y0 + (y1 - y0) * ue;
+      }
+      out[j] = r;
+    }
+    return out;
+  }
   const dims = type === 'vec3' ? 3 : 1; const out = new Array(dims);
   for (let c = 0; c < dims; c++) {
     const y0 = comp(k0.v, c), y1 = comp(k1.v, c);
@@ -93,7 +108,14 @@ export const snapTime = (t, fps) => round(Math.round(t * fps) / fps, 4);
 
 /* ---------------- Editing keys ---------------- */
 const SAME = 1e-3; // keys closer than this are the same key
-const clean = (ch, v) => { const type = CHANNELS[ch]?.type; if (type === 'vec3') return [0, 1, 2].map((i) => round(comp(v, i))); if (type === 'number') return round(+v || 0); if (type === 'bool') return !!v; return v; };
+const clean = (ch, v) => { const type = CHANNELS[ch]?.type; if (type === 'vec3') return [0, 1, 2].map((i) => round(comp(v, i))); if (type === 'number') return round(+v || 0); if (type === 'bool') return !!v; if (type === 'pose') return cleanPose(v); return v; };
+/** Whether two channel values are the same (numbers within a hair). */
+export function sameValue(a, b) {
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-4);
+  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) < 1e-6;
+  if (a && b && typeof a === 'object' && typeof b === 'object') return samePose(a, b);
+  return a === b;
+}
 /** Add a key, or change the one already at time t. Returns the key. */
 export function setKey(rec, ch, t, v, e) {
   rec.keys ||= {}; const list = (rec.keys[ch] ||= []); t = round(Math.max(0, t));
@@ -143,6 +165,7 @@ export function applyAnimated(o, rec, t) {
     if (K.rotation?.length) { const r = evalChannel('rotation', K.rotation, t); o.rotation.set(r[0] * D2R, r[1] * D2R, r[2] * D2R); }
     if (K.scale?.length) o.scale.fromArray(evalChannel('scale', K.scale, t));
     if (K.visible?.length) o.visible = !!evalChannel('visible', K.visible, t); // keys decide (the record holds the value at the playhead)
+    if (K.pose?.length && o.userData.joints) applyPose(o, evalChannel('pose', K.pose, t));
   }
   for (const ch of PROPS) {
     const list = K?.[ch];
@@ -185,6 +208,11 @@ export const MOTIONS = {
   pullOut: { label: 'Pull out', group: 'Camera', icon: 'zoom-out', camera: true, make: (b, c) => ({ position: [[0, b.position, 'inout'], [2.5, towards(b.position, c.target, -0.4)]] }) },
   craneUp: { label: 'Crane up', group: 'Camera', icon: 'move-up', camera: true, make: (b, c) => { const p = add(b.position, [0, 2.5, 0]); return { position: [[0, b.position, 'inout'], [3, p]], rotation: [[0, b.rotation, 'inout'], [3, nearAngles(b.rotation, lookAngles(p, c.target))]] }; } },
 };
+// Characters: walking, gestures and more (see character.js). Walks last `duration` seconds.
+for (const [name, m] of Object.entries(CHAR_MOTIONS)) {
+  MOTIONS[name] = { label: m.label, group: m.forward || /Loop$/.test(name) ? 'Character: walk and run' : 'Character', icon: m.icon, char: true, whole: !!m.whole,
+    make: (b, c) => motionKeys(name, b.pose || {}, { c: c.rec?.character, length: c.length, position: b.position, rotation: b.rotation, duration: c.duration || 4 }) };
+}
 const towards = (p, target, f) => p.map((x, i) => x + (target[i] - x) * f);
 /** Rotation (degrees) that points a camera at `target` from `p`. */
 export function lookAngles(p, target) {
@@ -202,7 +230,10 @@ function orbitKeys(b, c) {
   return { position: pos, rotation: rot };
 }
 /** Presets that suit a record: camera moves for cameras (plus Shake), the rest for everything else. */
-export const motionsFor = (rec) => Object.entries(MOTIONS).filter(([k, m]) => (m.camera ? rec.type === 'camera' : rec.type !== 'camera' || k === 'shake') && (!m.when || m.when(rec)));
+export const motionsFor = (rec) => {
+  const list = Object.entries(MOTIONS).filter(([k, m]) => (m.char ? rec.type === 'character' : m.camera ? rec.type === 'camera' : rec.type !== 'camera' || k === 'shake') && (!m.when || m.when(rec)));
+  return rec.type === 'character' ? [...list.filter(([, m]) => m.char), ...list.filter(([, m]) => !m.char)] : list; // a character's own motions first
+};
 /**
  * Add a motion preset's keys to a record, starting at time t0 (loops always start at 0).
  * It replaces keys of the same channels inside the time it covers. Returns { start, end }.
@@ -210,9 +241,9 @@ export const motionsFor = (rec) => Object.entries(MOTIONS).filter(([k, m]) => (m
 export function applyMotion(rec, name, t0, c = {}) {
   const m = MOTIONS[name]; if (!m) throw new Error('Unknown motion: ' + name);
   const length = c.length || 5; const start = m.whole ? 0 : Math.max(0, t0);
-  const b = { position: valueAt(rec, 'position', start), rotation: valueAt(rec, 'rotation', start), scale: valueAt(rec, 'scale', start), opacity: rec.type === 'mesh' ? valueAt(rec, 'opacity', start) : 1 };
+  const b = { position: valueAt(rec, 'position', start), rotation: valueAt(rec, 'rotation', start), scale: valueAt(rec, 'scale', start), opacity: rec.type === 'mesh' ? valueAt(rec, 'opacity', start) : 1, pose: rec.type === 'character' ? valueAt(rec, 'pose', start) : null };
   if (rec.type === 'mesh' && b.opacity < 0.05) b.opacity = 1; // fading in to nothing would be invisible
-  const keys = m.make(b, { length, target: c.target || [0, 0, 0] }); let end = start;
+  const keys = m.make(b, { length, target: c.target || [0, 0, 0], rec, duration: c.duration }); let end = start;
   for (const [ch, list] of Object.entries(keys)) {
     const t1 = start + Math.max(...list.map((k) => k[0]));
     if (rec.keys?.[ch]) rec.keys[ch] = rec.keys[ch].filter((k) => k.t < start - SAME || k.t > t1 + SAME);
@@ -220,6 +251,60 @@ export function applyMotion(rec, name, t0, c = {}) {
     end = Math.max(end, t1);
   }
   return { start, end };
+}
+
+/**
+ * Steps for a character that match its position keys (it walks or runs as fast as the keys move it) and, with `turn`,
+ * turn it to face the way it goes. Replaces the pose (and rotation) keys in that time. Returns how many pose keys it made.
+ */
+export function walkAlongPath(rec, { turn = true } = {}) {
+  const pk = rec?.keys?.position; if (rec?.type !== 'character' || !pk || pk.length < 2) return 0;
+  const t0 = pk[0].t, t1 = pk[pk.length - 1].t; if (t1 - t0 < 0.05) return 0;
+  const r0 = valueAt(rec, 'rotation', t0);
+  const w = walkKeys(rec.character, { t0, t1, posAt: (t) => evalChannel('position', pk, t), yaw0: r0[1], turn });
+  const keep = (list) => (list || []).filter((k) => k.t < t0 - SAME || k.t > t1 + SAME);
+  if (rec.keys.pose) rec.keys.pose = keep(rec.keys.pose);
+  for (const k of w.pose) setKey(rec, 'pose', k.t, k.v);
+  if (turn && w.yaw.length) {
+    rec.keys.rotation = keep(rec.keys.rotation); let last = null;
+    for (let i = 0; i < w.yaw.length; i++) { const k = w.yaw[i]; if (last == null || i === w.yaw.length - 1 || Math.abs(k.v - last) > 1.5) { setKey(rec, 'rotation', k.t, [r0[0], k.v, r0[2]]); last = k.v; } } // only where it turns
+    if (!rec.keys.rotation.length) delete rec.keys.rotation;
+  }
+  return w.pose.length;
+}
+
+/**
+ * Position keys for going through ground points ([x, z]) at a steady speed v (m/s): corners are rounded so it
+ * keeps moving through them, it speeds up at the start and slows down at the end. y: the height it stays at.
+ * Returns { keys: [{ t, v: [x, y, z] }], length (meters), duration (seconds) }; key times start at t0.
+ */
+export function pathKeys(points, { v = 1.35, t0 = 0, y = 0, radius = 0.5 } = {}) {
+  const P = []; for (const p of points) if (!P.length || Math.hypot(p[0] - P[P.length - 1][0], p[1] - P[P.length - 1][1]) > 0.02) P.push([+p[0], +p[1]]);
+  if (P.length < 2) return { keys: [], length: 0, duration: 0 };
+  const pieces = []; let from = P[0]; // straight lines and arcs, each with its length and a point along it
+  const line = (a, b) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L > 1e-4) pieces.push({ L, at: (u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u] }); };
+  for (let i = 1; i < P.length - 1; i++) {
+    const a = P[i - 1], c = P[i], b = P[i + 1]; const la = Math.hypot(c[0] - a[0], c[1] - a[1]), lb = Math.hypot(b[0] - c[0], b[1] - c[1]);
+    const da = [(c[0] - a[0]) / la, (c[1] - a[1]) / la], db = [(b[0] - c[0]) / lb, (b[1] - c[1]) / lb]; const th = Math.acos(Math.max(-1, Math.min(1, da[0] * db[0] + da[1] * db[1])));
+    if (th < 0.17 || th > 2.6) { line(from, c); from = c; continue; } // nearly straight on, or a sharp turn (it stops and turns)
+    const dT = Math.min(radius * Math.tan(th / 2), 0.45 * Math.min(la, lb)), r = dT / Math.tan(th / 2);
+    const A = [c[0] - da[0] * dT, c[1] - da[1] * dT], B = [c[0] + db[0] * dT, c[1] + db[1] * dT]; const side = Math.sign(da[0] * db[1] - da[1] * db[0]);
+    const C = [A[0] - da[1] * r * side, A[1] + da[0] * r * side], a0 = Math.atan2(A[1] - C[1], A[0] - C[0]);
+    line(from, A); pieces.push({ L: r * th, arc: true, at: (u) => [C[0] + r * Math.cos(a0 + side * th * u), C[1] + r * Math.sin(a0 + side * th * u)] }); from = B;
+  }
+  line(from, P[P.length - 1]);
+  const L = pieces.reduce((n, q) => n + q.L, 0); if (L < 1e-3) return { keys: [], length: 0, duration: 0 };
+  const ta = Math.min(Math.max(0.4, Math.min(1.2, 0.25 + 0.15 * v)), L / v), T = L / v + ta, sa = (v * ta) / 2; // speeding up takes ta seconds (and slowing down)
+  const timeAt = (sv) => (sv <= sa ? Math.sqrt((2 * ta * sv) / v) : sv >= L - sa ? T - Math.sqrt((2 * ta * Math.max(0, L - sv)) / v) : ta + (sv - sa) / v);
+  const pointAt = (sv) => { let acc = 0; for (const q of pieces) { if (sv <= acc + q.L + 1e-9) return q.at(Math.max(0, Math.min(1, (sv - acc) / q.L))); acc += q.L; } return pieces[pieces.length - 1].at(1); };
+  // keys inside the speed-up and slow-down and just past them (so smooth keys keep the speed steady), and through each arc
+  const q8 = (v * ta) / 8, S = [0, q8, sa, sa + 4 * q8, L - sa - 4 * q8, L - sa, L - q8, L]; let acc = 0;
+  for (const q of pieces) { S.push(acc); if (q.arc) for (const u of [0.5, 1]) S.push(acc + q.L * u); acc += q.L; }
+  const list = [...new Set(S.map((x) => Math.max(0, Math.min(L, x))))].sort((x, w) => x - w).map((sv) => ({ sv, t: timeAt(sv) }));
+  const keep = [list[0]]; for (const k of list.slice(1)) if (k.t - keep[keep.length - 1].t >= 0.08) keep.push(k); // none crowded closer than 0.08 s
+  if (keep[keep.length - 1].sv !== L) { if (keep.length > 1 && T - keep[keep.length - 1].t < 0.08) keep.pop(); keep.push({ sv: L, t: T }); }
+  const keys = keep.map(({ sv, t }) => { const p = pointAt(sv); return { t: round(t0 + t, 3), v: [round(p[0]), y, round(p[1])] }; });
+  return { keys, length: L, duration: T };
 }
 
 /* ---------------- Export ---------------- */
@@ -238,6 +323,15 @@ export function sampleClip(entries, { fps = 30, length = 5, name = 'Animation', 
       q.toArray(Q, i * 4); qp = (qp || new THREE.Quaternion()).copy(q);
     }
     tracks.push(new THREE.VectorKeyframeTrack(node.uuid + '.position', times, P), new THREE.QuaternionKeyframeTrack(node.uuid + '.quaternion', times, Q), new THREE.VectorKeyframeTrack(node.uuid + '.scale', times, S));
+    const J = node.userData.joints; if (!J || !rec.keys?.pose?.length) continue;
+    // a posed character: every joint turns, and the hips move
+    const e = new THREE.Euler(); const poses = []; for (let i = 0; i <= n; i++) poses.push(valueAt(rec, 'pose', times[i]));
+    for (const [name, j] of Object.entries(J)) {
+      const JQ = new Float32Array((n + 1) * 4); let jp = null;
+      for (let i = 0; i <= n; i++) { const r = poses[i][name] || [0, 0, 0]; q.setFromEuler(e.set(r[0] * D2R, r[1] * D2R, r[2] * D2R)); if (jp && jp.dot(q) < 0) q.set(-q.x, -q.y, -q.z, -q.w); q.toArray(JQ, i * 4); jp = (jp || new THREE.Quaternion()).copy(q); }
+      tracks.push(new THREE.QuaternionKeyframeTrack(j.uuid + '.quaternion', times, JQ));
+      if (name === 'hips') { const HP = new Float32Array((n + 1) * 3); const rest = j.userData.rest; for (let i = 0; i <= n; i++) { const rt = poses[i].root || [0, 0, 0]; HP[i * 3] = rest.x + rt[0]; HP[i * 3 + 1] = rest.y + rt[1]; HP[i * 3 + 2] = rest.z + rt[2]; } tracks.push(new THREE.VectorKeyframeTrack(j.uuid + '.position', times, HP)); }
+    }
   }
   return new THREE.AnimationClip(name, length, tracks);
 }

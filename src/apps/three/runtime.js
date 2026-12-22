@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { EffectComposer, RenderPass, UnrealBloomPass, OutputPass } from 'three/addons';
 import { buildObject, setupEnvironment, loadFont, newRecord, PRIMITIVES, DEG } from './build.js';
 import { Physics } from './physics.js';
-import { applyAnimated, animSettings } from './anim.js';
+import { applyAnimated, animSettings, evalChannel } from './anim.js';
+import { applyPose, readPose, presetPose, poseName, CharacterAnimator, CHAR_MOTIONS, motionKeys } from './character.js';
 
 /* ============================== No-code behaviors ============================== */
 export const BEHAVIORS = {
@@ -215,11 +216,35 @@ class Entity {
   setColor(c) { this.object.traverse((m) => { if (m.isMesh && m.material?.color) { if (!m.userData.ownMat) { m.material = m.material.clone(); m.userData.ownMat = true; } m.material.color.set(c); if (m.material.map && !m.userData.keepMap) m.material.map = null; m.material.needsUpdate = true; } }); }
   setEmissive(c, intensity = 1) { this.object.traverse((m) => { if (m.isMesh && m.material?.emissive) { m.material.emissive.set(c); m.material.emissiveIntensity = intensity; } }); }
   playAnimation(which = 0, { loop = true, speed = 1 } = {}) {
+    if (this.rec.type === 'character') return this._playMotion(which, { loop: arguments[1]?.loop ?? false, speed });
     const clips = this.object.userData.animations || []; const clip = typeof which === 'number' ? clips[which] : clips.find((c) => c.name.toLowerCase().includes(String(which).toLowerCase()));
     if (!clip) return false; this._mixer ||= new THREE.AnimationMixer(this.object); this._g.mixers.add(this._mixer);
     this._action?.fadeOut(0.2); const a = this._mixer.clipAction(clip); a.reset().setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity).fadeIn(0.2).play(); a.timeScale = speed; a.clampWhenFinished = !loop; this._action = a; return true;
   }
-  get animations() { return (this.object.userData.animations || []).map((c) => c.name); }
+  get animations() { return this.rec.type === 'character' ? Object.keys(CHAR_MOTIONS).filter((k) => !CHAR_MOTIONS[k].forward) : (this.object.userData.animations || []).map((c) => c.name); }
+  /** Characters: play a motion once (wave, jump, dance…, or loop it), then go back to moving by themselves. */
+  _playMotion(which, { loop = false, speed = 1 } = {}) {
+    const want = String(which).toLowerCase().replace(/[^a-z]/g, ''); const names = Object.keys(CHAR_MOTIONS).filter((k) => !CHAR_MOTIONS[k].forward);
+    const name = names.find((k) => k.toLowerCase() === want) || names.find((k) => CHAR_MOTIONS[k].label.toLowerCase().replace(/[^a-z]/g, '').includes(want)) || (want === 'walk' ? 'walkLoop' : want === 'run' ? 'runLoop' : null);
+    if (!name) return false;
+    const keys = motionKeys(name, readPose(this.object), { c: this.rec.character, length: CHAR_MOTIONS[name].whole ? 4 : 2 }).pose.map(([t, v, e]) => ({ t, v, e }));
+    this._gesture = { keys, t: 0, end: keys[keys.length - 1].t, loop: loop || !!CHAR_MOTIONS[name].whole, speed }; return true;
+  }
+  /** Characters: hold a ready-made pose (a name like "cheer" or "sit") or your own { joint: [x, y, z] } angles. stopAnimation() lets it move again. */
+  setPose(p) { if (this.rec.type !== 'character') return false; const pose = typeof p === 'string' ? (poseName(p) ? presetPose(this.rec.character, poseName(p)) : null) : p && typeof p === 'object' ? p : null; if (!pose) return false; this.autoAnimate = false; this._gesture = null; applyPose(this.object, pose); return true; }
+  stopAnimation() { this._gesture = null; this.autoAnimate = this.rec.autoAnimate !== false; this._action?.fadeOut(0.2); this._action = null; }
+  /** Characters move their arms and legs by themselves (stand, walk, run, jump) from how they move. */
+  _animate(dt) {
+    const o = this.object, p = o.position; const last = this._lastPos || (this._lastPos = p.clone());
+    const dx = p.x - last.x, dz = p.z - last.z, dy = p.y - last.y; last.copy(p);
+    if (this.keysOn !== false && this.rec.keys?.pose?.length) return; // its keys pose it
+    const g = this._gesture;
+    if (g) { g.t += dt * g.speed; if (g.t > g.end) { if (g.loop) g.t %= Math.max(1e-3, g.end); else this._gesture = null; } if (this._gesture) { applyPose(o, evalChannel('pose', g.keys, g.t)); return; } }
+    if (this.autoAnimate === false || dt <= 0) return;
+    const size = o.scale.y || 1, speed = Math.min(15, Math.hypot(dx, dz) / dt / size);
+    this._anim ||= new CharacterAnimator(this.rec.character);
+    applyPose(o, this._anim.update(dt, { speed, grounded: this.body ? this.body.onGround : Math.abs(dy) < 1e-4, vy: this.body ? this.body.velocity.y : dy / dt }));
+  }
   destroy() { this._g.destroyEntity(this); }
   clone(opts = {}) { return this._g.spawnCopy(this, opts); }
   every(seconds, fn) { this._timers.push({ every: seconds, t: seconds, fn }); }
@@ -308,6 +333,7 @@ export class Game {
     const e = new Entity(this, o, rec); this.entities.push(e); this.byId.set(rec.id, e);
     if (rec.keys) applyAnimated(o, rec, 0); // start where the animation starts (the record holds the editor's playhead pose)
     this.addBody(e, rec);
+    if (rec.type === 'character' && rec.autoAnimate === false) e.autoAnimate = false; // its scripts pose it
     if (scripts) {
       for (const b of rec.behaviors || []) { const inst = makeBehavior(this, e, b); if (inst) e.scripts.push(inst); }
       for (const s of rec.scripts || []) { if (!s.code?.trim() || s.enabled === false) continue; this.attachScript(e, s.code, `${rec.name || 'object'} - ${s.name || 'script'}`); }
@@ -317,14 +343,16 @@ export class Game {
     this.pending.push(e); return e;
   }
   addBody(e, rec) {
-    if (rec.type !== 'mesh' && rec.type !== 'model') return;
+    if (rec.type !== 'mesh' && rec.type !== 'model' && rec.type !== 'character') return;
     let body = rec.physics?.body || 'auto';
     const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'chase');
     if (body === 'auto') body = hasPlayer ? 'dynamic' : (rec.behaviors || []).some((b) => b.type === 'collectible' || b.type === 'goal') ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') || keyedMove(rec) ? 'kinematic' : rec.visible === false ? 'none' : 'static';
     if (body === 'none') return;
     const p = rec.physics || {};
-    const shape = p.shape && p.shape !== 'auto' ? p.shape : hasPlayer && rec.geometry?.kind !== 'sphere' ? 'capsule' : 'auto';
+    const shape = p.shape && p.shape !== 'auto' ? p.shape : rec.type === 'character' || (hasPlayer && rec.geometry?.kind !== 'sphere') ? 'capsule' : 'auto';
+    if (rec.type === 'character') applyPose(e.object, {}); // measured standing straight, arms down (a raised arm should not make it wide)
     this.physics.add(e.object, { type: body === 'trigger' ? 'static' : body, trigger: body === 'trigger' || !!p.trigger, shape, mass: p.mass ?? 1, restitution: p.bounciness ?? (rec.geometry?.kind === 'sphere' && body === 'dynamic' ? 0.3 : 0.02), friction: p.friction ?? (hasPlayer ? 0.2 : 0.6), gravityScale: p.gravity ?? 1 });
+    if (rec.type === 'character') { applyPose(e.object, rec.pose); if (rec.keys) applyAnimated(e.object, rec, 0); }
   }
   attachScript(e, code, label) {
     try {
@@ -455,6 +483,7 @@ export class Game {
       if (this.camRec?.keys && !this.camKeysOff && !this.camCtl) applyAnimated(this.camera, this.camRec, kt);
       for (const fn of this.extraUpdates) try { fn(dt); } catch (err) { this.reportError(err, 'update'); }
       this.physics.step(dt);
+      for (const e of this.entities) if (e.alive && e.rec.type === 'character') e._animate(dt);
       for (const e of this.entities) if (e.alive && e.position.y < -60 && e.body?.type === 'dynamic') { if (this.sceneApi().player === e) this.end(false, 'You fell!'); else e.destroy(); }
       for (const m of this.mixers) m.update(dt);
     }

@@ -24,7 +24,7 @@ export class JsonHistory {
     const snap = JSON.stringify(this.get());
     const now = performance.now();
     if (merge && label === this.lastLabel && now - this.lastTime < 900 && this.undoStack.length) { this.lastTime = now; return; }
-    if (this.undoStack.length && this.undoStack[this.undoStack.length - 1].snap === snap) { this.lastLabel = label; this.lastTime = now; return; }
+    if (this.undoStack.length && this.undoStack[this.undoStack.length - 1].snap === snap) { this.undoStack[this.undoStack.length - 1].label = label; this.lastLabel = label; this.lastTime = now; this.onChange?.(); return; } // the step before changed nothing: this change takes its place
     this.undoStack.push({ snap, label }); if (this.undoStack.length > this.limit) this.undoStack.shift();
     this.redoStack.length = 0; this.lastLabel = label; this.lastTime = now; this.trim(); this.onChange?.();
   }

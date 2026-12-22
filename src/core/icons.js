@@ -7,6 +7,7 @@ const ALIAS = {
   'circle-help': 'circle-question-mark', 'circle-alert': 'circle-exclamation-point', 'triangle-alert': 'triangle-exclamation-point', filter: 'list-filter',
   waves: 'waves-horizontal', 'play-circle': 'circle-play', 'stop-circle': 'circle-stop', 'pause-circle': 'circle-pause', 'indent-increase': 'list-indent-increase',
   'indent-decrease': 'list-indent-decrease', 'wrap-text': 'text-wrap', text: 'type', 'wand-2': 'wand', 'link-2': 'link-horizontal', unlink: 'link-off',
+  'person-standing': 'person-arms-spread',
 };
 const CUSTOM = {
   bold: '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7z"/><path d="M7 12h7a3.5 3.5 0 0 1 0 7H7z"/>',

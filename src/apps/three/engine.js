@@ -26,6 +26,10 @@ self (this object)
   self.move(x, z, speed)  self.jump(force)  self.push(x, y, z)  self.turn(degrees)
   self.face(target)  self.lookAt(target)  self.forward()  self.distanceTo(o)  self.directionTo(o)
   self.setColor('#ff0000')  self.setEmissive(color, strength)  self.playAnimation(nameOrIndex)
+characters (people, mannequins and robots stand, walk, run and jump by themselves as they move)
+  self.playAnimation('wave' | 'nod' | 'clap' | 'cheer' | 'jump' | 'dance' | 'punch' | 'kick' | 'sitDown', { loop, speed })
+  self.setPose('sit' | 'wave' | 'hero' | ... or { head: [x, y, z] })  self.stopAnimation()  self.animations (names)
+  self.autoAnimate = false  (stop it animating by itself, to pose it from your script)
   self.clone({ position })  self.destroy()  self.has(tag)  self.every(seconds, fn)  self.after(seconds, fn)
 scene
   scene.find(name)  scene.findAll(tagOrName)  scene.player  scene.entities  scene.gravity
@@ -119,7 +123,7 @@ export default async function create(ctx) {
   const isDark = () => document.documentElement.dataset.theme !== 'light';
   const themeC = new CM.Compartment();
   const themeExt = () => isDark() ? [CM.oneDark] : [CM.syntaxHighlighting(CM.defaultHighlightStyle, { fallback: true }), CM.EditorView.theme({ '&': { backgroundColor: '#ffffff' }, '.cm-gutters': { backgroundColor: '#f6f7f9', borderRight: '1px solid #e3e6eb' } })];
-  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'clone(', 'destroy()', 'has(', 'every(', 'after('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity'], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt('], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on('], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
+  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'setPose(', 'stopAnimation()', 'animations', 'autoAnimate', 'clone(', 'destroy()', 'has(', 'every(', 'after('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity'], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt('], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on('], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
   const apiComplete = (c) => {
     const m = c.matchBefore(/(\w+)\.(\w*)$/);
     if (m) { const [obj, part] = m.text.split('.'); const words = API_WORDS[obj]; if (!words) return null; return { from: m.from + obj.length + 1, options: words.map((w) => ({ label: w, type: w.endsWith(')') || w.endsWith('(') ? 'method' : 'property' })), validFor: /^\w*$/ }; }

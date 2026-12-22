@@ -13,6 +13,9 @@ import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, ne
 import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
 import { createEditMode } from './edit-mode.js';
 import { createSculptMode } from './sculpt-mode.js';
+import { createPoseMode } from './pose-mode.js';
+import { characterSections } from './character-ui.js';
+import { STYLES as CHAR_STYLES, BODIES as CHAR_BODIES, POSES, OUTFIT, JOINTS, newCharacter, presetPose, poseName, motionName, mirrorPose, cleanPose, clonePose } from './character.js';
 import * as A from './anim.js';
 import { createTimeline } from './timeline.js';
 import { BEHAVIORS } from './runtime.js';
@@ -123,14 +126,15 @@ export function createSceneEditor(ctx, opts = {}) {
   const snapBtn = button({ icon: 'magnet', title: 'Snap to grid and 15° steps', variant: 'ghost', size: 'sm', onClick: () => { const on = !vp.snap; vp.setSnap(on); snapBtn.classList.toggle('active', on); } });
   const editBtn = button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit the selected shape point by point (Tab)', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool?.name === 'edit' ? tool.exit() : editMode.enter(selId)) });
   const sculptBtn = button({ icon: 'brush', label: 'Sculpt', title: 'Sculpt the selected shape with brushes, like clay', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool?.name === 'sculpt' ? tool.exit() : sculptMode.enter(selId)) });
+  const poseBtn = button({ icon: 'person-standing', label: 'Pose', title: 'Pose the character: drag hands and feet, turn any joint (Tab)', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool?.name === 'pose' ? tool.exit() : poseMode.enter(selId)) });
   const toolbar = h('div.se-toolbar', sceneBtn, sep(), iconBtn('undo-2', 'Undo', () => undo(), { size: 'sm' }), iconBtn('redo-2', 'Redo', () => redo(), { size: 'sm' }), sep(),
-    button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn, editBtn, sculptBtn);
+    button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn, editBtn, sculptBtn, poseBtn);
   const toolbarRight = h('div.row', { style: 'gap:4px;margin-left:auto' });
   toolbar.append(...(opts.toolbarItems?.() || []), toolbarRight); toolbarRight.append(...(opts.toolbarRight?.() || []));
   const HINT = 'Drag to orbit · Right-drag to pan · Scroll to zoom · Click to select';
   const hint = h('div.se-hint', HINT);
   let tool = null; // Edit mode or Sculpt mode while one is on
-  function setTool(t) { tool = t; editBtn.classList.toggle('active', t?.name === 'edit'); sculptBtn.classList.toggle('active', t?.name === 'sculpt'); renderRight(); status(); }
+  function setTool(t) { tool = t; editBtn.classList.toggle('active', t?.name === 'edit'); sculptBtn.classList.toggle('active', t?.name === 'sculpt'); poseBtn.classList.toggle('active', t?.name === 'pose'); renderRight(); status(); }
   function setHint(text) { hint.textContent = text || HINT; }
   const overlay = h('div.se-overlay',
     iconBtn('focus', 'Frame selection (F)', () => vp.frame(selId), { size: 'sm' }),
@@ -203,8 +207,8 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Keyframes ----------
      The record always holds the values shown at the playhead ("baked"). A property with keys gets a key when it changes,
      and with Auto key on, any property does. */
-  const near = (a, b) => (Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-4) : typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-6 : a === b);
-  function keyState() { const m = new Map(); if (doc) for (const r of doc.objects) { const o = {}; for (const ch of A.channelsFor(r)) { const v = A.CHANNELS[ch].get(r); o[ch] = Array.isArray(v) ? v.slice() : v; } m.set(r.id, o); } return m; }
+  const near = A.sameValue;
+  function keyState() { const m = new Map(); if (doc) for (const r of doc.objects) { const o = {}; for (const ch of A.channelsFor(r)) { const v = A.CHANNELS[ch].get(r); o[ch] = Array.isArray(v) ? v.slice() : v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v; } m.set(r.id, o); } return m; }
   function keyChanges(before, { unwrap = false } = {}) {
     if (!doc || !before || !tl) return 0; const t = tl.time; let n = 0;
     for (const r of doc.objects) {
@@ -252,7 +256,7 @@ export function createSceneEditor(ctx, opts = {}) {
   function keySelected() {
     const ids = selIds(); if (!ids.length) { toast('Select an object first, then press K to save its position, rotation and size at this time.', { ms: 3200 }); return; }
     const t = tl.time; const first = ids.some((id) => !A.hasKeys(rec(id)));
-    edit(ids.length > 1 ? 'Add keys' : 'Add key', () => { for (const id of ids) { const r = rec(id); for (const ch of new Set([...A.TRANSFORM, ...Object.keys(r.keys || {})])) if (A.CHANNELS[ch]) A.setKey(r, ch, t, A.valueAt(r, ch, t)); } }, { soft: true });
+    edit(ids.length > 1 ? 'Add keys' : 'Add key', () => { for (const id of ids) { const r = rec(id); for (const ch of new Set([...A.TRANSFORM, ...(r.type === 'character' ? ['pose'] : []), ...Object.keys(r.keys || {})])) if (A.CHANNELS[ch]) A.setKey(r, ch, t, A.valueAt(r, ch, t)); } }, { soft: true });
     if (first) { tl.expand(); renderRight(); }
     if (!keyTipShown) { keyTipShown = true; toast(`Key saved at ${t.toFixed(2)} s. Move the playhead, change something, and it animates.`, { ms: 2600 }); }
   }
@@ -261,10 +265,10 @@ export function createSceneEditor(ctx, opts = {}) {
     for (const r of doc.objects) { if (r.id === skip || r.type === 'camera' || r.type === 'light') continue; const o = vp.objects.get(r.id); if (!o) continue; b.setFromObject(o); if (!b.isEmpty()) box.union(b); }
     return box.isEmpty() ? [0, 0, 0] : box.getCenter(new THREE.Vector3()).toArray().map(round);
   }
-  function applyMotionTo(id, name) {
+  function applyMotionTo(id, name, { duration } = {}) {
     const r = rec(id); const m = A.MOTIONS[name]; if (!r || !m) return;
     const st = A.animSettings(doc); const at = m.whole ? 0 : tl.time;
-    edit('Motion: ' + m.label, () => { A.applyMotion(r, name, at, { length: st.length, target: sceneCenter(r.id) }); tl.fitLength(true); }, { soft: true });
+    edit('Motion: ' + m.label, () => { A.applyMotion(r, name, at, { length: st.length, target: sceneCenter(r.id), duration }); tl.fitLength(true); }, { soft: true });
     tl.expand(); renderRight();
     toast(`Added “${m.label}” at ${at.toFixed(2)} s. Press Space to play it.`, { ms: 2400 });
   }
@@ -305,7 +309,7 @@ export function createSceneEditor(ctx, opts = {}) {
     renderTree(); renderRight(); status(); tool?.refresh?.(); tl?.refresh();
     if (vp.lookThrough && !rec(vp.lookThrough)) toggleLookThrough(false);
   }
-  function status() { const s = rec(selId); editBtn.disabled = sculptBtn.disabled = !tool && s?.type !== 'mesh'; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
+  function status() { const s = rec(selId); editBtn.disabled = sculptBtn.disabled = !tool && s?.type !== 'mesh'; const posing = tool?.name === 'pose' || (!tool && s?.type === 'character'); poseBtn.style.display = posing ? '' : 'none'; editBtn.style.display = sculptBtn.style.display = posing ? 'none' : ''; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
   function select(id) { if (tool && id !== tool.id) tool.exit(); extra.clear(); selId = id && rec(id) ? id : null; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
   /* ---------- Several selected objects ---------- */
   const selIds = () => [selId, ...extra].filter((x) => x && rec(x));
@@ -393,11 +397,19 @@ export function createSceneEditor(ctx, opts = {}) {
     return [{ header: 'Shapes' }, ...['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'roundedBox', 'icosahedron', 'torusKnot', 'teapot', 'plane'].map(prim),
       { label: 'Text & landscape', icon: 'type', submenu: [prim('text'), prim('terrain')] },
       { label: 'Lights', icon: 'lightbulb', submenu: [{ label: 'Sun', icon: 'sun', onClick: () => addObject(newRecord('sun')) }, { label: 'Light bulb', icon: 'lightbulb', onClick: () => addObject(newRecord('point')) }, { label: 'Spotlight', icon: 'flashlight', onClick: () => addObject(newRecord('spot')) }, { label: 'Sky light', icon: 'cloud-sun', onClick: () => addObject(newRecord('hemisphere')) }] },
+      { label: 'Character', icon: 'person-standing', submenu: [...Object.entries(CHAR_STYLES).map(([k, st]) => ({ label: st.label, icon: st.icon, onClick: () => addCharacter(k) })), '-',
+        ...['child', 'cartoon', 'tall', 'strong'].map((b) => ({ label: CHAR_BODIES[b].label, icon: b === 'child' ? 'baby' : 'user-round', onClick: () => addCharacter('person', b) }))] },
       { label: 'Camera', icon: 'camera', onClick: () => { const c = newRecord('camera'); const cs = vp.cameraState(); c.position = cs.position; const lk = new THREE.Object3D(); lk.position.fromArray(cs.position); lk.lookAt(new THREE.Vector3().fromArray(cs.target)); c.rotation = [lk.rotation.x, lk.rotation.y, lk.rotation.z].map((v) => round(v / DEG)); addObject(c, { ground: false }); } },
       { label: 'Empty group', icon: 'boxes', onClick: () => addObject(newRecord('empty'), { ground: false }) },
       '-', { label: 'Generate', icon: 'wand-sparkles', submenu: GENERATORS.map((g) => ({ label: g.name, icon: g.icon, onClick: () => runGenerator(g) })) },
       { label: 'Import 3D model…', icon: 'upload', onClick: importModelFile },
       { label: 'From media library', icon: 'folder-open', submenu: () => { const list = project.assets.list().filter((a) => a.type === 'model' || a.type === 'image'); return list.length ? list.map((a) => ({ label: a.name, icon: a.type === 'model' ? 'box' : 'image', onClick: () => (a.type === 'model' ? addModel(a) : addImagePlane(a)) })) : [{ label: 'No models or images yet', disabled: true }]; } }];
+  }
+  function addCharacter(style = 'person', body = 'adult', o = {}) {
+    const r = newRecord('character', { style, body, ...o, ...(mode === 'engine' ? { physics: { body: 'auto' } } : {}) });
+    if (!o.position) { const c = sceneCenter(); const taken = doc.objects.some((x) => x.type === 'character' && Math.hypot(x.position[0] - c[0], x.position[2] - c[2]) < 0.6); r.position = [taken ? round(c[0] + 1.2 * doc.objects.filter((x) => x.type === 'character').length) : c[0], 0, c[2]]; }
+    addObject(r); if (!doc.objects.some((x) => x.type === 'character' && x.id !== r.id)) toast('Pick a pose on the right, or press Tab to pose it by hand.', { ms: 3000 });
+    return r;
   }
   function runGenerator(g) {
     const recs = g.make(); const group = recs[0];
@@ -419,7 +431,7 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Outliner ---------- */
-  const typeIcon = (r) => r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'model' ? 'package' : r.type === 'group' ? 'boxes' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
+  const typeIcon = (r) => r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'model' ? 'package' : r.type === 'group' ? 'boxes' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
   function renderTree() {
     clear(tree); if (!doc) return;
     const kids = new Map(); for (const o of doc.objects) { const p = o.parent && rec(o.parent) ? o.parent : null; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(o); }
@@ -449,11 +461,14 @@ export function createSceneEditor(ctx, opts = {}) {
       '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection },
       '-', { label: `Delete all ${n}`, icon: 'trash-2', danger: true, shortcut: 'Del', onClick: removeSelected }];
     return [r.type === 'mesh' ? { label: 'Edit shape', icon: 'pen-tool', shortcut: 'Tab', onClick: () => editMode.enter(r.id) } : null,
+      r.type === 'character' ? { label: 'Pose by hand', icon: 'person-standing', shortcut: 'Tab', onClick: () => poseMode.enter(r.id) } : null,
+      r.type === 'character' ? { label: 'Ready-made pose', icon: 'sparkles', submenu: Object.entries(POSES).map(([k, p]) => ({ label: p.label, icon: p.icon, checked: r.posePreset === k, onClick: () => edit('Pose: ' + p.label, () => { r.pose = presetPose(r.character, k); r.posePreset = k; }) })) } : null,
+      r.type === 'character' ? '-' : null,
       r.type === 'mesh' ? { label: 'Sculpt', icon: 'brush', onClick: () => sculptMode.enter(r.id) } : null,
       r.type === 'mesh' && r.modifiers?.length ? { label: 'Apply modifiers', icon: 'check', title: 'Make the modifiers part of the shape', onClick: () => applyMods(r, r.modifiers.length - 1) } : null,
       r.type === 'mesh' ? '-' : null,
       { label: 'Rename…', icon: 'pencil', onClick: () => rename(r) }, { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(r.id) }, { label: 'Focus', icon: 'focus', shortcut: 'F', onClick: () => vp.frame(r.id) },
-      r.type === 'mesh' || r.type === 'model' ? { label: 'Drop to ground', icon: 'arrow-down', onClick: () => dropToGround(r.id) } : null,
+      r.type === 'mesh' || r.type === 'model' || r.type === 'character' ? { label: 'Drop to ground', icon: 'arrow-down', onClick: () => dropToGround(r.id) } : null,
       r.type === 'mesh' && meshes.length ? { label: 'Combine with', icon: 'squares-unite', submenu: meshes.map((o) => ({ label: o.name, submenu: [{ label: `Merge (${r.name} + ${o.name})`, icon: 'squares-unite', onClick: () => boolean('union', r.id, o.id) }, { label: `Cut ${o.name} out of ${r.name}`, icon: 'squares-subtract', onClick: () => boolean('subtract', r.id, o.id) }, { label: 'Keep only the overlap', icon: 'squares-intersect', onClick: () => boolean('intersect', r.id, o.id) }] })) } : null,
       { label: 'Group', icon: 'boxes', onClick: groupSelected }, r.parent ? { label: 'Move out of group', icon: 'corner-up-right', onClick: () => setParent(r.id, null) } : null,
       mode === 'engine' ? { label: r.tags?.includes('template') ? 'Stop being a template' : 'Use as template (for spawning)', icon: 'boxes', onClick: () => edit('Template', () => { r.tags = r.tags || []; if (r.tags.includes('template')) r.tags = r.tags.filter((t) => t !== 'template'); else r.tags.push('template'); }) } : null,
@@ -502,6 +517,7 @@ export function createSceneEditor(ctx, opts = {}) {
     xyzInputs = { position: P.ins, rotation: R.ins, scale: Sc.ins };
     out.push(sec('Transform', h('div.se-xyz', h('span'), h('span.small.dim', { style: 'text-align:center' }, 'X'), h('span.small.dim', { style: 'text-align:center' }, 'Y'), h('span.small.dim', { style: 'text-align:center' }, 'Z')), P.el, R.el, Sc.el,
       h('div.row', button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => edit('Reset transform', () => { r.rotation = [0, 0, 0]; r.scale = [1, 1, 1]; }) }), button({ label: 'Uniform scale ×2', size: 'sm', variant: 'ghost', onClick: () => edit('Scale', () => { r.scale = r.scale.map((v) => round(v * 2)); }) }), button({ label: '÷2', size: 'sm', variant: 'ghost', onClick: () => edit('Scale', () => { r.scale = r.scale.map((v) => round(v / 2)); }) }))));
+    if (r.type === 'character') out.push(...characterSections(r, { edit, sec, keyBtn, poseMode, mode, uniqueName }));
     if (r.type === 'mesh' && r.geometry?.kind !== 'csg') out.push(shapeSection(r));
     if (r.type === 'mesh' && r.geometry?.kind === 'csg') out.push(sec('Shape', h('div.small.muted', 'Made by combining shapes.'), h('div.row.wrap', button({ label: 'Undo the combine', size: 'sm', onClick: () => undo() }), button({ icon: 'pen-tool', label: 'Edit shape', size: 'sm', onClick: () => editMode.enter(r.id) }))));
     if (r.type === 'mesh') out.push(modifierSection(r));
@@ -510,7 +526,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'camera') out.push(sec('Camera', field([keyBtn(r, 'fov'), 'Field of view'], num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera = { ...r.camera, fov: v }; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), h('div.row.wrap', button({ label: 'Match the editor view', icon: 'camera', size: 'sm', title: 'Move this camera to the view you see (saves a key at the playhead)', onClick: () => { tl.pause(); cameraToView(r); } }), button({ label: vp.lookThrough === r.id ? 'Stop looking through' : 'Look through', icon: 'scan-eye', size: 'sm', variant: 'ghost', onClick: () => { if (vp.lookThrough === r.id) toggleLookThrough(false); else { if (activeCamera() !== r.id) setActiveCamera(r.id); toggleLookThrough(true); } renderRight(); } }))));
     if (r.type === 'model') out.push(sec('Model', h('div.small.muted', project.assets.get(r.model?.assetId)?.name || 'Missing file'), mode === 'engine' ? h('label.row.small', toggle({ value: r.model?.autoplay !== false, onChange: (v) => edit('Autoplay', () => { r.model.autoplay = v; }) }), 'Play its animation in the game') : null, h('label.row.small', toggle({ value: !!r.material?.override, onChange: (v) => edit('Material override', () => { r.material = { ...(r.material || { color: '#cccccc' }), override: v }; }) }), 'Replace its materials')));
     out.push(animSection(r));
-    if (r.type === 'mesh' || r.type === 'model') out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
+    if (r.type === 'mesh' || r.type === 'model' || r.type === 'character') out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
     out.push(...(opts.objectSections?.(r, { edit, sec, rec, refresh }) || []));
     return out;
   }
@@ -733,9 +749,9 @@ export function createSceneEditor(ctx, opts = {}) {
     if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (opts.keyGuard?.(e)) return;
     if (e.defaultPrevented || (tool && tool.key?.(e))) return; // a suite shortcut already handled it (e.g. Ctrl+Shift+I)
-    if (!tool && tl?.active && tl.key(e)) return; // Space plays, arrows step, K keys
+    if ((!tool || tool.timelineKeys) && tl?.active && tl.key(e)) return; // Space plays, arrows step, K keys (also while posing)
     const k = e.key.toLowerCase();
-    if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); if (rec(selId)?.type === 'mesh') editMode.enter(selId); else toast('Select a shape, then press Tab to edit it point by point.', { ms: 2200 }); return; }
+    if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); const t = rec(selId)?.type; if (t === 'mesh') editMode.enter(selId); else if (t === 'character') poseMode.enter(selId); else toast('Select a shape (to edit it point by point) or a character (to pose it), then press Tab.', { ms: 2400 }); return; }
     if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(topSelected()); }
     else if (mod(e) && k === 'a' && !e.shiftKey) { e.preventDefault(); selectAll(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); removeSelected(); }
@@ -755,7 +771,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const vec = { type: 'array', items: { type: 'number' }, description: '[x, y, z]' };
   function baseTools() {
     return [
-      { name: 'list_objects', title: 'Look at the scene', description: 'List objects in the current 3D scene with positions, sizes and materials.', parameters: { type: 'object', properties: {} }, run: async () => ({ scene: doc.name, environment: doc.settings.env, objects: doc.objects.map((o) => ({ name: o.name, type: o.type, shape: o.geometry?.kind, position: o.position, rotation: o.rotation, scale: o.scale, color: o.material?.color, preset: o.material?.preset, parent: o.parent ? rec(o.parent)?.name : undefined, behaviors: o.behaviors?.map((b) => b.type), scripts: o.scripts?.map((s) => s.name), keys: A.hasKeys(o) ? Object.fromEntries(Object.entries(o.keys).map(([ch, l]) => [ch, l.map((k) => k.t)])) : undefined, loops: o.anim?.length ? o.anim.map((b) => b.type) : undefined })), animation: { ...A.animSettings(doc), playhead: tl?.time || 0 } }) },
+      { name: 'list_objects', title: 'Look at the scene', description: 'List objects in the current 3D scene with positions, sizes and materials.', parameters: { type: 'object', properties: {} }, run: async () => ({ scene: doc.name, environment: doc.settings.env, objects: doc.objects.map((o) => ({ name: o.name, type: o.type, shape: o.geometry?.kind, position: o.position, rotation: o.rotation, scale: o.scale, color: o.material?.color, preset: o.material?.preset, parent: o.parent ? rec(o.parent)?.name : undefined, behaviors: o.behaviors?.map((b) => b.type), scripts: o.scripts?.map((s) => s.name), character: o.type === 'character' ? { style: o.character?.style, body: o.character?.body, height: o.character?.height, pose: o.posePreset } : undefined, keys: A.hasKeys(o) ? Object.fromEntries(Object.entries(o.keys).map(([ch, l]) => [ch, l.map((k) => k.t)])) : undefined, loops: o.anim?.length ? o.anim.map((b) => b.type) : undefined })), animation: { ...A.animSettings(doc), playhead: tl?.time || 0 } }) },
       T('add_object', 'Add an object', `Add a shape, light or camera. kind: ${Object.keys(PRIMITIVES).join(', ')}, sun, point, spot, camera, empty. Units are meters, y is up, the ground is y=0 (shapes are placed resting on the ground unless position[1] is given). preset: ${Object.keys(MATERIAL_PRESETS).join(', ')}.`,
         { kind: { type: 'string' }, name: { type: 'string' }, position: vec, rotation: { ...vec, description: 'degrees [x, y, z]' }, scale: vec, color: { type: 'string' }, preset: { type: 'string' }, params: { type: 'object', description: 'shape parameters, e.g. {"width":2,"height":1,"depth":1} or {"radius":0.5} or {"text":"Hi"}' }, parent: { type: 'string', description: 'name of a group to put it in' } },
         async (a) => {
@@ -778,13 +794,69 @@ export function createSceneEditor(ctx, opts = {}) {
           return { ok: true };
         }, ['object']),
       T('delete_object', 'Delete an object', 'Delete an object (and anything grouped inside it) by name.', { object: { type: 'string' } }, async ({ object }) => { const r = findRec(object); if (!r) return { error: 'Not found' }; removeObject(r.id); return { ok: true }; }, ['object']),
-      T('add_motion', 'Animate with a motion', `Add a ready-made motion to an object as keyframes on the timeline. motion: ${Object.keys(A.MOTIONS).join(', ')}. orbit, pushIn, pullOut and craneUp are camera moves (use them on a camera). start: when it begins, in seconds (default: the playhead). Loop motions (turntable, float) fill the whole animation.`,
-        { object: { type: 'string' }, motion: { type: 'string' }, start: { type: 'number' } },
+      T('add_motion', 'Animate with a motion', `Add a ready-made motion to an object as keyframes on the timeline. motion: ${Object.keys(A.MOTIONS).filter((k) => !A.MOTIONS[k].char).join(', ')}. orbit, pushIn, pullOut and craneUp are camera moves (use them on a camera). Characters also have: ${Object.keys(A.MOTIONS).filter((k) => A.MOTIONS[k].char).join(', ')} (walk and run move it forward for duration seconds, default 4; walkLoop and runLoop step in place). start: when it begins, in seconds (default: the playhead). Loop motions (turntable, float, idle) fill the whole animation.`,
+        { object: { type: 'string' }, motion: { type: 'string' }, start: { type: 'number' }, duration: { type: 'number', description: 'seconds, for walk and run' } },
         async (a) => {
           const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
-          if (!A.MOTIONS[a.motion]) return { error: 'Unknown motion. Use one of: ' + Object.keys(A.MOTIONS).join(', ') };
-          if (a.start != null) tl.setTime(Math.max(0, +a.start)); applyMotionTo(r.id, a.motion); return { ok: true, keyTimes: A.keyTimes(r), animation: A.animSettings(doc) };
+          const name = A.MOTIONS[a.motion] ? a.motion : r.type === 'character' ? motionName(a.motion) : null; const fits = A.motionsFor(r).map(([k]) => k);
+          if (!name || !A.MOTIONS[name]) return { error: 'Unknown motion. Use one of: ' + fits.join(', ') };
+          if (!fits.includes(name)) return { error: `${A.MOTIONS[name].label} does not suit ${r.name} (a ${r.type}). Use one of: ${fits.join(', ')}` };
+          if (a.start != null) tl.setTime(Math.max(0, +a.start)); applyMotionTo(r.id, name, { duration: +a.duration > 0 ? clamp(+a.duration, 0.5, 120) : undefined }); return { ok: true, keyTimes: A.keyTimes(r), animation: A.animSettings(doc) };
         }, ['object', 'motion']),
+      T('add_character', 'Add a character', `Add a person, mannequin or robot that can be posed and animated (in a game it walks, runs and jumps by itself as it moves). style: ${Object.keys(CHAR_STYLES).join(', ')}. body: ${Object.keys(CHAR_BODIES).join(', ')}. pose: ${Object.keys(POSES).join(', ')}. It stands on the ground at position [x, 0, z]; an adult is about 1.75 m tall (height: 0.4-2.6 m). rotation: degrees ([0, 90, 0] turns it to face +x; it faces +z by default). For a person: hair (${Object.keys(OUTFIT.hair).join(', ')}), sleeves (${Object.keys(OUTFIT.sleeves).join(', ')}), legwear (${Object.keys(OUTFIT.legwear).join(', ')}) and colors {skin, hair, top, bottom, shoes} as hex; a mannequin has {skin, accent}, a robot {top, bottom, accent}.`,
+        { style: { type: 'string' }, body: { type: 'string' }, name: { type: 'string' }, position: vec, rotation: { ...vec, description: 'degrees [x, y, z]' }, pose: { type: 'string' }, height: { type: 'number' }, hair: { type: 'string' }, sleeves: { type: 'string' }, legwear: { type: 'string' }, colors: { type: 'object', description: 'e.g. {"top":"#2e8b57","skin":"#c98d64"}' } },
+        async (a) => {
+          const style = CHAR_STYLES[a.style] ? a.style : 'person', body = CHAR_BODIES[a.body] ? a.body : 'adult'; const extra = {};
+          for (const k of Object.keys(OUTFIT)) if (a[k] && OUTFIT[k][a[k]]) extra[k] = a[k];
+          if (+a.height > 0) extra.height = round(clamp(+a.height, 0.4, 2.6));
+          if (a.colors && typeof a.colors === 'object') { const cols = {}; for (const [k, v] of Object.entries(a.colors)) if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(String(v))) cols[k] = String(v); if (Object.keys(cols).length) extra.colors = { ...CHAR_STYLES[style].colors, ...cols }; }
+          const pose = poseName(a.pose); if (a.pose && !pose) return { error: 'Unknown pose. Use one of: ' + Object.keys(POSES).join(', ') };
+          const o = { character: extra }; if (a.name) o.name = String(a.name);
+          if (a.position?.length === 3 && a.position.every((x) => isFinite(+x))) o.position = a.position.map(Number);
+          if (a.rotation?.length === 3 && a.rotation.every((x) => isFinite(+x))) o.rotation = a.rotation.map(Number);
+          if (pose) { o.pose = presetPose(newCharacter(style, body, extra), pose); o.posePreset = pose; }
+          const r = addCharacter(style, body, o);
+          return { ok: true, name: r.name, position: r.position, height: r.character.height, pose: pose || 'stand' };
+        }),
+      T('set_pose', 'Pose a character', `Pose a character: a ready-made pose and/or joint angles. pose: ${Object.keys(POSES).join(', ')}. joints: {"jointName": [x, y, z]} in degrees from standing straight (x bends forward or back, y twists, z swings to the side); joints: ${Object.keys(JOINTS).join(', ')}. Angles you give replace that joint's angles; the others keep the pose. mirror: true swaps left and right. time (seconds): save it as a key at that time, so the character moves from its previous pose key to this one (do it at two or more times to animate).`,
+        { object: { type: 'string' }, pose: { type: 'string' }, joints: { type: 'object', description: 'e.g. {"upperArmR":[-150,0,-20],"head":[10,0,0]}' }, mirror: { type: 'boolean' }, time: { type: 'number' } },
+        async (a) => {
+          const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
+          if (r.type !== 'character') return { error: `${r.name} is not a character. Add one with add_character.` };
+          const preset = poseName(a.pose); if (a.pose && !preset) return { error: 'Unknown pose. Use one of: ' + Object.keys(POSES).join(', ') };
+          const t = a.time != null && isFinite(+a.time) ? Math.max(0, +a.time) : null;
+          let p = preset ? presetPose(r.character, preset) : clonePose(t != null ? A.valueAt(r, 'pose', t) : r.pose || {}); const bad = [];
+          if (a.joints && typeof a.joints === 'object') for (const [j, v] of Object.entries(a.joints)) { if (!JOINTS[j] || !Array.isArray(v) || v.length !== 3 || v.some((x) => !isFinite(+x))) { bad.push(j); continue; } p[j] = v.map((x) => clamp(+x, -180, 180)); }
+          if (a.mirror) p = mirrorPose(p);
+          if (!preset && !a.mirror && !(a.joints && Object.keys(a.joints).length > bad.length)) return { error: `Give a pose (${Object.keys(POSES).join(', ')}) or joints to turn.` + (bad.length ? ` Unknown joints: ${bad.join(', ')}.` : '') };
+          p = cleanPose(p); const only = preset && !a.mirror && !(a.joints && Object.keys(a.joints).length);
+          edit('AI: pose ' + r.name, () => {
+            if (t != null) { A.setKey(r, 'pose', t, p, 'smooth'); tl.fitLength(true); }
+            else { r.pose = p; if (only) r.posePreset = preset; else delete r.posePreset; }
+          }, { soft: true });
+          if (t != null) tl.expand(); if (poseMode.active) poseMode.refresh(); else renderRight();
+          return { ok: true, pose: preset || 'custom', ...(t != null ? { keyedAt: t, poseKeys: (r.keys?.pose || []).map((k) => k.t) } : {}), ...(bad.length ? { skipped: bad } : {}) };
+        }, ['object']),
+      T('walk_path', 'Walk a character along a path', 'Make a character walk or run through points on the ground. It gets position keys along the path and matching steps: its feet stay planted and it turns to face where it goes. points: [[x, z], ...] in meters (it starts from where it stands). speed: walk (default), run, or meters per second. start: when it sets off, in seconds (default: the playhead).',
+        { object: { type: 'string' }, points: { type: 'array', items: { type: 'array', items: { type: 'number' } }, description: '[[x, z], [x, z], ...]' }, speed: { type: 'string', description: 'walk, run, or meters per second such as "2"' }, start: { type: 'number' } },
+        async (a) => {
+          const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
+          if (r.type !== 'character') return { error: `${r.name} is not a character. Add one with add_character.` };
+          const pts = (Array.isArray(a.points) ? a.points : []).filter((p) => Array.isArray(p) && p.length >= 2 && p.every((x) => isFinite(+x))).map((p) => p.length >= 3 ? [+p[0], +p[2]] : [+p[0], +p[1]]).slice(0, 200);
+          if (!pts.length) return { error: 'Give points as [[x, z], ...] in meters.' };
+          const sp = String(a.speed ?? 'walk').toLowerCase(); const v = sp.startsWith('run') ? 4.2 : isFinite(parseFloat(sp)) && parseFloat(sp) > 0 ? clamp(parseFloat(sp), 0.3, 8) : 1.35;
+          const t0 = a.start != null && isFinite(+a.start) ? Math.max(0, +a.start) : tl.time; const here = A.valueAt(r, 'position', t0);
+          const path = A.pathKeys([[here[0], here[2]], ...pts], { v, t0, y: here[1], radius: v > 2.5 ? 0.9 : 0.5 });
+          if (path.keys.length < 2) return { error: 'The points are where it already stands. Give points farther away.' };
+          const t1 = t0 + path.duration; let steps = 0;
+          edit('AI: walk ' + r.name, () => {
+            if (r.keys?.position) r.keys.position = r.keys.position.filter((k) => k.t < t0 - 1e-3 || k.t > t1 + 1e-3);
+            for (const k of path.keys) A.setKey(r, 'position', k.t, k.v, 'smooth');
+            steps = A.walkAlongPath(r, { turn: true }); tl.fitLength(true);
+          }, { soft: true });
+          tl.expand(); renderRight();
+          return { ok: true, start: +t0.toFixed(2), end: +t1.toFixed(2), meters: +path.length.toFixed(2), steps };
+        }, ['object', 'points']),
       T('set_keyframe', 'Set a keyframe', 'Save a key for an object at a time (seconds). Between keys it moves smoothly. Give any of: position, rotation (degrees), scale, color (hex), opacity (0-1), visible, fov (cameras), intensity (lights). easing (how it moves into the next key): smooth (default), linear, in, out, inout, back, bounce, elastic, step.',
         { object: { type: 'string' }, time: { type: 'number' }, position: vec, rotation: vec, scale: vec, color: { type: 'string' }, opacity: { type: 'number' }, visible: { type: 'boolean' }, fov: { type: 'number' }, intensity: { type: 'number' }, easing: { type: 'string' } },
         async (a) => {
@@ -832,13 +904,14 @@ export function createSceneEditor(ctx, opts = {}) {
     acceptFiles, applyTexture, addImagePlane, addModel, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
     get scenes() { return st.scenes; }, history,
-    setTool, hint: setHint, refreshPanel: () => renderRight(), get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, view,
+    setTool, hint: setHint, refreshPanel: () => renderRight(), get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, get poseMode() { return poseMode; }, view, addCharacter,
     // animation
     get timeline() { return tl; }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
     cameraFromView, toggleLookThrough: () => toggleLookThrough(), get lookThrough() { return vp.lookThrough; }, activeCamera, setActiveCamera, frame: (id) => vp.frame(id),
     renderAnimationDialog: () => renderAnimationDialog(),
   };
   const editMode = createEditMode(E);
+  const poseMode = createPoseMode(E);
   const sculptMode = createSculptMode(E);
   tl = createTimeline(E, { embedded: !!opts.bottom });
   if (!opts.bottom) center.append(tl.el);

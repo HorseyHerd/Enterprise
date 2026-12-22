@@ -4,7 +4,7 @@ import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBlo
 import { buildObject, applyTransform, setupEnvironment, poseAt, DEG, loadFont, geometryKey } from './build.js';
 import { animSettings } from './anim.js';
 
-const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'camera', 'castShadow', 'receiveShadow'];
+const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'camera', 'character', 'castShadow', 'receiveShadow'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
 const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], fov: ['camera', 'fov'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
@@ -181,7 +181,7 @@ export class Viewport {
     if (!this.tool?.ownsGizmo) this.gizmo.detach();
     if (id && this.objects.has(id) && !this.tool?.ownsGizmo) {
       const o = this.objects.get(id); const rec = this.doc?.objects.find((r) => r.id === id);
-      if (rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group') { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
+      if (rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group' || rec?.type === 'character') { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
       this.attach(id);
     }
     this.request();
