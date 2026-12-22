@@ -50,6 +50,7 @@ const QUICK = [
   { label: 'Write a document', icon: 'feather', app: 'writings' },
   { label: 'Make slides', icon: 'presentation', app: 'presents' },
   { label: 'Fill in & sign a PDF', icon: 'file-text', app: 'pdf', payload: { kind: 'new' } },
+  { label: 'Plan a project', icon: 'kanban', app: 'plan', payload: { kind: 'new' } },
   { label: 'Make a song', icon: 'piano', app: 'audio', payload: { kind: 'starter' } },
 ];
 

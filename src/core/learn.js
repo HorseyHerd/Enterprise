@@ -90,6 +90,14 @@ export const QUESTIONS = [
     context: (v) => ({ yes: 'When they sign PDFs they like today’s date added next to the signature.', no: 'When they sign PDFs they want only the signature, without a date.' })[v],
   },
   {
+    id: 'plan.hideOldDone', app: 'plan', label: 'Older finished tasks (Plan)', after: { event: 'plan.done', count: 8 },
+    text: 'Finished tasks are piling up in your done column. Should I tuck away the ones finished more than a week ago?',
+    options: [{ value: 'yes', label: 'Yes, hide older ones' }, { value: 'no', label: 'No, show them all' }],
+    why: 'Boards will show recently finished tasks and a “Show older finished tasks” button for the rest. Nothing is deleted.',
+    learned: (v) => ({ yes: 'Tasks finished over a week ago will be tucked away on boards.', no: 'Boards will show every finished task.' })[v],
+    context: (v) => ({ yes: 'On Plan boards they prefer older finished tasks hidden.', no: 'On Plan boards they want to see every finished task.' })[v],
+  },
+  {
     id: 'ai.answerLength', app: '*', label: 'Length of AI answers', after: { event: 'ai.reply', count: 3 },
     text: 'Do you like my answers short or detailed?',
     options: [{ value: 'short', label: 'Short' }, { value: 'detailed', label: 'Detailed' }, { value: 'depends', label: 'Depends on the question' }],

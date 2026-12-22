@@ -29,6 +29,9 @@ trash eighth-notes eighth-note text-align-start text-align-center text-align-end
 droplets pointer hand-grab sun-dim eclipse file-down file-up image-down image-up blinds chart-area circle-slash layers-plus file-input file-output
 arrow-left-to-line separator-vertical chevrons-left-right scissors-line-dashed sliders-vertical brackets chart-column-big volume-1 circle-gauge chart-scatter swatch-book
 squircle pentagon
+calendar-days calendar-range calendar-check calendar-plus calendar-clock calendar-x chart-gantt list-todo list-plus list-filter user-plus circle-user-round tags milestone square-check-big square-check archive funnel
+briefcase graduation-cap party-popper megaphone alarm-clock hourglass paperclip chevrons-up-down chevrons-left chevrons-right layout-list shopping-cart dumbbell heart-pulse square-kanban
+arrow-down-wide-narrow flag-triangle-right cake ticket utensils hammer code-xml newspaper sprout piggy-bank store calendar-sync
 `.split(/\s+/).filter(Boolean);
 const iconDir = path.join(root, 'node_modules', 'lucide/dist/esm/icons');
 const data = {}; const missing = [];

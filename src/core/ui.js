@@ -228,7 +228,7 @@ export function modal({ title, body, actions = [], width = 480, onClose, closabl
   const prevFocus = document.activeElement;
   const close = (result) => { if (!el.isConnected) return; el.classList.add('closing'); setTimeout(() => el.remove(), 120); modalStack = modalStack.filter((m) => m !== api); onClose?.(result); prevFocus?.focus?.({ preventScroll: true }); };
   const footer = actions.length ? h('div.modal-foot', actions.map((a) => a instanceof Node ? a : button({ label: a.label, icon: a.icon, variant: a.primary ? 'primary' : a.danger ? 'danger' : '', onClick: async () => { const r = await a.onClick?.(); if (r !== false) close(a.value); } }))) : null;
-  const box = h('div', { class: 'modal ' + cls, role: 'dialog', 'aria-modal': 'true', style: { width: `min(${width}px, calc(100vw - 24px))` } },
+  const box = h('div', { class: 'modal ' + cls, role: 'dialog', 'aria-modal': 'true', tabIndex: -1, style: { width: `min(${width}px, calc(100vw - 24px))` } },
     title ? h('div.modal-head', ic ? icon(ic, 18) : null, h('div.modal-title', title), closable ? iconBtn('x', 'Close', () => close()) : null) : null,
     h('div.modal-body', body), footer);
   const el = h('div.modal-backdrop', { onpointerdown: (e) => { if (e.target === el && closable) close(); } }, box);
