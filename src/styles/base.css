@@ -66,6 +66,13 @@ body.resizing { cursor: col-resize; } body.resizing * { pointer-events: none !im
 .dock-item.active::before { content: ''; position: absolute; left: -6px; top: 10px; bottom: 10px; width: 3px; border-radius: 3px; background: var(--c, var(--accent)); }
 .dock-item.running:not(.active)::after { content: ''; position: absolute; right: 9px; top: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--c); opacity: .8; }
 .dock-bottom { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; border-top: 1px solid var(--line); }
+.dock.compact { padding: 6px 0; }
+.dock.compact .dock-logo { width: 38px; height: 38px; margin-bottom: 4px; }
+.dock.compact .dock-item { padding: 4px 0 3px; gap: 2px; }
+.dock.compact .dock-item .dock-label { font-size: 10px; line-height: 12px; }
+.dock.compact .dock-sep { margin: 4px 0; }
+.dock.icons .dock-item { padding: 7px 0; }
+.dock.icons .dock-item .dock-label { display: none; }
 
 .main { display: flex; flex-direction: column; min-height: 0; min-width: 0; height: 100%; }
 .appbar { height: var(--appbar-h); flex: none; display: flex; align-items: center; gap: 12px; padding: 0 10px 0 12px; background: var(--bg-1); border-bottom: 1px solid var(--line); }

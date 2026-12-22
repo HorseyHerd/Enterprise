@@ -18,5 +18,6 @@ export const APPS = [
   { id: 'writings', name: 'Enterprise Writings', short: 'Writings', icon: 'feather', color: '#4f86ff', group: 'Work', desc: 'Documents with an AI writing coach.', load: () => import('./writings.js') },
   { id: 'sheets', name: 'Enterprise Spreadsheets', short: 'Sheets', icon: 'sheet', color: '#22c55e', group: 'Work', desc: 'Formulas, charts and data analysis.', load: () => import('./sheets/sheets.js') },
   { id: 'presents', name: 'Enterprise Presents', short: 'Presents', icon: 'presentation', color: '#ff7a45', group: 'Work', desc: 'Beautiful slide decks and presenting.', load: () => import('./presents.js') },
+  { id: 'pdf', name: 'Enterprise PDF', short: 'PDF', icon: 'file-text', color: '#f05252', group: 'Work', desc: 'Read, mark up, fill in, sign, combine and protect PDFs.', load: () => import('./pdf/pdf.js') },
 ];
 export const appById = (id) => APPS.find((a) => a.id === id || a.alias?.includes(id));

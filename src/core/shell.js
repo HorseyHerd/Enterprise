@@ -172,7 +172,16 @@ function renderDock() {
   els.dock.append(list, h('div.dock-bottom',
     h('button.dock-item', { type: 'button', dataset: { tip: 'Projects' }, onclick: () => openProjectsDialog() }, icon('folder', 19), h('span.dock-label', 'Projects')),
     h('button.dock-item', { type: 'button', dataset: { tip: 'Settings  ' + kbd('Ctrl+,') }, onclick: () => shell.openSettings() }, icon('settings', 19), h('span.dock-label', 'Settings'))));
+  requestAnimationFrame(fitDock);
 }
+/** When the window is too short for every app, the dock gets tighter, then shows icons only (names stay in the tooltips). */
+function fitDock() {
+  const d = els.dock, list = d?.querySelector('.dock-apps'); if (!list || getComputedStyle(d).flexDirection === 'row') return;
+  d.classList.remove('compact', 'icons');
+  if (list.scrollHeight > list.clientHeight + 1) d.classList.add('compact');
+  if (list.scrollHeight > list.clientHeight + 1) d.classList.add('icons');
+}
+window.addEventListener('resize', () => requestAnimationFrame(fitDock));
 
 function renderMenus(inst, def) {
   clear(els.menubar);

@@ -50,7 +50,7 @@ function setupDragAndDrop() {
     for (const f of files) {
       if (/\.enterprise$/i.test(f.name)) { try { await project.importZip(f); toast('Imported project “' + project.current.name + '”', { kind: 'ok' }); } catch (err) { toast(err.message, { kind: 'error' }); } continue; }
       const rec = await project.assets.add(f);
-      const target = { image: 'photo', video: 'video', audio: 'audio', model: '3d', doc: 'writings', table: 'sheets' }[typeFromMime(f.type, f.name)];
+      const target = { image: 'photo', video: 'video', audio: 'audio', model: '3d', doc: 'writings', table: 'sheets', pdf: 'pdf' }[typeFromMime(f.type, f.name)];
       toast(`Added “${f.name}” to the media library`, { kind: 'ok', action: target ? { label: 'Open', onClick: () => shell.send(target, { kind: 'asset', assetId: rec.id }) } : null });
     }
   });

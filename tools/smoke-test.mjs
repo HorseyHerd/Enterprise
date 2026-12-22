@@ -10,7 +10,7 @@ const args = process.argv.slice(2);
 const get = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
 const shots = get('--shots', null);
 const only = get('--apps', null);
-const APPS = (only || 'home,ai,video,effects,photo,design,3d,audio,code,engine,server,writings,sheets,presents').split(',');
+const APPS = (only || 'home,ai,video,effects,photo,design,3d,audio,code,engine,server,writings,sheets,presents,pdf').split(',');
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const req = createRequire(import.meta.url);
 let chromium; try { ({ chromium } = req('playwright')); } catch { ({ chromium } = req(path.join(execSync('npm root -g').toString().trim(), 'playwright'))); }

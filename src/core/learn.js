@@ -82,6 +82,14 @@ export const QUESTIONS = [
     context: (v) => ({ punchy: 'For design headlines they like short, punchy wording.', friendly: 'For design headlines they like warm, friendly wording.', professional: 'For design headlines they like clear, professional wording.', playful: 'For design headlines they like playful, fun wording.' })[v],
   },
   {
+    id: 'pdf.signDate', app: 'pdf', label: 'Date next to signatures (PDF)', after: { event: 'pdf.sign', count: 1 },
+    text: 'When you sign a PDF, should I put today’s date next to your signature?',
+    options: [{ value: 'yes', label: 'Yes, add the date' }, { value: 'no', label: 'No, just the signature' }],
+    why: 'Next time you sign, the date goes in next to your signature (or not). You can move or delete it like any text. This signature stays as it is.',
+    learned: (v) => ({ yes: 'Today’s date will be added next to your signatures.', no: 'Signatures will go in without a date.' })[v],
+    context: (v) => ({ yes: 'When they sign PDFs they like today’s date added next to the signature.', no: 'When they sign PDFs they want only the signature, without a date.' })[v],
+  },
+  {
     id: 'ai.answerLength', app: '*', label: 'Length of AI answers', after: { event: 'ai.reply', count: 3 },
     text: 'Do you like my answers short or detailed?',
     options: [{ value: 'short', label: 'Short' }, { value: 'detailed', label: 'Detailed' }, { value: 'depends', label: 'Depends on the question' }],

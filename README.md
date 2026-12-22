@@ -23,6 +23,7 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 | **Enterprise Writings** | Documents | Templates, AI rewrite/continue, offline proofreader and readability, Word (.docx) import/export, PDF |
 | **Enterprise Spreadsheets** | Numbers | 105 formulas, charts, sorting, AI formula help, Excel (.xlsx) import/export |
 | **Enterprise Presents** | Slides | 10 themes, 8 layouts, presenter mode with notes, AI deck drafting, PDF and web export |
+| **Enterprise PDF** | Read, mark up, fill in, sign and combine PDFs | Sharp page view with text selection, search, bookmarks and thumbnails; highlight, underline, strikethrough, notes, text boxes, pen and marker, shapes, check marks, 12 stamps and pictures; fill in any form (or type anywhere on ones that aren't fillable, with **Fill in from my details**) and **sign** by drawing, typing or uploading your signature; **organize pages** (drag to reorder, rotate, insert, delete, extract, split) and combine PDFs and pictures; page numbers, headers and watermarks; **true redaction**; password protection (AES); download as PDF (comments kept or merged), pictures or text; **Ask AI** for summaries and answers with page references. Your original files never change |
 | **Enterprise Home** | Start here | Recent projects, quick actions, media library |
 
 ### Everything carries over
@@ -30,6 +31,7 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 - **Video ↔ Effects**: same timeline, same undo history.
 - **3D ↔ Engine**: the same scenes. Model in 3D, press Play in Engine.
 - **Design → Photo, Presents, Video and Writings** (the page as a picture); photos from any app show up in Design's Photos panel.
+- **PDF → Writings** (the text), **PDF → Photo, Design and Presents** (a page as a picture); drop PDFs and pictures on Enterprise PDF to combine them.
 - **Photo/3D → Presents/Writings**, **Writings → Presents** (outline to slides), **Spreadsheets → Writings** (tables), **Music → Video** (songs and mixes), **Code/Engine → Server** (host it), **AI → every app**.
 - Use **Send to** in the top bar, or drag files anywhere.
 - **Invert selection** works the same way everywhere things are selected: **Ctrl+Shift+I**, Edit → Invert selection, or right-click. Photo flips the selected pixels, Effects the AI-selected subject or the masks, Video the selected clips, 3D and Engine the objects, Presents the elements on the slide, Spreadsheets the cells with data, Music the notes in the open melody, Code the text.
@@ -124,7 +126,7 @@ src/core/  Shell, UI kit, projects and assets, undo, settings, platform bridge
 src/ai/    Providers, agent loop, chat UI, offline assistant, media (images, speech, transcription)
 src/vision/ On-device vision: segmentation, inpainting, adjustments
 src/apps/  One folder or file per app (three/ holds 3D + Engine: scene model, physics, game runtime, visual scripting)
-vendor/    Bundled third-party libraries (three.js, CodeMirror, Anthropic SDK, Mediabunny, fonts, icons) and their licenses
+vendor/    Bundled third-party libraries (three.js, CodeMirror, Anthropic SDK, Mediabunny, PDF.js, pdf-lib, fonts, icons) and their licenses
 tools/     Vendoring, checks and the smoke test
 ```
 
@@ -138,4 +140,4 @@ tools/     Vendoring, checks and the smoke test
 
 ## Licenses
 
-Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, the 21 Design fonts (SIL Open Font License), node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.
+Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, the 21 Design fonts (SIL Open Font License), PDF.js (Apache 2.0), pdf-lib (the @cantoo fork, MIT), fontkit (MIT), node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.

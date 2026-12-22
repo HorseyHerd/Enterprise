@@ -17,6 +17,10 @@ const CUSTOM = {
   sphere: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><path d="M12 3a12 12 0 0 1 0 18"/>',
   plane3d: '<path d="M2 15 8 9h14l-6 6z"/>',
   'key-frame': '<path d="M12 3 21 12 12 21 3 12z"/>',
+  signature: '<path d="M3 16.5c2.2-.6 3.6-8.5 5.6-8.5 1.6 0 .4 7 2.4 7 1.5 0 2-3.2 3.4-3.2 1.1 0 .9 2.2 2.1 2.2.9 0 1.6-.9 2.5-1.6"/><path d="M3 20.5h18"/>',
+  'sticky-note': '<path d="M5 3h14a2 2 0 0 1 2 2v9.5L14.5 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 21v-5a1.5 1.5 0 0 1 1.5-1.5H21"/>',
+  printer: '<path d="M6.5 9V3.5h11V9"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v6.5H7z"/><path d="M17.5 12h.01"/>',
+  redact: '<rect x="3" y="5" width="18" height="5.5" rx="1"/><path d="M6 7.75h12" stroke-width="3.2"/><path d="M3 15h8M3 19h13M14.5 15H21"/>',
 };
 
 export function iconSvg(name, size = 16) {

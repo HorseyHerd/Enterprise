@@ -49,6 +49,7 @@ const QUICK = [
   { label: 'Make a game', icon: 'gamepad-2', app: 'engine' },
   { label: 'Write a document', icon: 'feather', app: 'writings' },
   { label: 'Make slides', icon: 'presentation', app: 'presents' },
+  { label: 'Fill in & sign a PDF', icon: 'file-text', app: 'pdf', payload: { kind: 'new' } },
   { label: 'Make a song', icon: 'piano', app: 'audio', payload: { kind: 'starter' } },
 ];
 
@@ -88,7 +89,7 @@ export default async function create(ctx) {
   };
 
   function mediaTile(a) {
-    const tile = h('div.media-tile', { dataset: { tip: a.name }, onclick: () => shell.send({ image: 'photo', video: 'video', audio: 'audio', model: '3d' }[a.type] || 'photo', { kind: 'asset', assetId: a.id }) }, icon({ image: 'image', video: 'film', audio: 'music', model: 'box' }[a.type] || 'file', 20), h('span', a.name));
+    const tile = h('div.media-tile', { dataset: { tip: a.name }, onclick: () => shell.send({ image: 'photo', video: 'video', audio: 'audio', model: '3d', pdf: 'pdf' }[a.type] || 'photo', { kind: 'asset', assetId: a.id }) }, icon({ image: 'image', video: 'film', audio: 'music', model: 'box', pdf: 'file-text' }[a.type] || 'file', 20), h('span', a.name));
     if (a.type === 'image') project.assets.url(a.id).then((u) => u && tile.prepend(h('img', { src: u, alt: '' })));
     return tile;
   }

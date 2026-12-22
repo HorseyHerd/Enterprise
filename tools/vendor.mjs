@@ -153,6 +153,20 @@ for (const f of ['vision_wasm_module_internal.js', 'vision_wasm_module_internal.
 // Copied unmodified, as the MPL asks; its license notice stays at the top of the file.
 fs.writeFileSync(out('mediabunny.js'), fs.readFileSync(nm('mediabunny/dist/bundles/mediabunny.min.mjs'), 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
 
+// ---- PDF (Enterprise PDF) ----
+// pdf.js (Apache-2.0) shows pages, text and forms; its character maps, standard fonts, image decoders (wasm) and
+// color profile come along so every kind of PDF displays. The PDF scripting engine (quickjs) is left out on purpose:
+// Enterprise never runs JavaScript from inside a PDF.
+const pj = (p) => nm('pdfjs-dist/' + p);
+for (const d of ['pdfjs/cmaps', 'pdfjs/standard_fonts', 'pdfjs/wasm', 'pdfjs/iccs']) fs.mkdirSync(out(d), { recursive: true });
+for (const f of ['pdf.min.mjs', 'pdf.worker.min.mjs']) fs.writeFileSync(out('pdfjs/' + f), fs.readFileSync(pj('build/' + f), 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
+for (const d of ['cmaps', 'standard_fonts', 'iccs']) for (const f of fs.readdirSync(pj(d))) fs.copyFileSync(pj(d + '/' + f), out('pdfjs/' + d + '/' + f));
+for (const f of fs.readdirSync(pj('wasm'))) if (!/quickjs|nowasm/i.test(f)) fs.copyFileSync(pj('wasm/' + f), out('pdfjs/wasm/' + f));
+// @cantoo/pdf-lib (MIT, a maintained pdf-lib fork with password support) saves changes into PDF files; its ESM build is self-contained.
+fs.writeFileSync(out('pdf-lib.js'), fs.readFileSync(nm('@cantoo/pdf-lib/dist/pdf-lib.esm.min.js'), 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
+// fontkit (MIT) lets saved PDFs carry text in any language (embeds a font); loaded only when that is needed.
+await build({ entryPoints: [nm('@pdf-lib/fontkit/dist/fontkit.es.js')], bundle: true, format: 'esm', minify: true, platform: 'browser', outfile: out('fontkit.js'), nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning' });
+
 // ---- Fonts ----
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'), out('fonts/inter.woff2'));
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2'), out('fonts/inter-ext.woff2'));
@@ -178,7 +192,25 @@ const lic = [
   ['Electron (MIT)', 'electron/LICENSE'],
   ['MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation', '@mediapipe/tasks-vision/LICENSE'],
   ['Mediabunny (MPL-2.0) - video file reading and writing for Video export. Source: https://github.com/Vanilagy/mediabunny', 'mediabunny/LICENSE'],
-].map(([title, p]) => `==== ${title} ====\n` + (fs.existsSync(nm(p)) ? fs.readFileSync(nm(p), 'utf8') : '(see package)') + '\n').join('\n');
+  ['PDF.js (Apache-2.0) - shows PDF pages, text and forms in Enterprise PDF. Source: https://github.com/mozilla/pdf.js', 'pdfjs-dist/LICENSE'],
+  ['PDF.js character maps (Adobe, BSD-3-Clause)', 'pdfjs-dist/cmaps/LICENSE'],
+  ['Foxit standard PDF fonts (BSD)', 'pdfjs-dist/standard_fonts/LICENSE_FOXIT'],
+  ['Liberation fonts (OFL-1.1)', 'pdfjs-dist/standard_fonts/LICENSE_LIBERATION'],
+  ['OpenJPEG image decoder (BSD-2-Clause)', 'pdfjs-dist/wasm/LICENSE_OPENJPEG'],
+  ['PDF.js OpenJPEG build (Apache-2.0)', 'pdfjs-dist/wasm/LICENSE_PDFJS_OPENJPEG'],
+  ['PDFium JBIG2 image decoder (BSD-3-Clause)', 'pdfjs-dist/wasm/LICENSE_JBIG2'],
+  ['PDF.js JBIG2 build (Apache-2.0)', 'pdfjs-dist/wasm/LICENSE_PDFJS_JBIG2'],
+  ['qcms color management (MIT)', 'pdfjs-dist/wasm/LICENSE_QCMS'],
+  ['PDF.js qcms build (Apache-2.0)', 'pdfjs-dist/wasm/LICENSE_PDFJS_QCMS'],
+  ['PDF.js color profile', 'pdfjs-dist/iccs/LICENSE'],
+  ['@cantoo/pdf-lib (MIT) - saves changes into PDF files. Source: https://github.com/cantoo-scribe/pdf-lib', '@cantoo/pdf-lib/LICENSE.md'],
+  ['fflate (MIT), bundled in @cantoo/pdf-lib', 'fflate/LICENSE'],
+  ['culori (MIT), bundled in @cantoo/pdf-lib', 'culori/LICENSE'],
+  ['node-html-better-parser (MIT), bundled in @cantoo/pdf-lib', 'node-html-better-parser/LICENSE'],
+  ['html-entities (MIT), bundled in @cantoo/pdf-lib', 'html-entities/LICENSE'],
+  ['@pdf-lib/fontkit (MIT) - a fork of fontkit by Devon Govett. Source: https://github.com/Hopding/fontkit', 'text:MIT License\n\nCopyright (c) Devon Govett and the fontkit contributors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.'],
+  ['pako (MIT and Zlib), bundled in fontkit', 'pako/LICENSE'],
+].map(([title, p]) => `==== ${title} ====\n` + (p.startsWith('text:') ? p.slice(5) : fs.existsSync(nm(p)) ? fs.readFileSync(nm(p), 'utf8') : '(see package)') + '\n').join('\n');
 fs.writeFileSync(out('LICENSES.txt'), lic);
 
 for (const f of fs.readdirSync(out('.'), { recursive: true })) {
