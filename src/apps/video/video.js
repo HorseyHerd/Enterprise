@@ -1,6 +1,6 @@
 // Enterprise Video: cutting, titles, transitions, color and audio. Effects live in Enterprise Effects,
 // which opens the very same timeline.
-import { h, clear, fmtTime } from '../../core/dom.js';
+import { h, clear, fmtTime, injectCSS } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, dropdown, tabs, emptyState, toast, ask, sep, modal, textArea, segmented, field } from '../../core/ui.js';
 import { createEditor } from './editor.js';
@@ -9,6 +9,9 @@ import { inspectorHeader, textSection, transformSection, cropSection, colorSecti
 import { detectScenes, removeSilences, markBeats, autoColor, autoCaptions, smartReframe } from './ai-video.js';
 import { stabilizeSection, stabilizeClip, cameraSection } from './camera.js';
 import { exportDialog } from './export.js';
+import { proColorSection } from './color-pro.js';
+import { createMixer, evenOutLoudness, MIXER_CSS } from './mixer.js';
+import { detachAudio } from './audio-tools.js';
 import { clipEnd, makeClip, findGap, splitClip, DUCK } from './sequence.js';
 import { ai } from '../../ai/ai.js';
 import { learn } from '../../core/learn.js';
@@ -56,9 +59,15 @@ export default async function create(ctx) {
   /* ---------- Left panel ---------- */
   let leftTab = 'media';
   const leftBody = h('div.ed-left-body');
-  ed.left.append(tabs({ items: [{ value: 'media', label: 'Media' }, { value: 'text', label: 'Text' }, { value: 'transitions', label: 'Transitions' }, { value: 'elements', label: 'Elements' }], value: leftTab, onChange: (v) => { leftTab = v; renderLeft(); }, cls: 'ed-left-tabs' }), leftBody);
+  injectCSS('video-mixer', MIXER_CSS);
+  const mixer = createMixer(E);
+  const leftTabs = tabs({ items: [{ value: 'media', label: 'Media' }, { value: 'text', label: 'Text' }, { value: 'transitions', label: 'Transitions' }, { value: 'elements', label: 'Elements' }, { value: 'mixer', label: 'Mixer' }], value: leftTab, onChange: (v) => { leftTab = v; renderLeft(); }, cls: 'ed-left-tabs' });
+  ed.left.append(leftTabs, leftBody);
+  E.showMixer = () => { leftTab = 'mixer'; leftTabs.set?.('mixer'); renderLeft(); };
+  E.onSeqChange = (reason, opts) => { if (leftTab === 'mixer' && !opts?.soft) mixer.render(); };
   function renderLeft() {
-    clear(leftBody);
+    clear(leftBody); if (leftTab !== 'mixer') mixer.stop();
+    if (leftTab === 'mixer') { leftBody.append(mixer.el); mixer.start(); return; }
     if (leftTab === 'media') { leftBody.append(ed.mediaHost); ed.renderMedia(); }
     else if (leftTab === 'text') leftBody.append(h('div.ed-cards', TEXT_STYLES.map((s) => h('button.ed-card', { type: 'button', onclick: () => E.addText(s.id) }, h('div.ed-card-thumb', { style: { color: s.text.color, fontFamily: s.text.font, fontWeight: s.text.weight, fontStyle: s.text.italic ? 'italic' : '', background: s.text.bg ? s.text.bgColor : '#0b0d12', textShadow: s.text.glow ? `0 0 12px ${s.text.glowColor}` : '' } }, s.text.upper ? 'TITLE' : 'Title'), h('span', s.name)))));
     else if (leftTab === 'transitions') leftBody.append(h('div.pad.small.muted', 'Select a clip, then pick how it should start.'), h('div.ed-cards', TRANSITIONS.map(([id, name]) => h('button.ed-card', { type: 'button', onclick: () => { const c = E.primary(); if (!c) return toast('Select a clip first.'); E.edit('Transition', () => { c.transitionIn = { type: id, dur: 0.6 }; }); toast(name + ' added to the start of the clip'); } }, h('div.ed-card-thumb', icon('blend', 22)), h('span', name)))));
@@ -76,13 +85,14 @@ export default async function create(ctx) {
   E.renderInspector = (host) => {
     const sel = E.selected();
     if (!sel.length) { host.append(projectSettings(E)); return; }
-    if (sel.length > 1) { host.append(h('div.ed-insp-head', icon('layers', 16), `${sel.length} clips selected`), h('div.pad.stack', button({ label: 'Delete clips', icon: 'trash-2', onClick: () => E.deleteSelected() }))); return; }
+    if (sel.length > 1) { const snd = sel.filter((c) => c.type === 'video' || c.type === 'audio'); host.append(h('div.ed-insp-head', icon('layers', 16), `${sel.length} clips selected`), h('div.pad.stack', snd.length > 1 ? button({ label: 'Even out loudness', icon: 'circle-gauge', onClick: () => evenOutLoudness(E, snd) }) : null, snd.length > 1 ? h('div.small.muted', 'Sets each clip’s volume so they all sound about as loud.') : null, button({ label: 'Delete clips', icon: 'trash-2', onClick: () => E.deleteSelected() }))); return; }
     const c = sel[0]; host.append(inspectorHeader(E, c));
     const secs = [];
     if (c.type === 'text') secs.push(textSection(E, c));
     const el = elementSection(E, c); if (el) secs.push(el);
     if (c.type !== 'audio') secs.push(transformSection(E, c));
     if (['video', 'image', 'adjustment', 'color', 'particles'].includes(c.type)) secs.push(colorSection(E, c, { onAuto: () => autoColor(E, c) }));
+    if (['video', 'image', 'adjustment'].includes(c.type)) secs.push(proColorSection(E, c));
     if (c.type === 'video' || c.type === 'audio') secs.push(audioSection(E, c), speedSection(E, c));
     if (c.type === 'video' || c.type === 'image') secs.push(cropSection(E, c));
     if (c.type === 'video') secs.push(stabilizeSection(E, c));
@@ -92,7 +102,7 @@ export default async function create(ctx) {
     host.append(...secs.filter(Boolean));
   };
 
-  E.extraClipMenu = (c) => c.type === 'video' ? ['-', { label: c.stab ? 'Stabilize again' : 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : [];
+  E.extraClipMenu = (c) => c.type === 'video' ? ['-', { label: 'Detach audio', icon: 'audio-lines', onClick: () => detachAudio(E, c) }, { label: c.stab ? 'Stabilize again' : 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : [];
 
   /* ---------- Empty state ---------- */
   ed.empty.append(emptyState({ icon: 'clapperboard', title: 'Start your video', text: 'Import or drop clips, music and photos. Click a clip in the library to add it at the playhead, then cut with S and add text.', actions: [button({ label: 'Import media', icon: 'upload', variant: 'primary', onClick: ed.importMedia }), button({ label: 'Add a title', icon: 'type', onClick: () => E.addText('title') })] }));
@@ -199,12 +209,31 @@ export default async function create(ctx) {
     aiPlaceholder: 'Ask for help with your edit…',
     aiSuggestions: ['Add a title that says “Summer Trip” at the start', 'Make every clip a bit warmer', 'How do I add captions?', 'Give me ideas for an intro'],
     aiGuide: 'You can change the timeline with tools: add titles, set colors, add transitions, split clips. Times are in seconds.',
-    getContext: () => { const s = E.seq; return `Timeline ${s.w}x${s.h} @${s.fps}fps, length ${fmtTime(E.engine.duration())}, playhead ${fmtTime(E.engine.time)}. Clips: ${s.clips.slice(0, 40).map((c) => `[${c.id}] ${c.type} "${c.name || c.text?.content?.slice(0, 30) || ''}" ${c.start.toFixed(1)}-${(c.start + c.dur).toFixed(1)}s`).join('; ')}. Selected: ${(s.selection || []).join(', ') || 'none'}.`; },
+    getContext: () => { const s = E.seq; return `Timeline ${s.w}x${s.h} @${s.fps}fps, length ${fmtTime(E.engine.duration())}, playhead ${fmtTime(E.engine.time)}. Clips: ${s.clips.slice(0, 40).map((c) => `[${c.id}] ${c.type} "${c.name || c.text?.content?.slice(0, 30) || ''}" ${c.start.toFixed(1)}-${(c.start + c.dur).toFixed(1)}s`).join('; ')}. Selected: ${(s.selection || []).join(', ') || 'none'}. Tracks: ${s.tracks.map((t) => `[${t.id}] ${t.name}${t.volume != null && t.volume !== 1 ? ` ${(20 * Math.log10(Math.max(1e-4, t.volume))).toFixed(1)} dB` : ''}${t.pan ? ` pan ${t.pan.toFixed(2)}` : ''}${t.muted ? ' muted' : ''}${t.solo ? ' solo' : ''}`).join('; ')}.${s.master?.volume != null && s.master.volume !== 1 ? ` Master ${(20 * Math.log10(Math.max(1e-4, s.master.volume))).toFixed(1)} dB.` : ''}`; },
     aiTools: () => [
       tool_('add_title', 'Add a title', 'Add a text clip. style: ' + TEXT_STYLES.map((s) => s.id).join(', ') + '. start/duration in seconds.', { text: { type: 'string' }, style: { type: 'string' }, start: { type: 'number' }, duration: { type: 'number' } }, async (a) => { if (a.start != null) await E.engine.seek(a.start); const c = E.addText(a.style || 'title', { content: a.text, dur: a.duration || 4, focus: false }); return { ok: true, id: c.id }; }, ['text']),
       tool_('set_clip_color', 'Change clip color', 'Set color-grade values on a clip (exposure -3..3; others -100..100). Use clip ids from the context, or "all".', { clip: { type: 'string' }, values: { type: 'object' } }, async (a) => { const targets = a.clip === 'all' ? E.seq.clips.filter((c) => c.type === 'video' || c.type === 'image') : E.seq.clips.filter((c) => c.id === a.clip); E.edit('AI color', () => { for (const c of targets) c.color = { ...(c.color || {}), ...a.values }; }); return { ok: true, changed: targets.length }; }, ['clip', 'values']),
       tool_('add_transition', 'Add a transition', 'Set the start transition of a clip. type: fade, dissolve, dip, wipe-right, slide-left, zoom, circle, pixel.', { clip: { type: 'string' }, type: { type: 'string' }, duration: { type: 'number' } }, async (a) => { const c = E.seq.clips.find((x) => x.id === a.clip); if (!c) return { error: 'No such clip' }; E.edit('AI transition', () => { c.transitionIn = { type: a.type, dur: a.duration || 0.6 }; }); return { ok: true }; }, ['clip', 'type']),
       tool_('split_at', 'Split clips', 'Split clips under the given time (seconds).', { time: { type: 'number' } }, async (a) => { await E.engine.seek(a.time); E.splitAtPlayhead(); return { ok: true }; }, ['time']),
+      tool_('set_color_wheel', 'Color wheels', 'Push a color into the shadows (lift), midtones (gamma), highlights (gain) or the whole picture (offset) of a clip, like a colorist. hue in degrees: 0 red, 30 orange (warm), 60 yellow, 120 green, 180 cyan, 210 teal-blue (cool), 240 blue, 300 magenta. amount 0..1 (0.1 subtle, 0.3 strong, 0 removes the tint). brightness -1..1 makes that range darker or brighter. A classic film look: lift hue 200 amount 0.15, gain hue 35 amount 0.15.', { clip: { type: 'string' }, wheel: { type: 'string', enum: ['lift', 'gamma', 'gain', 'offset'] }, hue: { type: 'number' }, amount: { type: 'number' }, brightness: { type: 'number' } }, async (a) => {
+        const targets = a.clip === 'all' ? E.seq.clips.filter((c) => c.type === 'video' || c.type === 'image') : E.seq.clips.filter((c) => c.id === a.clip); if (!targets.length) return { error: 'No such clip. Use a clip id from the context, or "all".' };
+        const w = ['lift', 'gamma', 'gain', 'offset'].includes(a.wheel) ? a.wheel : 'gamma'; const r = Math.max(0, Math.min(1, a.amount ?? 0)); const hr = ((a.hue ?? 0) * Math.PI) / 180;
+        E.edit('AI color wheels', () => { for (const c of targets) { const cur = (c.colorPro ||= {})[w] || {}; c.colorPro[w] = { x: Math.cos(hr) * r, y: Math.sin(hr) * r, m: a.brightness != null ? Math.max(-1, Math.min(1, a.brightness)) : cur.m || 0 }; } });
+        return { ok: true, changed: targets.length };
+      }, ['clip', 'wheel']),
+      tool_('mix_track', 'Mix a track', 'Set a track\'s volume in dB (-40..+6, 0 = unchanged), pan (-1 left .. 1 right), mute or solo. Track ids are in the context (for example a1 for Audio 1, v1 for Video 1).', { track: { type: 'string' }, volume_db: { type: 'number' }, pan: { type: 'number' }, mute: { type: 'boolean' }, solo: { type: 'boolean' } }, async (a) => {
+        const tr = E.seq.tracks.find((t) => t.id === a.track || t.name.toLowerCase() === String(a.track).toLowerCase()); if (!tr) return { error: 'No such track' };
+        E.edit('AI mix', (s) => { const t = s.tracks.find((x) => x.id === tr.id); if (a.volume_db != null) t.volume = Math.pow(10, Math.max(-40, Math.min(6, a.volume_db)) / 20); if (a.pan != null) t.pan = Math.max(-1, Math.min(1, a.pan)); if (a.mute != null) t.muted = !!a.mute; if (a.solo != null) t.solo = !!a.solo; });
+        return { ok: true };
+      }, ['track']),
+      tool_('match_loudness', 'Match loudness', 'Measure how loud the whole video sounds and set the master volume to reach a loudness target, with the limiter on. target_lufs: -14 for YouTube and online video, -16 for podcasts, -23 for TV.', { target_lufs: { type: 'number' } }, async (a) => {
+        const { Mixer, LoudnessMeter } = await import('./audio-mix.js'); const s = E.seq; const total = E.engine.duration(); if (!total) return { error: 'The timeline is empty' };
+        const mx = new Mixer(E.ctx.project, s, { from: 0, to: total, sampleRate: 48000, seconds: 2 }); if (!mx.hasSound) return { error: 'There is no sound on the timeline' };
+        const lm = new LoudnessMeter(48000); for await (const [l, r] of mx.chunks()) lm.push(l, r); const res = lm.result(); if (res.lufs == null) return { error: 'The sound is silent' };
+        const target = Math.max(-30, Math.min(-9, a.target_lufs ?? -14)); const gain = Math.pow(10, (target - res.lufs) / 20);
+        E.edit('AI loudness', (q) => { const m = { volume: 1, limiter: true, ...q.master }; q.master = { ...m, volume: Math.max(0, Math.min(4, (m.volume ?? 1) * gain)), limiter: true }; });
+        return { ok: true, measured_lufs: +res.lufs.toFixed(1), target_lufs: target, master_volume_change_db: +(20 * Math.log10(gain)).toFixed(1) };
+      }, ['target_lufs']),
     ],
   };
 }

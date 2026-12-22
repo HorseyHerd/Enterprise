@@ -3,7 +3,9 @@ import { Compositor, placeMatrix } from './compositor.js';
 import { mul3, inv3 } from '../../vision/camtrack.js';
 import { sampleFrame, sourceToQuad, stabPre, hom8 } from './motion.js';
 import { makeCanvas, loadImage, hexToRgb } from '../../core/dom.js';
-import { evalProp, duckAt } from './sequence.js';
+import { evalProp } from './sequence.js';
+import { clipAudible, clipGainAt, trackVolume, trackPan, masterOf } from './audio-mix.js';
+import { loadLimiter, masterLimit } from '../music/instruments.js';
 
 export class Engine {
   constructor(canvas, seqCtx, project) {
@@ -12,7 +14,8 @@ export class Engine {
     this.images = new Map();  // assetId -> ImageBitmap
     this.textCanvases = new Map(); this.particles = new Map(); this.masks = new Map(); this.data = new Map();
     this.playing = false; this.time = 0; this.rate = 1; this.loop = false; this.quality = 0.5;
-    this.comp = new Compositor(canvas, 960, 540);
+    this.exporting = false; this.offline = null; // offline: { frames: Map(clipId -> {canvas, pts}) } while exporting
+    this.comp = new Compositor(canvas, 960, 540); this.comp.project = project; this.comp.onAsync = () => this.requestRender();
     this.audio = null; this.listeners = new Set();
     this.applySize();
   }
@@ -23,12 +26,40 @@ export class Engine {
     this.quality = quality; const s = this.seq;
     this.comp.setSize(s.w * quality, s.h * quality, s.w, s.h);
   }
+  /**
+   * The sound graph: each clip → its track (volume, pan, level meter) → master volume → limiter → speakers.
+   * audio.master is the very end (export by recording listens there).
+   */
   ensureAudio() {
     if (this.audio) return this.audio;
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const master = ctx.createGain(); master.connect(ctx.destination);
-    this.audio = { ctx, master, recordDest: null };
+    const sum = ctx.createGain(); const meter = ctx.createAnalyser(); meter.fftSize = 2048; master.connect(meter);
+    this.audio = { ctx, master, sum, meter, buses: new Map(), limiter: null, limiterOn: null, recordDest: null };
+    loadLimiter(ctx).then(() => { this.audio.limiterOn = null; this.updateMix(); });
+    this.updateMix();
     return this.audio;
+  }
+  /** The bus (gain → pan → meter) of a track, made on first use. */
+  bus(trackId) {
+    const a = this.ensureAudio(); let b = a.buses.get(trackId);
+    if (!b) {
+      const gain = a.ctx.createGain(), pan = a.ctx.createStereoPanner(), meter = a.ctx.createAnalyser(); meter.fftSize = 2048;
+      gain.connect(pan); pan.connect(a.sum); pan.connect(meter); b = { gain, pan, meter }; a.buses.set(trackId, b);
+    }
+    return b;
+  }
+  /** Apply track volumes, pans, master volume and the limiter switch to the live sound graph. */
+  updateMix() {
+    const a = this.audio; if (!a) return; const s = this.seq; const m = masterOf(s);
+    for (const tr of s.tracks) { const b = a.buses.get(tr.id); if (!b) continue; b.gain.gain.value = trackVolume(tr); b.pan.pan.value = trackPan(tr); }
+    a.sum.gain.value = m.volume ?? 1;
+    const want = m.limiter !== false;
+    if (a.limiterOn !== want) {
+      try { a.sum.disconnect(); } catch { }
+      if (want) { if (!a.limiter) a.limiter = masterLimit(a.ctx, a.master); a.sum.connect(a.limiter); } else a.sum.connect(a.master);
+      a.limiterOn = want;
+    }
   }
 
   /* ---------- Media management ---------- */
@@ -61,7 +92,8 @@ export class Engine {
       el.requestVideoFrameCallback(onFrame);
     }
     try {
-      const a = this.ensureAudio(); m.node = a.ctx.createMediaElementSource(el); m.gain = a.ctx.createGain(); m.node.connect(m.gain); m.gain.connect(a.master);
+      const a = this.ensureAudio(); m.node = a.ctx.createMediaElementSource(el); m.gain = a.ctx.createGain(); m.node.connect(m.gain);
+      m.track = clip.track; m.gain.connect(this.bus(clip.track).gain);
     } catch { /* audio routing unavailable */ }
     this.media.set(clip.id, m);
     return m;
@@ -110,7 +142,10 @@ export class Engine {
     return tr;
   }
   /** The frame of clip c's video on screen: {pts, trust} (trust: playing, so it is surely the frame drawn), or null. */
-  shownFrame(c) { const m = this.media.get(c.id); return m?.pts != null ? { pts: m.pts, trust: this.playing } : null; }
+  shownFrame(c) {
+    if (this.offline) { const f = this.offline.frames.get(c.id); return f ? { pts: f.pts, trust: true } : null; }
+    const m = this.media.get(c.id); return m?.pts != null ? { pts: m.pts, trust: this.playing } : null;
+  }
   usesFrames(id) { return this.seq.clips.some((c) => (c.id === id && (c.stab || c.mask)) || c.follow?.clipId === id); }
   /** The stabilizing L.pre for clip c at source time srcT (null when off or not loaded yet). */
   stabFor(c, L, srcT, shown = this.shownFrame(c)) {
@@ -120,7 +155,8 @@ export class Engine {
   }
   /** Matrix from a video clip's normalized source coordinates to frame pixels (y up) at its local time. */
   sourcePixels(fc, local, srcT, shown = this.shownFrame(fc)) {
-    const m = this.media.get(fc.id); const sw = m?.el.videoWidth || fc.camera?.vw || this.seq.w, sh = m?.el.videoHeight || fc.camera?.vh || this.seq.h;
+    const m = this.media.get(fc.id); const f = this.offline?.frames.get(fc.id)?.canvas;
+    const sw = f?.width || m?.el.videoWidth || fc.camera?.vw || this.seq.w, sh = f?.height || m?.el.videoHeight || fc.camera?.vh || this.seq.h;
     const Lf = { transform: this.clipTransform(fc, local), fit: fc.fit || 'contain', crop: fc.crop, sw, sh };
     Lf.pre = this.stabFor(fc, Lf, srcT, shown);
     return mul3(placeMatrix(Lf, this.seq.w, this.seq.h).A, sourceToQuad(Lf));
@@ -162,13 +198,16 @@ export class Engine {
     for (const a of this.activeClips(t)) {
       const c = a.clip; const local = a.local;
       const tr = this.clipTransform(c, local); // includes intro & outro animations
-      const L = { key: c.id, transform: tr, fit: c.fit || 'contain', crop: c.crop, blend: c.blend || 'normal', grade: c.color || null, effects: (c.effects || []).map((e) => ({ id: e.type, enabled: e.enabled, params: resolveParams(c, e, local) })) };
+      const L = { key: c.id, transform: tr, fit: c.fit || 'contain', crop: c.crop, blend: c.blend || 'normal', grade: c.color || null, pro: c.colorPro || null, effects: (c.effects || []).map((e) => ({ id: e.type, enabled: e.enabled, params: resolveParams(c, e, local) })) };
       if (a.transP != null) {
         const ty = c.transitionIn.type; L.transition = { type: ty, p: easeInOut(a.transP) };
         if (ty.startsWith('slide')) { const d = { slide: [1, 0], 'slide-left': [1, 0], 'slide-right': [-1, 0], 'slide-up': [0, 1] }[ty] || [1, 0]; L.transform.x += d[0] * this.seq.w * (1 - L.transition.p); L.transform.y += d[1] * this.seq.h * (1 - L.transition.p); L.transition.type = 'none'; }
         if (ty === 'zoom') L.transform.scale *= 1.25 - 0.25 * L.transition.p;
       }
-      if (c.type === 'video') {
+      if (c.type === 'video' && this.offline) { // exporting: the exact decoded frame for this moment
+        const f = this.offline.frames.get(c.id); if (!f?.canvas) continue;
+        Object.assign(L, { source: f.canvas, sw: f.canvas.width, sh: f.canvas.height }); // uploaded again only when a new frame is drawn (_version)
+      } else if (c.type === 'video') {
         const m = await this.mediaFor(c); if (!m) continue;
         const el = m.el; if (!el.videoWidth) { continue; }
         const snap = m.snap && this.usesFrames(c.id) ? m.snap : null; // the exact frame shown, with motion data
@@ -236,6 +275,7 @@ export class Engine {
   }
 
   async renderFrame(t = this.time, opts) {
+    if (this.exporting && !opts?.forExport) return; // the export owns the picture while it runs
     const layers = await this.buildLayers(t, opts);
     // adjustment clips grade everything beneath them
     const adj = this.seq.clips.filter((c) => c.type === 'adjustment' && t >= c.start && t < c.start + c.dur && !this.seq.tracks.find((tr) => tr.id === c.track)?.hidden);
@@ -244,14 +284,14 @@ export class Engine {
       // re-render with the adjustment grade applied as a final full-frame layer
       for (const a of adj) {
         const snapshot = this.comp.canvas;
-        this.comp.render(t, [{ key: 'adj', source: snapshot, sw: this.seq.w, sh: this.seq.h, fit: 'fill', dynamic: true, grade: a.color, effects: (a.effects || []).map((e) => ({ id: e.type, enabled: e.enabled, params: resolveParams(a, e, t - a.start) })), transform: { opacity: 1 } }]);
+        this.comp.render(t, [{ key: 'adj', source: snapshot, sw: this.seq.w, sh: this.seq.h, fit: 'fill', dynamic: true, grade: a.color, pro: a.colorPro || null, effects: (a.effects || []).map((e) => ({ id: e.type, enabled: e.enabled, params: resolveParams(a, e, t - a.start) })), transform: { opacity: 1 } }]);
       }
     }
     this.emit({ type: 'frame', t });
   }
 
   /* ---------- Seeking & playback ---------- */
-  requestRender() { if (this.playing || this._pending) return; this._pending = requestAnimationFrame(() => { this._pending = null; this.renderFrame(this.time); }); }
+  requestRender() { if (this.playing || this._pending || this.exporting) return; this._pending = requestAnimationFrame(() => { this._pending = null; this.renderFrame(this.time); }); }
   async seek(t, { exact = true } = {}) {
     this.time = Math.max(0, Math.min(t, this.duration()));
     const waits = [];
@@ -274,12 +314,16 @@ export class Engine {
 
   async play() {
     if (this.playing) return; const a = this.ensureAudio(); if (a.ctx.state === 'suspended') await a.ctx.resume();
-    if (this.time >= this.duration() - 0.02) this.time = 0;
+    // with Loop on and In / Out points set, play just that part over and over
+    const s = this.seq; const io = this.loop && this.playEnd == null && s.inPoint != null && s.outPoint != null && s.outPoint > s.inPoint + 0.05 ? [s.inPoint, s.outPoint] : null;
+    if (io && (this.time < io[0] || this.time >= io[1] - 0.02)) this.time = io[0];
+    else if (this.time >= this.duration() - 0.02) this.time = 0;
     this.playing = true; this.t0 = performance.now(); this.start0 = this.time; this.emit({ type: 'play' });
     const tick = async () => {
       if (!this.playing) return;
       const t = this.start0 + ((performance.now() - this.t0) / 1000) * this.rate;
-      if (t >= (this.playEnd ?? this.duration())) { if (this.loop) { this.start0 = this.playStart ?? 0; this.t0 = performance.now(); } else { this.time = this.playEnd ?? this.duration(); this.pause(); this.emit({ type: 'ended' }); return; } }
+      const end = this.playEnd ?? io?.[1] ?? this.duration();
+      if (t >= end) { if (this.loop) { this.start0 = this.playStart ?? io?.[0] ?? 0; this.t0 = performance.now(); this.syncMedia(this.start0, true); this.raf = requestAnimationFrame(tick); return; } else { this.time = end; this.pause(); this.emit({ type: 'ended' }); return; } }
       this.time = t; this.syncMedia(t);
       await this.renderFrame(t);
       this.emit({ type: 'time', t });
@@ -295,17 +339,19 @@ export class Engine {
   }
   toggle() { this.playing ? this.pause() : this.play(); }
   syncMedia(t, force) {
-    const s = this.seq; const active = new Set();
+    const s = this.seq; const active = new Set(); this.updateMix();
     for (const c of s.clips) {
       if (c.type !== 'video' && c.type !== 'audio') continue;
-      const track = s.tracks.find((tr) => tr.id === c.track);
       const inRange = t >= c.start - 0.25 && t < c.start + c.dur;
       if (!inRange) continue;
       active.add(c.id);
       this.mediaFor(c).then((m) => {
         if (!m) return; const el = m.el; const local = t - c.start; const target = (c.in || 0) + Math.max(0, local) * (c.speed || 1);
-        const muted = track?.muted || c.muted || (track?.kind === 'video' && track?.hidden);
-        if (m.gain) { let v = muted ? 0 : (c.volume ?? 1); if (c.fadeIn && local < c.fadeIn) v *= Math.max(0, local / c.fadeIn); if (c.fadeOut && c.dur - local < c.fadeOut) v *= Math.max(0, (c.dur - local) / c.fadeOut); if (c.type === 'video') v *= duckAt(s, t); m.gain.gain.value = v; } else el.muted = !!muted;
+        const heard = clipAudible(s, c);
+        if (m.gain) {
+          if (m.track !== c.track) { try { m.gain.disconnect(); } catch { } m.gain.connect(this.bus(c.track).gain); m.track = c.track; } // moved to another track
+          m.gain.gain.value = heard ? clipGainAt(s, c, Math.max(t, c.start)) : 0;
+        } else el.muted = !heard;
         el.playbackRate = (c.speed || 1) * this.rate;
         if (local < 0) { if (Math.abs(el.currentTime - (c.in || 0)) > 0.05) el.currentTime = c.in || 0; return; }
         if (force || Math.abs(el.currentTime - target) > 0.18) el.currentTime = target;

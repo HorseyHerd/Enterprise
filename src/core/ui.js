@@ -105,7 +105,7 @@ function normHex(v) { if (/^#[0-9a-f]{6}$/i.test(v)) return v; if (/^#[0-9a-f]{3
 export function segmented({ options = [], value, onChange, cls = '' } = {}) {
   const el = h('div', { class: 'segmented ' + cls, role: 'tablist' });
   const btns = options.map((o) => {
-    const b = h('button', { type: 'button', class: o.value === value ? 'on' : '', dataset: o.title ? { tip: o.title } : {}, onclick: () => { set(o.value); onChange?.(o.value); } },
+    const b = h('button', { type: 'button', class: o.value === value ? 'on' : '', disabled: !!o.disabled, dataset: o.title ? { tip: o.title } : {}, onclick: () => { set(o.value); onChange?.(o.value); } },
       o.icon ? icon(o.icon, 15) : null, o.label ? h('span', o.label) : null);
     b._v = o.value; return b;
   });

@@ -4,13 +4,15 @@ import { h, clear, injectCSS, fmtTime, clamp, isTyping, mod, uid, rafThrottle, d
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, segmented, dropdown, contextMenu, modal, toast, emptyState, splitter, spinner } from '../../core/ui.js';
 import { Engine, TEXT_STYLES } from './engine.js';
-import { createTimeline, TL_CSS } from './timeline.js';
+import { createTimeline, TL_CSS, TRIM_TOOLS } from './timeline.js';
+const TOOL_KEYS = Object.fromEntries(TRIM_TOOLS.map((t) => [t.key.toLowerCase(), t.id]));
 import { sequenceContext, makeClip, findGap, splitClip, rippleDelete, clipEnd, probeMedia } from './sequence.js';
 import { placeMatrix } from './compositor.js';
 import { EDITOR_CSS } from './editor-css.js';
+import { createScopes, SCOPES_CSS } from './scopes.js';
 
 export async function createEditor(ctx, mode) {
-  injectCSS('timeline', TL_CSS); injectCSS('editor', EDITOR_CSS);
+  injectCSS('timeline', TL_CSS); injectCSS('editor', EDITOR_CSS); injectCSS('scopes', SCOPES_CSS);
   const { project, shell, platform } = ctx;
   let seqCtx = sequenceContext(project);
   const preview = h('canvas.ed-canvas');
@@ -37,13 +39,16 @@ export async function createEditor(ctx, mode) {
   const timeEl = h('span.ed-time', '0:00:00');
   const durEl = h('span.ed-dur', '/ 0:00:00');
   const quality = select({ options: [{ value: '1', label: 'Full quality' }, { value: '0.5', label: 'Half (smooth)' }, { value: '0.25', label: 'Quarter (fastest)' }], value: '0.5', onChange: (v) => { engine.applySize(+v); fitPreview(); engine.requestRender(); }, cls: 'ed-quality', title: 'Preview quality' });
-  const loopBtn = iconBtn('repeat', 'Loop playback', () => { engine.loop = !engine.loop; loopBtn.classList.toggle('active', engine.loop); }, { size: 'sm' });
+  const scopes = createScopes(E);
+  const scopesBtn = iconBtn('activity', 'Scopes: waveform, RGB parade, vectorscope and histogram', () => scopes.toggle(), { size: 'sm' });
+  scopes.onToggle = (on) => { scopesBtn.classList.toggle('active', on); };
+  const loopBtn = iconBtn('repeat', 'Loop playback (between the In and Out points when they are set)', () => { engine.loop = !engine.loop; loopBtn.classList.toggle('active', engine.loop); }, { size: 'sm' });
   const transport = h('div.ed-transport',
     iconBtn('skip-back', 'Go to start (Home)', () => engine.seek(0), { size: 'sm' }),
     iconBtn('chevron-left', 'Previous frame (←)', () => step(-1), { size: 'sm' }), playBtn,
     iconBtn('chevron-right', 'Next frame (→)', () => step(1), { size: 'sm' }),
     iconBtn('skip-forward', 'Go to end (End)', () => engine.seek(engine.duration()), { size: 'sm' }),
-    h('div.ed-timebox', timeEl, durEl), h('div.spacer'), loopBtn, quality,
+    h('div.ed-timebox', timeEl, durEl), h('div.spacer'), loopBtn, scopesBtn, quality,
     iconBtn('camera', 'Save this frame to the media library', () => saveFrame(), { size: 'sm' }),
     iconBtn('maximize', 'Full-screen preview', () => previewArea.requestFullscreen?.(), { size: 'sm' }));
   const step = (n) => { engine.pause(); engine.seek(engine.time + n / seqCtx.seq.fps); };
@@ -56,7 +61,8 @@ export async function createEditor(ctx, mode) {
   const toolbar = h('div.app-toolbar.ed-toolbar');
   const tlWrap = h('div.ed-timeline');
   const tlResizer = h('div.resizer.y');
-  const centerCol = h('div.ed-center', h('div.ed-preview-col', previewArea, transport));
+  const centerCol = h('div.ed-center', h('div.ed-preview-col', h('div.ed-preview-row', previewArea, scopes.el), transport));
+  if (localStorage.getItem('enterprise.scopes.on') === '1') scopes.show();
   const upper = h('div.ed-upper', left, h('div.resizer'), centerCol, h('div.resizer'), right);
   const el = h('div', { class: 'ed ed-' + mode }, toolbar, upper, tlResizer, tlWrap);
   splitter(tlResizer, tlWrap, { side: 'top', min: 140, max: 700, storeKey: 'ed-tl-' + mode });
@@ -75,10 +81,11 @@ export async function createEditor(ctx, mode) {
   /* ---------- Engine events ---------- */
   engine.on((ev) => {
     if (ev.type === 'time' || ev.type === 'frame') { timeEl.textContent = fmtTime(engine.time, seqCtx.seq.fps); if (ev.type === 'time') timeline.setTime(engine.time, engine.playing); seqCtx.seq.playhead = engine.time; overlayDraw(); }
+    if (ev.type === 'frame') scopes.onFrame();
     if (ev.type === 'play') { clear(playBtn).append(icon('pause', 16)); }
     if (ev.type === 'pause' || ev.type === 'ended') { clear(playBtn).append(icon('play', 16)); }
   });
-  const onSeqChange = (reason, opts) => { if (shell.current !== mode) return; durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); if (reason !== 'drag') timeline.render(); engine.requestRender(); if (opts?.soft) softDirty = true; else renderInspector(); updateEmpty(); overlayDraw(); };
+  const onSeqChange = (reason, opts) => { if (shell.current !== mode) return; durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); if (reason !== 'drag') timeline.render(); engine.requestRender(); if (opts?.soft) softDirty = true; else renderInspector(); updateEmpty(); overlayDraw(); E.onSeqChange?.(reason, opts); };
   let unsub = seqCtx.on(onSeqChange);
 
   /* ---------- Preview sizing & on-canvas transform ---------- */
@@ -302,7 +309,7 @@ export async function createEditor(ctx, mode) {
 
   /* ---------- Keyboard ---------- */
   window.addEventListener('keydown', (e) => {
-    if (shell.current !== mode || isTyping(e) || document.querySelector('.modal-backdrop, .palette-backdrop')) return;
+    if (shell.current !== mode || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing), .palette-backdrop')) return;
     const k = e.key;
     if (k === ' ') { e.preventDefault(); engine.toggle(); }
     else if (k === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? engine.seek(engine.time - 1) : step(-1); }
@@ -321,6 +328,13 @@ export async function createEditor(ctx, mode) {
     else if (k === 'j') { engine.seek(engine.time - 2); }
     else if (k === '=' || k === '+') timeline.zoom(1.25);
     else if (k === '-') timeline.zoom(0.8);
+    else if (TOOL_KEYS[k.toLowerCase()] && !e.shiftKey) timeline.setTool(TOOL_KEYS[k.toLowerCase()]);
+    else if (k === 'q' || k === 'w') { if (!timeline.rippleToPlayhead(k === 'q' ? 'head' : 'tail')) toast('Put the playhead over a clip first.'); }
+    else if (k === 'i') timeline.setInOut('in');
+    else if (k === 'o') timeline.setInOut('out');
+    else if (k === 'x') timeline.setInOut('clear');
+    else if (k === 'I') { if (seqCtx.seq.inPoint != null) engine.seek(seqCtx.seq.inPoint); }
+    else if (k === 'O') { if (seqCtx.seq.outPoint != null) engine.seek(seqCtx.seq.outPoint); }
     else E.onKey?.(e);
   });
 

@@ -2,6 +2,12 @@
 // JsonHistory: snapshot-based, ideal for JSON documents (timelines, sheets, slides, scenes).
 // CommandHistory: do/undo pairs, ideal for bitmap edits.
 
+/** Puts a snapshot back into a live object in place: keys the snapshot lacks (added after it was taken) are removed too. */
+export function restoreInto(target, snap, keep = []) {
+  for (const k of Object.keys(target)) if (!(k in snap) && !keep.includes(k)) delete target[k];
+  return Object.assign(target, snap);
+}
+
 export class JsonHistory {
   constructor(getState, setState, { limit = 150, onChange } = {}) {
     this.get = getState; this.set = setState; this.limit = limit; this.onChange = onChange;

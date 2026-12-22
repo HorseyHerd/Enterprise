@@ -4,6 +4,7 @@ import { effectById } from './effects-lib.js';
 import { defaultAdjust } from '../../vision/adjust.js';
 import { hexToRgb } from '../../core/dom.js';
 import { mul3, inv3 } from '../../vision/camtrack.js';
+import { PRO_GLSL, ProGPU, isNeutralPro } from './color-pro.js';
 
 const VS = `#version 300 es
 in vec2 a_pos; uniform mat3 u_m; out vec2 v_uv;
@@ -48,6 +49,8 @@ void main() {
   if (grain > 0.0) { float n = rand(uv * res + fract(time * 13.1)) - 0.5; col += n * grain / 100.0 * 0.14 * (1.2 - abs(L - 0.5)); }
   out_c = vec4(clamp(col, 0.0, 1.0), c.a);
 }`;
+const PRO_FS = HEAD + PRO_GLSL + `
+void main() { vec4 c = texture(u_tex, v_uv); if (c.a <= 0.0) { out_c = c; return; } out_c = vec4(proGrade(c.rgb), c.a); }`;
 const COMP_FS = HEAD + `
 uniform sampler2D u_base; uniform float u_opacity; uniform int u_blend; uniform int u_trans; uniform float u_p; uniform vec2 u_tdir;
 vec3 blendf(vec3 b, vec3 l) {
@@ -150,6 +153,8 @@ export class Compositor {
       this.drawTo(L1, tex);
       // 2) grade
       if (L.grade && !isNeutralGrade(L.grade)) { this.use(this.program('grade', GRADE_FS)); this.common(time); this.setGrade(L.grade); this.drawTo(L2, L1.tex); [L1, L2] = [L2, L1]; }
+      // 2b) pro color: wheels, curves, color mixer, LUT
+      if (L.pro && !isNeutralPro(L.pro)) { this.use(this.program('pro', PRO_FS)); this.common(time); (this.pro ||= new ProGPU(this)).apply(L.pro, this.project, this.onAsync); this.drawTo(L2, L1.tex); [L1, L2] = [L2, L1]; }
       // 3) effects
       if (L.mask) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, L.mask.tex); }
       for (const e of L.effects || []) {

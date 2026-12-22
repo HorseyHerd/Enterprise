@@ -10,6 +10,7 @@ import { inspectorHeader, textSection, transformSection, propSlider, colorSectio
 import { autoColor } from './ai-video.js';
 import { trackCamera, stabilizeClip, pinToSurface, drawTrackPoints, cameraSection } from './camera.js';
 import { exportDialog } from './export.js';
+import { proColorSection } from './color-pro.js';
 import { engineMenu, engineLabel, currentEngine } from '../../vision/aiselect.js';
 import { createSmartPreview } from './smart-preview.js';
 import { clipEnd, hasKeyframes, evalProp } from './sequence.js';
@@ -205,7 +206,7 @@ export default async function create(ctx) {
     host.append(transformSection(E, c, { keyframes: true }));
     const el = elementSection(E, c); if (el) host.append(el);
     host.append(section('Blend', [select({ options: ['normal', 'add', 'screen', 'multiply', 'overlay', 'lighten', 'darken', 'difference'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })), value: c.blend || 'normal', onChange: (v) => E.edit('Blend mode', () => { c.blend = v; }) }), h('div.small.muted', 'Screen or Add make particles and light leaks glow over the clip below.')], { open: false }));
-    if (c.type === 'video' || c.type === 'image') host.append(colorSection(E, c, { onAuto: () => autoColor(E, c) }));
+    if (c.type === 'video' || c.type === 'image' || c.type === 'adjustment') host.append(colorSection(E, c, { onAuto: () => autoColor(E, c) }), proColorSection(E, c));
     host.append(h('div.pad.small.muted', 'Keyframes: click the diamond next to a value to animate it from the playhead position.'));
   };
 

@@ -26,6 +26,7 @@ arrow-big-up arrow-big-down
 pill gem diamond flag tree-pine braces variable mouse-pointer-click squares-unite squares-subtract squares-intersect rotate-3d move-3d scale-3d orbit blocks git-merge wind cookie flashlight toggle-left square-play footprints heart-pulse rabbit bolt land-plot circle-user brick-wall fence sprout cloudy satellite sailboat plane ship tent castle
 trash eighth-notes eighth-note text-align-start text-align-center text-align-end text-align-justify-start file-music rotate-ccw-clock circle-question-mark circle-exclamation-point triangle-exclamation-point list-filter waves-horizontal circle-pause list-indent-increase list-indent-decrease text-wrap link-horizontal link-off mirror-rectangular
 droplets pointer hand-grab sun-dim eclipse file-down file-up image-down image-up blinds chart-area circle-slash layers-plus file-input file-output
+arrow-left-to-line separator-vertical chevrons-left-right scissors-line-dashed sliders-vertical brackets chart-column-big volume-1 circle-gauge chart-scatter swatch-book
 `.split(/\s+/).filter(Boolean);
 const iconDir = path.join(root, 'node_modules', 'lucide/dist/esm/icons');
 const data = {}; const missing = [];

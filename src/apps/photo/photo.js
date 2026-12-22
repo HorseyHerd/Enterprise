@@ -113,7 +113,7 @@ export default async function create(ctx) {
   });
   view.canvas.addEventListener('dblclick', (e) => { if (tool === 'crop' && T.cropRect) applyCrop(); });
   const onKey = (e) => {
-    if (shell.current !== 'photo' || isTyping(e) || document.querySelector('.modal-backdrop')) return;
+    if (shell.current !== 'photo' || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (e.key === ' ' && !spaceHand) { spaceHand = true; view.canvas.style.cursor = 'grab'; e.preventDefault(); return; }
     if (mod(e) && !e.shiftKey && e.key.toLowerCase() === 't') { e.preventDefault(); withDoc(() => setTool('transform')); return; }
     if (e.key === 'Enter' && tools[tool].apply) { tools[tool].apply(); return; }

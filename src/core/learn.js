@@ -151,7 +151,7 @@ function askable(q, s, now = Date.now()) {
 }
 /** Something is going on (a dialog or menu is open, a drag, typing): not the moment for a question. */
 function busy() {
-  return document.hidden || pointerDown || Date.now() - lastKey < 2500 || !!document.querySelector('.modal-backdrop, .palette-backdrop, .menu, .popover')
+  return document.hidden || pointerDown || Date.now() - lastKey < 2500 || !!document.querySelector('.modal-backdrop:not(.closing), .palette-backdrop, .menu, .popover')
     || [...busyChecks].some((f) => { try { return f(); } catch { return false; } });
 }
 function tryShow(q, tries) {

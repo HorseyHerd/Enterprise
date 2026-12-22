@@ -2,7 +2,7 @@
 import { h, clear, injectCSS, uid, clamp, isTyping, mod, debounce, rafThrottle, drag as dragHelper, escapeHtml, copyText } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, colorInput, sep, segmented, field, textInput } from '../../core/ui.js';
-import { JsonHistory } from '../../core/history.js';
+import { JsonHistory, restoreInto } from '../../core/history.js';
 import { parse, evaluate, isErr, FErr, addr, parseAddr, numToCol, colToNum, shiftFormula, formatValue, FUNC_NAMES } from './formula.js';
 import { drawChart, CHART_TYPES } from './charts.js';
 import { toXlsx, fromXlsx } from './xlsx.js';
@@ -42,7 +42,7 @@ export default async function create(ctx) {
   const { project, shell, platform } = ctx;
   let st = project.data('sheets', () => ({ books: [], active: null }));
   let book = null, sheet = null;
-  const history = new JsonHistory(() => book, (b) => { Object.assign(book, b); sheet = book.sheets.find((s) => s.id === book.active) || book.sheets[0]; invalidate(); renderAll(); }, {});
+  const history = new JsonHistory(() => book, (b) => { restoreInto(book, b); sheet = book.sheets.find((s) => s.id === book.active) || book.sheets[0]; invalidate(); renderAll(); }, {});
   let sel = { c: 0, r: 0, c2: 0, r2: 0 }; let editing = null; let selChart = null;
   const cache = new Map(); const parsed = new Map();
 
@@ -259,7 +259,7 @@ export default async function create(ctx) {
   function applyHint(f) { if (!f || !editing) return; const pos = editing.selectionStart; const before = editing.value.slice(0, pos); const m = /([A-Za-z.]{2,})$/.exec(before); editing.setRangeText(f + '(', pos - (m ? m[1].length : 0), pos, 'end'); hint?.remove(); hint = null; finput.value = editing.value; }
 
   keyTarget.addEventListener('keydown', (e) => {
-    if (shell.current !== 'sheets' || document.querySelector('.modal-backdrop')) return;
+    if (shell.current !== 'sheets' || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (mod(e)) {
       const k = e.key.toLowerCase();
       if (k === 'b') { e.preventDefault(); toggleStyle('b', 'Bold'); } else if (k === 'i') { e.preventDefault(); toggleStyle('i', 'Italic'); } else if (k === 'u') { e.preventDefault(); toggleStyle('u', 'Underline'); }
@@ -421,7 +421,7 @@ export default async function create(ctx) {
       'Grade book': [['Student', 'Test 1', 'Test 2', 'Project', 'Average', 'Grade'], ['Ava', 92, 88, 95, '=AVERAGE(B2:D2)', '=IF(E2>=90,"A",IF(E2>=80,"B",IF(E2>=70,"C","D")))'], ['Ben', 78, 85, 80, '=AVERAGE(B3:D3)', '=IF(E3>=90,"A",IF(E3>=80,"B",IF(E3>=70,"C","D")))'], ['Cleo', 65, 72, 88, '=AVERAGE(B4:D4)', '=IF(E4>=90,"A",IF(E4>=80,"B",IF(E4>=70,"C","D")))']],
       'Sales by month': [['Month', 'Revenue', 'Costs', 'Profit'], ['Jan', 12000, 8000, '=B2-C2'], ['Feb', 13500, 8200, '=B3-C3'], ['Mar', 15800, 9100, '=B4-C4'], ['Apr', 14200, 8800, '=B5-C5'], ['May', 17300, 9900, '=B6-C6'], ['Jun', 19100, 10400, '=B7-C7']],
     };
-    modal({ title: 'Templates', icon: 'layout-template', width: 460, body: h('div.stack', Object.keys(T).map((name) => button({ label: name, icon: 'sheet', onClick: () => { const b = newBook(name, T[name]); const s = b.sheets[0]; for (let c = 0; c < T[name][0].length; c++) s.cells[addr(c, 0)].st = { b: true, bg: '#e8eefc' }; s.frozenRows = 1; if (name === 'Sales by month') s.charts.push({ id: uid('ch'), type: 'bar', range: 'A1:C7', title: 'Revenue vs costs', x: 440, y: 10, w: 460, h: 300 }); invalidate(); renderAll(); document.querySelector('.modal-backdrop .btn-icon')?.click(); } }))), actions: [{ label: 'Close' }] });
+    modal({ title: 'Templates', icon: 'layout-template', width: 460, body: h('div.stack', Object.keys(T).map((name) => button({ label: name, icon: 'sheet', onClick: () => { const b = newBook(name, T[name]); const s = b.sheets[0]; for (let c = 0; c < T[name][0].length; c++) s.cells[addr(c, 0)].st = { b: true, bg: '#e8eefc' }; s.frozenRows = 1; if (name === 'Sales by month') s.charts.push({ id: uid('ch'), type: 'bar', range: 'A1:C7', title: 'Revenue vs costs', x: 440, y: 10, w: 460, h: 300 }); invalidate(); renderAll(); document.querySelector('.modal-backdrop:not(.closing) .btn-icon')?.click(); } }))), actions: [{ label: 'Close' }] });
   }
 
   const undo = () => { commitEdit(); history.undo(); };

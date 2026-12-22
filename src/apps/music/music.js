@@ -4,7 +4,7 @@
 import { h, clear, injectCSS, uid, clamp, fmtTime, isTyping, mod } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, slider, toggle, sep, progress, popover } from '../../core/ui.js';
-import { JsonHistory } from '../../core/history.js';
+import { JsonHistory, restoreInto } from '../../core/history.js';
 import { ai } from '../../ai/ai.js';
 import { learn } from '../../core/learn.js';
 import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById, playNote, prepareNotes, needsRender, noteTail, KITS, kitById, playDrum, click, loadLimiter, masterLimit } from './instruments.js';
@@ -200,7 +200,7 @@ export default async function create(ctx) {
   const trackOf = (c) => S?.tracks.find((t) => t.id === c?.track) || null;
   const clipById = (id) => S?.clips.find((c) => c.id === id) || null;
   const isNotes = (c) => c?.type === 'notes';
-  const history = new JsonHistory(() => S, (s) => { Object.assign(S, s); render(); restart(); }, {});
+  const history = new JsonHistory(() => S, (s) => { restoreInto(S, s); render(); restart(); }, {});
   const edit = (label, fn, opts) => { history.checkpoint(label, opts); fn(); project.touch('audio'); render(); };
 
   learn.busyWhen(() => !!playing || !!recording); // no quick question while music plays or records
@@ -1029,7 +1029,7 @@ export default async function create(ctx) {
 
   /* ---------- Keyboard ---------- */
   window.addEventListener('keydown', (e) => {
-    if (shell.current !== 'audio' || isTyping(e) || document.querySelector('.modal-backdrop') || !S) return;
+    if (shell.current !== 'audio' || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)') || !S) return;
     const c = clipById(selClip);
     if (e.key === ' ') { e.preventDefault(); playing || starting ? pause() : play(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && c) { e.preventDefault(); deleteClip(c); }

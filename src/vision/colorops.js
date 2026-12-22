@@ -128,6 +128,33 @@ const KIND_INDEX = { adjust: 0, curves: 1, levels: 1, hsl: 2, bw: 3, gradientmap
 const BLEND_INDEX = { 'source-over': 0, multiply: 1, screen: 2, overlay: 3, darken: 4, lighten: 5, 'color-dodge': 6, 'color-burn': 7, 'hard-light': 8, 'soft-light': 9, difference: 10, exclusion: 11, hue: 12, saturation: 13, color: 14, luminosity: 15 };
 
 /* ---------- GPU ---------- */
+/** GLSL: RGB ↔ HSL. Shared with Enterprise Video's color tools. */
+export const HSL_GLSL = `
+vec3 rgb2hsl(vec3 c) {
+  float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); float l = (mx + mn) * 0.5; float d = mx - mn;
+  if (d < 1e-5) return vec3(0.0, 0.0, l);
+  float s = l > 0.5 ? d / (2.0 - mx - mn) : d / (mx + mn); float h;
+  if (mx == c.r) h = (c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0); else if (mx == c.g) h = (c.b - c.r) / d + 2.0; else h = (c.r - c.g) / d + 4.0;
+  return vec3(h * 60.0, s, l);
+}
+float hue2rgb(float p, float q, float t) { t = fract(t); if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t; if (t < 0.5) return q; if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0; return p; }
+vec3 hsl2rgb(vec3 h) { if (h.y <= 0.0) return vec3(h.z); float q = h.z < 0.5 ? h.z * (1.0 + h.y) : h.z + h.y - h.z * h.y; float p = 2.0 * h.z - q; float t = h.x / 360.0; return vec3(hue2rgb(p, q, t + 1.0 / 3.0), hue2rgb(p, q, t), hue2rgb(p, q, t - 1.0 / 3.0)); }
+`;
+/** GLSL: the 8-band color mixer (needs sm(), HSL_GLSL and uniforms hH, hS, hL). Shared with Enterprise Video. */
+export const MIXER_GLSL = `
+const float HC[9] = float[](0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 270.0, 300.0, 360.0);
+vec3 mixer(vec3 c) {
+  vec3 hsl = rgb2hsl(c); if (hsl.y < 1e-4) return c;
+  float h = hsl.x; int i = 0; for (int k = 0; k < 8; k++) if (h >= HC[k]) i = k;
+  float t = (h - HC[i]) / (HC[i + 1] - HC[i]); t = t * t * (3.0 - 2.0 * t); int j = i == 7 ? 0 : i + 1;
+  float dh = mix(hH[i], hH[j], t), ds = mix(hS[i], hS[j], t), dl = mix(hL[i], hL[j], t);
+  float w = sm(0.0, 0.25, hsl.y) * sm(0.0, 0.08, min(hsl.z, 1.0 - hsl.z));
+  hsl.x = mod(h + dh * 0.3 * w + 360.0, 360.0);
+  hsl.y = clamp(hsl.y * (1.0 + ds / 100.0 * w), 0.0, 1.0);
+  float k = dl / 100.0 * 0.6 * w; hsl.z = clamp(hsl.z + k * (k > 0.0 ? 1.0 - hsl.z : hsl.z), 0.0, 1.0);
+  return hsl2rgb(hsl);
+}
+`;
 const VS = `#version 300 es
 in vec2 a; out vec2 uv;
 void main() { uv = a; gl_Position = vec4(a.x * 2.0 - 1.0, 1.0 - a.y * 2.0, 0.0, 1.0); }`;
@@ -139,7 +166,6 @@ uniform float exposure, contrast, highlights, shadows, whites, blacks, temperatu
 uniform vec3 sTint, hTint; uniform float sAmt, hAmt;
 uniform float hH[8]; uniform float hS[8]; uniform float hL[8];
 uniform float bw[6]; uniform vec3 bwTint; uniform float bwTintAmt; uniform float posterN; uniform float threshV;
-const float HC[9] = float[](0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 270.0, 300.0, 360.0);
 float rand(vec2 co) { return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453); }
 float sm(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
 float lumB(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
@@ -166,27 +192,7 @@ vec3 blendf(vec3 b, vec3 s) {
   if (blendMode == 15) return setLum(b, lumB(s));
   return s;
 }
-vec3 rgb2hsl(vec3 c) {
-  float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); float l = (mx + mn) * 0.5; float d = mx - mn;
-  if (d < 1e-5) return vec3(0.0, 0.0, l);
-  float s = l > 0.5 ? d / (2.0 - mx - mn) : d / (mx + mn); float h;
-  if (mx == c.r) h = (c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0); else if (mx == c.g) h = (c.b - c.r) / d + 2.0; else h = (c.r - c.g) / d + 4.0;
-  return vec3(h * 60.0, s, l);
-}
-float hue2rgb(float p, float q, float t) { t = fract(t); if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t; if (t < 0.5) return q; if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0; return p; }
-vec3 hsl2rgb(vec3 h) { if (h.y <= 0.0) return vec3(h.z); float q = h.z < 0.5 ? h.z * (1.0 + h.y) : h.z + h.y - h.z * h.y; float p = 2.0 * h.z - q; float t = h.x / 360.0; return vec3(hue2rgb(p, q, t + 1.0 / 3.0), hue2rgb(p, q, t), hue2rgb(p, q, t - 1.0 / 3.0)); }
-vec3 mixer(vec3 c) {
-  vec3 hsl = rgb2hsl(c); if (hsl.y < 1e-4) return c;
-  float h = hsl.x; int i = 0; for (int k = 0; k < 8; k++) if (h >= HC[k]) i = k;
-  float t = (h - HC[i]) / (HC[i + 1] - HC[i]); t = t * t * (3.0 - 2.0 * t); int j = i == 7 ? 0 : i + 1;
-  float dh = mix(hH[i], hH[j], t), ds = mix(hS[i], hS[j], t), dl = mix(hL[i], hL[j], t);
-  float w = sm(0.0, 0.25, hsl.y) * sm(0.0, 0.08, min(hsl.z, 1.0 - hsl.z));
-  hsl.x = mod(h + dh * 0.3 * w + 360.0, 360.0);
-  hsl.y = clamp(hsl.y * (1.0 + ds / 100.0 * w), 0.0, 1.0);
-  float k = dl / 100.0 * 0.6 * w; hsl.z = clamp(hsl.z + k * (k > 0.0 ? 1.0 - hsl.z : hsl.z), 0.0, 1.0);
-  return hsl2rgb(hsl);
-}
-vec3 bwf(vec3 c) {
+${HSL_GLSL}${MIXER_GLSL}vec3 bwf(vec3 c) {
   float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); float md = c.r + c.g + c.b - mx - mn; float wp, ws;
   if (mx == c.r) { wp = bw[0]; ws = c.g >= c.b ? bw[1] : bw[5]; }
   else if (mx == c.g) { wp = bw[2]; ws = c.r >= c.b ? bw[1] : bw[3]; }

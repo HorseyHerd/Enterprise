@@ -423,7 +423,7 @@ export function createSceneEditor(ctx, opts = {}) {
 
   /* ---------- Keyboard ---------- */
   window.addEventListener('keydown', (e) => {
-    if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop')) return;
+    if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (opts.keyGuard?.(e)) return;
     const k = e.key.toLowerCase();
     if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(selId); }

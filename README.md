@@ -11,8 +11,8 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 | App | What it's for | Highlights |
 | --- | --- | --- |
 | **Enterprise AI** | Ask anything, write, plan, code | Chat with local or cloud models; it can create documents, spreadsheets, slides, code projects and images in the other apps |
-| **Enterprise Video** | Cutting, titles, color | Multi-track timeline, transitions, 8 title styles, color presets, scene detection, auto-captions, silence removal, smart reframe, stabilize shaky clips, MP4 export |
-| **Enterprise Effects** | Special effects on the same timeline | Green screen, ~38 GPU effects, particles, keyframes, **AI Select** to track a person, animal or object (point at it to see it in blue, click to track it forward and back from that frame) and blur/replace/recolor the background, **camera tracking** to pin text, images or video to a wall, sign or screen in the shot (with its perspective) and to stabilize shaky footage |
+| **Enterprise Video** | Cutting, titles, color, sound | Multi-track timeline with **ripple, roll, slip, slide and blade** tools, In/Out points and Q/W trims; transitions, 8 title styles, color presets plus **color wheels, curves, a color mixer and .cube LUTs**; **scopes** (waveform, RGB parade, vectorscope, histogram); an **audio mixer** with faders, pan, mute/solo, level meters, a limiter and loudness matching (LUFS), and volume lines you drag on each clip; scene detection, auto-captions, silence removal, smart reframe, stabilize shaky clips; **frame-exact MP4/WebM export that is usually faster than real time**, plus WAV/M4A sound export |
+| **Enterprise Effects** | Special effects on the same timeline | Green screen, ~38 GPU effects, the same pro color tools and scopes as Video, particles, keyframes, **AI Select** to track a person, animal or object (point at it to see it in blue, click to track it forward and back from that frame) and blur/replace/recolor the background, **camera tracking** to pin text, images or video to a wall, sign or screen in the shot (with its perspective) and to stabilize shaky footage |
 | **Enterprise Photo** | Photo editing | Layers with **adjustment layers** (Curves, Levels, Color mixer, Black & white, Gradient map and more) you can change any time, **layer masks** (paint white to show, black to hide), a live histogram, 18 looks and 18 filters, dodge & burn, blur & smudge, retouch/heal/clone, **AI Select** with a live blue preview of what a click selects (people, animals, objects, sky…) and marching-ants selections; right-click it to choose the engine. Remove background, remove objects, upscale. Opens and saves layered **Photoshop (.psd)** files; exports TIFF, PNG, JPEG and WebP |
 | **Enterprise 3D** | Modeling, lighting, rendering | Shapes, 3D text, terrain, booleans (merge/cut/intersect), 18 materials, 7 environments, procedural forests/cities/rocks, HD/4K renders, turntable videos, GLB/OBJ/STL import and export |
 | **Enterprise Music** | Songs, beats and recording | 22 built-in instruments (pianos, guitars, basses, strings, brass, choir, synths, bells), piano roll with chords from the song's key, automatic bass lines, beat maker with five drum kits and styles, song starter, autotune and pitch change, key and tempo detection, metronome and count-in, MIDI keyboards and MIDI files, multitrack recording, effect presets, noise reduction, transcription, WAV export |
@@ -121,13 +121,13 @@ src/core/  Shell, UI kit, projects and assets, undo, settings, platform bridge
 src/ai/    Providers, agent loop, chat UI, offline assistant, media (images, speech, transcription)
 src/vision/ On-device vision: segmentation, inpainting, adjustments
 src/apps/  One folder or file per app (three/ holds 3D + Engine: scene model, physics, game runtime, visual scripting)
-vendor/    Bundled third-party libraries (three.js, CodeMirror, Anthropic SDK, fonts, icons) and their licenses
+vendor/    Bundled third-party libraries (three.js, CodeMirror, Anthropic SDK, Mediabunny, fonts, icons) and their licenses
 tools/     Vendoring, checks and the smoke test
 ```
 
 ## Known limits
 
-- Video export records in real time (a 2-minute video takes about 2 minutes).
+- Video export renders every frame exactly and is usually faster than real time; on a computer whose browser engine has no video encoder it falls back to recording the preview in real time. MP4 sound is AAC where the system provides an AAC encoder, otherwise Opus (plays in browsers, VLC and most editors; some older players need AAC). Video LUTs must be 3D .cube files.
 - Engine physics keeps bodies upright (no tumbling); great for platformers, top-down and arena games, not for physics sandboxes.
 - Word/Excel/PowerPoint support covers common formatting, not every feature of those apps.
 - Photoshop files: Enterprise reads and writes 8-bit layers, masks, opacity and blend modes (and reads 16/32-bit, grayscale and CMYK files). Photoshop's own adjustment layers (other than Invert, Posterize and Threshold), layer effects, smart objects and text layers come in as plain pictures or are left out, with a note saying which. Enterprise's adjustment layers are saved into PSD files as picture layers that look the same.
@@ -135,4 +135,4 @@ tools/     Vendoring, checks and the smoke test
 
 ## Licenses
 
-Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Lucide, Inter, JetBrains Mono, node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.
+Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.

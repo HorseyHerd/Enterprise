@@ -2,7 +2,7 @@
 import { h, clear, injectCSS, uid, clamp, escapeHtml, drag as dragHelper, isTyping, mod, blobToDataURL, debounce, sanitizeHtml } from '../core/dom.js';
 import { icon, iconSvg } from '../core/icons.js';
 import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, colorInput, slider, segmented, field, textArea, section, sep, num, tabs } from '../core/ui.js';
-import { JsonHistory } from '../core/history.js';
+import { JsonHistory, restoreInto } from '../core/history.js';
 import { ai } from '../ai/ai.js';
 import { learn } from '../core/learn.js';
 
@@ -89,7 +89,7 @@ export default async function create(ctx) {
   const { project, shell, platform } = ctx;
   let st = project.data('presents', () => ({ decks: [], active: null }));
   let deck = null, slideIdx = 0, selId = null;
-  const history = new JsonHistory(() => deck, (d) => { Object.assign(deck, d); slideIdx = clamp(slideIdx, 0, deck.slides.length - 1); renderAll(); }, {});
+  const history = new JsonHistory(() => deck, (d) => { restoreInto(deck, d); slideIdx = clamp(slideIdx, 0, deck.slides.length - 1); renderAll(); }, {});
   // Edits made while someone drags a slider or picks a color in the right panel are "soft": the slide updates,
   // but the panel is not rebuilt until they let go (rebuilding would drop the drag or close the color picker).
   let rightInput = false, softDirty = false;
@@ -402,7 +402,7 @@ export default async function create(ctx) {
 
   /* ---------- Keyboard ---------- */
   window.addEventListener('keydown', (e) => {
-    if (shell.current !== 'presents' || isTyping(e) || document.querySelector('.modal-backdrop, .pr-show')) return;
+    if (shell.current !== 'presents' || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing), .pr-show')) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); deleteSel(); }
     else if (e.key === 'F5' || (mod(e) && e.key === 'Enter')) { e.preventDefault(); present(e.shiftKey ? slideIdx : 0); }
     else if (selId && e.key.startsWith('Arrow')) { e.preventDefault(); const el2 = slide().elements.find((x) => x.id === selId); const d = e.shiftKey ? 10 : 1; edit('Nudge', () => { if (e.key === 'ArrowLeft') el2.x -= d; if (e.key === 'ArrowRight') el2.x += d; if (e.key === 'ArrowUp') el2.y -= d; if (e.key === 'ArrowDown') el2.y += d; }, { merge: true }); }

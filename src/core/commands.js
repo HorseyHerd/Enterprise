@@ -37,7 +37,7 @@ function eventCombo(e) {
 }
 window.addEventListener('keydown', (e) => {
   if (e.defaultPrevented) return;
-  if (document.querySelector('.modal-backdrop, .palette-backdrop')) return;
+  if (document.querySelector('.modal-backdrop:not(.closing), .palette-backdrop')) return;
   const combo = eventCombo(e);
   const typing = isTyping(e);
   const list = commands.available();

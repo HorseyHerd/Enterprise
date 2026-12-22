@@ -1,7 +1,7 @@
 // The shared timeline ("sequence") used by both Enterprise Video and Enterprise Effects.
 // One sequence per project, one undo history shared by both apps, so work carries over instantly.
 import { uid } from '../../core/dom.js';
-import { JsonHistory } from '../../core/history.js';
+import { JsonHistory, restoreInto } from '../../core/history.js';
 import { bus } from '../../core/bus.js';
 
 export function newSequence() {
@@ -24,7 +24,7 @@ export function sequenceContext(project) {
   const listeners = new Set();
   const c = {
     seq,
-    history: new JsonHistory(() => ({ ...c.seq, selection: undefined }), (s) => { Object.assign(c.seq, s); c.seq.selection = (c.seq.selection || []).filter((id) => c.seq.clips.some((x) => x.id === id)); c.changed('undo'); }, { onChange: () => bus.emit('seq:history') }),
+    history: new JsonHistory(() => ({ ...c.seq, selection: undefined }), (s) => { restoreInto(c.seq, s, ['selection', 'playhead']); c.seq.selection = (c.seq.selection || []).filter((id) => c.seq.clips.some((x) => x.id === id)); c.changed('undo'); }, { onChange: () => bus.emit('seq:history') }),
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     changed(reason, opts) { project.touch('sequence'); for (const f of listeners) f(reason, opts); },
     // opts.soft: the change comes from a control the user is still using (typing, dragging a slider),

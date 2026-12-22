@@ -149,6 +149,10 @@ fs.mkdirSync(out('mediapipe/wasm'), { recursive: true });
 fs.writeFileSync(out('mediapipe/vision_bundle.mjs'), fs.readFileSync(nm('@mediapipe/tasks-vision/vision_bundle.mjs'), 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
 for (const f of ['vision_wasm_module_internal.js', 'vision_wasm_module_internal.wasm']) fs.copyFileSync(nm('@mediapipe/tasks-vision/wasm/' + f), out('mediapipe/wasm/' + f));
 
+// ---- Mediabunny (MPL-2.0): reads and writes video files with the browser's own codecs (Video export) ----
+// Copied unmodified, as the MPL asks; its license notice stays at the top of the file.
+fs.writeFileSync(out('mediabunny.js'), fs.readFileSync(nm('mediabunny/dist/bundles/mediabunny.min.mjs'), 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
+
 // ---- Fonts ----
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'), out('fonts/inter.woff2'));
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2'), out('fonts/inter-ext.woff2'));
@@ -168,6 +172,7 @@ const lic = [
   ['node-llama-cpp (MIT) - runs local AI models with llama.cpp (MIT)', 'node-llama-cpp/LICENSE'],
   ['Electron (MIT)', 'electron/LICENSE'],
   ['MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation', '@mediapipe/tasks-vision/LICENSE'],
+  ['Mediabunny (MPL-2.0) - video file reading and writing for Video export. Source: https://github.com/Vanilagy/mediabunny', 'mediabunny/LICENSE'],
 ].map(([title, p]) => `==== ${title} ====\n` + (fs.existsSync(nm(p)) ? fs.readFileSync(nm(p), 'utf8') : '(see package)') + '\n').join('\n');
 fs.writeFileSync(out('LICENSES.txt'), lic);
 
