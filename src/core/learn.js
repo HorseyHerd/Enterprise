@@ -74,6 +74,14 @@ export const QUESTIONS = [
     context: (v) => ({ few: 'On slides they like very little text: a few words per slide.', points: 'On slides they like 3-5 short bullet points.', full: 'On slides they like complete sentences that explain each idea.' })[v],
   },
   {
+    id: 'design.headlineTone', app: 'design', label: 'Headline ideas (Design)', after: { event: 'design.headlines', count: 1 },
+    text: 'When I suggest headlines for your designs, what style do you like?',
+    options: [{ value: 'punchy', label: 'Short and punchy' }, { value: 'friendly', label: 'Warm and friendly' }, { value: 'professional', label: 'Clear and professional' }, { value: 'playful', label: 'Playful and fun' }],
+    why: 'Headline ideas will lean this way. Your designs stay as they are.',
+    learned: (v) => ({ punchy: 'Headline ideas will be short and punchy.', friendly: 'Headline ideas will be warm and friendly.', professional: 'Headline ideas will be clear and professional.', playful: 'Headline ideas will be playful and fun.' })[v],
+    context: (v) => ({ punchy: 'For design headlines they like short, punchy wording.', friendly: 'For design headlines they like warm, friendly wording.', professional: 'For design headlines they like clear, professional wording.', playful: 'For design headlines they like playful, fun wording.' })[v],
+  },
+  {
     id: 'ai.answerLength', app: '*', label: 'Length of AI answers', after: { event: 'ai.reply', count: 3 },
     text: 'Do you like my answers short or detailed?',
     options: [{ value: 'short', label: 'Short' }, { value: 'detailed', label: 'Detailed' }, { value: 'depends', label: 'Depends on the question' }],

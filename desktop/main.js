@@ -84,12 +84,16 @@ ipcMain.handle('enterprise:pick-file', async (_e, { filters, directory } = {}) =
   const r = await dialog.showOpenDialog(win, { properties: [directory ? 'openDirectory' : 'openFile'], filters });
   return r.canceled ? null : r.filePaths[0];
 });
-ipcMain.handle('enterprise:print-pdf', async (_e, { html, defaultPath, landscape }) => {
+ipcMain.handle('enterprise:print-pdf', async (_e, { html, defaultPath, landscape, pageSize }) => {
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), defaultPath || 'Document.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (r.canceled || !r.filePath) return null;
   const pw = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
   await pw.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-  const pdf = await pw.webContents.printToPDF({ printBackground: true, landscape: !!landscape, pageSize: landscape ? { width: 13.333, height: 7.5 } : 'A4', margins: landscape ? { marginType: 'none' } : { marginType: 'default' } });
+  // A custom page size (inches, from Enterprise Design) prints edge to edge at exactly that size.
+  const custom = pageSize && pageSize.width > 0 && pageSize.height > 0 ? { width: Math.max(1, Math.min(200, +pageSize.width)), height: Math.max(1, Math.min(200, +pageSize.height)) } : null;
+  const pdf = await pw.webContents.printToPDF(custom
+    ? { printBackground: true, pageSize: custom, margins: { marginType: 'none' }, preferCSSPageSize: true }
+    : { printBackground: true, landscape: !!landscape, pageSize: landscape ? { width: 13.333, height: 7.5 } : 'A4', margins: landscape ? { marginType: 'none' } : { marginType: 'default' } });
   pw.destroy(); await fs.writeFile(r.filePath, pdf); return r.filePath;
 });
 ipcMain.handle('enterprise:open-external', (_e, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); });
@@ -102,7 +106,7 @@ function autoFilters(name = '') {
 
 /* ---------- Native menu ---------- */
 const send = (action) => () => win?.webContents.send('enterprise:menu', action);
-const APPS = [['ai', 'Enterprise AI'], ['video', 'Enterprise Video'], ['effects', 'Enterprise Effects'], ['photo', 'Enterprise Photo'], ['3d', 'Enterprise 3D'], ['audio', 'Enterprise Music'], ['code', 'Enterprise Code'], ['engine', 'Enterprise Engine'], ['server', 'Enterprise Server'], ['writings', 'Enterprise Writings'], ['sheets', 'Enterprise Spreadsheets'], ['presents', 'Enterprise Presents']];
+const APPS = [['ai', 'Enterprise AI'], ['video', 'Enterprise Video'], ['effects', 'Enterprise Effects'], ['photo', 'Enterprise Photo'], ['design', 'Enterprise Design'], ['3d', 'Enterprise 3D'], ['audio', 'Enterprise Music'], ['code', 'Enterprise Code'], ['engine', 'Enterprise Engine'], ['server', 'Enterprise Server'], ['writings', 'Enterprise Writings'], ['sheets', 'Enterprise Spreadsheets'], ['presents', 'Enterprise Presents']];
 function buildMenu() {
   const template = [
     ...(isMac ? [{ label: 'Enterprise', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'Cmd+,', click: send('settings') }, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : []),

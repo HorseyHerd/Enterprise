@@ -44,6 +44,7 @@ const CSS = `
 const QUICK = [
   { label: 'Edit a video', icon: 'clapperboard', app: 'video' },
   { label: 'Remove a background', icon: 'image', app: 'photo', payload: { kind: 'tool', tool: 'remove-bg' } },
+  { label: 'Design a post or poster', icon: 'pen-tool', app: 'design', payload: { kind: 'new' } },
   { label: 'Build a website', icon: 'code', app: 'code', payload: { kind: 'template', template: 'website' } },
   { label: 'Make a game', icon: 'gamepad-2', app: 'engine' },
   { label: 'Write a document', icon: 'feather', app: 'writings' },

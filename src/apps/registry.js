@@ -7,6 +7,7 @@ export const APPS = [
   { id: 'video', name: 'Enterprise Video', short: 'Video', icon: 'clapperboard', color: '#ff4d5e', group: 'Create', desc: 'Cut, trim, add titles, transitions and color.', load: () => import('./video/video.js') },
   { id: 'effects', name: 'Enterprise Effects', short: 'Effects', icon: 'wand-sparkles', color: '#d946ef', group: 'Create', desc: 'Green screen, AI effects, particles and keyframes.', load: () => import('./video/effects.js') },
   { id: 'photo', name: 'Enterprise Photo', short: 'Photo', icon: 'image', color: '#22c3ee', group: 'Create', desc: 'Layers, presets, retouching and AI Select.', load: () => import('./photo/photo.js') },
+  { id: 'design', name: 'Enterprise Design', short: 'Design', icon: 'pen-tool', color: '#c084fc', group: 'Create', desc: 'Posters, social posts, logos and cards from 20 templates.', load: () => import('./design/design.js') },
   { id: '3d', name: 'Enterprise 3D', short: '3D', icon: 'box', color: '#f5c518', group: 'Create', desc: 'Model, light and render 3D scenes.', load: () => import('./three/studio3d.js') },
   { id: 'audio', alias: ['music'], name: 'Enterprise Music', short: 'Music', icon: 'piano', color: '#ec4899', group: 'Create', desc: 'Record, make beats and songs with 22 instruments, autotune.', load: () => import('./music/music.js') },
 

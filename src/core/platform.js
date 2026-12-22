@@ -50,8 +50,8 @@ platform.download = async function (data, filename, { filters } = {}) {
 /** Pick files to open. Returns File[] (works the same on desktop and browser). */
 platform.openFiles = (opts) => pickFiles(opts);
 /** Save HTML as a PDF (native PDF printing on desktop; print dialog in a browser). */
-platform.savePDF = async function (html, filename = 'Document.pdf', { landscape = false } = {}) {
-  if (D?.printPDF) { const p = await D.printPDF({ html, defaultPath: filename, landscape }); if (p) bus.emit('toast', { message: 'Saved ' + p.split(/[\\/]/).pop(), kind: 'ok', action: D.showItemInFolder ? { label: 'Show', onClick: () => D.showItemInFolder(p) } : null }); return !!p; }
+platform.savePDF = async function (html, filename = 'Document.pdf', { landscape = false, pageSize = null } = {}) {
+  if (D?.printPDF) { const p = await D.printPDF({ html, defaultPath: filename, landscape, pageSize }); if (p) bus.emit('toast', { message: 'Saved ' + p.split(/[\\/]/).pop(), kind: 'ok', action: D.showItemInFolder ? { label: 'Show', onClick: () => D.showItemInFolder(p) } : null }); return !!p; }
   const w = window.open('', '_blank'); if (!w) return false; w.document.write(html); w.document.close(); setTimeout(() => w.print(), 400); return true;
 };
 platform.pickFolder = async () => (D?.pickFile ? D.pickFile({ directory: true }) : null);

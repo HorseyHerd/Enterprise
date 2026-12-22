@@ -157,6 +157,10 @@ fs.writeFileSync(out('mediabunny.js'), fs.readFileSync(nm('mediabunny/dist/bundl
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'), out('fonts/inter.woff2'));
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2'), out('fonts/inter-ext.woff2'));
 fs.copyFileSync(nm('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2'), out('fonts/jetbrains-mono.woff2'));
+// Design fonts (Design, Presents, Photo, Video, Effects): the list lives in src/core/fonts.js.
+const { FONTS } = await import(pathToFileURL(path.join(root, 'src/core/fonts.js')).href);
+fs.mkdirSync(out('fonts/design'), { recursive: true });
+for (const f of FONTS.filter((x) => x.pkg)) fs.copyFileSync(nm(f.pkg + '/files/' + f.src), out('fonts/' + f.file));
 
 // ---- Icons (Lucide, ISC) -> compact data module ----
 await import('./icons.mjs');
@@ -169,6 +173,7 @@ const lic = [
   ['Lucide icons (ISC)', 'lucide/LICENSE'],
   ['Inter font (OFL-1.1)', '@fontsource-variable/inter/LICENSE'],
   ['JetBrains Mono font (OFL-1.1)', '@fontsource-variable/jetbrains-mono/LICENSE'],
+  ...FONTS.filter((f) => f.pkg).map((f) => [`${f.family} font (${JSON.parse(fs.readFileSync(nm(f.pkg + '/package.json'), 'utf8')).license})`, f.pkg + '/LICENSE']),
   ['node-llama-cpp (MIT) - runs local AI models with llama.cpp (MIT)', 'node-llama-cpp/LICENSE'],
   ['Electron (MIT)', 'electron/LICENSE'],
   ['MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation', '@mediapipe/tasks-vision/LICENSE'],
