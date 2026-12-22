@@ -209,7 +209,7 @@ export default async function create(ctx) {
   let playBtn, play2Btn;
   const E = createSceneEditor(ctx, {
     mode: 'engine', bottom,
-    toolbarItems: () => [sep(), button({ icon: 'layout-template', label: 'Templates', title: 'Start from a game template', size: 'sm', variant: 'ghost', onClick: () => E.templatePicker() })],
+    toolbarItems: () => [sep(), button({ icon: 'layout-template', label: 'Templates', title: 'Start from a game template', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => E.templatePicker() })],
     toolbarRight: () => [iconBtn('download', 'Export game', (e) => dropdown(e.currentTarget, exportMenu(), { alignRight: true, minWidth: 270 }), { size: 'sm' }),
       (play2Btn = button({ icon: 'users', title: 'Play with 2 players (split screen)', size: 'sm', variant: 'ghost', onClick: () => (playing ? stop() : play({ players: 2 })) })),
       (playBtn = button({ icon: 'play', label: 'Play', size: 'sm', variant: 'primary', kbd: 'F5', title: 'Play the game', onClick: () => (playing ? stop() : play()) }))],

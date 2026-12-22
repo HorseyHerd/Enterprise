@@ -43,6 +43,12 @@ export { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 export { TeapotGeometry } from 'three/examples/jsm/geometries/TeapotGeometry.js';
 export { mergeVertices, mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 export { SimplexNoise } from 'three/examples/jsm/math/SimplexNoise.js';
+export { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+export { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+export { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+export { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+export { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
+export { SimplifyModifier } from 'three/examples/jsm/modifiers/SimplifyModifier.js';
 `;
 const tmpEntry = path.join(root, 'tools', '.addons-entry.mjs');
 fs.writeFileSync(tmpEntry, addonsEntry);

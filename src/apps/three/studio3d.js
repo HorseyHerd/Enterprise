@@ -14,7 +14,7 @@ export default async function create(ctx) {
   let animBtn;
   const E = createSceneEditor(ctx, {
     mode: '3d',
-    toolbarItems: () => [sep(), (animBtn = button({ icon: 'play', label: 'Animate', title: 'Preview animations', size: 'sm', variant: 'ghost', onClick: () => { E.vp.setAnimating(!E.vp.animating); animBtn.classList.toggle('active', E.vp.animating); } })),
+    toolbarItems: () => [sep(), (animBtn = button({ icon: 'play', label: 'Animate', title: 'Preview animations', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => { E.vp.setAnimating(!E.vp.animating); animBtn.classList.toggle('active', E.vp.animating); } })),
       button({ icon: 'sparkles', label: 'AI', title: 'AI helpers', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, aiMenu(), { minWidth: 260 }) })],
     toolbarRight: () => [iconBtn('download', 'Export 3D model', (e) => dropdown(e.currentTarget, E.exportMenu(), { alignRight: true, minWidth: 250 }), { size: 'sm' }), button({ icon: 'aperture', label: 'Render', size: 'sm', variant: 'primary', onClick: () => renderImage() })],
     rightTabs: () => [{ id: 'render', label: 'Render', render: renderPanel }],

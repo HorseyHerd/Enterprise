@@ -9,7 +9,9 @@ import { JsonHistory } from '../../core/history.js';
 import { bus } from '../../core/bus.js';
 import { ai } from '../../ai/ai.js';
 import { Viewport } from './viewport.js';
-import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, newRecord, newScene, recordMatrix, DEG } from './build.js';
+import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh } from './build.js';
+import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
+import { createEditMode } from './edit-mode.js';
 import { BEHAVIORS } from './runtime.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
@@ -18,10 +20,13 @@ const CSS = `
 .se-left, .se-right { background: var(--bg-1); min-height: 0; display: flex; flex-direction: column; }
 .se-left { border-right: 1px solid var(--line); } .se-right { border-left: 1px solid var(--line); overflow-y: auto; }
 .se-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.se-toolbar { display: flex; gap: 4px; align-items: center; padding: 6px 10px; background: var(--bg-1); border-bottom: 1px solid var(--line); flex-wrap: nowrap; overflow: hidden; flex: none; }
+.se-toolbar { display: flex; gap: 4px; row-gap: 4px; align-items: center; padding: 6px 10px; background: var(--bg-1); border-bottom: 1px solid var(--line); flex-wrap: wrap; flex: none; container-type: inline-size; }
+.se-toolbar > .chip { flex: none; max-width: 220px; overflow: hidden; }
+.se-toolbar > .chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+@container (max-width: 620px) { .se-toolbar > .sep { display: none; } }
 .se-toolbar > * { flex-shrink: 0; }
-.se-toolbar > .chip { flex-shrink: 1; min-width: 60px; overflow: hidden; } .se-toolbar > .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 1360px) { .se-toolbar .btn:not(.btn-primary) > span { display: none; } .se-toolbar .btn:not(.btn-primary) { padding-left: 7px; padding-right: 7px; } }
+@container (max-width: 940px) { .se-toolbar .se-tb-minor > span { display: none; } .se-toolbar .se-tb-minor { padding-left: 7px; padding-right: 7px; } }
+@container (max-width: 740px) { .se-toolbar .btn:not(.btn-primary) > span { display: none; } .se-toolbar .btn:not(.btn-primary) { padding-left: 7px; padding-right: 7px; } }
 .se-view { flex: 1; position: relative; min-height: 120px; background: #15171b; }
 .se-view > canvas { position: absolute; inset: 0; }
 .se-overlay { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; z-index: 2; }
@@ -100,11 +105,16 @@ export function createSceneEditor(ctx, opts = {}) {
   const sceneBtn = h('button.chip', { type: 'button', onclick: (e) => dropdown(e.currentTarget, sceneMenu(), { minWidth: 250 }) });
   const modeSeg = segmented({ options: [{ value: 'translate', icon: 'move', title: 'Move (W)' }, { value: 'rotate', icon: 'rotate-3d', title: 'Rotate (E)' }, { value: 'scale', icon: 'scaling', title: 'Scale (R)' }], value: 'translate', onChange: (v) => vp.setMode(v) });
   const snapBtn = button({ icon: 'magnet', title: 'Snap to grid and 15° steps', variant: 'ghost', size: 'sm', onClick: () => { const on = !vp.snap; vp.setSnap(on); snapBtn.classList.toggle('active', on); } });
+  const editBtn = button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit the selected shape point by point (Tab)', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool ? tool.exit() : editMode.enter(selId)) });
   const toolbar = h('div.se-toolbar', sceneBtn, sep(), iconBtn('undo-2', 'Undo', () => undo(), { size: 'sm' }), iconBtn('redo-2', 'Redo', () => redo(), { size: 'sm' }), sep(),
-    button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn);
+    button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn, editBtn);
   const toolbarRight = h('div.row', { style: 'gap:4px;margin-left:auto' });
   toolbar.append(...(opts.toolbarItems?.() || []), toolbarRight); toolbarRight.append(...(opts.toolbarRight?.() || []));
-  const hint = h('div.se-hint', 'Drag to orbit · Right-drag to pan · Scroll to zoom · Click to select');
+  const HINT = 'Drag to orbit · Right-drag to pan · Scroll to zoom · Click to select';
+  const hint = h('div.se-hint', HINT);
+  let tool = null; // Edit mode or Sculpt mode while one is on
+  function setTool(t) { tool = t; editBtn.classList.toggle('active', !!t); renderRight(); status(); }
+  function setHint(text) { hint.textContent = text || HINT; }
   const overlay = h('div.se-overlay',
     iconBtn('focus', 'Frame selection (F)', () => vp.frame(selId), { size: 'sm' }),
     button({ icon: 'grid-3x3', title: 'Show grid (G)', size: 'sm', active: true, onClick: (e) => { vp.setGrid(!vp.showGrid); e.currentTarget.classList.toggle('active', vp.showGrid); } }),
@@ -137,6 +147,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const touch = () => { project.touch('scenes'); saveThumb(); };
   const saveThumb = debounce(() => { if (doc && visible) try { doc.thumb = vp.thumbnail(200); } catch { } }, 2500);
   function openScene(id, { quiet } = {}) {
+    tool?.exit();
     if (doc) doc.camera = vp.cameraState();
     doc = st.scenes.find((s) => s.id === id) || st.scenes[0] || null;
     if (!doc) { doc = newScene('My scene'); st.scenes.unshift(doc); }
@@ -161,8 +172,8 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Editing ---------- */
-  function edit(label, fn, { merge = false, soft = false } = {}) {
-    if (!doc) return; history().checkpoint(label, { merge }); fn(); touch(); bus.emit('scene:changed', { source: me });
+  function edit(label, fn, { merge = false, soft = false, noUndo = false } = {}) {
+    if (!doc) return; if (!noUndo) history().checkpoint(label, { merge }); fn(); touch(); bus.emit('scene:changed', { source: me });
     if (soft) { vp.sync(doc); renderTree(); } else refresh();
   }
   function undo() { if (history().undo()) refresh(); }
@@ -174,13 +185,14 @@ export function createSceneEditor(ctx, opts = {}) {
     if (!selId && extra.size) { selId = [...extra].pop(); extra.delete(selId); }
     vp.sync(doc).then(() => { if (vp.selected !== selId) vp.select(selId); vp.setExtra([...extra]); });
     clear(sceneBtn).append(icon(mode === 'engine' ? 'gamepad-2' : 'box', 14), h('span', doc.name), icon('chevron-down', 12));
-    renderTree(); renderRight(); status();
+    renderTree(); renderRight(); status(); tool?.refresh?.();
   }
-  function status() { const s = rec(selId); ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
-  function select(id) { extra.clear(); selId = id && rec(id) ? id : null; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
+  function status() { const s = rec(selId); editBtn.disabled = !tool && s?.type !== 'mesh'; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
+  function select(id) { if (tool && id !== tool.id) tool.exit(); extra.clear(); selId = id && rec(id) ? id : null; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
   /* ---------- Several selected objects ---------- */
   const selIds = () => [selId, ...extra].filter((x) => x && rec(x));
   function setSelection(ids, primary) {
+    if (tool) tool.exit();
     const ok = [...new Set(ids)].filter((x) => rec(x)); selId = primary && ok.includes(primary) ? primary : ok[ok.length - 1] || null;
     extra.clear(); for (const x of ok) if (x !== selId) extra.add(x);
     vp.select(selId); vp.setExtra([...extra]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId));
@@ -192,6 +204,7 @@ export function createSceneEditor(ctx, opts = {}) {
   function selectAll() { if (!doc) return; setSelection(doc.objects.filter((o) => o.visible !== false && !(o.parent && rec(o.parent))).map((o) => o.id), selId); }
   /** Invert selection: everything you can see that is not selected (and not inside or around something selected). */
   function invertSelection() {
+    if (tool?.invertSelection) return tool.invertSelection(); // in Edit mode: points, edges or faces
     if (!doc) return;
     const cur = new Set(selIds()); const near = new Set(); for (const x of cur) { for (const a of ancestors(x)) near.add(a); for (const d of descendants(x)) near.add(d); }
     let ids = doc.objects.filter((o) => !cur.has(o.id) && !near.has(o.id) && o.visible !== false).map((o) => o.id);
@@ -317,7 +330,10 @@ export function createSceneEditor(ctx, opts = {}) {
       { label: 'Hide them', icon: 'eye-off', onClick: () => { const ids = selIds(); edit('Hide', () => { for (const x of ids) rec(x).visible = false; }); select(null); } },
       '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection },
       '-', { label: `Delete all ${n}`, icon: 'trash-2', danger: true, shortcut: 'Del', onClick: removeSelected }];
-    return [{ label: 'Rename…', icon: 'pencil', onClick: () => rename(r) }, { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(r.id) }, { label: 'Focus', icon: 'focus', shortcut: 'F', onClick: () => vp.frame(r.id) },
+    return [r.type === 'mesh' ? { label: 'Edit shape', icon: 'pen-tool', shortcut: 'Tab', onClick: () => editMode.enter(r.id) } : null,
+      r.type === 'mesh' && r.modifiers?.length ? { label: 'Apply modifiers', icon: 'check', title: 'Make the modifiers part of the shape', onClick: () => applyMods(r, r.modifiers.length - 1) } : null,
+      r.type === 'mesh' ? '-' : null,
+      { label: 'Rename…', icon: 'pencil', onClick: () => rename(r) }, { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(r.id) }, { label: 'Focus', icon: 'focus', shortcut: 'F', onClick: () => vp.frame(r.id) },
       r.type === 'mesh' || r.type === 'model' ? { label: 'Drop to ground', icon: 'arrow-down', onClick: () => dropToGround(r.id) } : null,
       r.type === 'mesh' && meshes.length ? { label: 'Combine with', icon: 'squares-unite', submenu: meshes.map((o) => ({ label: o.name, submenu: [{ label: `Merge (${r.name} + ${o.name})`, icon: 'squares-unite', onClick: () => boolean('union', r.id, o.id) }, { label: `Cut ${o.name} out of ${r.name}`, icon: 'squares-subtract', onClick: () => boolean('subtract', r.id, o.id) }, { label: 'Keep only the overlap', icon: 'squares-intersect', onClick: () => boolean('intersect', r.id, o.id) }] })) } : null,
       { label: 'Group', icon: 'boxes', onClick: groupSelected }, r.parent ? { label: 'Move out of group', icon: 'corner-up-right', onClick: () => setParent(r.id, null) } : null,
@@ -329,9 +345,9 @@ export function createSceneEditor(ctx, opts = {}) {
     const A = rec(aId), B = rec(bId); if (!A || !B) return;
     const byId = new Map(doc.objects.map((o) => [o.id, o]));
     const wa = recordMatrix(A, byId), wb = recordMatrix(B, byId); const rel = wa.clone().invert().multiply(wb);
-    const geoA = A.geometry, geoB = B.geometry;
+    const geoA = A.modifiers?.length ? bakedGeometry(A) : A.geometry, geoB = B.modifiers?.length ? bakedGeometry(B) : B.geometry; // modifiers become part of the shapes first
     edit({ union: 'Merge', subtract: 'Cut out', intersect: 'Intersect' }[op], () => {
-      A.geometry = { kind: 'csg', op, a: { geometry: geoA, matrix: new THREE.Matrix4().toArray() }, b: { geometry: geoB, matrix: rel.toArray() } };
+      A.geometry = { kind: 'csg', op, a: { geometry: geoA, matrix: new THREE.Matrix4().toArray() }, b: { geometry: geoB, matrix: rel.toArray() } }; delete A.modifiers;
       A.name = A.name.replace(/ \(.*\)$/, '') + (op === 'subtract' ? ' (cut)' : op === 'union' ? ' (merged)' : ' (overlap)');
       doc.objects = doc.objects.filter((o) => o.id !== B.id);
     });
@@ -342,6 +358,7 @@ export function createSceneEditor(ctx, opts = {}) {
   let xyzInputs = null;
   function renderRight() {
     clear(right); xyzInputs = null; if (!doc) return;
+    if (tool?.inspector) { right.append(...tool.inspector()); return; }
     const r = rec(selId);
     const extra = opts.rightTabs?.() || [];
     const items = [{ value: 'object', label: r ? 'Object' : 'Scene' }, ...extra.map((t) => ({ value: t.id, label: t.label }))];
@@ -360,14 +377,15 @@ export function createSceneEditor(ctx, opts = {}) {
   function objectSections(r) {
     const out = [];
     const nameIn = textInput({ value: r.name, onChange: (v) => v.trim() && edit('Rename', () => { r.name = v.trim(); }, { soft: true }) });
-    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? PRIMITIVES[r.geometry?.kind]?.label || 'Shape' : r.type[0].toUpperCase() + r.type.slice(1))), nameIn,
+    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? (r.geometry?.kind === 'mesh' ? 'Editable shape' : PRIMITIVES[r.geometry?.kind]?.label || 'Shape') : r.type[0].toUpperCase() + r.type.slice(1))), nameIn,
       h('div.row', iconBtn('copy', 'Duplicate', () => duplicate(r.id), { size: 'sm' }), iconBtn('focus', 'Focus', () => vp.frame(r.id), { size: 'sm' }), iconBtn('arrow-down', 'Drop to ground', () => dropToGround(r.id), { size: 'sm' }), h('div.spacer'), iconBtn('trash-2', 'Delete', () => removeObject(r.id), { size: 'sm' }))));
     const P = vecRow('Position', r, 'position', 0.1), R = vecRow('Rotation', r, 'rotation', 5, 1), Sc = vecRow('Scale', r, 'scale', 0.1);
     xyzInputs = { position: P.ins, rotation: R.ins, scale: Sc.ins };
     out.push(sec('Transform', h('div.se-xyz', h('span'), h('span.small.dim', { style: 'text-align:center' }, 'X'), h('span.small.dim', { style: 'text-align:center' }, 'Y'), h('span.small.dim', { style: 'text-align:center' }, 'Z')), P.el, R.el, Sc.el,
       h('div.row', button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => edit('Reset transform', () => { r.rotation = [0, 0, 0]; r.scale = [1, 1, 1]; }) }), button({ label: 'Uniform scale ×2', size: 'sm', variant: 'ghost', onClick: () => edit('Scale', () => { r.scale = r.scale.map((v) => round(v * 2)); }) }), button({ label: '÷2', size: 'sm', variant: 'ghost', onClick: () => edit('Scale', () => { r.scale = r.scale.map((v) => round(v / 2)); }) }))));
     if (r.type === 'mesh' && r.geometry?.kind !== 'csg') out.push(shapeSection(r));
-    if (r.type === 'mesh' && r.geometry?.kind === 'csg') out.push(sec('Shape', h('div.small.muted', 'Made by combining shapes.'), button({ label: 'Undo the combine', size: 'sm', onClick: () => undo() })));
+    if (r.type === 'mesh' && r.geometry?.kind === 'csg') out.push(sec('Shape', h('div.small.muted', 'Made by combining shapes.'), h('div.row.wrap', button({ label: 'Undo the combine', size: 'sm', onClick: () => undo() }), button({ icon: 'pen-tool', label: 'Edit shape', size: 'sm', onClick: () => editMode.enter(r.id) }))));
+    if (r.type === 'mesh') out.push(modifierSection(r));
     if (r.type === 'mesh' || (r.type === 'model' && r.material)) out.push(materialSection(r));
     if (r.type === 'light') out.push(lightSection(r));
     if (r.type === 'camera') out.push(sec('Camera', field('Field of view', num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera.fov = v; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), button({ label: 'Match the editor view', size: 'sm', onClick: () => { const cs = vp.cameraState(); const o = new THREE.Object3D(); o.position.fromArray(cs.position); o.lookAt(new THREE.Vector3().fromArray(cs.target)); edit('Camera view', () => { r.position = cs.position; r.rotation = [o.rotation.x, o.rotation.y, o.rotation.z].map((v) => round(v / DEG)); }); } })));
@@ -378,7 +396,14 @@ export function createSceneEditor(ctx, opts = {}) {
     return out;
   }
   function shapeSection(r) {
-    const kind = r.geometry.kind; const params = r.geometry.params ||= {}; const defs = PRIMITIVES[kind]?.params || {};
+    const kind = r.geometry.kind;
+    if (kind === 'mesh') {
+      const st = meshStats(baseMesh(r.geometry));
+      return sec('Shape', h('div.small.muted', `${st.verts} points · ${st.faces} faces · ${st.tris} triangles${r.modifiers?.some((m) => m.enabled !== false) ? ' (before modifiers)' : ''}`),
+        h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit points, edges and faces (Tab)', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) })),
+        field('Shading', segmented({ options: [{ value: 'auto', label: 'Auto' }, { value: 'smooth', label: 'Smooth' }, { value: 'flat', label: 'Flat' }], value: r.geometry.shading || 'auto', onChange: (v) => edit('Shading', () => { r.geometry = { ...r.geometry, shading: v }; }) })));
+    }
+    const params = r.geometry.params ||= {}; const defs = PRIMITIVES[kind]?.params || {};
     const rows = Object.keys(defs).map((k) => {
       const v = params[k] ?? defs[k]; const set = (val) => edit('Shape', () => { r.geometry = { ...r.geometry, params: { ...params, [k]: val } }; }, { merge: true, soft: typeof val === 'number' });
       if (typeof defs[k] === 'boolean') return h('label.row.small', toggle({ value: !!v, onChange: set }), PARAM_LABELS[k] || k);
@@ -386,7 +411,42 @@ export function createSceneEditor(ctx, opts = {}) {
       const integer = ['detail', 'segments', 'seed'].includes(k);
       return field(PARAM_LABELS[k] || k, num({ value: v, step: integer ? 1 : 0.05, min: integer ? (k === 'seed' ? 0 : 1) : 0, onChange: set }));
     });
-    return sec('Shape', h('div.se-grid2', ...rows), kind === 'terrain' ? button({ label: 'New random landscape', icon: 'dices', size: 'sm', onClick: () => edit('Terrain', () => { r.geometry = { ...r.geometry, params: { ...params, seed: Math.floor(Math.random() * 10000) } }; }) }) : null);
+    return sec('Shape', h('div.se-grid2', ...rows), kind === 'terrain' ? button({ label: 'New random landscape', icon: 'dices', size: 'sm', onClick: () => edit('Terrain', () => { r.geometry = { ...r.geometry, params: { ...params, seed: Math.floor(Math.random() * 10000) } }; }) }) : null,
+      h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Move points, edges and faces, extrude, bevel and more (Tab). The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) })));
+  }
+  /* ---------- Modifiers: changes on top of a shape that can be turned off, reordered or applied ---------- */
+  const rid = () => 'mod_' + Math.random().toString(36).slice(2, 9);
+  function applyMods(r, upTo) {
+    const keep = (r.modifiers || []).slice(upTo + 1); const use = { ...r, modifiers: (r.modifiers || []).slice(0, upTo + 1) };
+    let geo; try { geo = bakedGeometry(use); } catch (e) { toast('Could not apply: ' + e.message, { kind: 'error' }); return; }
+    edit('Apply modifier', () => { r.geometry = geo; if (keep.length) r.modifiers = keep; else delete r.modifiers; });
+    toast('Applied. The shape now includes the change.', { ms: 1800 });
+  }
+  function modifierSection(r) {
+    const mods = r.modifiers || [];
+    const change = (label, fn, soft = false) => edit(label, () => { r.modifiers = (r.modifiers || []).map((m) => ({ ...m })); fn(r.modifiers); if (!r.modifiers.length) delete r.modifiers; }, { merge: true, soft });
+    const axisSeg = (m, i, k) => segmented({ options: ['x', 'y', 'z'].map((a) => ({ value: a, label: a.toUpperCase() })), value: m[k] || 'x', onChange: (v) => change('Modifier', (list) => { list[i][k] = v; }) });
+    const items = mods.map((m, i) => {
+      const def = MODIFIERS[m.type]; if (!def) return null;
+      const ctl = Object.keys(def.params).map((k) => {
+        const v = m[k] ?? def.params[k]; const label = MOD_PARAM_LABELS[k] || k;
+        if (k === 'axis') return field(label, axisSeg(m, i, k));
+        if (typeof def.params[k] === 'boolean') return h('label.row.small', toggle({ value: v !== false, onChange: (x) => change('Modifier', (list) => { list[i][k] = x; }) }), label);
+        const ints = ['levels', 'count', 'iterations', 'seed'].includes(k);
+        const step = ints ? 1 : k === 'angle' ? 5 : Math.abs(def.params[k]) < 0.01 ? 0.001 : Math.abs(def.params[k]) < 0.2 ? 0.01 : 0.1;
+        return field(label, num({ value: v, step, min: k === 'levels' ? 0 : ints ? 1 : k === 'angle' || k === 'amount' || k === 'gap' || k === 'thickness' || k === 'strength' ? -Infinity : 0, max: k === 'levels' ? 5 : k === 'count' ? 200 : k === 'iterations' ? 50 : Infinity, onChange: (x) => change('Modifier', (list) => { list[i][k] = x; }) }));
+      });
+      return h('div.se-item', h('div.se-item-h', icon(def.icon, 14), h('span.grow', def.label),
+        toggle({ value: m.enabled !== false, title: 'Show this change', onChange: (x) => change(x ? 'Turn on modifier' : 'Turn off modifier', (list) => { list[i].enabled = x; }) }),
+        iconBtn('arrow-up', 'Move up (changes the order they apply in)', () => change('Reorder modifiers', (list) => { if (i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]]; }), { size: 'sm', disabled: i === 0 }),
+        iconBtn('check', 'Apply: make it part of the shape', () => applyMods(r, i), { size: 'sm' }),
+        iconBtn('x', 'Remove', () => change('Remove modifier', (list) => { list.splice(i, 1); }), { size: 'sm' })),
+        h('div.small.muted', def.desc), h('div.se-grid2', ...ctl));
+    });
+    const add = (k) => change('Add ' + MODIFIERS[k].label, (list) => { list.push({ id: rid(), type: k, ...MODIFIERS[k].params }); });
+    return sec(h('span.grow', 'Modifiers'), mods.length ? null : h('div.small.muted', 'Changes on top of the shape that you can turn off, reorder or apply later: smooth it, mirror it, repeat it, bend it…'), ...items,
+      h('div.row.wrap', button({ icon: 'plus', label: 'Add modifier', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, Object.entries(MODIFIERS).map(([k, d]) => ({ label: d.label, icon: d.icon, title: d.desc, onClick: () => add(k) })), { minWidth: 220 }) }),
+        mods.length > 1 ? button({ label: 'Apply all', icon: 'check', size: 'sm', variant: 'ghost', onClick: () => applyMods(r, mods.length - 1) }) : null));
   }
   function materialSection(r) {
     const m = r.material ||= { color: '#cccccc' };
@@ -488,7 +548,9 @@ export function createSceneEditor(ctx, opts = {}) {
   window.addEventListener('keydown', (e) => {
     if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (opts.keyGuard?.(e)) return;
+    if (tool && !e.defaultPrevented && tool.key?.(e)) return; // a suite shortcut already handled it (e.g. Ctrl+Shift+I)
     const k = e.key.toLowerCase();
+    if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); if (rec(selId)?.type === 'mesh') editMode.enter(selId); else toast('Select a shape, then press Tab to edit it point by point.', { ms: 2200 }); return; }
     if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(topSelected()); }
     else if (mod(e) && k === 'a' && !e.shiftKey) { e.preventDefault(); selectAll(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); removeSelected(); }
@@ -545,10 +607,10 @@ export function createSceneEditor(ctx, opts = {}) {
 
   /* ---------- Lifecycle ---------- */
   function onShow() { visible = true; st = project.data('scenes', () => ({ scenes: [], active: null })); if (!doc || !st.scenes.includes(doc)) openScene(st.active, { quiet: true }); else { SH.doc = doc; refresh(); } vp.resize(); }
-  function onHide() { visible = false; if (doc) { doc.camera = vp.cameraState(); try { doc.thumb = vp.thumbnail(200); } catch { } } }
-  function onProject() { st = project.data('scenes', () => ({ scenes: [], active: null })); doc = null; shared(project); if (visible) openScene(st.active, { quiet: true }); }
+  function onHide() { tool?.exit(); visible = false; if (doc) { doc.camera = vp.cameraState(); try { doc.thumb = vp.thumbnail(200); } catch { } } }
+  function onProject() { tool?.exit(); st = project.data('scenes', () => ({ scenes: [], active: null })); doc = null; shared(project); if (visible) openScene(st.active, { quiet: true }); }
 
-  return {
+  const E = {
     el, vp, toolbar, toolbarRight,
     get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, get selectedIds() { return selIds(); }, rec, findRec,
     setSelection, toggleSel, selectAll, invertSelection, removeSelected,
@@ -556,5 +618,8 @@ export function createSceneEditor(ctx, opts = {}) {
     acceptFiles, applyTexture, addImagePlane, addModel, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
     get scenes() { return st.scenes; }, history,
+    setTool, hint: setHint, refreshPanel: () => renderRight(), get tool() { return tool; }, get editMode() { return editMode; }, view,
   };
+  const editMode = createEditMode(E);
+  return E;
 }

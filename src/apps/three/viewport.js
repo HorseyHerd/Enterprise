@@ -1,10 +1,10 @@
 // Editor viewport shared by Enterprise 3D and Enterprise Engine.
 import * as THREE from 'three';
 import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass } from 'three/addons';
-import { buildObject, applyTransform, setupEnvironment, animatePose, DEG, loadFont } from './build.js';
+import { buildObject, applyTransform, setupEnvironment, animatePose, DEG, loadFont, geometryKey } from './build.js';
 
-const SIG_KEYS = ['type', 'geometry', 'material', 'light', 'model', 'camera', 'castShadow', 'receiveShadow'];
-const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => r[k]));
+const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'camera', 'castShadow', 'receiveShadow'];
+const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => (k === 'geometry' ? geometryKey(r.geometry) : r[k])));
 
 export class Viewport {
   /** opts: { getAssetURL(id), onSelect(id|null), onTransformStart(id), onTransform(id, pose), onTransformEnd(id), onContext(e, id) } */
@@ -27,16 +27,26 @@ export class Viewport {
     this.gizmo.addEventListener('change', () => this.request());
     this.selBox = null; this.extraBoxes = new Map(); this.extraIds = [];
     // Picking: a click without dragging selects.
+    // A tool (Edit mode, Sculpt mode) can take over: tool.capture(e) claims a drag before the camera sees it,
+    // tool.click / tool.context / tool.dbl / tool.hover get clicks, and tool.ownsGizmo keeps the gizmo for itself.
+    this.tool = null;
     let down = null;
+    container.addEventListener('pointerdown', (e) => { if (e.target === r.domElement && this.tool?.capture?.(e)) { e.stopPropagation(); down = null; r.domElement.focus({ preventScroll: true }); } }, true);
+    container.addEventListener('wheel', (e) => { if (e.target === r.domElement && this.tool?.wheel?.(e)) { e.stopPropagation(); e.preventDefault(); } }, { capture: true, passive: false });
     r.domElement.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, b: e.button }; r.domElement.focus({ preventScroll: true }); });
+    r.domElement.addEventListener('pointermove', (e) => { if (!e.buttons) this.tool?.hover?.(e); });
+    r.domElement.addEventListener('pointerleave', (e) => this.tool?.leave?.(e));
     r.domElement.addEventListener('pointerup', (e) => {
       if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4 || this.gizmo.dragging) { down = null; return; }
-      const id = this.pick(e); down = null;
+      down = null;
+      if (e.button === 0 && this.tool?.click) { this.tool.click(e); return; }
+      if (e.button === 2 && this.tool?.context) { this.tool.context(e); return; }
+      const id = this.pick(e);
       if (e.button === 0) opts.onSelect?.(id, e); // the event says whether Shift or Ctrl adds to the selection
       else if (e.button === 2) { if (id) opts.onSelect?.(id, e); opts.onContext?.(e, id); }
     });
     r.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
-    r.domElement.addEventListener('dblclick', (e) => { const id = this.pick(e); if (id) this.frame(id); });
+    r.domElement.addEventListener('dblclick', (e) => { if (this.tool?.dbl) { this.tool.dbl(e); return; } const id = this.pick(e); if (id) this.frame(id); });
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(container);
     const loop = () => { this.raf = requestAnimationFrame(loop); this.tick(); }; this.raf = requestAnimationFrame(loop);
     this.envSig = null; this.env = null;
@@ -46,6 +56,7 @@ export class Viewport {
   tick() {
     const changed = this.orbit.update();
     if (this.animating && this.doc) { const t = (performance.now() - this.t0) / 1000; for (const rec of this.doc.objects) if (rec.anim?.length) { const o = this.objects.get(rec.id); if (o && o !== this.gizmo.object) animatePose(o, rec, t); } this.selBox?.update(); this.needs = 1; }
+    if (this.tool?.tick?.()) this.needs = Math.max(this.needs, 1);
     if (!this.needs && !changed) return; this.needs = Math.max(0, this.needs - 1);
     if (!this.container.isConnected || !this.container.clientWidth) return;
     for (const b of this.extraBoxes.values()) b.update();
@@ -68,7 +79,7 @@ export class Viewport {
       if (!o || this.sigs.get(rec.id) !== sig) {
         const fresh = buildObject(rec, ctx);
         if (o) { const kids = o.children.filter((c) => c.userData.id); kids.forEach((k) => fresh.add(k)); this.disposeObject(o); o.parent?.remove(o); }
-        o = fresh; this.objects.set(rec.id, o); this.sigs.set(rec.id, sig); this.content.add(o);
+        o = fresh; this.objects.set(rec.id, o); this.sigs.set(rec.id, sig); this.content.add(o); this.tool?.rebuilt?.(rec.id, o);
         if (o.isLight && o.target) { this.helpers.add(o.target); }
         this.makeProxy(rec, o);
         if (this.selected === rec.id) reselect = true;
@@ -96,6 +107,8 @@ export class Viewport {
     if (kind === 'directional' || kind === 'spot') { const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color, dashSize: 0.2, gapSize: 0.12, transparent: true, opacity: 0.6 })); p.add(line); p.userData.line = line; }
     this.helpers.add(p); this.proxies.set(rec.id, p);
   }
+  /** Mouse position in -1..1 viewport coordinates. */
+  ndc(e) { const rect = this.renderer.domElement.getBoundingClientRect(); return new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1); }
   pick(e) {
     const rect = this.renderer.domElement.getBoundingClientRect(); const p = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera);
@@ -106,8 +119,8 @@ export class Viewport {
   }
   select(id) {
     this.selected = id; if (this.selBox) { this.helpers.remove(this.selBox); this.selBox.dispose?.(); this.selBox = null; }
-    this.gizmo.detach();
-    if (id && this.objects.has(id)) {
+    if (!this.tool?.ownsGizmo) this.gizmo.detach();
+    if (id && this.objects.has(id) && !this.tool?.ownsGizmo) {
       const o = this.objects.get(id); const rec = this.doc?.objects.find((r) => r.id === id);
       if (rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group') { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
       this.attach(id);

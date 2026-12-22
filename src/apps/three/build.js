@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry, TeapotGeometry, TextGeometry, FontLoader, SimplexNoise, RoomEnvironment, Sky, GLTFLoader, OBJLoader, STLLoader } from 'three/addons';
 import { csg } from './csg.js';
+import { meshFromPrimitive, meshFromGeometry, decodeMesh, encodeMesh, applyModifiers, toGeometry, MODIFIERS } from './mesh.js';
 
 export const DEG = Math.PI / 180;
 const rid = () => 'obj_' + Math.random().toString(36).slice(2, 10);
@@ -56,6 +57,7 @@ export function makeGeometry(g = {}, ctx = {}) {
     case 'teapot': return new TeapotGeometry(n(p.size, 0.4), 8);
     case 'text': return textGeometry(p);
     case 'terrain': return terrainGeometry(p);
+    case 'mesh': return toGeometry(decodeMesh(g), { shading: g.shading || 'auto', angle: g.angle ?? 35 });
     case 'csg': {
       const key = JSON.stringify(g); if (csgCache.has(key)) return csgCache.get(key).clone();
       const a = { geometry: makeGeometry(g.a.geometry, ctx), matrix: new THREE.Matrix4().fromArray(g.a.matrix) };
@@ -67,6 +69,41 @@ export function makeGeometry(g = {}, ctx = {}) {
   }
   return new THREE.BoxGeometry(1, 1, 1);
 }
+/* ============================== Editable meshes and modifiers ============================== */
+/** A short key that changes whenever a shape's geometry changes (mesh data is compared by its revision, not byte by byte). */
+export function geometryKey(g) {
+  if (!g) return '';
+  if (g.kind !== 'mesh') return JSON.stringify(g, (k, v) => (v && v.kind === 'mesh' && typeof v.v === 'string' ? geometryKey(v) : v));
+  const v = g.v || '', f = g.f || ''; let sample = '';
+  for (let i = 0; i < 16; i++) sample += v.charCodeAt(Math.floor((i / 16) * v.length)) || 0;
+  return `mesh:${g.rev || ''}:${v.length}:${f.length}:${g.shading || ''}:${g.angle ?? ''}:${sample}:${v.slice(-12)}:${f.slice(-12)}`;
+}
+/** The editable polygon mesh behind a shape, before modifiers. */
+export function baseMesh(g = {}, ctx = {}) {
+  if (g.kind === 'mesh') return decodeMesh(g);
+  const p = { ...(PRIMITIVES[g.kind]?.params || {}), ...(g.params || {}) };
+  return meshFromPrimitive(g.kind, p) || meshFromGeometry(makeGeometry(g, ctx));
+}
+/** Geometry record for a mesh. Every change gets a new revision so viewers know to rebuild. */
+export function meshGeometry(m, from = {}) { return { kind: 'mesh', ...encodeMesh(m), rev: Math.random().toString(36).slice(2, 10), shading: from.shading || 'auto', angle: from.angle ?? 35 }; }
+export const activeModifiers = (rec) => (rec.modifiers || []).filter((x) => x && x.enabled !== false && MODIFIERS[x.type]);
+/** The mesh a shape shows: its base mesh with its modifiers applied. */
+export function finalMesh(rec, ctx = {}) { const mods = activeModifiers(rec); const base = baseMesh(rec.geometry || {}, ctx); return mods.length ? applyModifiers(base, mods) : base; }
+const recGeoCache = new Map();
+/** three.js geometry for a shape record, with its modifiers (cached: changing a color does not redo a smoothed mesh). */
+export function recordGeometry(rec, ctx = {}) {
+  const g = rec.geometry || {}; const mods = activeModifiers(rec);
+  if (g.kind !== 'mesh' && !mods.length) return makeGeometry(g, ctx);
+  if (g.kind === 'text' && !loadedFont) return makeGeometry(g, ctx); // wait for the font before caching
+  const key = geometryKey(g) + '|' + JSON.stringify(mods);
+  const hit = recGeoCache.get(key); if (hit) { recGeoCache.delete(key); recGeoCache.set(key, hit); return hit.clone(); }
+  const geo = toGeometry(finalMesh(rec, ctx), { shading: g.shading || 'auto', angle: g.angle ?? 35 });
+  recGeoCache.set(key, geo); if (recGeoCache.size > 24) { const old = recGeoCache.keys().next().value; recGeoCache.get(old).dispose(); recGeoCache.delete(old); }
+  return geo.clone();
+}
+/** The same shape with its modifiers made permanent (for combining shapes or before editing every detail). */
+export function bakedGeometry(rec, ctx = {}) { return meshGeometry(finalMesh(rec, ctx), rec.geometry?.kind === 'mesh' ? rec.geometry : {}); }
+
 function textGeometry(p) {
   const text = String(p.text ?? 'Text').slice(0, 200) || ' ';
   if (!loadedFont) { const g = new THREE.BoxGeometry(Math.max(0.3, text.length * p.size * 0.6), p.size, p.depth); g.userData.placeholder = true; return g; }
@@ -185,7 +222,7 @@ export function applyTransform(o, rec) {
 export function buildObject(rec, ctx = {}) {
   let o;
   if (rec.type === 'mesh') {
-    const geo = makeGeometry(rec.geometry, ctx);
+    const geo = recordGeometry(rec, ctx);
     o = new THREE.Mesh(geo, makeMaterial(rec.material, ctx, { vertexColors: !!geo.attributes.color }));
     o.castShadow = rec.castShadow !== false; o.receiveShadow = rec.receiveShadow !== false;
   } else if (rec.type === 'light') o = makeLight(rec.light);
