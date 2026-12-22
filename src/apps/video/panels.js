@@ -3,11 +3,11 @@ import { h, clear, fmtTime, clamp } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, slider, select, toggle, segmented, colorInput, section, field, textArea, num, toast } from '../../core/ui.js';
 import { ADJ, PRESETS, presetParams, defaultAdjust } from '../../vision/adjust.js';
-import { TEXT_STYLES } from './engine.js';
+import { TEXT_STYLES, TEXT_ANIMATORS } from './engine.js';
 import { evalProp, setKeyframe, removeKeyframe, hasKeyframes, DUCK, duckName } from './sequence.js';
 import { evenOutLoudness } from './mixer.js';
 
-const TYPE_ICON = { video: 'film', image: 'image', audio: 'music', text: 'type', color: 'square', particles: 'sparkles', adjustment: 'sliders-horizontal' };
+const TYPE_ICON = { video: 'film', image: 'image', audio: 'music', text: 'type', color: 'square', particles: 'sparkles', adjustment: 'sliders-horizontal', shape: 'shapes' };
 
 export function inspectorHeader(E, c) {
   const name = c.name || (c.type === 'text' ? 'Text' : c.type);
@@ -15,10 +15,10 @@ export function inspectorHeader(E, c) {
 }
 
 /** A slider bound to a clip property, with optional keyframe toggle (Effects). */
-export function propSlider(E, c, path, label, { min, max, step = 1, base, set, unit = '', keyframes = false, format }) {
+export function propSlider(E, c, path, label, { min, max, step = 1, base, set, unit = '', keyframes = false, format, reset }) {
   const local = () => clamp(E.engine.time - c.start, 0, c.dur);
   const cur = () => evalProp(c, path, local(), base());
-  const s = slider({ label, min, max, step, value: cur(), unit, format, reset: path.endsWith('scale') || path.endsWith('opacity') ? 1 : 0,
+  const s = slider({ label, min, max, step, value: cur(), unit, format, reset: reset ?? (path.endsWith('scale') || path.endsWith('opacity') ? 1 : 0),
     onInput: (v) => {
       E.edit('Change ' + label, () => { if (hasKeyframes(c, path)) setKeyframe(c, path, local(), v); else set(v); }, { merge: true });
     } });
@@ -48,7 +48,22 @@ export function textSection(E, c) {
     t.bg ? field('Box color', colorInput({ value: t.bgColor || '#111827', onInput: (v) => upd((x) => { x.bgColor = v; }) })) : null,
     field('Animate in', select({ options: [['none', 'None'], ['fade', 'Fade'], ['pop', 'Pop'], ['slide-up', 'Slide up'], ['slide-left', 'Slide in'], ['zoom', 'Zoom'], ['spin', 'Spin'], ['typewriter', 'Typewriter']].map(([value, label]) => ({ value, label })), value: t.anim === 'typewriter' ? 'typewriter' : c.anim?.in || 'none', onChange: (v) => E.edit('Animation', () => { if (v === 'typewriter') { t.anim = 'typewriter'; c.anim = { ...(c.anim || {}), in: 'none' }; } else { t.anim = null; c.anim = { ...(c.anim || {}), in: v }; } }) })),
     field('Animate out', select({ options: [['none', 'None'], ['fade', 'Fade'], ['zoom', 'Zoom'], ['slide-up', 'Slide']].map(([value, label]) => ({ value, label })), value: c.anim?.out || 'none', onChange: (v) => E.edit('Animation', () => { c.anim = { ...(c.anim || {}), out: v }; }) })),
+    lettersControls(E, c, t),
   ]);
+}
+/** Letter-by-letter animation: each letter, word or line moves in one after another. */
+function lettersControls(E, c, t) {
+  const a = t.animator || { type: 'none' }; const on = a.type && a.type !== 'none';
+  const set = (fn, label = 'Letter animation') => E.edit(label, () => { t.animator = { by: 'char', speed: 0.5, stagger: 0.05, order: 'forward', ...(t.animator || {}) }; fn(t.animator); }, { merge: true });
+  const loops = a.type === 'wave' || a.type === 'jitter';
+  return h('div.stack', { style: 'gap:6px;margin-top:4px' },
+    field('Animate letters', select({ options: TEXT_ANIMATORS.map(([value, label]) => ({ value, label })), value: a.type || 'none', title: 'Letters, words or lines appear one after another', onChange: (v) => E.edit('Letter animation', () => { t.animator = v === 'none' ? null : { by: 'char', speed: 0.5, stagger: 0.05, order: 'forward', ...(t.animator || {}), type: v }; }) })),
+    on ? field('One by one', segmented({ options: [{ value: 'char', label: 'Letter' }, { value: 'word', label: 'Word' }, { value: 'line', label: 'Line' }], value: a.by || 'char', onChange: (v) => set((x) => { x.by = v; }) })) : null,
+    on && !loops ? slider({ label: 'Each takes', min: 0.05, max: 2, step: 0.05, value: a.speed ?? 0.5, unit: ' s', onInput: (v) => set((x) => { x.speed = v; }) }).el : null,
+    on ? slider({ label: loops ? 'Offset between' : 'Delay between', min: 0, max: 0.4, step: 0.01, value: a.stagger ?? 0.05, unit: ' s', onInput: (v) => set((x) => { x.stagger = v; }) }).el : null,
+    on && !loops ? field('Order', select({ options: [['forward', 'First to last'], ['backward', 'Last to first'], ['center', 'From the middle'], ['random', 'Random']].map(([value, label]) => ({ value, label })), value: a.order || 'forward', onChange: (v) => set((x) => { x.order = v; }) })) : null,
+    on && !loops ? toggle({ label: 'Animate out at the end too', value: !!a.out, onChange: (v) => set((x) => { x.out = v; }) }) : null,
+  );
 }
 
 export function transformSection(E, c, { keyframes = false } = {}) {
@@ -61,7 +76,7 @@ export function transformSection(E, c, { keyframes = false } = {}) {
     P('transform.scale', 'Scale', { min: 0.05, max: 4, step: 0.01, format: (v) => Math.round(v * 100) + '%' }),
     P('transform.rotation', 'Rotation', { min: -180, max: 180, unit: '°' }),
     P('transform.opacity', 'Opacity', { min: 0, max: 1, step: 0.01, format: (v) => Math.round(v * 100) + '%' }),
-    c.type !== 'text' ? field('Fit', segmented({ options: [{ value: 'contain', label: 'Fit' }, { value: 'cover', label: 'Fill' }, { value: 'fill', label: 'Stretch' }], value: c.fit || 'contain', onChange: (v) => E.edit('Fit', () => { c.fit = v; }) })) : null,
+    c.type !== 'text' && c.type !== 'shape' ? field('Fit', segmented({ options: [{ value: 'contain', label: 'Fit' }, { value: 'cover', label: 'Fill' }, { value: 'fill', label: 'Stretch' }], value: c.fit || 'contain', onChange: (v) => E.edit('Fit', () => { c.fit = v; }) })) : null,
     c.type === 'video' || c.type === 'image' ? h('div.row.wrap', button({ label: 'Flip', icon: 'flip-horizontal-2', size: 'sm', onClick: () => E.edit('Flip', () => { T.flipH = !T.flipH; }) }), button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => E.edit('Reset transform', () => { c.transform = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 }; for (const k of Object.keys(c.keyframes || {})) if (k.startsWith('transform.')) delete c.keyframes[k]; }) })) : null,
     h('div.small.muted', 'Tip: on the preview, drag the clip to move it, drag a corner to resize it, and drag the round handle to rotate it (hold Shift to snap).'),
   ], { open: c.type !== 'audio' });

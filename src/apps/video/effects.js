@@ -1,6 +1,6 @@
 // Enterprise Effects: green screen, AI effects, particles, stylized looks and keyframe animation.
 // Opens the same timeline as Enterprise Video.
-import { h, clear, uid, fmtTime, clamp, drag as dragHelper } from '../../core/dom.js';
+import { h, clear, uid, fmtTime, clamp, injectCSS, drag as dragHelper } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, dropdown, contextMenu, tabs, textInput, toggle, select, colorInput, section, emptyState, toast, sep, slider } from '../../core/ui.js';
 import { createEditor } from './editor.js';
@@ -13,7 +13,13 @@ import { exportDialog } from './export.js';
 import { proColorSection } from './color-pro.js';
 import { engineMenu, engineLabel, currentEngine } from '../../vision/aiselect.js';
 import { createSmartPreview } from './smart-preview.js';
-import { clipEnd, hasKeyframes, evalProp } from './sequence.js';
+import { clipEnd, hasKeyframes, evalProp, setKeyframe } from './sequence.js';
+import { motionSection, blendSection, shapeSection, trimSection, masksSection, addShape, createDrawTools, animMenu, applyAnimPreset, ANIM_PRESETS, drawOn, WIGGLE_PRESETS } from './fx-motion.js';
+import { createGraphEditor, GRAPH_CSS, propName } from './graph.js';
+import { SHAPE_KINDS, maskShape } from './shapes.js';
+import { BLEND_MODES } from './compositor.js';
+import { EASE_PRESETS } from './easing.js';
+import { TEXT_ANIMATORS } from './engine.js';
 
 export default async function create(ctx) {
   const ed = await createEditor(ctx, 'effects');
@@ -21,13 +27,19 @@ export default async function create(ctx) {
   let search = '';
 
   /* ---------- Toolbar ---------- */
+  injectCSS('graph', GRAPH_CSS + '.ed-timeline { position: relative; } .ed-mask-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }');
+  const graphBtn = button({ icon: 'spline', label: 'Graph', size: 'sm', title: 'Keyframe graph editor: see and shape how values change between keyframes', onClick: () => toggleGraph() });
   const aiSelBtn = button({ icon: 'ai-select', label: 'AI Select', size: 'sm', title: 'Point at a person, animal or object in the preview and click to track it. Right-click to choose the AI.', onClick: () => startAISelect() });
   aiSelBtn.addEventListener('contextmenu', (e) => contextMenu(e, engineMenu(() => toast('AI Select will use ' + engineLabel()))));
   ed.toolbar.append(
     iconBtn('undo-2', 'Undo (Ctrl+Z)', () => ed.undo()), iconBtn('redo-2', 'Redo (Ctrl+Shift+Z)', () => ed.redo()), sep(),
     button({ icon: 'mouse-pointer-2', label: 'Select', size: 'sm', onClick: () => E.setTool('select') }), aiSelBtn,
     button({ icon: 'move-3d', label: 'Camera', size: 'sm', iconRight: 'chevron-down', title: 'Camera tracking: pin text or images to surfaces in the shot, or stabilize it', onClick: (e) => dropdown(e.currentTarget, cameraMenu()) }),
-    button({ icon: 'droplet', label: 'Green screen', size: 'sm', title: 'Detect the screen color and remove it', onClick: () => greenScreen() }),
+    button({ icon: 'droplet', label: 'Green screen', size: 'sm', title: 'Detect the screen color and remove it', onClick: () => greenScreen() }), sep(),
+    button({ icon: 'shapes', label: 'Shapes', size: 'sm', iconRight: 'chevron-down', title: 'Draw shapes: rectangles, ellipses, stars, arrows, lines, or anything with the pen', onClick: (e) => dropdown(e.currentTarget, shapeMenu()) }),
+    button({ icon: 'squircle', label: 'Mask', size: 'sm', iconRight: 'chevron-down', title: 'Show only part of the selected clip: draw a box, an ellipse or any shape with the pen', onClick: (e) => dropdown(e.currentTarget, maskMenu()) }),
+    button({ icon: 'move', label: 'Animate', size: 'sm', iconRight: 'chevron-down', title: 'One-click animations for the selected clip (added as keyframes you can fine-tune)', onClick: (e) => dropdown(e.currentTarget, animMenu(E, () => target()), { minWidth: 230 }) }),
+    graphBtn,
     button({ icon: 'palette', label: 'Presets', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, EFFECT_PRESETS.map((p) => ({ label: p.name, icon: 'wand-sparkles', onClick: () => applyPreset(p) }))) }),
     button({ icon: 'sparkles', label: 'Particles', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, ['snow', 'rain', 'sparks', 'confetti', 'dust', 'embers', 'bubbles', 'hearts'].map((k) => ({ label: k[0].toUpperCase() + k.slice(1), onClick: () => E.addGenerated('particles', { particles: { kind: k, amount: 60, speed: 50, size: 50, color: '#ffffff' } }) }))) }),
     h('div.spacer'),
@@ -95,15 +107,32 @@ export default async function create(ctx) {
 
   /* ---------- AI Select on the preview ---------- */
   const smart = createSmartPreview(E, ed);
+  const draw = createDrawTools(E);
+
+  /* ---------- Keyframe graph editor (over the timeline) ---------- */
+  const graph = createGraphEditor(E, { onClose: () => toggleGraph(false) });
+  let graphOn = false;
+  function toggleGraph(on = !graphOn) { graphOn = on; graphBtn.classList.toggle('active', on); if (on) { ed.tlWrap.append(graph.el); graph.render(); } else graph.el.remove(); }
+  E.onSeqChange = () => { if (graphOn) graph.render(); };
+  E.onTime = () => { if (graphOn) graph.draw(); };
+  function shapeMenu() { return [...SHAPE_KINDS.map((k) => ({ label: k.label, icon: k.icon, onClick: () => draw.start({ kind: 'shape', shape: k.id }) })), '-', { label: 'Draw with the pen', icon: 'pen-tool', onClick: () => draw.start({ kind: 'pen', target: 'shape' }) }]; }
+  function maskMenu() {
+    const c = E.primary(); const ok = !!c && c.type !== 'audio';
+    return [{ label: 'Rectangle mask', icon: 'square', disabled: !ok, onClick: () => draw.start({ kind: 'maskbox', shape: 'rect' }) }, { label: 'Ellipse mask', icon: 'circle', disabled: !ok, onClick: () => draw.start({ kind: 'maskbox', shape: 'ellipse' }) }, { label: 'Draw a mask with the pen', icon: 'pen-tool', disabled: !ok, onClick: () => draw.start({ kind: 'pen', target: 'mask' }) }, ...(ok ? [] : ['-', { label: 'Select a clip on the timeline first', disabled: true }])];
+  }
+  function toggleMotionBlur(on) { const c = target(); if (!c) return; const v = on ?? !c.motionBlur?.on; E.edit('Motion blur', () => { c.motionBlur = { shutter: 180, ...(c.motionBlur || {}), on: v }; }); toast(v ? 'Motion blur is on: it shows while the clip moves.' : 'Motion blur is off.', { ms: 2500 }); }
+  function setWiggle(w) { const c = target(); if (!c) return; E.edit('Wiggle: ' + w.label, () => { c.wiggle = { seed: 1, ...(c.wiggle || {}), ...w.w, on: true }; for (const k of Object.keys(c.keyframes || {})) if (k.startsWith('wiggle.')) delete c.keyframes[k]; }, { merge: false }); }
+  function setBlend(v) { const c = target(); if (!c) return; E.edit('Blend mode', () => { c.blend = v; }); }
   function startAISelect() { E.setTool('aiselect'); toast((currentEngine() === 'smart' ? 'AI Select: point at a person, animal or object in the preview to see it in blue, then click to track it (or drag a box around it).' : 'AI Select: click the person or object in the preview.') + ' (' + engineLabel() + ')', { ms: 5000 }); }
-  E.onTool = (t) => { aiSelBtn.classList.toggle('active', t === 'aiselect'); if (t !== 'surface') pinBox = null; if (t !== 'aiselect') smart.reset(); };
-  E.onPreviewHover = (p) => { if (E.tool === 'aiselect') smart.hover(p); };
+  E.onTool = (t) => { aiSelBtn.classList.toggle('active', t === 'aiselect'); if (t !== 'surface') pinBox = null; if (t !== 'aiselect') smart.reset(); if (t !== 'draw') draw.reset(); };
+  E.onPreviewHover = (p) => { if (E.tool === 'aiselect') smart.hover(p); else if (E.tool === 'draw') draw.hover(p); };
   // Animate the ants and the preview's moving dashes while they show.
   let animating = false;
   const animate = () => { if (!animating) { animating = true; requestAnimationFrame(function tick() { if (shell.current !== 'effects' || document.hidden || !needsAnim()) { animating = false; return; } ed.overlayDraw(); requestAnimationFrame(tick); }); } };
   let wantAnim = false; const needsAnim = () => wantAnim;
   const hint = (x, text) => { const d = devicePixelRatio; x.font = `600 ${13 * d}px Inter, sans-serif`; const w = x.measureText(text).width; x.fillStyle = 'rgba(8,12,18,.72)'; x.fillRect(8 * d, 8 * d, w + 16 * d, 26 * d); x.fillStyle = '#4fd1ff'; x.fillText(text, 16 * d, 26 * d); };
   E.drawToolOverlay = (x, cv) => {
+    if (E.tool === 'draw') { draw.drawTool(x, cv); return; }
     if (E.tool === 'surface') {
       const fc = surfaceClip(); const k = cv.width / E.seq.w;
       const quad = pinBox ? boxQuad(pinBox) : null;
@@ -118,9 +147,14 @@ export default async function create(ctx) {
   E.drawUnder = (x, cv) => {
     const c = E.primary(); if (c?.camera?.assetId && c.camera.show !== false) drawTrackPoints(E, x, cv, c, { redraw: ed.overlayDraw });
     wantAnim = smart.drawTracked(x, cv) && !E.engine.playing; if (wantAnim) animate();
+    draw.drawUnder(x, cv); // mask outlines and points of the selected clip
   };
-  E.onPreviewContext = (e) => { if (E.tool === 'aiselect') contextMenu(e, engineMenu(() => toast('AI Select will use ' + engineLabel()))); else if (E.tool === 'surface') E.setTool('select'); else { const c = E.primary(); if (c) contextMenu(e, ed.clipMenu(c)); } };
+  E.onPreviewContext = (e) => { if (E.tool === 'draw') return draw.context(e); if (E.tool === 'aiselect') contextMenu(e, engineMenu(() => toast('AI Select will use ' + engineLabel()))); else if (E.tool === 'surface') E.setTool('select'); else { const c = E.primary(); if (c) contextMenu(e, ed.clipMenu(c)); } };
+  E.onPreviewPointerSelect = (e, p) => draw.pointerSelect(e, p);
+  E.onPreviewHoverSelect = (p) => draw.hoverSelect(p);
+  E.onKeyFirst = (e) => draw.key(e) || graph.key(e);
   E.onPreviewPointer = async (e, p) => {
+    if (E.tool === 'draw') return draw.pointer(e, p);
     if (E.tool === 'surface') return surfacePointer(e, p);
     if (E.tool === 'aiselect') smart.pointer(e, p);
   };
@@ -174,8 +208,10 @@ export default async function create(ctx) {
     const c = E.primary();
     if (!c) { host.append(h('div.ed-insp-head', icon('wand-sparkles', 16), 'Effects'), h('div.ed-insp-empty', 'Select a clip on the timeline, then click an effect on the left to add it.', h('br'), h('br'), 'Use AI Select to track a person for AI effects like background blur.')); return; }
     host.append(inspectorHeader(E, c));
+    if (graphOn) graph.render();
     if (c.type === 'audio') { host.append(h('div.ed-insp-empty', 'Audio clips have no visual effects. Try Enterprise Music to clean them up.')); return; }
     if (c.type === 'text') host.append(textSection(E, c)); // type here (pinned text too)
+    if (c.type === 'shape') { host.append(shapeSection(E, c)); const tr = trimSection(E, c); if (tr) host.append(tr); }
     // AI mask status (video clips)
     if (c.type === 'video') host.append(section('AI Select', [
       c.mask?.assetId ? h('div.row', icon('circle-check', 14), h('span.grow', `Subject tracked (${c.mask.count} frames)`), button({ label: 'Re-track', size: 'sm', onClick: startAISelect }), iconBtn('trash-2', 'Remove tracking', () => E.edit('Remove tracking', () => { delete c.mask; }), { size: 'sm' }))
@@ -204,20 +240,22 @@ export default async function create(ctx) {
     host.append(section('Effects', [stack], { open: true }));
     const cam = cameraSection(E, c, { onPin: () => startPin(c) }); if (cam) host.append(cam);
     host.append(transformSection(E, c, { keyframes: true }));
+    host.append(motionSection(E, c), masksSection(E, c, { onPen: () => draw.start({ kind: 'pen', target: 'mask' }), onBox: (k) => draw.start({ kind: 'maskbox', shape: k }) }));
     const el = elementSection(E, c); if (el) host.append(el);
-    host.append(section('Blend', [select({ options: ['normal', 'add', 'screen', 'multiply', 'overlay', 'lighten', 'darken', 'difference'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })), value: c.blend || 'normal', onChange: (v) => E.edit('Blend mode', () => { c.blend = v; }) }), h('div.small.muted', 'Screen or Add make particles and light leaks glow over the clip below.')], { open: false }));
+    host.append(blendSection(E, c));
     if (c.type === 'video' || c.type === 'image' || c.type === 'adjustment') host.append(colorSection(E, c, { onAuto: () => autoColor(E, c) }), proColorSection(E, c));
     host.append(h('div.pad.small.muted', 'Keyframes: click the diamond next to a value to animate it from the playhead position.'));
   };
 
   E.extraClipMenu = (c) => c.type === 'video' ? ['-', { label: c.camera ? 'Re-track camera' : 'Track camera', icon: 'move-3d', onClick: () => trackCamera(E, c) }, { label: 'Pin text or an image to a surface…', icon: 'land-plot', onClick: () => startPin(c) }, { label: 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : c.follow ? ['-', { label: 'Unpin from surface', icon: 'locate-fixed', onClick: () => E.edit('Unpin', () => { delete c.follow; }) }] : [];
 
-  ed.empty.append(emptyState({ icon: 'wand-sparkles', title: 'Add effects to your video', text: 'Effects works on the same timeline as Enterprise Video. Add clips there (or import here), then select a clip and add green screen, AI effects, glows, glitches and particles.', actions: [button({ label: 'Open Enterprise Video', icon: 'clapperboard', variant: 'primary', onClick: () => shell.open('video') }), button({ label: 'Import media', icon: 'upload', onClick: ed.importMedia })] }));
+  ed.empty.append(emptyState({ icon: 'wand-sparkles', title: 'Add effects to your video', text: 'Effects works on the same timeline as Enterprise Video. Add clips there (or import here), then select a clip and add green screen, AI effects, glows, glitches and particles. Or start motion graphics from nothing with shapes.', actions: [button({ label: 'Open Enterprise Video', icon: 'clapperboard', variant: 'primary', onClick: () => shell.open('video') }), button({ label: 'Import media', icon: 'upload', onClick: ed.importMedia }), button({ label: 'Draw a shape', icon: 'shapes', onClick: () => draw.start({ kind: 'shape', shape: 'rect' }) })] }));
 
   renderLeft();
   return {
     el: ed.el,
     editor: E, // the shared editor API (timeline, engine, selection)
+    graph, // the keyframe graph editor
     onShow: () => { ed.show(); renderLeft(); },
     onHide: () => ed.hide(),
     onProject: () => ed.onProject(),
@@ -230,6 +268,14 @@ export default async function create(ctx) {
       { label: 'Effect', items: EFFECT_CATEGORIES.map((cat) => ({ label: cat, submenu: EFFECTS.filter((f) => f.cat === cat).map((f) => ({ label: f.name, onClick: () => addEffect(f.id) })) })) },
       { label: 'Presets', items: EFFECT_PRESETS.map((p) => ({ label: p.name, onClick: () => applyPreset(p) })) },
       { label: 'Camera', items: () => cameraMenu() },
+      { label: 'Layer', items: () => [
+        { label: 'New shape', icon: 'shapes', submenu: shapeMenu() }, { label: 'Mask', icon: 'squircle', submenu: maskMenu() }, '-',
+        { label: 'Motion blur', checked: !!E.primary()?.motionBlur?.on, disabled: !E.primary(), onClick: () => toggleMotionBlur() },
+        { label: 'Wiggle', submenu: [...WIGGLE_PRESETS.map((w) => ({ label: w.label, onClick: () => setWiggle(w) })), '-', { label: 'Turn wiggle off', disabled: !E.primary()?.wiggle?.on, onClick: () => { const c = E.primary(); if (c) E.edit('Wiggle', () => { c.wiggle.on = false; }); } }] },
+        { label: 'Blend mode', submenu: BLEND_MODES.map(([v, l]) => ({ label: l, checked: (E.primary()?.blend || 'normal') === v, onClick: () => setBlend(v) })) },
+        '-', { label: graphOn ? 'Hide the graph editor' : 'Graph editor', icon: 'spline', onClick: () => toggleGraph() },
+      ] },
+      { label: 'Animate', items: () => animMenu(E, () => target()) },
       { label: 'AI', items: [{ label: 'AI Select & track subject', icon: 'ai-select', onClick: startAISelect }, { label: 'Choose the AI', icon: 'brain', submenu: () => engineMenu(), subWidth: 330 }, '-', ...EFFECTS.filter((f) => f.cat === 'AI').map((f) => ({ label: f.name, onClick: () => addEffect(f.id) })), '-', { label: 'Green screen (auto)', icon: 'droplet', onClick: greenScreen }] },
     ],
     commands: [
@@ -240,17 +286,84 @@ export default async function create(ctx) {
       { id: 'fx.stabilize', title: 'Stabilize shaky video', icon: 'focus', keywords: ['steady', 'shake', 'warp stabilizer', 'handheld'], run: async () => { const c = cameraTarget(); if (c) { await stabilizeClip(E, c); E.refresh(); } else toast('Put a video clip under the playhead first.', { kind: 'warn' }); } },
       { id: 'fx.blurbg', title: 'Blur video background (AI)', icon: 'focus', keywords: ['background blur', 'portrait', 'bokeh'], run: () => addEffect('ai_bgblur') },
       { id: 'fx.glitch', title: 'Add glitch effect', keywords: ['glitch', 'distortion'], run: () => addEffect('glitch') },
+      { id: 'fx.shape', title: 'Draw a shape (rectangle, ellipse, star, arrow…)', icon: 'shapes', keywords: ['shape layer', 'rectangle', 'circle', 'star', 'arrow', 'line', 'motion graphics'], run: () => draw.start({ kind: 'shape', shape: 'rect' }) },
+      { id: 'fx.pen', title: 'Draw a shape with the pen', icon: 'pen-tool', keywords: ['bezier', 'path', 'pen tool', 'vector'], run: () => draw.start({ kind: 'pen', target: 'shape' }) },
+      { id: 'fx.mask', title: 'Mask the selected clip', icon: 'squircle', keywords: ['mask', 'feather', 'rotoscope', 'vignette', 'cut out'], run: () => draw.start({ kind: 'maskbox', shape: 'ellipse' }) },
+      { id: 'fx.graph', title: 'Open the keyframe graph editor', icon: 'spline', keywords: ['graph editor', 'curves', 'easing', 'bezier', 'keyframes', 'speed'], run: () => toggleGraph(true) },
+      { id: 'fx.motionblur', title: 'Turn on motion blur', icon: 'wind', keywords: ['motion blur', 'shutter angle', 'blur movement'], run: () => toggleMotionBlur(true) },
+      { id: 'fx.wiggle', title: 'Add a handheld camera wiggle', icon: 'move', keywords: ['wiggle', 'shake', 'camera shake', 'handheld'], run: () => { const c = target(); if (c) applyAnimPreset(E, c, 'handheld'); } },
+      { id: 'fx.popin', title: 'Animate: pop in', icon: 'move', keywords: ['animation preset', 'pop', 'bounce', 'appear'], run: () => { const c = target(); if (c) applyAnimPreset(E, c, 'pop-in'); } },
       { id: 'fx.glow', title: 'Add glow', keywords: ['bloom', 'glow'], run: () => addEffect('glow') },
     ],
     aiPlaceholder: 'Describe an effect, e.g. “make it look like an old film”…',
     aiSuggestions: ['Make this clip look like a 90s VHS tape', 'Blur the background behind the person', 'Add snow falling', 'How do I animate the zoom?'],
-    aiGuide: 'You can add effects to clips with tools. Effects ids: ' + EFFECTS.map((f) => f.id).join(', ') + '.',
-    getContext: () => { const c = E.primary(); return c ? `Selected clip ${c.id} (${c.type}) with effects: ${(c.effects || []).map((e) => e.type).join(', ') || 'none'}; subject tracked: ${!!c.mask?.assetId}; camera tracked: ${!!c.camera?.assetId}; stabilized: ${!!c.stab && c.stab.on !== false}; pinned to a surface: ${!!c.follow}.` : 'No clip selected.'; },
+    aiGuide: 'You can add effects to clips with tools. Effects ids: ' + EFFECTS.map((f) => f.id).join(', ') + '. You can also add shape layers (add_shape), masks (add_mask), one-click animations (animate), keyframes with easing (set_keyframe), motion blur and wiggle (set_motion), blend modes (set_blend_mode) and letter-by-letter text animation (animate_letters). Help the person: make what they ask for, then tell them how to fine-tune it themselves.',
+    getContext: () => { const c = E.primary(); return c ? `Selected clip ${c.id} (${c.type}) with effects: ${(c.effects || []).map((e) => e.type).join(', ') || 'none'}; subject tracked: ${!!c.mask?.assetId}; camera tracked: ${!!c.camera?.assetId}; stabilized: ${!!c.stab && c.stab.on !== false}; pinned to a surface: ${!!c.follow}${c.type === 'shape' ? `; shape: ${c.shape?.kind} ${Math.round(c.shape?.w || 0)}×${Math.round(c.shape?.h || 0)} fill ${c.shape?.fillOn === false ? 'off' : c.shape?.fill} outline ${c.shape?.strokeOn ? c.shape.stroke : 'off'}` : ''}; masks: ${(c.masks || []).length}; motion blur: ${!!c.motionBlur?.on}; wiggle: ${c.wiggle?.on ? 'on' : 'off'}; blend: ${c.blend || 'normal'}; clip length ${c.dur.toFixed(2)} s; animated values: ${Object.keys(c.keyframes || {}).filter((k) => c.keyframes[k]?.length).map((k) => propName(c, k) + ' (' + k + ')').join(', ') || 'none'}.` : 'No clip selected.'; },
     aiTools: () => [
       { name: 'add_effect', title: 'Add an effect', description: 'Add an effect to the selected clip (or the clip under the playhead). Optional params override defaults.', parameters: { type: 'object', properties: { effect: { type: 'string', enum: EFFECTS.map((f) => f.id) }, params: { type: 'object' } }, required: ['effect'] }, mutates: true, summarize: (a) => effectById(a.effect)?.name || a.effect, run: async (a) => { const c = target(); if (!c) return { error: 'No clip' }; const fx = effectById(a.effect); if (!fx) return { error: 'Unknown effect' }; E.edit('AI effect', () => { (c.effects ||= []).push({ id: uid('fx'), type: fx.id, params: { ...defaultParams(fx), ...(a.params || {}) }, enabled: true }); }); return { ok: true, needsTracking: fx.needsMask && !c.mask?.assetId }; } },
       { name: 'track_camera', title: 'Track the camera', description: 'Analyze the camera motion of the selected video clip (or the one under the playhead), so things can be pinned to surfaces in it or it can be stabilized.', parameters: { type: 'object', properties: {} }, mutates: true, run: async () => { const c = cameraTarget(); if (!c) return { error: 'No video clip selected or under the playhead' }; const r = await trackCamera(E, c); return r ? { ok: true, frames: r.count } : { error: 'Tracking failed or was cancelled' }; } },
       { name: 'stabilize', title: 'Stabilize a shaky clip', description: 'Steady the selected video clip. smoothness: seconds of motion smoothing, 0.1 to 3 (default 0.6).', parameters: { type: 'object', properties: { smoothness: { type: 'number' } } }, mutates: true, run: async (a) => { const c = cameraTarget(); if (!c) return { error: 'No video clip selected or under the playhead' }; const r = await stabilizeClip(E, c, { smooth: a.smoothness ? clamp(+a.smoothness, 0.1, 3) : undefined }); E.refresh(); return r ? { ok: true, zoom: r.zoom } : { error: 'Stabilizing failed or was cancelled' }; } },
       { name: 'apply_preset', title: 'Apply an effects preset', description: 'Presets: ' + EFFECT_PRESETS.map((p) => p.id).join(', '), parameters: { type: 'object', properties: { preset: { type: 'string' } }, required: ['preset'] }, mutates: true, run: async (a) => { const p = EFFECT_PRESETS.find((x) => x.id === a.preset); if (!p) return { error: 'Unknown preset' }; applyPreset(p); return { ok: true }; } },
+      { name: 'add_shape', title: 'Add a shape', description: 'Add a shape layer at the playhead. kind: ' + SHAPE_KINDS.map((k) => k.id).join(', ') + '. x, y: center in pixels from the frame center (y down). width, height in pixels. fill and outline: #rrggbb (giving outline turns the outline on). roundness: corner radius px. draw_on: animate it drawing itself on. duration: seconds (default 5).',
+        parameters: { type: 'object', properties: { kind: { type: 'string', enum: SHAPE_KINDS.map((k) => k.id) }, x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' }, fill: { type: 'string' }, outline: { type: 'string' }, outline_width: { type: 'number' }, roundness: { type: 'number' }, draw_on: { type: 'boolean' }, duration: { type: 'number' } }, required: ['kind'] }, mutates: true,
+        run: async (a) => {
+          if (!SHAPE_KINDS.some((k) => k.id === a.kind)) return { error: 'Unknown shape kind' };
+          const hex = (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null);
+          const shape = {}; if (a.width > 0) shape.w = Math.min(4000, a.width); if (a.height > 0) shape.h = Math.min(4000, a.height);
+          if (hex(a.fill)) { shape.fill = hex(a.fill); shape.fillOn = true; } if (hex(a.outline)) { shape.stroke = hex(a.outline); shape.strokeOn = true; } if (a.outline_width > 0) { shape.strokeWidth = Math.min(200, a.outline_width); shape.strokeOn = true; }
+          if (a.roundness >= 0) shape.radius = Math.min(600, a.roundness);
+          const c = addShape(E, a.kind, { x: a.x || 0, y: a.y || 0, shape, dur: a.duration > 0 ? Math.min(600, a.duration) : 5 });
+          if (a.draw_on) drawOn(E, c, 'on');
+          return { ok: true, clip: c.id, kind: a.kind, size: [c.shape.w, c.shape.h] };
+        } },
+      { name: 'add_mask', title: 'Mask the selected clip', description: 'Show only part of the selected clip (or the clip under the playhead). shape: rect or ellipse. x, y, width, height: the area as fractions 0..1 of the clip\'s own picture (default: centered, 60% wide and high). feather: soft edge in pixels. invert: show everything outside instead. mode: add, subtract, intersect, difference.',
+        parameters: { type: 'object', properties: { shape: { type: 'string', enum: ['rect', 'ellipse'] }, x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' }, feather: { type: 'number' }, invert: { type: 'boolean' }, mode: { type: 'string', enum: ['add', 'subtract', 'intersect', 'difference'] } } }, mutates: true,
+        run: async (a) => {
+          const c = target(); if (!c) return { error: 'No clip selected or under the playhead' };
+          const w = clamp(a.width ?? 0.6, 0.01, 1), hh = clamp(a.height ?? 0.6, 0.01, 1); const x0 = clamp(a.x ?? (1 - w) / 2, -1, 2), y0 = clamp(a.y ?? (1 - hh) / 2, -1, 2);
+          const pts = maskShape(a.shape === 'rect' ? 'rect' : 'ellipse', { x0, y0, x1: x0 + w, y1: y0 + hh });
+          E.edit('Add mask', () => { c.masks ||= []; c.masks.push({ id: uid('mk'), name: 'Mask ' + (c.masks.length + 1), mode: a.mode || 'add', points: pts, feather: clamp(a.feather || 0, 0, 1000), expand: 0, opacity: 1, invert: !!a.invert, on: true }); }, { merge: false });
+          E.select([c.id]); return { ok: true, clip: c.id, masks: c.masks.length };
+        } },
+      { name: 'animate', title: 'Animate the clip', description: 'One-click animation for the selected clip, added as keyframes. Presets: ' + ANIM_PRESETS.map((p) => `${p.id} (${p.label})`).join(', ') + '.',
+        parameters: { type: 'object', properties: { preset: { type: 'string', enum: ANIM_PRESETS.map((p) => p.id) } }, required: ['preset'] }, mutates: true,
+        run: async (a) => { const c = target(); if (!c) return { error: 'No clip selected or under the playhead' }; if (!applyAnimPreset(E, c, a.preset)) return { error: 'Unknown preset' }; E.select([c.id]); return { ok: true, clip: c.id, animated: Object.keys(c.keyframes || {}) }; } },
+      { name: 'set_keyframe', title: 'Set a keyframe', description: 'Animate a value of the selected clip. property: transform.x / transform.y (pixels from the frame center, y down), transform.scale (1 = 100%), transform.rotation (degrees), transform.opacity (0..1), shape.w, shape.h, shape.radius, shape.strokeWidth, shape.trimStart / shape.trimEnd / shape.trimOffset (percent), shape.fill / shape.stroke (#rrggbb), wiggle.pos, or fx.<effect id on the clip>.<param>. time: seconds from the clip start. ease: how it moves from this keyframe to the next: ' + EASE_PRESETS.map((p) => p.id).join(', ') + '.',
+        parameters: { type: 'object', properties: { property: { type: 'string' }, time: { type: 'number' }, value: {}, ease: { type: 'string', enum: EASE_PRESETS.map((p) => p.id) } }, required: ['property', 'time', 'value'] }, mutates: true,
+        run: async (a) => {
+          const c = target(); if (!c) return { error: 'No clip selected or under the playhead' };
+          if (!/^(transform\.(x|y|scale|rotation|opacity)|shape\.[a-zA-Z0-9]+|wiggle\.(freq|pos|rot|scale)|fx\.[^.]+\.[^.]+|mask\.[^.]+\.(feather|expand|opacity))$/.test(a.property || '')) return { error: 'Unknown property' };
+          let v = a.value; if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v)) v = +v;
+          if (typeof v !== 'number' && !(typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v))) return { error: 'value must be a number or a #rrggbb color' };
+          const t = clamp(+a.time || 0, 0, c.dur);
+          E.edit('Keyframe', () => { setKeyframe(c, a.property, t, v, a.ease || 'ease'); if (a.ease) { const k = c.keyframes[a.property].find((q) => Math.abs(q.t - t) < 1 / 60); if (k) { k.ease = a.ease; delete k.bz; } } }, { merge: false });
+          E.select([c.id]); return { ok: true, property: a.property, keyframes: c.keyframes[a.property].map((k) => ({ t: +k.t.toFixed(3), v: k.v, ease: k.ease })) };
+        } },
+      { name: 'set_motion', title: 'Motion blur and wiggle', description: 'For the selected clip. motion_blur: true or false; shutter: angle in degrees (180 looks like film, up to 720). wiggle: off, ' + WIGGLE_PRESETS.map((w) => w.id).join(', ') + ' or custom; wiggle_speed (per second), wiggle_move (pixels), wiggle_turn (degrees), wiggle_zoom (percent).',
+        parameters: { type: 'object', properties: { motion_blur: { type: 'boolean' }, shutter: { type: 'number' }, wiggle: { type: 'string', enum: ['off', 'custom', ...WIGGLE_PRESETS.map((w) => w.id)] }, wiggle_speed: { type: 'number' }, wiggle_move: { type: 'number' }, wiggle_turn: { type: 'number' }, wiggle_zoom: { type: 'number' } } }, mutates: true,
+        run: async (a) => {
+          const c = target(); if (!c) return { error: 'No clip selected or under the playhead' };
+          E.edit('Motion', () => {
+            if (a.motion_blur != null || a.shutter != null) c.motionBlur = { shutter: 180, ...(c.motionBlur || {}), on: a.motion_blur ?? true, ...(a.shutter ? { shutter: clamp(a.shutter, 15, 720) } : {}) };
+            if (a.wiggle === 'off') { if (c.wiggle) c.wiggle.on = false; }
+            else if (a.wiggle || a.wiggle_speed != null || a.wiggle_move != null || a.wiggle_turn != null || a.wiggle_zoom != null) {
+              const pre = WIGGLE_PRESETS.find((w) => w.id === a.wiggle)?.w || {};
+              c.wiggle = { freq: 1.4, pos: 10, rot: 0.6, scale: 0.8, seed: 1, ...(c.wiggle || {}), ...pre, on: true };
+              if (a.wiggle_speed != null) c.wiggle.freq = clamp(a.wiggle_speed, 0.05, 30); if (a.wiggle_move != null) c.wiggle.pos = clamp(a.wiggle_move, 0, 1000); if (a.wiggle_turn != null) c.wiggle.rot = clamp(a.wiggle_turn, 0, 180); if (a.wiggle_zoom != null) c.wiggle.scale = clamp(a.wiggle_zoom, 0, 100);
+            }
+          });
+          E.select([c.id]); return { ok: true, motion_blur: !!c.motionBlur?.on, shutter: c.motionBlur?.shutter, wiggle: c.wiggle?.on ? { speed: c.wiggle.freq, move: c.wiggle.pos, turn: c.wiggle.rot, zoom: c.wiggle.scale } : 'off' };
+        } },
+      { name: 'set_blend_mode', title: 'Set the blend mode', description: 'How the selected clip mixes with the layers below it.', parameters: { type: 'object', properties: { mode: { type: 'string', enum: BLEND_MODES.map(([v]) => v) } }, required: ['mode'] }, mutates: true,
+        run: async (a) => { const c = target(); if (!c) return { error: 'No clip selected or under the playhead' }; if (!BLEND_MODES.some(([v]) => v === a.mode)) return { error: 'Unknown blend mode' }; E.edit('Blend mode', () => { c.blend = a.mode; }); return { ok: true, blend: a.mode }; } },
+      { name: 'animate_letters', title: 'Animate text letter by letter', description: 'For the selected text clip: letters, words or lines appear one after another. style: ' + TEXT_ANIMATORS.map(([v]) => v).join(', ') + '. by: char, word or line. speed: seconds each one takes (default 0.5). delay: seconds between them (default 0.05). order: forward, backward, center, random. out: also animate out at the end.',
+        parameters: { type: 'object', properties: { style: { type: 'string', enum: TEXT_ANIMATORS.map(([v]) => v) }, by: { type: 'string', enum: ['char', 'word', 'line'] }, speed: { type: 'number' }, delay: { type: 'number' }, order: { type: 'string', enum: ['forward', 'backward', 'center', 'random'] }, out: { type: 'boolean' } }, required: ['style'] }, mutates: true,
+        run: async (a) => {
+          const c = E.primary()?.type === 'text' ? E.primary() : E.seq.clips.find((x) => x.type === 'text' && E.engine.time >= x.start && E.engine.time < clipEnd(x));
+          if (!c) return { error: 'Select a text clip first' };
+          E.edit('Letter animation', () => { const t = c.text ||= {}; t.animator = a.style === 'none' ? null : { by: a.by || 'char', speed: clamp(a.speed ?? 0.5, 0.02, 5), stagger: clamp(a.delay ?? 0.05, 0, 2), order: a.order || 'forward', out: !!a.out, type: a.style }; }, { merge: false });
+          E.select([c.id]); return { ok: true, clip: c.id, animator: c.text.animator };
+        } },
     ],
   };
 }

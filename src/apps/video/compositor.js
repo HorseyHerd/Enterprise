@@ -17,7 +17,23 @@ float rand(vec2 co) { return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5
 float maskAt(vec2 fuv) { if (u_hasMask < 0.5) return 1.0; vec3 s3 = u_srcFromFrame * vec3(fuv, 1.0); vec2 s = s3.xy / s3.z; if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 0.0; return texture(u_mask, u_maskCell.xy + s * u_maskCell.zw).a; }
 `;
 const COPY_FS = HEAD + `uniform float u_alpha; void main() { vec2 uv = v_uv; vec4 c = texture(u_tex, uv); out_c = vec4(c.rgb, c.a * u_alpha); }`;
-const PLACE_FS = HEAD + `uniform vec4 u_crop; void main() { vec2 uv = v_uv; vec2 s = u_crop.xy + uv * u_crop.zw; out_c = texture(u_tex, s); }`;
+// Shape masks live in the layer's own (source) space, so they move, scale and turn with it.
+const SMASK = `uniform sampler2D u_smask; uniform float u_hasSMask; float smaskAt(vec2 s) { return u_hasSMask > 0.5 ? texture(u_smask, s).a : 1.0; }`;
+const PLACE_FS = HEAD + SMASK + `uniform vec4 u_crop; void main() { vec2 uv = v_uv; vec2 s = u_crop.xy + uv * u_crop.zw; vec4 c = texture(u_tex, s); c.a *= smaskAt(s); out_c = c; }`;
+// Motion blur: the layer drawn at several moments inside the shutter time and averaged (premultiplied, so edges stay clean).
+const MBLUR_FS = HEAD + SMASK + `uniform vec4 u_crop; uniform mat3 u_inv[32]; uniform int u_n;
+void main() {
+  vec4 acc = vec4(0.0);
+  for (int i = 0; i < 32; i++) {
+    if (i >= u_n) break;
+    vec3 q = u_inv[i] * vec3(v_uv, 1.0); if (q.z <= 0.0) continue; vec2 s = q.xy / q.z;
+    if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) continue;
+    vec2 src = u_crop.xy + s * u_crop.zw; vec4 c = texture(u_tex, src); c.a *= smaskAt(src);
+    acc += vec4(c.rgb * c.a, c.a);
+  }
+  acc /= float(max(u_n, 1));
+  out_c = acc.a > 1e-5 ? vec4(acc.rgb / acc.a, acc.a) : vec4(0.0);
+}`;
 const GRADE_FS = HEAD + `
 uniform float exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance, saturation, hue, fade, vignette, grain, clarity, sharpen;
 uniform vec3 sTint, hTint; uniform float sAmt, hAmt;
@@ -53,6 +69,14 @@ const PRO_FS = HEAD + PRO_GLSL + `
 void main() { vec4 c = texture(u_tex, v_uv); if (c.a <= 0.0) { out_c = c; return; } out_c = vec4(proGrade(c.rgb), c.a); }`;
 const COMP_FS = HEAD + `
 uniform sampler2D u_base; uniform float u_opacity; uniform int u_blend; uniform int u_trans; uniform float u_p; uniform vec2 u_tdir;
+float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 clipColor(vec3 c) { float L = lum(c); float n = min(c.r, min(c.g, c.b)), x = max(c.r, max(c.g, c.b)); if (n < 0.0) c = L + (c - L) * L / max(L - n, 1e-5); if (x > 1.0) c = L + (c - L) * (1.0 - L) / max(x - L, 1e-5); return c; }
+vec3 setLum(vec3 c, float l) { return clipColor(c + (l - lum(c))); }
+float satOf(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
+vec3 setSat(vec3 c, float s) { float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); return mx > mn ? (c - mn) * s / (mx - mn) : vec3(0.0); }
+vec3 dodge(vec3 b, vec3 l) { return vec3(b.r <= 0.0 ? 0.0 : l.r >= 1.0 ? 1.0 : min(1.0, b.r / (1.0 - l.r)), b.g <= 0.0 ? 0.0 : l.g >= 1.0 ? 1.0 : min(1.0, b.g / (1.0 - l.g)), b.b <= 0.0 ? 0.0 : l.b >= 1.0 ? 1.0 : min(1.0, b.b / (1.0 - l.b))); }
+vec3 burn(vec3 b, vec3 l) { return vec3(b.r >= 1.0 ? 1.0 : l.r <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b.r) / l.r), b.g >= 1.0 ? 1.0 : l.g <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b.g) / l.g), b.b >= 1.0 ? 1.0 : l.b <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b.b) / l.b)); }
+vec3 softD(vec3 b) { return mix(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, step(b, vec3(0.25))); }
 vec3 blendf(vec3 b, vec3 l) {
   if (u_blend == 1) return min(b + l, 1.0);
   if (u_blend == 2) return b * l;
@@ -61,6 +85,21 @@ vec3 blendf(vec3 b, vec3 l) {
   if (u_blend == 5) return max(b, l);
   if (u_blend == 6) return min(b, l);
   if (u_blend == 7) return abs(b - l);
+  if (u_blend == 8) return mix(b - (1.0 - 2.0 * l) * b * (1.0 - b), b + (2.0 * l - 1.0) * (softD(b) - b), step(0.5, l)); // soft light
+  if (u_blend == 9) return mix(2.0 * b * l, 1.0 - 2.0 * (1.0 - b) * (1.0 - l), step(0.5, l));                           // hard light
+  if (u_blend == 10) return dodge(b, l);
+  if (u_blend == 11) return burn(b, l);
+  if (u_blend == 12) return max(b + l - 1.0, 0.0);                                                                       // linear burn
+  if (u_blend == 13) return mix(burn(b, 2.0 * l), dodge(b, 2.0 * (l - 0.5)), step(0.5, l));                             // vivid light
+  if (u_blend == 14) return clamp(b + 2.0 * l - 1.0, 0.0, 1.0);                                                          // linear light
+  if (u_blend == 15) return mix(min(b, 2.0 * l), max(b, 2.0 * l - 1.0), step(0.5, l));                                 // pin light
+  if (u_blend == 16) return b + l - 2.0 * b * l;                                                                         // exclusion
+  if (u_blend == 17) return max(b - l, 0.0);                                                                             // subtract
+  if (u_blend == 18) return vec3(l.r <= 0.0 ? 1.0 : min(1.0, b.r / l.r), l.g <= 0.0 ? 1.0 : min(1.0, b.g / l.g), l.b <= 0.0 ? 1.0 : min(1.0, b.b / l.b)); // divide
+  if (u_blend == 19) return setLum(setSat(l, satOf(b)), lum(b));                                                         // hue
+  if (u_blend == 20) return setLum(setSat(b, satOf(l)), lum(b));                                                         // saturation
+  if (u_blend == 21) return setLum(l, lum(b));                                                                           // color
+  if (u_blend == 22) return setLum(b, lum(l));                                                                           // luminosity
   return l;
 }
 void main() {
@@ -75,7 +114,15 @@ void main() {
   out_c = vec4(col, max(b.a, a));
 }`;
 const TRANS = { none: 0, fade: 1, dissolve: 1, wipe: 2, 'wipe-left': 2, 'wipe-right': 2, 'wipe-up': 2, 'wipe-down': 2, circle: 3, dip: 4, pixel: 5, slide: 1, 'slide-left': 1, 'slide-right': 1, 'slide-up': 1, zoom: 1, push: 0 };
-const BLEND = { normal: 0, add: 1, multiply: 2, screen: 3, overlay: 4, lighten: 5, darken: 6, difference: 7 };
+const BLEND = { normal: 0, add: 1, multiply: 2, screen: 3, overlay: 4, lighten: 5, darken: 6, difference: 7, softlight: 8, hardlight: 9, colordodge: 10, colorburn: 11, linearburn: 12, vividlight: 13, linearlight: 14, pinlight: 15, exclusion: 16, subtract: 17, divide: 18, hue: 19, saturation: 20, color: 21, luminosity: 22 };
+/** Blend modes in the order the menus show them, grouped like other editors. */
+export const BLEND_MODES = [
+  ['normal', 'Normal'], ['darken', 'Darken'], ['multiply', 'Multiply'], ['colorburn', 'Color burn'], ['linearburn', 'Linear burn'],
+  ['lighten', 'Lighten'], ['screen', 'Screen'], ['colordodge', 'Color dodge'], ['add', 'Add (linear dodge)'],
+  ['overlay', 'Overlay'], ['softlight', 'Soft light'], ['hardlight', 'Hard light'], ['vividlight', 'Vivid light'], ['linearlight', 'Linear light'], ['pinlight', 'Pin light'],
+  ['difference', 'Difference'], ['exclusion', 'Exclusion'], ['subtract', 'Subtract'], ['divide', 'Divide'],
+  ['hue', 'Hue'], ['saturation', 'Saturation'], ['color', 'Color'], ['luminosity', 'Luminosity'],
+];
 
 export class Compositor {
   constructor(canvas, w, h) {
@@ -147,9 +194,17 @@ export class Compositor {
       const tex = this.texFor(L.source, L.key, L.dynamic);
       const { m, inv } = placeMatrix(L, this.vw, this.vh);
       gl.bindFramebuffer(gl.FRAMEBUFFER, L1.fb); gl.viewport(0, 0, this.w, this.h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-      this.use(this.program('place', PLACE_FS)); this.common(time); this.setM('u_m', m);
+      const blur = L.mblur?.length > 1;
+      this.use(blur ? this.program('mblur', MBLUR_FS) : this.program('place', PLACE_FS)); this.common(time);
       const cr = L.crop || {}; const cl = (cr.l || 0) / 100, crr = (cr.r || 0) / 100, ct = (cr.t || 0) / 100, cb = (cr.b || 0) / 100;
       this.set4('u_crop', L.transform?.flipH ? 1 - cl : cl, cb, (1 - cl - crr) * (L.transform?.flipH ? -1 : 1), 1 - ct - cb);
+      if (L.smask) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this.texFor(L.smask, L.key + ':smask')); gl.activeTexture(gl.TEXTURE0); }
+      this.seti('u_smask', 5); this.set1('u_hasSMask', L.smask ? 1 : 0);
+      if (blur) { // each sample's own placement; the pass covers the whole frame
+        const n = Math.min(32, L.mblur.length); const arr = new Float32Array(9 * n);
+        for (let i = 0; i < n; i++) arr.set(placeMatrix({ ...L, transform: L.mblur[i] }, this.vw, this.vh).inv, i * 9);
+        const loc = this.u('u_inv'); if (loc) gl.uniformMatrix3fv(loc, false, arr); this.seti('u_n', n);
+      } else this.setM('u_m', m);
       this.drawTo(L1, tex);
       // 2) grade
       if (L.grade && !isNeutralGrade(L.grade)) { this.use(this.program('grade', GRADE_FS)); this.common(time); this.setGrade(L.grade); this.drawTo(L2, L1.tex); [L1, L2] = [L2, L1]; }

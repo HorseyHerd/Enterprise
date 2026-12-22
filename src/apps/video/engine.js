@@ -6,13 +6,15 @@ import { makeCanvas, loadImage, hexToRgb } from '../../core/dom.js';
 import { evalProp } from './sequence.js';
 import { clipAudible, clipGainAt, trackVolume, trackPan, masterOf } from './audio-mix.js';
 import { loadLimiter, masterLimit } from '../music/instruments.js';
+import { shapeSize, drawShape, drawMasks } from './shapes.js';
+import { EASES } from './easing.js';
 
 export class Engine {
   constructor(canvas, seqCtx, project) {
     this.seqCtx = seqCtx; this.project = project; this.canvas = canvas;
     this.media = new Map();   // clipId -> {el, kind, src, gain, node}
     this.images = new Map();  // assetId -> ImageBitmap
-    this.textCanvases = new Map(); this.particles = new Map(); this.masks = new Map(); this.data = new Map();
+    this.textCanvases = new Map(); this.particles = new Map(); this.masks = new Map(); this.data = new Map(); this.maskCanvases = new Map();
     this.playing = false; this.time = 0; this.rate = 1; this.loop = false; this.quality = 0.5;
     this.exporting = false; this.offline = null; // offline: { frames: Map(clipId -> {canvas, pts}) } while exporting
     this.comp = new Compositor(canvas, 960, 540); this.comp.project = project; this.comp.onAsync = () => this.requestRender();
@@ -139,7 +141,49 @@ export class Engine {
     };
     if (c.anim?.in && c.anim.in !== 'none') applyAnim(tr, c.anim.in, Math.min(1, local / (c.anim.inDur || 0.6)), this.seq);
     if (c.anim?.out && c.anim.out !== 'none') applyAnim(tr, c.anim.out, Math.min(1, (c.dur - local) / (c.anim.outDur || 0.5)), this.seq);
+    if (c.wiggle?.on) applyWiggle(tr, c, local);
     return tr;
+  }
+  /** A clip's source size and how it is fitted: {sw, sh, fit} (the size the masks and the on-screen box use). */
+  layerSize(c, local = 0) {
+    const s = this.seq;
+    if (c.type === 'video') { const f = this.offline?.frames.get(c.id)?.canvas; const m = this.media.get(c.id); return { sw: f?.width || m?.el.videoWidth || c.camera?.vw || s.w, sh: f?.height || m?.el.videoHeight || c.camera?.vh || s.h, fit: c.fit || 'contain' }; }
+    if (c.type === 'image') { const b = this.images.get(c.assetId); return { sw: b?.width || s.w, sh: b?.height || s.h, fit: c.fit || 'contain' }; }
+    if (c.type === 'shape') { const [sw, sh] = shapeSize(this.evalShape(c, local)); return { sw, sh, fit: 'none' }; }
+    if (c.type === 'text') return { sw: s.w, sh: s.h, fit: 'none' };
+    return { sw: s.w, sh: s.h, fit: 'fill' };
+  }
+  /** Matrix from clip c's normalized source coordinates (0..1, y down) to frame pixels (y up), any clip type. */
+  sourceToFrame(c, local) {
+    if (c.type === 'video') return this.sourcePixels(c, local, (c.in || 0) + local * (c.speed || 1));
+    const z = this.layerSize(c, local); const Lf = { transform: this.clipTransform(c, local), fit: z.fit, crop: c.crop, sw: z.sw, sh: z.sh };
+    if (c.follow?.assetId) Lf.post = this.followPost(c, c.start + local);
+    return mul3(placeMatrix(Lf, this.seq.w, this.seq.h).A, sourceToQuad(Lf));
+  }
+  /** Shape settings at this moment (keyframed ones evaluated). */
+  evalShape(c, local) {
+    const sh = { ...(c.shape || {}) };
+    for (const k of Object.keys(c.keyframes || {})) if (k.startsWith('shape.')) { const p = k.slice(6); sh[p] = evalProp(c, k, local, sh[p]); }
+    return sh;
+  }
+  /** Masks at this moment (paths, feather, expansion and opacity can be keyframed). */
+  evalMasks(c, local) {
+    return (c.masks || []).filter((m) => m.on !== false).map((m) => ({ ...m,
+      points: evalProp(c, `mask.${m.id}.points`, local, m.points), feather: evalProp(c, `mask.${m.id}.feather`, local, m.feather || 0),
+      expand: evalProp(c, `mask.${m.id}.expand`, local, m.expand || 0), opacity: evalProp(c, `mask.${m.id}.opacity`, local, m.opacity ?? 1) }));
+  }
+  /** Motion blur: the layer's placement at several moments while the virtual shutter is open (null when it hardly moves). */
+  blurSamples(c, local, adjust = (tr) => tr) {
+    const mb = c.motionBlur; const fps = this.seq.fps || 30;
+    const open = (Math.max(0, Math.min(720, mb.shutter ?? 180)) / 360) / fps; if (open <= 0) return null;
+    const T = (lt) => adjust(this.clipTransform(c, Math.max(0, Math.min(c.dur - 1e-4, lt))), lt);
+    const a = T(local - open / 2), m = T(local), b = T(local + open / 2);
+    const z = this.layerSize(c, local); const rad = Math.hypot(Math.min(z.sw, this.seq.w), Math.min(z.sh, this.seq.h)) / 2 * Math.max(a.scale, b.scale, 0.01);
+    const travel = (p, q) => Math.hypot(q.x - p.x, q.y - p.y) + Math.abs(q.rotation - p.rotation) * (Math.PI / 180) * rad + Math.abs(q.scale - p.scale) / Math.max(0.01, p.scale) * rad;
+    const move = travel(a, m) + travel(m, b);
+    if (move < 0.75) return null;
+    const n = Math.max(3, Math.min(32, Math.ceil(move / 1.5) + 1));
+    return Array.from({ length: n }, (_, i) => T(local + open * (i / (n - 1) - 0.5)));
   }
   /** The frame of clip c's video on screen: {pts, trust} (trust: playing, so it is surely the frame drawn), or null. */
   shownFrame(c) {
@@ -199,9 +243,16 @@ export class Engine {
       const c = a.clip; const local = a.local;
       const tr = this.clipTransform(c, local); // includes intro & outro animations
       const L = { key: c.id, transform: tr, fit: c.fit || 'contain', crop: c.crop, blend: c.blend || 'normal', grade: c.color || null, pro: c.colorPro || null, effects: (c.effects || []).map((e) => ({ id: e.type, enabled: e.enabled, params: resolveParams(c, e, local) })) };
+      const slideOf = (ty) => ({ slide: [1, 0], 'slide-left': [1, 0], 'slide-right': [-1, 0], 'slide-up': [0, 1] }[ty] || [1, 0]);
+      const adjust = (tr0, lt) => { // the transition's movement at local time lt (for motion blur samples)
+        if (a.transP == null) return tr0; const ty = c.transitionIn.type; const p = easeInOut(Math.max(0, Math.min(1, lt / c.transitionIn.dur)));
+        if (ty.startsWith('slide')) { const d = slideOf(ty); tr0.x += d[0] * this.seq.w * (1 - p); tr0.y += d[1] * this.seq.h * (1 - p); }
+        if (ty === 'zoom') tr0.scale *= 1.25 - 0.25 * p;
+        return tr0;
+      };
       if (a.transP != null) {
         const ty = c.transitionIn.type; L.transition = { type: ty, p: easeInOut(a.transP) };
-        if (ty.startsWith('slide')) { const d = { slide: [1, 0], 'slide-left': [1, 0], 'slide-right': [-1, 0], 'slide-up': [0, 1] }[ty] || [1, 0]; L.transform.x += d[0] * this.seq.w * (1 - L.transition.p); L.transform.y += d[1] * this.seq.h * (1 - L.transition.p); L.transition.type = 'none'; }
+        if (ty.startsWith('slide')) { const d = slideOf(ty); L.transform.x += d[0] * this.seq.w * (1 - L.transition.p); L.transform.y += d[1] * this.seq.h * (1 - L.transition.p); L.transition.type = 'none'; }
         if (ty === 'zoom') L.transform.scale *= 1.25 - 0.25 * L.transition.p;
       }
       if (c.type === 'video' && this.offline) { // exporting: the exact decoded frame for this moment
@@ -217,6 +268,8 @@ export class Engine {
         Object.assign(L, { source: bmp, sw: bmp.width, sh: bmp.height });
       } else if (c.type === 'text') {
         const cv = this.textCanvas(c, local); Object.assign(L, { source: cv, sw: cv.width, sh: cv.height, fit: 'none' });
+      } else if (c.type === 'shape') {
+        const { cv, w, h } = this.shapeCanvas(c, local, tr.scale); Object.assign(L, { source: cv, sw: w, sh: h, fit: 'none' });
       } else if (c.type === 'color') {
         const cv = this.colorCanvas(c); Object.assign(L, { source: cv, sw: this.seq.w, sh: this.seq.h, fit: 'fill' });
       } else if (c.type === 'particles') {
@@ -224,6 +277,8 @@ export class Engine {
       } else if (c.type === 'adjustment') {
         continue; // adjustment layers are applied below as a full-frame pass
       }
+      if (c.masks?.length) { const mc = this.maskCanvas(c, local, L.sw, L.sh); if (mc) L.smask = mc; }
+      if (c.motionBlur?.on && !a.hold) { const smp = this.blurSamples(c, local, adjust); if (smp) L.mblur = smp; }
       // Motion: stabilize this clip, and/or keep it pinned to a surface tracked in another clip.
       if (c.stab?.assetId && c.stab.on !== false) { await this.dataFor(c.stab.assetId); L.pre = this.stabFor(c, L, (c.in || 0) + local * (c.speed || 1)); }
       if (c.follow?.assetId) {
@@ -248,13 +303,37 @@ export class Engine {
     return layers;
   }
 
+  /** A shape drawn at its size times the layer's scale (so it stays sharp when scaled up). */
+  shapeCanvas(c, local, scale = 1) {
+    const sh = this.evalShape(c, local); const [w, h] = shapeSize(sh);
+    const k = Math.min(4, Math.max(1, Math.ceil(Math.abs(scale) * 2) / 2), 4096 / Math.max(w, h));
+    const key = JSON.stringify(sh) + '|' + k;
+    let rec = this.textCanvases.get(c.id);
+    if (rec && rec.key === key) return { cv: rec.canvas, w, h };
+    const cw = Math.max(2, Math.round(w * k)), ch = Math.max(2, Math.round(h * k));
+    const cv = rec?.canvas || makeCanvas(cw, ch); if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+    drawShape(cv, sh, k); cv._version = (cv._version || 0) + 1; this.textCanvases.set(c.id, { key, canvas: cv });
+    return { cv, w, h };
+  }
+  /** The clip's shape masks as an alpha image over its source (null when it has none switched on). */
+  maskCanvas(c, local, sw, sh) {
+    const masks = this.evalMasks(c, local).filter((m) => m.points?.length > 2); if (!masks.length) return null;
+    const sc = Math.min(1, 1024 / Math.max(sw, sh)); const w = Math.max(2, Math.round(sw * sc)), h = Math.max(2, Math.round(sh * sc));
+    const key = JSON.stringify(masks) + '|' + w + 'x' + h;
+    const rec = this.maskCanvases.get(c.id); if (rec?.key === key) return rec.canvas;
+    const cv = rec?.canvas || makeCanvas(w, h); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    drawMasks(cv, masks, sw, sh); cv._version = (cv._version || 0) + 1; this.maskCanvases.set(c.id, { key, canvas: cv });
+    return cv;
+  }
   textCanvas(c, local) {
     const t = c.text || {}; const s = this.seq;
-    const key = JSON.stringify(t) + '|' + (t.anim === 'typewriter' ? Math.floor(local * 30) : '');
+    const an = t.animator?.type && t.animator.type !== 'none';
+    const moving = an && textAnimating(t, local, c.dur);
+    const key = JSON.stringify(t) + '|' + (t.anim === 'typewriter' ? Math.floor(local * 30) : '') + '|' + (moving ? Math.round(local * 120) : an ? (local < c.dur / 2 ? 'in' : 'out') : '');
     let rec = this.textCanvases.get(c.id);
     if (rec && rec.key === key) return rec.canvas;
     const cv = rec?.canvas || makeCanvas(s.w, s.h); if (cv.width !== s.w || cv.height !== s.h) { cv.width = s.w; cv.height = s.h; }
-    drawText(cv, t, local, s);
+    drawText(cv, t, local, s, c.dur);
     cv._version = (cv._version || 0) + 1;
     this.textCanvases.set(c.id, { key, canvas: cv });
     return cv;
@@ -391,7 +470,34 @@ export const TEXT_STYLES = [
   { id: 'social', name: 'Social pop', text: { font: 'Inter', size: 96, weight: 900, color: '#ffffff', stroke: true, strokeColor: '#ff2e7e', align: 'center', y: 0.3, upper: true } },
 ];
 
-export function drawText(cv, t, local, seq) {
+/* ---------- Text: letter-by-letter animation ---------- */
+export const TEXT_ANIMATORS = [
+  ['none', 'None'], ['fade', 'Fade in'], ['rise', 'Rise up'], ['drop', 'Drop and bounce'], ['pop', 'Pop'], ['spin', 'Spin in'],
+  ['blur', 'Blur in'], ['together', 'Come together'], ['decode', 'Decode'], ['wave', 'Wave (keeps moving)'], ['jitter', 'Jitter (keeps moving)'],
+];
+const LOOPING = new Set(['wave', 'jitter']);
+function textUnits(content, by) { // how many letters, words or lines animate one after another
+  if (by === 'line') return content.split('\n').length;
+  if (by === 'word') return content.split(/\s+/).filter(Boolean).length;
+  return Array.from(content.replace(/\s/g, '')).length;
+}
+function animatorSpan(t, n) { const a = t.animator; return Math.max(0, n - 1) * (a.stagger ?? 0.05) + (a.speed ?? 0.5); }
+/** Is the text still moving at this moment (so it has to be drawn again)? */
+export function textAnimating(t, local, dur = Infinity) {
+  const a = t.animator; if (!a?.type || a.type === 'none') return false; if (LOOPING.has(a.type)) return true;
+  const span = animatorSpan(t, textUnits(String(t.content ?? ''), a.by));
+  return local < span + 0.02 || (a.out && dur - local < span + 0.02);
+}
+const unitOrder = (n, order, seed = 1) => { // rank of each unit in the order they move
+  const idx = Array.from({ length: n }, (_, i) => i);
+  if (order === 'backward') idx.reverse();
+  else if (order === 'center') idx.sort((p, q) => Math.abs(p - (n - 1) / 2) - Math.abs(q - (n - 1) / 2));
+  else if (order === 'random') { for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd(i * 13.7 + seed) * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; } }
+  const rank = new Array(n); idx.forEach((u, r) => { rank[u] = r; }); return rank;
+};
+const GLYPHS = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789#$%&*+=?';
+
+export function drawText(cv, t, local, seq, dur = Infinity) {
   const x = cv.getContext('2d'); x.clearRect(0, 0, cv.width, cv.height);
   const scale = (cv.width / seq.w) * (seq.h / 1080); // text sizes are in 1080p units
   let content = String(t.content ?? 'Title'); if (t.upper) content = content.toUpperCase();
@@ -409,14 +515,78 @@ export function drawText(cv, t, local, seq) {
     const subH = t.sub ? size * 0.62 : 0;
     x.save(); x.globalAlpha = t.bgOpacity ?? 0.85; x.fillStyle = t.bgColor || '#000'; x.beginPath(); x.roundRect(bx, py - lh / 2 - padY, maxW + padX * 2, lines.length * lh + padY * 2 + subH, size * 0.18); x.fill(); x.restore();
   }
-  for (let i = 0; i < lines.length; i++) {
-    const y = py + i * lh;
-    if (t.glow) { x.save(); x.shadowColor = t.glowColor || t.color; x.shadowBlur = size * 0.45; x.fillStyle = t.color; x.fillText(lines[i], px, y); x.shadowBlur = size * 0.2; x.fillText(lines[i], px, y); x.restore(); }
-    if (t.shadow) { x.save(); x.shadowColor = 'rgba(0,0,0,.6)'; x.shadowBlur = size * 0.18; x.shadowOffsetY = size * 0.05; x.fillStyle = t.color || '#fff'; x.fillText(lines[i], px, y); x.restore(); }
-    if (t.stroke) { x.lineWidth = Math.max(2, size * 0.1); x.lineJoin = 'round'; x.strokeStyle = t.strokeColor || '#000'; x.strokeText(lines[i], px, y); }
-    x.fillStyle = t.color || '#fff'; x.fillText(lines[i], px, y);
+  const run = (str, X, Y) => { // one piece of text with its glow, shadow and outline
+    if (t.glow) { x.save(); x.shadowColor = t.glowColor || t.color; x.shadowBlur = size * 0.45; x.fillStyle = t.color; x.fillText(str, X, Y); x.shadowBlur = size * 0.2; x.fillText(str, X, Y); x.restore(); }
+    if (t.shadow) { x.save(); x.shadowColor = 'rgba(0,0,0,.6)'; x.shadowBlur = size * 0.18; x.shadowOffsetY = size * 0.05; x.fillStyle = t.color || '#fff'; x.fillText(str, X, Y); x.restore(); }
+    if (t.stroke) { x.lineWidth = Math.max(2, size * 0.1); x.lineJoin = 'round'; x.strokeStyle = t.strokeColor || '#000'; x.strokeText(str, X, Y); }
+    x.fillStyle = t.color || '#fff'; x.fillText(str, X, Y);
+  };
+  const an = t.animator;
+  if (!an?.type || an.type === 'none') {
+    for (let i = 0; i < lines.length; i++) run(lines[i], px, py + i * lh);
+  } else {
+    // Lay out every letter, then move each one by its own progress.
+    x.textAlign = 'left'; const by = an.by || 'char';
+    const glyphs = []; let word = -1, letter = -1;
+    lines.forEach((line, li) => {
+      const chars = Array.from(line); const x0 = align === 'center' ? px - widths[li] / 2 : align === 'right' ? px - widths[li] : px; let prev = 0, inWord = false;
+      chars.forEach((ch, ci) => {
+        const next = x.measureText(chars.slice(0, ci + 1).join('')).width; const space = /\s/.test(ch);
+        if (!space) { letter++; if (!inWord) word++; }
+        inWord = !space;
+        glyphs.push({ ch, x: x0 + prev, w: next - prev, y: py + li * lh, line: li, unit: by === 'line' ? li : by === 'word' ? word : letter, space });
+        prev = next;
+      });
+    });
+    const n = by === 'line' ? lines.length : by === 'word' ? word + 1 : letter + 1;
+    const rank = unitOrder(Math.max(1, n), an.order || 'forward', an.seed || 1);
+    const speed = Math.max(0.02, an.speed ?? 0.5), stagger = an.stagger ?? 0.05;
+    const centers = new Map(); for (const g of glyphs) { if (g.space) continue; const c = centers.get(g.unit) || { x0: Infinity, x1: -Infinity, y: g.y }; c.x0 = Math.min(c.x0, g.x); c.x1 = Math.max(c.x1, g.x + g.w); centers.set(g.unit, c); }
+    const lineMid = lines.map((_, li) => (align === 'center' ? px : align === 'right' ? px - widths[li] / 2 : px + widths[li] / 2));
+    for (const g of glyphs) {
+      if (g.space) continue;
+      const r = rank[g.unit] ?? 0;
+      const pin = Math.max(0, Math.min(1, (local - r * stagger) / speed));
+      const pout = an.out ? Math.max(0, Math.min(1, (dur - local - (n - 1 - r) * stagger) / speed)) : 1;
+      const p = LOOPING.has(an.type) ? 1 : Math.min(pin, pout);
+      if (p <= 0 && an.type !== 'decode') continue;
+      const e = EASES.out(p); const u = centers.get(g.unit); const cx = (u.x0 + u.x1) / 2, cy = g.y;
+      let alpha = 1, dx = 0, dy = 0, sc = 1, rot = 0, blur = 0, ch = g.ch;
+      switch (an.type) {
+        case 'fade': alpha = e; break;
+        case 'rise': alpha = e; dy = (1 - e) * size * 0.6; break;
+        case 'drop': alpha = Math.min(1, p * 4); dy = -(1 - EASES.bounce(p)) * size * 1.2; break;
+        case 'pop': alpha = Math.min(1, p * 3); sc = Math.max(0, EASES.back(p)); break;
+        case 'spin': alpha = e; rot = (1 - e) * -Math.PI; sc = e; break;
+        case 'blur': alpha = e; blur = (1 - e) * size * 0.22; sc = 1 + (1 - e) * 0.15; break;
+        case 'together': alpha = e; dx = (cx - lineMid[g.line]) * (1 - e) * 0.9; break;
+        case 'decode': if (pin <= 0 || pout <= 0) continue; if (p < 1) ch = GLYPHS[Math.floor(rnd(r * 7.1 + Math.floor(local * 24) * 1.3) * GLYPHS.length)]; break;
+        case 'wave': dy = Math.sin(local * (an.waveSpeed ?? 4) - r * 0.45) * size * (an.amount ?? 0.18); break;
+        case 'jitter': { const k = Math.floor(local * 12); dx = (rnd(r * 3.3 + k * 1.7) - 0.5) * size * 0.08; dy = (rnd(r * 5.1 + k * 2.9) - 0.5) * size * 0.08; rot = (rnd(r * 9.7 + k * 0.7) - 0.5) * 0.12; break; }
+      }
+      if (alpha <= 0.002 || sc <= 0.002) continue;
+      x.save(); x.globalAlpha = alpha; x.translate(cx + dx, cy + dy); if (rot) x.rotate(rot); if (sc !== 1) x.scale(sc, sc); x.translate(-cx, -cy);
+      if (blur > 0.3) x.filter = `blur(${blur.toFixed(1)}px)`;
+      run(ch, g.x, g.y); x.restore();
+    }
   }
-  if (t.sub) { x.font = `500 ${size * 0.5}px ${family}`; x.fillStyle = t.subColor || '#ddd'; x.fillText(t.sub, px, py + lines.length * lh - lh * 0.1); }
+  if (t.sub) { x.textAlign = align; x.font = `500 ${size * 0.5}px ${family}`; x.fillStyle = t.subColor || '#ddd'; x.fillText(t.sub, px, py + lines.length * lh - lh * 0.1); }
+}
+
+/* ---------- Wiggle: smooth random motion (handheld camera, shaking, floating) ---------- */
+function noise1(t, seed) { // smooth gradient noise, about −1…1
+  const i = Math.floor(t), f = t - i; const g = (n) => { const v = Math.sin(n * 127.1 + seed * 311.7) * 43758.5453; return (v - Math.floor(v)) * 2 - 1; };
+  const u = f * f * f * (f * (f * 6 - 15) + 10); const a = g(i) * f, b = g(i + 1) * (f - 1);
+  return (a + (b - a) * u) * 2;
+}
+const wig = (t, seed) => (noise1(t, seed) + 0.5 * noise1(t * 2.07 + 17.3, seed + 3.7)) / 1.1;
+export function applyWiggle(tr, c, local) {
+  const w = c.wiggle; const ev = (k, d) => evalProp(c, 'wiggle.' + k, local, w[k] ?? d);
+  const f = Math.max(0.01, ev('freq', 2)), pos = ev('pos', 20), rot = ev('rot', 0), sc = ev('scale', 0), seed = (w.seed ?? 1) * 7.31;
+  const t = local * f;
+  if (pos) { tr.x += pos * wig(t, seed + 1); tr.y += pos * wig(t, seed + 2); }
+  if (rot) tr.rotation += rot * wig(t, seed + 3);
+  if (sc) tr.scale *= Math.max(0.01, 1 + (sc / 100) * wig(t, seed + 4));
 }
 
 /* ---------- Particles (deterministic, scrubbable) ---------- */

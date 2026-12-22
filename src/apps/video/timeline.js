@@ -18,7 +18,7 @@ export const TRIM_TOOLS = [
 const volPos = (g) => (g <= 0.0001 ? 0 : clamp((20 * Math.log10(g) + 40) / 46, 0, 1));
 const posVol = (p) => (p <= 0.004 ? 0 : Math.pow(10, (p * 46 - 40) / 20));
 const dbText = (g) => (g <= 0.0001 ? '−∞ dB' : (g >= 1 ? '+' : '') + (20 * Math.log10(g)).toFixed(1) + ' dB');
-const TYPE_COLOR = { video: '#3b6fd8', image: '#2e9e7a', audio: '#2f8f5b', text: '#a855f7', color: '#64748b', particles: '#d97706', adjustment: '#e11d48' };
+const TYPE_COLOR = { video: '#3b6fd8', image: '#2e9e7a', audio: '#2f8f5b', text: '#a855f7', color: '#64748b', particles: '#d97706', adjustment: '#e11d48', shape: '#0891b2' };
 
 export function createTimeline({ seqCtx, engine, project, mode = 'video', onSelect, onContext, onDropAsset, onChange, onTool }) {
   let pps = 60; // pixels per second
@@ -79,7 +79,7 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
 
   function clipEl(c, tr) {
     const s = seq(); const sel = (s.selection || []).includes(c.id);
-    const label = c.name || (c.type === 'text' ? (c.text?.content || 'Text').split('\n')[0] : c.type === 'color' ? 'Color' : c.type === 'particles' ? 'Particles: ' + (c.particles?.kind || '') : c.type === 'adjustment' ? 'Adjustment' : project.assets.get(c.assetId)?.name || c.type);
+    const label = c.name || (c.type === 'text' ? (c.text?.content || 'Text').split('\n')[0] : c.type === 'color' ? 'Color' : c.type === 'particles' ? 'Particles: ' + (c.particles?.kind || '') : c.type === 'adjustment' ? 'Adjustment' : c.type === 'shape' ? 'Shape' : project.assets.get(c.assetId)?.name || c.type);
     const fxCount = (c.effects || []).length + (c.color && Object.entries(c.color).some(([k, v]) => v && !k.endsWith('Tint')) ? 1 : 0);
     const e = h('div', { class: 'tl-clip ' + c.type + (sel ? ' sel' : '') + (c.muted ? ' muted' : ''), dataset: { id: c.id }, style: { left: c.start * pps + 'px', width: Math.max(4, c.dur * pps) + 'px', '--c': TYPE_COLOR[c.type] || '#555' } },
       h('div.tl-clip-media'),

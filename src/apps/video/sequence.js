@@ -2,6 +2,7 @@
 // One sequence per project, one undo history shared by both apps, so work carries over instantly.
 import { uid } from '../../core/dom.js';
 import { JsonHistory, restoreInto } from '../../core/history.js';
+import { easeOf, lerpValue } from './easing.js';
 import { bus } from '../../core/bus.js';
 
 export function newSequence() {
@@ -103,7 +104,6 @@ export function duckAt(seq, t) {
 }
 
 /* ---------- Keyframes ---------- */
-const EASE = { linear: (t) => t, ease: (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2), in: (t) => t * t * t, out: (t) => 1 - (1 - t) ** 3, hold: () => 0 };
 export function evalProp(clip, path, local, base) {
   const kfs = clip.keyframes?.[path]; if (!kfs || !kfs.length) return base;
   if (local <= kfs[0].t) return kfs[0].v;
@@ -111,9 +111,9 @@ export function evalProp(clip, path, local, base) {
   for (let i = 0; i < kfs.length - 1; i++) {
     const a = kfs[i], b = kfs[i + 1];
     if (local >= a.t && local <= b.t) {
-      const p = (local - a.t) / Math.max(1e-6, b.t - a.t); const e = (EASE[a.ease || 'ease'] || EASE.ease)(p);
-      if (typeof a.v === 'number') return a.v + (b.v - a.v) * e;
-      return e < 0.5 ? a.v : b.v;
+      if (a.ease === 'hold') return local >= b.t ? b.v : a.v;
+      const p = (local - a.t) / Math.max(1e-6, b.t - a.t);
+      return lerpValue(a.v, b.v, easeOf(a)(p));
     }
   }
   return base;

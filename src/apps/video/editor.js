@@ -6,7 +6,7 @@ import { button, iconBtn, select, segmented, dropdown, contextMenu, modal, toast
 import { Engine, TEXT_STYLES } from './engine.js';
 import { createTimeline, TL_CSS, TRIM_TOOLS } from './timeline.js';
 const TOOL_KEYS = Object.fromEntries(TRIM_TOOLS.map((t) => [t.key.toLowerCase(), t.id]));
-import { sequenceContext, makeClip, findGap, splitClip, rippleDelete, clipEnd, probeMedia } from './sequence.js';
+import { sequenceContext, makeClip, findGap, splitClip, rippleDelete, clipEnd, probeMedia, evalProp, hasKeyframes, setKeyframe } from './sequence.js';
 import { placeMatrix } from './compositor.js';
 import { EDITOR_CSS } from './editor-css.js';
 import { createScopes, SCOPES_CSS } from './scopes.js';
@@ -28,9 +28,9 @@ export async function createEditor(ctx, mode) {
     selected: () => seqCtx.seq.clips.filter((c) => (seqCtx.seq.selection || []).includes(c.id)),
     primary: () => { const s = seqCtx.seq; return s.clips.find((c) => c.id === (s.selection || [])[0]) || null; },
     edit: (label, fn, opts) => seqCtx.edit(label, fn, inspectorInput ? { merge: true, ...opts, soft: true } : opts),
-    refresh: () => { timeline.render(); engine.requestRender(); renderInspector(); },
+    refresh: () => { syncSize(); timeline.render(); engine.requestRender(); renderInspector(); },
     addAsset, addText, addGenerated, splitAtPlayhead, deleteSelected, select: (ids) => timeline.select(ids),
-    setTool: (t) => { tool = t; overlayDraw(); E.onTool?.(t); },
+    setTool: (t) => { tool = t; overlayDraw(); updateEmpty(); E.onTool?.(t); },
     get tool() { return tool; }, frameBlob, toast,
   };
 
@@ -82,10 +82,14 @@ export async function createEditor(ctx, mode) {
   engine.on((ev) => {
     if (ev.type === 'time' || ev.type === 'frame') { timeEl.textContent = fmtTime(engine.time, seqCtx.seq.fps); if (ev.type === 'time') timeline.setTime(engine.time, engine.playing); seqCtx.seq.playhead = engine.time; overlayDraw(); }
     if (ev.type === 'frame') scopes.onFrame();
+    if (ev.type === 'time') E.onTime?.(engine.time);
     if (ev.type === 'play') { clear(playBtn).append(icon('pause', 16)); }
     if (ev.type === 'pause' || ev.type === 'ended') { clear(playBtn).append(icon('play', 16)); }
   });
-  const onSeqChange = (reason, opts) => { if (shell.current !== mode) return; durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); if (reason !== 'drag') timeline.render(); engine.requestRender(); if (opts?.soft) softDirty = true; else renderInspector(); updateEmpty(); overlayDraw(); E.onSeqChange?.(reason, opts); };
+  // the project size can change (settings, Smart reframe, undo): keep the engine and the preview box in step
+  let sizeKey = '';
+  const syncSize = () => { const s = seqCtx.seq; const k = s.w + 'x' + s.h; if (k === sizeKey) return; sizeKey = k; engine.applySize(); fitPreview(); };
+  const onSeqChange = (reason, opts) => { if (shell.current !== mode) return; syncSize(); durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); if (reason !== 'drag') timeline.render(); engine.requestRender(); if (opts?.soft) softDirty = true; else renderInspector(); updateEmpty(); overlayDraw(); E.onSeqChange?.(reason, opts); };
   let unsub = seqCtx.on(onSeqChange);
 
   /* ---------- Preview sizing & on-canvas transform ---------- */
@@ -94,7 +98,9 @@ export async function createEditor(ctx, mode) {
     const sc = Math.min((r.width - 24) / s.w, (r.height - 24) / s.h); const w = Math.max(1, s.w * sc), hh = Math.max(1, s.h * sc);
     for (const c of [preview, overlay]) { c.style.width = w + 'px'; c.style.height = hh + 'px'; }
     previewBox.style.width = w + 'px'; previewBox.style.height = hh + 'px';
-    overlay.width = Math.round(w * devicePixelRatio); overlay.height = Math.round(hh * devicePixelRatio); overlayDraw();
+    const ow = Math.round(w * devicePixelRatio), oh = Math.round(hh * devicePixelRatio);
+    if (overlay.width !== ow || overlay.height !== oh) { overlay.width = ow; overlay.height = oh; } // resizing clears it
+    overlayDraw();
   }
   new ResizeObserver(fitPreview).observe(previewArea);
   const overlayDraw = rafThrottle(() => {
@@ -141,46 +147,54 @@ export async function createEditor(ctx, mode) {
     for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) if (near(at((a * L.w) / 2, (b * L.h) / 2))) return 'scale';
     return null;
   }
+  /** The clip's box on the preview as it looks now (keyframes, animations and wiggle included). */
   function layerGeom(c) {
-    const s = seqCtx.seq; let sw = s.w, sh = s.h;
-    if (c.type === 'video') { const m = engine.media.get(c.id); if (m?.el.videoWidth) { sw = m.el.videoWidth; sh = m.el.videoHeight; } }
-    if (c.type === 'image') { const b = engine.images.get(c.assetId); if (b) { sw = b.width; sh = b.height; } }
-    if (c.type === 'text') { return textBox(c); }
-    const { rect } = placeMatrix({ sw, sh, transform: c.transform, fit: c.fit || 'contain', crop: c.crop }, s.w, s.h); return rect;
+    const s = seqCtx.seq; const lt = localNow(c); const tr = engine.clipTransform(c, lt);
+    if (c.type === 'text') { return textBox(c, tr); }
+    const z = engine.layerSize(c, lt);
+    const { rect } = placeMatrix({ sw: z.sw, sh: z.sh, transform: tr, fit: z.fit, crop: c.crop }, s.w, s.h); return rect;
   }
-  function textBox(c) {
+  const localNow = (c) => clamp(engine.time - c.start, 0, c.dur);
+  /** Position, size and turn before animations, at the playhead (keyframed values where there are keyframes). */
+  const baseTransform = (c) => { const lt = localNow(c), b = c.transform || {}; return { x: evalProp(c, 'transform.x', lt, b.x || 0), y: evalProp(c, 'transform.y', lt, b.y || 0), scale: evalProp(c, 'transform.scale', lt, b.scale ?? 1), rotation: evalProp(c, 'transform.rotation', lt, b.rotation || 0) }; };
+  /** Change a transform value: sets a keyframe at the playhead when that value is animated. */
+  const putTransform = (c, k, v) => { c.transform ||= { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 }; if (hasKeyframes(c, 'transform.' + k)) setKeyframe(c, 'transform.' + k, localNow(c), v); else c.transform[k] = v; };
+  E.putTransform = putTransform; E.layerGeom = (c) => layerGeom(c);
+  function textBox(c, tr = c.transform || {}) {
     const s = seqCtx.seq; const t = c.text || {}; const cx0 = document.createElement('canvas').getContext('2d'); const size = (t.size || 96) * (s.h / 1080);
     cx0.font = `${t.weight || 700} ${size}px Inter, sans-serif`; const lines = String(t.content || '').split('\n'); const w = Math.max(...lines.map((l) => cx0.measureText(t.upper ? l.toUpperCase() : l).width), 40) + size * 0.6; const hh = lines.length * size * 1.18 + size * 0.4;
     const align = t.align || 'center'; const px = (t.x ?? (align === 'center' ? 0.5 : align === 'right' ? 0.93 : 0.07)) * s.w; const py = (t.y ?? 0.5) * s.h;
-    const cx = (align === 'center' ? px : align === 'right' ? px - w / 2 : px + w / 2) + (c.transform?.x || 0); const cyDown = py + (c.transform?.y || 0);
-    return { cx, cy: s.h - cyDown, w: w * (c.transform?.scale ?? 1), h: hh * (c.transform?.scale ?? 1), rot: c.transform?.rotation || 0 };
+    const cx = (align === 'center' ? px : align === 'right' ? px - w / 2 : px + w / 2) + (tr.x || 0); const cyDown = py + (tr.y || 0);
+    return { cx, cy: s.h - cyDown, w: w * (tr.scale ?? 1), h: hh * (tr.scale ?? 1), rot: tr.rotation || 0 };
   }
   overlay.addEventListener('pointerdown', (e) => {
     if (tool !== 'select' && tool !== 'move') { E.onPreviewPointer?.(e, toSeq(e)); return; }
+    if (E.onPreviewPointerSelect?.(e, toSeq(e))) return; // e.g. dragging a mask point in Effects
     const c = E.primary(); if (!c || c.type === 'audio') return;
-    const s = seqCtx.seq; const k = s.w / overlay.getBoundingClientRect().width; const t0 = { scale: 1, rotation: 0, x: 0, y: 0, ...(c.transform || {}) };
+    const s = seqCtx.seq; const k = s.w / overlay.getBoundingClientRect().width; const t0 = baseTransform(c);
     const p0 = toSeq(e); const handle = c.follow ? null : handleAt(c, p0); const L = layerGeom(c); const center = L ? { x: L.cx, y: s.h - L.cy } : p0;
     let started = false;
     dragHelper(e, (dx, dy, ev) => {
       if (!started) { seqCtx.history.checkpoint(handle === 'scale' ? 'Resize on preview' : handle === 'rotate' ? 'Rotate on preview' : 'Move on preview', { merge: false }); started = true; }
       c.transform ||= { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
       const p = toSeq(ev);
-      if (handle === 'scale') { const d0 = Math.hypot(p0.x - center.x, p0.y - center.y) || 1; c.transform.scale = clamp(Math.round(t0.scale * (Math.hypot(p.x - center.x, p.y - center.y) / d0) * 1000) / 1000, 0.05, 20); }
-      else if (handle === 'rotate') { let r = (t0.rotation || 0) + ((Math.atan2(p.y - center.y, p.x - center.x) - Math.atan2(p0.y - center.y, p0.x - center.x)) * 180) / Math.PI; r = ((r + 540) % 360) - 180; if (ev.shiftKey) r = Math.round(r / 15) * 15; c.transform.rotation = Math.round(r * 10) / 10; }
-      else if (ev.shiftKey) c.transform.scale = clamp(t0.scale * Math.exp(-dy * 0.005), 0.05, 20);
-      else { c.transform.x = Math.round(t0.x + dx * k); c.transform.y = Math.round(t0.y + dy * k); }
+      if (handle === 'scale') { const d0 = Math.hypot(p0.x - center.x, p0.y - center.y) || 1; putTransform(c, 'scale', clamp(Math.round(t0.scale * (Math.hypot(p.x - center.x, p.y - center.y) / d0) * 1000) / 1000, 0.05, 20)); }
+      else if (handle === 'rotate') { let r = (t0.rotation || 0) + ((Math.atan2(p.y - center.y, p.x - center.x) - Math.atan2(p0.y - center.y, p0.x - center.x)) * 180) / Math.PI; r = ((r + 540) % 360) - 180; if (ev.shiftKey) r = Math.round(r / 15) * 15; putTransform(c, 'rotation', Math.round(r * 10) / 10); }
+      else if (ev.shiftKey) putTransform(c, 'scale', clamp(t0.scale * Math.exp(-dy * 0.005), 0.05, 20));
+      else { putTransform(c, 'x', Math.round(t0.x + dx * k)); putTransform(c, 'y', Math.round(t0.y + dy * k)); }
       engine.requestRender(); overlayDraw();
     }, () => { if (started) { seqCtx.changed('transform'); } });
   });
   overlay.addEventListener('pointermove', (e) => {
     if (tool !== 'select' && tool !== 'move') { overlay.style.cursor = 'crosshair'; if (!e.buttons) E.onPreviewHover?.(toSeq(e), e); return; }
-    if (e.buttons) return; const c = E.primary(); const hnd = c && c.type !== 'audio' && !c.follow ? handleAt(c, toSeq(e)) : null;
+    if (e.buttons) return; const hov = E.onPreviewHoverSelect?.(toSeq(e)); if (hov) { overlay.style.cursor = hov; return; }
+    const c = E.primary(); const hnd = c && c.type !== 'audio' && !c.follow ? handleAt(c, toSeq(e)) : null;
     overlay.style.cursor = hnd === 'scale' ? 'nwse-resize' : hnd === 'rotate' ? 'grab' : c && c.type !== 'audio' ? 'move' : '';
   });
   overlay.addEventListener('pointerleave', () => E.onPreviewHover?.(null));
   overlay.addEventListener('dblclick', () => { const c = E.primary(); if (c?.type === 'text') focusTextEditor(); });
   overlay.addEventListener('contextmenu', (e) => { e.preventDefault(); if (E.onPreviewContext) return E.onPreviewContext(e); const c = E.primary(); if (c) contextMenu(e, clipMenu(c)); });
-  overlay.addEventListener('wheel', (e) => { const c = E.primary(); if (!c || !e.altKey) return; e.preventDefault(); seqCtx.edit('Scale', () => { c.transform.scale = clamp((c.transform.scale || 1) * Math.exp(-e.deltaY * 0.002), 0.05, 20); }); }, { passive: false });
+  overlay.addEventListener('wheel', (e) => { const c = E.primary(); if (!c || !e.altKey) return; e.preventDefault(); seqCtx.edit('Scale', () => { putTransform(c, 'scale', clamp(baseTransform(c).scale * Math.exp(-e.deltaY * 0.002), 0.05, 20)); }, { merge: true }); }, { passive: false });
   const toSeq = (e) => { const r = overlay.getBoundingClientRect(); const s = seqCtx.seq; return { x: ((e.clientX - r.left) / r.width) * s.w, y: ((e.clientY - r.top) / r.height) * s.h }; };
   E.toSeq = toSeq; E.redrawOverlay = () => overlayDraw();
 
@@ -303,13 +317,14 @@ export async function createEditor(ctx, mode) {
   /* ---------- Empty state ---------- */
   const empty = h('div.ed-empty');
   function updateEmpty() {
-    const has = seqCtx.seq.clips.length > 0; empty.style.display = has ? 'none' : '';
+    const has = seqCtx.seq.clips.length > 0 || tool === 'draw'; empty.style.display = has ? 'none' : ''; // drawing a shape needs the preview
   }
   previewArea.append(empty);
 
   /* ---------- Keyboard ---------- */
   window.addEventListener('keydown', (e) => {
     if (shell.current !== mode || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing), .palette-backdrop')) return;
+    if (E.onKeyFirst?.(e)) { e.preventDefault(); return; } // e.g. the pen tool in Effects (Enter, Esc, Backspace)
     const k = e.key;
     if (k === ' ') { e.preventDefault(); engine.toggle(); }
     else if (k === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? engine.seek(engine.time - 1) : step(-1); }
@@ -347,7 +362,7 @@ export async function createEditor(ctx, mode) {
   }
 
   const api = {
-    E, el, toolbar, left, right, previewArea, timeline, mediaHost, empty, renderMedia, renderInspector, fitPreview, overlayDraw, clipMenu, importMedia, editFrameInPhoto,
+    E, el, toolbar, left, right, previewArea, timeline, tlWrap, mediaHost, empty, renderMedia, renderInspector, fitPreview, overlayDraw, clipMenu, importMedia, editFrameInPhoto,
     show() { seqCtx = sequenceContext(project); fitPreview(); timeline.render(); renderMedia(); renderInspector(); updateEmpty(); durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); engine.seek(seqCtx.seq.playhead || 0); },
     hide() { engine.pause(); },
     undo() { const l = seqCtx.history.undo(); if (l) toast('Undid ' + l, { ms: 1200 }); },
