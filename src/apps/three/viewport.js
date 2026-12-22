@@ -76,7 +76,8 @@ export class Viewport {
     let reselect = false;
     for (const rec of doc.objects) {
       let o = this.objects.get(rec.id); const sig = sigOf(rec);
-      if (!o || this.sigs.get(rec.id) !== sig) {
+      if (o && this.tool?.holds?.(rec.id)) { /* Sculpt mode shows its own live shape: no rebuild until it is done */ }
+      else if (!o || this.sigs.get(rec.id) !== sig) {
         const fresh = buildObject(rec, ctx);
         if (o) { const kids = o.children.filter((c) => c.userData.id); kids.forEach((k) => fresh.add(k)); this.disposeObject(o); o.parent?.remove(o); }
         o = fresh; this.objects.set(rec.id, o); this.sigs.set(rec.id, sig); this.content.add(o); this.tool?.rebuilt?.(rec.id, o);

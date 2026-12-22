@@ -88,6 +88,8 @@ export function encodeMesh(m) {
   const fs = new Uint32Array(n); let k = 0; for (const f of m.f) { fs[k++] = f.length; for (const i of f) fs[k++] = i; }
   return { v: toB64(new Uint8Array(pos.buffer)), f: toB64(new Uint8Array(fs.buffer)) };
 }
+/** Just the points, from a flat Float32Array [x, y, z, …] (sculpting changes points but never faces). */
+export function encodePoints(pos) { const f = pos instanceof Float32Array ? pos : Float32Array.from(pos); return toB64(new Uint8Array(f.buffer, f.byteOffset, f.byteLength)); }
 export function decodeMesh(g) {
   if (!g?.v || !g?.f) return { v: [], f: [] };
   let pb, fb; try { pb = fromB64(g.v); fb = fromB64(g.f); } catch { return { v: [], f: [] }; }

@@ -12,6 +12,7 @@ import { Viewport } from './viewport.js';
 import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh } from './build.js';
 import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
 import { createEditMode } from './edit-mode.js';
+import { createSculptMode } from './sculpt-mode.js';
 import { BEHAVIORS } from './runtime.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
@@ -27,7 +28,7 @@ const CSS = `
 .se-toolbar > * { flex-shrink: 0; }
 @container (max-width: 940px) { .se-toolbar .se-tb-minor > span { display: none; } .se-toolbar .se-tb-minor { padding-left: 7px; padding-right: 7px; } }
 @container (max-width: 740px) { .se-toolbar .btn:not(.btn-primary) > span { display: none; } .se-toolbar .btn:not(.btn-primary) { padding-left: 7px; padding-right: 7px; } }
-.se-view { flex: 1; position: relative; min-height: 120px; background: #15171b; }
+.se-view { flex: 1; position: relative; min-height: 120px; background: #15171b; container: se-view / inline-size; }
 .se-view > canvas { position: absolute; inset: 0; }
 .se-overlay { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; z-index: 2; }
 .se-overlay .btn { background: rgba(20,22,27,.72); color: #e7e9ee; border-color: rgba(255,255,255,.08); backdrop-filter: blur(6px); }
@@ -105,15 +106,16 @@ export function createSceneEditor(ctx, opts = {}) {
   const sceneBtn = h('button.chip', { type: 'button', onclick: (e) => dropdown(e.currentTarget, sceneMenu(), { minWidth: 250 }) });
   const modeSeg = segmented({ options: [{ value: 'translate', icon: 'move', title: 'Move (W)' }, { value: 'rotate', icon: 'rotate-3d', title: 'Rotate (E)' }, { value: 'scale', icon: 'scaling', title: 'Scale (R)' }], value: 'translate', onChange: (v) => vp.setMode(v) });
   const snapBtn = button({ icon: 'magnet', title: 'Snap to grid and 15° steps', variant: 'ghost', size: 'sm', onClick: () => { const on = !vp.snap; vp.setSnap(on); snapBtn.classList.toggle('active', on); } });
-  const editBtn = button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit the selected shape point by point (Tab)', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool ? tool.exit() : editMode.enter(selId)) });
+  const editBtn = button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit the selected shape point by point (Tab)', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool?.name === 'edit' ? tool.exit() : editMode.enter(selId)) });
+  const sculptBtn = button({ icon: 'brush', label: 'Sculpt', title: 'Sculpt the selected shape with brushes, like clay', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool?.name === 'sculpt' ? tool.exit() : sculptMode.enter(selId)) });
   const toolbar = h('div.se-toolbar', sceneBtn, sep(), iconBtn('undo-2', 'Undo', () => undo(), { size: 'sm' }), iconBtn('redo-2', 'Redo', () => redo(), { size: 'sm' }), sep(),
-    button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn, editBtn);
+    button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn, editBtn, sculptBtn);
   const toolbarRight = h('div.row', { style: 'gap:4px;margin-left:auto' });
   toolbar.append(...(opts.toolbarItems?.() || []), toolbarRight); toolbarRight.append(...(opts.toolbarRight?.() || []));
   const HINT = 'Drag to orbit · Right-drag to pan · Scroll to zoom · Click to select';
   const hint = h('div.se-hint', HINT);
   let tool = null; // Edit mode or Sculpt mode while one is on
-  function setTool(t) { tool = t; editBtn.classList.toggle('active', !!t); renderRight(); status(); }
+  function setTool(t) { tool = t; editBtn.classList.toggle('active', t?.name === 'edit'); sculptBtn.classList.toggle('active', t?.name === 'sculpt'); renderRight(); status(); }
   function setHint(text) { hint.textContent = text || HINT; }
   const overlay = h('div.se-overlay',
     iconBtn('focus', 'Frame selection (F)', () => vp.frame(selId), { size: 'sm' }),
@@ -187,7 +189,7 @@ export function createSceneEditor(ctx, opts = {}) {
     clear(sceneBtn).append(icon(mode === 'engine' ? 'gamepad-2' : 'box', 14), h('span', doc.name), icon('chevron-down', 12));
     renderTree(); renderRight(); status(); tool?.refresh?.();
   }
-  function status() { const s = rec(selId); editBtn.disabled = !tool && s?.type !== 'mesh'; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
+  function status() { const s = rec(selId); editBtn.disabled = sculptBtn.disabled = !tool && s?.type !== 'mesh'; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
   function select(id) { if (tool && id !== tool.id) tool.exit(); extra.clear(); selId = id && rec(id) ? id : null; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
   /* ---------- Several selected objects ---------- */
   const selIds = () => [selId, ...extra].filter((x) => x && rec(x));
@@ -331,6 +333,7 @@ export function createSceneEditor(ctx, opts = {}) {
       '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection },
       '-', { label: `Delete all ${n}`, icon: 'trash-2', danger: true, shortcut: 'Del', onClick: removeSelected }];
     return [r.type === 'mesh' ? { label: 'Edit shape', icon: 'pen-tool', shortcut: 'Tab', onClick: () => editMode.enter(r.id) } : null,
+      r.type === 'mesh' ? { label: 'Sculpt', icon: 'brush', onClick: () => sculptMode.enter(r.id) } : null,
       r.type === 'mesh' && r.modifiers?.length ? { label: 'Apply modifiers', icon: 'check', title: 'Make the modifiers part of the shape', onClick: () => applyMods(r, r.modifiers.length - 1) } : null,
       r.type === 'mesh' ? '-' : null,
       { label: 'Rename…', icon: 'pencil', onClick: () => rename(r) }, { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(r.id) }, { label: 'Focus', icon: 'focus', shortcut: 'F', onClick: () => vp.frame(r.id) },
@@ -400,7 +403,8 @@ export function createSceneEditor(ctx, opts = {}) {
     if (kind === 'mesh') {
       const st = meshStats(baseMesh(r.geometry));
       return sec('Shape', h('div.small.muted', `${st.verts} points · ${st.faces} faces · ${st.tris} triangles${r.modifiers?.some((m) => m.enabled !== false) ? ' (before modifiers)' : ''}`),
-        h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit points, edges and faces (Tab)', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) })),
+        h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit points, edges and faces (Tab)', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) }),
+          button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) })),
         field('Shading', segmented({ options: [{ value: 'auto', label: 'Auto' }, { value: 'smooth', label: 'Smooth' }, { value: 'flat', label: 'Flat' }], value: r.geometry.shading || 'auto', onChange: (v) => edit('Shading', () => { r.geometry = { ...r.geometry, shading: v }; }) })));
     }
     const params = r.geometry.params ||= {}; const defs = PRIMITIVES[kind]?.params || {};
@@ -412,7 +416,8 @@ export function createSceneEditor(ctx, opts = {}) {
       return field(PARAM_LABELS[k] || k, num({ value: v, step: integer ? 1 : 0.05, min: integer ? (k === 'seed' ? 0 : 1) : 0, onChange: set }));
     });
     return sec('Shape', h('div.se-grid2', ...rows), kind === 'terrain' ? button({ label: 'New random landscape', icon: 'dices', size: 'sm', onClick: () => edit('Terrain', () => { r.geometry = { ...r.geometry, params: { ...params, seed: Math.floor(Math.random() * 10000) } }; }) }) : null,
-      h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Move points, edges and faces, extrude, bevel and more (Tab). The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) })));
+      h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Move points, edges and faces, extrude, bevel and more (Tab). The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) }),
+        button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay. The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) })));
   }
   /* ---------- Modifiers: changes on top of a shape that can be turned off, reordered or applied ---------- */
   const rid = () => 'mod_' + Math.random().toString(36).slice(2, 9);
@@ -548,7 +553,7 @@ export function createSceneEditor(ctx, opts = {}) {
   window.addEventListener('keydown', (e) => {
     if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (opts.keyGuard?.(e)) return;
-    if (tool && !e.defaultPrevented && tool.key?.(e)) return; // a suite shortcut already handled it (e.g. Ctrl+Shift+I)
+    if (tool && (e.defaultPrevented || tool.key?.(e))) return; // a suite shortcut already handled it (e.g. Ctrl+Shift+I)
     const k = e.key.toLowerCase();
     if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); if (rec(selId)?.type === 'mesh') editMode.enter(selId); else toast('Select a shape, then press Tab to edit it point by point.', { ms: 2200 }); return; }
     if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(topSelected()); }
@@ -618,8 +623,9 @@ export function createSceneEditor(ctx, opts = {}) {
     acceptFiles, applyTexture, addImagePlane, addModel, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
     get scenes() { return st.scenes; }, history,
-    setTool, hint: setHint, refreshPanel: () => renderRight(), get tool() { return tool; }, get editMode() { return editMode; }, view,
+    setTool, hint: setHint, refreshPanel: () => renderRight(), get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, view,
   };
   const editMode = createEditMode(E);
+  const sculptMode = createSculptMode(E);
   return E;
 }

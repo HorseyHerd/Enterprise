@@ -9,7 +9,7 @@ import * as M from './mesh.js';
 import { baseMesh, meshGeometry, activeModifiers } from './build.js';
 
 const CSS = `
-.em-bar { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 3px; align-items: center; padding: 4px 6px; background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; z-index: 3; box-shadow: 0 6px 20px rgba(0,0,0,.28); max-width: calc(100% - 180px); overflow-x: auto; }
+.em-bar { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: max-content; display: flex; gap: 3px; align-items: center; padding: 4px 6px; background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; z-index: 3; box-shadow: 0 6px 20px rgba(0,0,0,.28); max-width: calc(100% - 180px); overflow-x: auto; }
 .em-bar .sep { height: 18px; }
 .em-bar .em-title { font-size: 12px; font-weight: 600; padding: 0 6px 0 2px; white-space: nowrap; color: var(--accent); }
 .em-adjust { position: absolute; left: 10px; bottom: 36px; width: 250px; background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px 10px; z-index: 3; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.28); }
@@ -134,8 +134,8 @@ export const OPS = {
 function innerEdges(m, faces) { const em = M.edgeMap(m); const out = new Set(); for (const [k, e] of em) if (e.faces.length === 2 && faces.has(e.faces[0]) && faces.has(e.faces[1])) out.add(k); return out; }
 
 /** Depth test in a shader: packs the distance from the camera into a color, so visibility checks need no extra libraries. */
-const DEPTH_VS = 'varying float vD; void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vD = -mv.z; gl_Position = projectionMatrix * mv; }';
-const DEPTH_FS = 'uniform float uNear; uniform float uFar; varying float vD; void main() { float d = clamp((vD - uNear) / (uFar - uNear), 0.0, 0.99999); vec3 enc = fract(d * vec3(1.0, 255.0, 65025.0)); enc -= enc.yzz * vec3(1.0 / 255.0, 1.0 / 255.0, 0.0); gl_FragColor = vec4(enc, 1.0); }';
+export const DEPTH_VS = 'varying float vD; void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vD = -mv.z; gl_Position = projectionMatrix * mv; }';
+export const DEPTH_FS = 'uniform float uNear; uniform float uFar; varying float vD; void main() { float d = clamp((vD - uNear) / (uFar - uNear), 0.0, 0.99999); vec3 enc = fract(d * vec3(1.0, 255.0, 65025.0)); enc -= enc.yzz * vec3(1.0 / 255.0, 1.0 / 255.0, 0.0); gl_FragColor = vec4(enc, 1.0); }';
 
 let dotTex = null;
 function dotTexture() {
