@@ -106,7 +106,7 @@ function autoFilters(name = '') {
 
 /* ---------- Native menu ---------- */
 const send = (action) => () => win?.webContents.send('enterprise:menu', action);
-const APPS = [['ai', 'Enterprise AI'], ['video', 'Enterprise Video'], ['effects', 'Enterprise Effects'], ['photo', 'Enterprise Photo'], ['design', 'Enterprise Design'], ['3d', 'Enterprise 3D'], ['audio', 'Enterprise Music'], ['code', 'Enterprise Code'], ['engine', 'Enterprise Engine'], ['server', 'Enterprise Server'], ['writings', 'Enterprise Writings'], ['sheets', 'Enterprise Spreadsheets'], ['presents', 'Enterprise Presents'], ['pdf', 'Enterprise PDF'], ['plan', 'Enterprise Plan']];
+const APPS = [['ai', 'Enterprise AI'], ['video', 'Enterprise Video'], ['effects', 'Enterprise Effects'], ['photo', 'Enterprise Photo'], ['design', 'Enterprise Design'], ['3d', 'Enterprise 3D'], ['audio', 'Enterprise Music'], ['code', 'Enterprise Code'], ['engine', 'Enterprise Engine'], ['server', 'Enterprise Server'], ['writings', 'Enterprise Writings'], ['sheets', 'Enterprise Spreadsheets'], ['presents', 'Enterprise Presents'], ['pdf', 'Enterprise PDF'], ['plan', 'Enterprise Plan'], ['diagrams', 'Enterprise Diagrams']];
 function buildMenu() {
   const template = [
     ...(isMac ? [{ label: 'Enterprise', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'Cmd+,', click: send('settings') }, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : []),

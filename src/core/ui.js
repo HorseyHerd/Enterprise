@@ -247,9 +247,12 @@ export function modal({ title, body, actions = [], width = 480, onClose, closabl
 
 export function ask({ title = 'Enter a value', label, value = '', placeholder = '', okLabel = 'OK', multiline = false } = {}) {
   return new Promise((resolve) => {
-    let done = false;
-    const inp = multiline ? textArea({ value, placeholder, rows: 6 }) : textInput({ value, placeholder });
-    const m = modal({
+    let done = false, m = null;
+    // The input keeps keys to itself (so app shortcuts don't fire while typing), so Enter, Ctrl+Enter and Escape are handled here.
+    const ok = () => m?.box.querySelector('.modal-foot .btn-primary')?.click();
+    const inp = multiline ? textArea({ value, placeholder, rows: 6 }) : textInput({ value, placeholder, onEnter: ok });
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); m?.close(); } else if (multiline && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ok(); } });
+    m = modal({
       title, width: 420, body: h('div.stack', label ? h('div.muted', label) : null, inp),
       actions: [{ label: 'Cancel', onClick: () => { done = true; resolve(null); } }, { label: okLabel, primary: true, onClick: () => { done = true; resolve(inp.value); } }],
       onClose: () => { if (!done) resolve(null); },

@@ -98,6 +98,14 @@ export const QUESTIONS = [
     context: (v) => ({ yes: 'On Plan boards they prefer older finished tasks hidden.', no: 'On Plan boards they want to see every finished task.' })[v],
   },
   {
+    id: 'diagrams.detail', app: 'diagrams', label: 'Detail in AI-drawn diagrams (Diagrams)', after: { event: 'diagrams.draw', count: 1 },
+    text: 'When AI drafts a diagram for you, how much should it put in?',
+    options: [{ value: 'brief', label: 'Just the main steps' }, { value: 'balanced', label: 'A balance' }, { value: 'detailed', label: 'Lots of detail' }],
+    why: 'The next diagrams AI drafts will have about that many steps or topics. This diagram stays as it is.',
+    learned: (v) => ({ brief: 'AI drafts will keep to the main steps.', balanced: 'AI drafts will be balanced.', detailed: 'AI drafts will go into detail.' })[v],
+    context: (v) => ({ brief: 'When drawing diagrams for them, keep to the main steps (few shapes).', balanced: 'When drawing diagrams for them, use a moderate number of steps.', detailed: 'When drawing diagrams for them, include detailed steps and branches.' })[v],
+  },
+  {
     id: 'ai.answerLength', app: '*', label: 'Length of AI answers', after: { event: 'ai.reply', count: 3 },
     text: 'Do you like my answers short or detailed?',
     options: [{ value: 'short', label: 'Short' }, { value: 'detailed', label: 'Detailed' }, { value: 'depends', label: 'Depends on the question' }],

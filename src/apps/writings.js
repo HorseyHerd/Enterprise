@@ -291,7 +291,8 @@ export default async function create(ctx) {
       else if (p.kind === 'html') { if (!doc) newDoc('<p><br></p>', p.title || 'Untitled'); ensureCaret(true); exec('insertHTML', sanitizeHtml(p.html)); }
     },
     sendTargets: () => doc ? [{ app: 'presents', label: 'Turn this document into slides', run: () => shell.send('presents', { kind: 'outline', title: titleOf(), slides: outlineSlides(page) }) },
-      { app: 'plan', label: 'Make tasks from the lists in this document', run: () => { const items = [...page.querySelectorAll('li')].filter((li) => !li.querySelector('li')).map((li) => ({ title: li.textContent.trim().slice(0, 200), done: li.classList.contains('done') })).filter((x) => x.title); if (!items.length) { toast('Add a bulleted list or a checklist first. Each item becomes a task.'); return; } shell.send('plan', { kind: 'tasks', title: titleOf(), tasks: items }); } }, { app: 'ai', label: 'Discuss this document with AI', run: () => shell.send('ai', { kind: 'ask', text: 'Here is my document. Give me feedback.\n\n' + page.innerText.slice(0, 12000) }) }] : [],
+      { app: 'plan', label: 'Make tasks from the lists in this document', run: () => { const items = [...page.querySelectorAll('li')].filter((li) => !li.querySelector('li')).map((li) => ({ title: li.textContent.trim().slice(0, 200), done: li.classList.contains('done') })).filter((x) => x.title); if (!items.length) { toast('Add a bulleted list or a checklist first. Each item becomes a task.'); return; } shell.send('plan', { kind: 'tasks', title: titleOf(), tasks: items }); } }, { app: 'diagrams', label: 'Make a mind map from the headings and lists', run: () => { const text = outlineText(page); if (!text) { toast('Add headings or a bulleted list first. They become the topics of the mind map.'); return; } shell.send('diagrams', { kind: 'outline', title: titleOf(), text }); } },
+      { app: 'ai', label: 'Discuss this document with AI', run: () => shell.send('ai', { kind: 'ask', text: 'Here is my document. Give me feedback.\n\n' + page.innerText.slice(0, 12000) }) }] : [],
     menus: () => [
       { label: 'File', items: [{ label: 'New document…', icon: 'plus', onClick: templatePicker }, { label: 'Import file…', icon: 'upload', onClick: importFile }, '-', ...exportMenu()] },
       { label: 'Insert', items: [{ label: 'Image…', icon: 'image-plus', onClick: () => insertImage() }, { label: 'Table', icon: 'table', onClick: insertTable }, { label: 'Checklist', icon: 'list-checks', onClick: insertChecklist }, { label: 'Divider', icon: 'minus', onClick: () => exec('insertHorizontalRule') }, { label: 'Link…', icon: 'link', onClick: addLink }, { label: 'Date', icon: 'calendar', onClick: () => exec('insertText', new Date().toLocaleDateString(undefined, { dateStyle: 'long' })) }] },
@@ -376,6 +377,16 @@ export function toMarkdown(root) {
   return walk(root).replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
+/** Headings and (nested) lists as a Markdown outline, for a mind map. The title is left out: it becomes the center. */
+function outlineText(root) {
+  const lines = [];
+  const list = (el, d) => { for (const li of el.children) { if (li.tagName !== 'LI') continue; const own = [...li.childNodes].filter((n) => !(n.nodeType === 1 && /^(UL|OL)$/.test(n.tagName))).map((n) => n.textContent).join('').replace(/\s+/g, ' ').trim(); if (own) lines.push('  '.repeat(d) + '- ' + own.slice(0, 120)); for (const sub of li.children) if (/^(UL|OL)$/.test(sub.tagName)) list(sub, d + 1); } };
+  for (const n of root.children) {
+    if (/^H[1-3]$/.test(n.tagName) && !n.classList.contains('title')) { const t = n.textContent.replace(/\s+/g, ' ').trim(); if (t) lines.push('#'.repeat(+n.tagName[1]) + ' ' + t.slice(0, 120)); }
+    else if (n.tagName === 'UL' || n.tagName === 'OL') list(n, 0);
+  }
+  return lines.join('\n');
+}
 function outlineSlides(root) {
   const slides = []; let cur = null;
   for (const n of root.children) {

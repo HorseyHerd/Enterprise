@@ -462,6 +462,9 @@ export default async function create(ctx) {
   if (!st.books.length) { newBook('My spreadsheet'); } else openBook(st.active);
 
   const T = (name, title, description, properties, run, required, mutates = true) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates, summarize: (a) => a.range || Object.keys(a.cells || {}).slice(0, 6).join(', ') });
+  /** The filled part of the current sheet as rows of text (as shown, so dates and money read right). */
+  function sheetRows() { const rows = []; let maxR = 0, maxC = 0; for (const k of Object.keys(sheet.cells)) { const p = parseAddr(k); if (p) { maxR = Math.max(maxR, p.r); maxC = Math.max(maxC, p.c); } } for (let r = 0; r <= Math.min(maxR, 2000); r++) { const row = []; for (let c = 0; c <= Math.min(maxC, 40); c++) row.push(String(formatValue(value(sheet, c, r), sheet.cells[addr(c, r)]?.st) ?? '')); rows.push(row); } return rows; }
+
   return {
     el,
     onShow: () => { draw(); renderCharts(); setTimeout(() => keyTarget.focus({ preventScroll: true }), 30); },
@@ -472,7 +475,8 @@ export default async function create(ctx) {
     receive: (p) => { if (p.kind === 'table') { const b = newBook(p.name || 'Spreadsheet', p.rows || []); const s = b.sheets[0]; for (let c = 0; c < (p.rows?.[0]?.length || 0); c++) if (s.cells[addr(c, 0)]) s.cells[addr(c, 0)].st = { b: true }; invalidate(); renderAll(); } else if (p.kind === 'csv') newBook(p.name || 'Imported', parseCSV(p.csv)); },
     sendTargets: () => book ? [
       { app: 'presents', label: 'Put the selected chart on a slide', run: async () => { const ch = sheet.charts.find((c) => c.id === selChart) || sheet.charts[0]; if (!ch) return toast('Make a chart first.'); const cv = h('canvas'); drawChart(cv, ch.type, chartData(ch), { w: ch.w * 2, h: ch.h * 2, dark: false, scale: 2 }); const blob = await new Promise((r) => cv.toBlob(r)); shell.send('presents', { kind: 'image', blob, name: ch.title || 'Chart' }); } },
-      { app: 'plan', label: 'Make tasks from this sheet (one per row)', run: () => { const rows = []; let maxR = 0, maxC = 0; for (const k of Object.keys(sheet.cells)) { const p = parseAddr(k); if (p) { maxR = Math.max(maxR, p.r); maxC = Math.max(maxC, p.c); } } for (let r = 0; r <= Math.min(maxR, 2000); r++) { const row = []; for (let c = 0; c <= Math.min(maxC, 40); c++) row.push(String(formatValue(value(sheet, c, r), sheet.cells[addr(c, r)]?.st) ?? '')); rows.push(row); } shell.send('plan', { kind: 'table', name: book.name, rows }); } },
+      { app: 'plan', label: 'Make tasks from this sheet (one per row)', run: () => shell.send('plan', { kind: 'table', name: book.name, rows: sheetRows() }) },
+      { app: 'diagrams', label: 'Make an org chart from this sheet (Name, Title, Manager columns)', run: () => shell.send('diagrams', { kind: 'table', name: book.name, rows: sheetRows() }) },
       { app: 'writings', label: 'Insert the selection as a table in a document', run: () => { const rows = []; for (let r = Math.min(sel.r, sel.r2); r <= Math.max(sel.r, sel.r2); r++) { const row = []; for (let c = Math.min(sel.c, sel.c2); c <= Math.max(sel.c, sel.c2); c++) row.push(`<td>${escapeHtml(formatValue(value(sheet, c, r), sheet.cells[addr(c, r)]?.st))}</td>`); rows.push(`<tr>${row.join('')}</tr>`); } shell.send('writings', { kind: 'html', html: `<table><tbody>${rows.join('')}</tbody></table><p><br></p>`, title: book.name }); } },
     ] : [],
     menus: () => [

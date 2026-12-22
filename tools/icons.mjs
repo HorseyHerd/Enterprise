@@ -28,6 +28,7 @@ pill gem diamond flag tree-pine braces variable mouse-pointer-click squares-unit
 trash eighth-notes eighth-note text-align-start text-align-center text-align-end text-align-justify-start file-music rotate-ccw-clock circle-question-mark circle-exclamation-point triangle-exclamation-point list-filter waves-horizontal circle-pause list-indent-increase list-indent-decrease text-wrap link-horizontal link-off mirror-rectangular
 droplets pointer hand-grab sun-dim eclipse file-down file-up image-down image-up blinds chart-area circle-slash layers-plus file-input file-output
 arrow-left-to-line separator-vertical chevrons-left-right scissors-line-dashed sliders-vertical brackets chart-column-big volume-1 circle-gauge chart-scatter swatch-book
+scan-search stethoscope corner-down-right message-square-text git-fork git-commit-horizontal grid-2x2 folder-tree align-vertical-justify-start align-vertical-justify-center align-vertical-justify-end
 squircle pentagon
 calendar-days calendar-range calendar-check calendar-plus calendar-clock calendar-x chart-gantt list-todo list-plus list-filter user-plus circle-user-round tags milestone square-check-big square-check archive funnel
 briefcase graduation-cap party-popper megaphone alarm-clock hourglass paperclip chevrons-up-down chevrons-left chevrons-right layout-list shopping-cart dumbbell heart-pulse square-kanban
