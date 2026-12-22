@@ -3,7 +3,7 @@
 // which run anywhere: double-click the file, put it on a website, or host it with Enterprise Server.
 import { blobToDataURL } from '../../core/dom.js';
 
-const MODULES = ['csg', 'mesh', 'build', 'physics', 'runtime']; // dependency order
+const MODULES = ['csg', 'mesh', 'anim', 'build', 'physics', 'runtime']; // dependency order
 const here = (f) => new URL(f, import.meta.url).href;
 const vendor = (f) => new URL('../../../vendor/three/' + f, import.meta.url).href;
 const textCache = new Map();

@@ -109,7 +109,7 @@ export default async function create(ctx) {
   const bottom = h('div.se-bottom');
   const bottomBody = h('div.en-pane');
   const bottomTitle = h('span.small.muted', { style: 'margin-left:auto' });
-  const bottomTabs = tabs({ items: [{ value: 'console', label: 'Console', icon: 'terminal' }, { value: 'script', label: 'Script', icon: 'code' }, { value: 'blocks', label: 'Blocks', icon: 'blocks' }], value: bottomTab, onChange: (v) => { bottomTab = v; renderBottom(); } });
+  const bottomTabs = tabs({ items: [{ value: 'console', label: 'Console', icon: 'terminal' }, { value: 'script', label: 'Script', icon: 'code' }, { value: 'blocks', label: 'Blocks', icon: 'blocks' }, { value: 'timeline', label: 'Timeline', icon: 'film' }], value: bottomTab, onChange: (v) => { bottomTab = v; renderBottom(); } });
   bottom.append(h('div.en-bottom-head', bottomTabs, bottomTitle, iconBtn('book-open', 'Scripting reference', () => showReference(), { size: 'sm' })), bottomBody);
 
   const consoleEl = h('div.en-console');
@@ -139,8 +139,9 @@ export default async function create(ctx) {
   codeHost.addEventListener('keydown', (e) => e.stopPropagation());
 
   function renderBottom() {
-    clear(bottomBody); const r = E.selected; bottomTabs.set(bottomTab);
-    bottomTitle.textContent = bottomTab === 'console' ? (playing ? 'Game running' : '') : r ? r.name : '';
+    clear(bottomBody); const r = E.selected; bottomTabs.set(bottomTab); if (E.timeline) E.timeline.active = bottomTab === 'timeline';
+    bottomTitle.textContent = bottomTab === 'console' ? (playing ? 'Game running' : '') : bottomTab === 'timeline' ? 'Keyframes play in the game too' : r ? r.name : '';
+    if (bottomTab === 'timeline') { bottomBody.append(E.timeline.el); E.timeline.refresh(); return; }
     if (bottomTab === 'console') { bottomBody.append(h('div.en-scriptbar', button({ icon: 'trash-2', label: 'Clear', size: 'sm', variant: 'ghost', onClick: () => { logs = []; renderConsole(); } }), h('span.small.muted', 'Messages from log(...) and any script errors appear here while the game runs.')), consoleEl); renderConsole(); return; }
     if (!r) { bottomBody.append(h('div.en-empty', 'Select an object in the scene to give it a script or blocks.')); return; }
     if (bottomTab === 'script') {
@@ -227,7 +228,7 @@ export default async function create(ctx) {
     return doc;
   }
   async function play({ players = 1 } = {}) {
-    if (playing) stop(); if (!E.doc) return;
+    if (playing) stop(); if (!E.doc) return; E.timeline?.pause();
     const busy = toast('Starting your game…', { ms: 0 });
     let html; try { html = await gameHTML(compiledScene(), { assets: project.assets.list().concat((project.current.assets || []).filter((a) => a.internal)), getBlob: (id) => project.assets.blob(id), bridge: true }); } catch (e) { busy(); toast('Could not start: ' + e.message, { kind: 'error' }); return; }
     busy(); logs = []; log('info', `▶ ${E.doc.name} started${players > 1 ? ' with 2 players' : ''}`);

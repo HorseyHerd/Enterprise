@@ -1,4 +1,4 @@
-// Enterprise 3D: model scenes from shapes, materials and lights, then render images and turntable videos.
+// Enterprise 3D: model, sculpt and animate scenes, then render images, animation videos and turntables.
 import { h } from '../../core/dom.js';
 import { button, iconBtn, select, dropdown, modal, ask, toast, slider, toggle, sep, progress } from '../../core/ui.js';
 import { ai } from '../../ai/ai.js';
@@ -11,10 +11,9 @@ const SIZES = [['1920x1080', 'HD 1920 × 1080'], ['3840x2160', '4K 3840 × 2160'
 export default async function create(ctx) {
   const { project, shell, platform } = ctx;
   const R = { size: '1920x1080', transparent: false, seconds: 6, video: '1280x720' };
-  let animBtn;
   const E = createSceneEditor(ctx, {
     mode: '3d',
-    toolbarItems: () => [sep(), (animBtn = button({ icon: 'play', label: 'Animate', title: 'Preview animations', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => { E.vp.setAnimating(!E.vp.animating); animBtn.classList.toggle('active', E.vp.animating); } })),
+    toolbarItems: () => [sep(),
       button({ icon: 'sparkles', label: 'AI', title: 'AI helpers', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, aiMenu(), { minWidth: 260 }) })],
     toolbarRight: () => [iconBtn('download', 'Export 3D model', (e) => dropdown(e.currentTarget, E.exportMenu(), { alignRight: true, minWidth: 250 }), { size: 'sm' }), button({ icon: 'aperture', label: 'Render', size: 'sm', variant: 'primary', onClick: () => renderImage() })],
     rightTabs: () => [{ id: 'render', label: 'Render', render: renderPanel }],
@@ -29,6 +28,9 @@ export default async function create(ctx) {
         h('label.row.small', toggle({ value: R.transparent, onChange: (v) => (R.transparent = v) }), 'Transparent background'),
         button({ icon: 'aperture', label: 'Render image', variant: 'primary', onClick: () => renderImage() }),
         h('div.small.muted', 'Renders from the current view with soft shadows, glow and smooth edges.')),
+      sec('Animation video', h('div.small.muted', 'Films the animation on the timeline below, through a camera or from the view you see.'),
+        button({ icon: 'clapperboard', label: 'Render animation…', variant: 'primary', onClick: () => E.renderAnimationDialog() }),
+        h('div.row.wrap', button({ icon: 'camera', label: 'Camera to this view', size: 'sm', title: 'Puts the camera where your view is (a key at the playhead)', onClick: () => E.cameraFromView() }), button({ icon: 'scan-eye', label: 'Look through', size: 'sm', variant: 'ghost', onClick: () => E.toggleLookThrough() }))),
       sec('Turntable video', slider({ label: 'Length', min: 3, max: 20, value: R.seconds, unit: ' s', onInput: (v) => (R.seconds = v) }).el,
         select({ options: [{ value: '1280x720', label: '720p' }, { value: '1920x1080', label: '1080p' }, { value: '1080x1080', label: 'Square' }, { value: '1080x1920', label: 'Vertical (phone)' }], value: R.video, onChange: (v) => (R.video = v) }),
         button({ icon: 'video', label: 'Record turntable', onClick: () => turntable() }),
@@ -121,12 +123,16 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
       ...['box', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'text'].map((k) => ({ id: '3d.add.' + k, title: 'Add ' + PRIMITIVES[k].label.toLowerCase(), icon: PRIMITIVES[k].icon, run: () => E.addObject(newRecord(k)) })),
       { id: '3d.render', title: 'Render image', icon: 'aperture', shortcut: 'F12', run: () => renderImage() },
       { id: '3d.turntable', title: 'Record turntable video', icon: 'video', run: () => turntable() },
+      { id: '3d.animation', title: 'Render animation video', icon: 'clapperboard', shortcut: 'Ctrl+F12', run: () => E.renderAnimationDialog() },
+      { id: '3d.play', title: 'Play or pause the animation', icon: 'play', run: () => E.timeline?.toggle() },
+      { id: '3d.key', title: 'Add a key for the selection (K)', icon: 'diamond', run: () => E.keySelected() },
+      { id: '3d.camera', title: 'Move the camera to this view', icon: 'camera', run: () => E.cameraFromView() },
       { id: '3d.ai', title: 'Build a 3D scene from a description', icon: 'wand-sparkles', run: aiScene },
       { id: '3d.glb', title: 'Export scene as GLB', icon: 'package', run: () => E.exportModel('glb') },
     ],
     aiPlaceholder: 'Ask for objects, materials or lighting…',
-    aiSuggestions: ['Add a red sports car made of blocks', 'Make the lighting feel like sunset', 'Turn the selected object into shiny gold', 'Add a small forest around the center'],
-    aiGuide: 'You help build 3D scenes. Units are meters, y is up and the ground is y=0. Look at the scene with list_objects before changing things. Prefer a few well-placed objects over many. Rotations are in degrees. When the user describes something complex, build it from simple shapes and group-like naming (e.g. "Car body", "Car wheel 1").',
+    aiSuggestions: ['Add a red sports car made of blocks', 'Make the lighting feel like sunset', 'Make the selected object bounce', 'Add a camera that slowly orbits the scene'],
+    aiGuide: 'You help build 3D scenes. Units are meters, y is up and the ground is y=0. Look at the scene with list_objects before changing things. Prefer a few well-placed objects over many. Rotations are in degrees. When the user describes something complex, build it from simple shapes and group-like naming (e.g. "Car body", "Car wheel 1"). To animate, use add_motion for ready-made motions (pop in, bounce, camera orbit…) or set_keyframe with times in seconds; objects move smoothly between keys. set_animation sets the length. Animate cameras the same way, and tell the user they can render the video with Render animation.',
     getContext: () => E.sceneSummary(),
     aiTools: () => [...E.baseTools(),
       T('render_image', 'Render an image', 'Render the current view and open it in Photo. size: e.g. 1920x1080.', { size: { type: 'string' } }, async ({ size }) => { if (size && /^\d+x\d+$/.test(size)) R.size = size; await renderImage(); return { ok: true }; })],

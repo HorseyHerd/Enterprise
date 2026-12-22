@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { EffectComposer, RenderPass, UnrealBloomPass, OutputPass } from 'three/addons';
 import { buildObject, setupEnvironment, loadFont, newRecord, PRIMITIVES, DEG } from './build.js';
 import { Physics } from './physics.js';
+import { applyAnimated, animSettings } from './anim.js';
 
 /* ============================== No-code behaviors ============================== */
 export const BEHAVIORS = {
@@ -282,7 +283,8 @@ export class Game {
     const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight;
     this.camera = new THREE.PerspectiveCamera(60, w / h, 0.05, 2000);
     const camRec = doc.objects.find((o) => o.type === 'camera' && o.camera?.main !== false);
-    if (camRec) { this.camera.position.fromArray(camRec.position); this.camera.rotation.set(...camRec.rotation.map((v) => v * DEG)); this.camera.fov = camRec.camera?.fov || 60; this.camera.updateProjectionMatrix(); }
+    this.camRec = camRec || null; this.camKeysOff = false; // a keyed game camera plays its moves until a script takes the camera
+    if (camRec) { this.camera.position.fromArray(camRec.position); this.camera.rotation.set(...camRec.rotation.map((v) => v * DEG)); this.camera.fov = camRec.camera?.fov || 60; this.camera.updateProjectionMatrix(); if (camRec.keys) applyAnimated(this.camera, camRec, 0); }
     else { this.camera.position.fromArray(doc.camera?.position || [6, 5, 8]); this.camera.lookAt(new THREE.Vector3().fromArray(doc.camera?.target || [0, 0, 0])); }
     this.camCtl = null; this.shake = { amount: 0, time: 0 };
     // Build objects in parent order.
@@ -304,6 +306,7 @@ export class Game {
   }
   addEntity(o, rec, { scripts = true } = {}) {
     const e = new Entity(this, o, rec); this.entities.push(e); this.byId.set(rec.id, e);
+    if (rec.keys) applyAnimated(o, rec, 0); // start where the animation starts (the record holds the editor's playhead pose)
     this.addBody(e, rec);
     if (scripts) {
       for (const b of rec.behaviors || []) { const inst = makeBehavior(this, e, b); if (inst) e.scripts.push(inst); }
@@ -317,7 +320,7 @@ export class Game {
     if (rec.type !== 'mesh' && rec.type !== 'model') return;
     let body = rec.physics?.body || 'auto';
     const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'chase');
-    if (body === 'auto') body = hasPlayer ? 'dynamic' : (rec.behaviors || []).some((b) => b.type === 'collectible' || b.type === 'goal') ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') ? 'kinematic' : rec.visible === false ? 'none' : 'static';
+    if (body === 'auto') body = hasPlayer ? 'dynamic' : (rec.behaviors || []).some((b) => b.type === 'collectible' || b.type === 'goal') ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') || keyedMove(rec) ? 'kinematic' : rec.visible === false ? 'none' : 'static';
     if (body === 'none') return;
     const p = rec.physics || {};
     const shape = p.shape && p.shape !== 'auto' ? p.shape : hasPlayer && rec.geometry?.kind !== 'sphere' ? 'capsule' : 'auto';
@@ -365,10 +368,10 @@ export class Game {
   cameraApi() {
     if (this._camApi) return this._camApi; const g = this;
     return (this._camApi = {
-      follow: (e, o = {}) => { g.camCtl = { mode: 'follow', target: e, distance: o.distance ?? 7, height: o.height ?? 3, yaw: o.yaw ?? Math.atan2(g.camera.position.x - e.position.x, g.camera.position.z - e.position.z), pitch: o.pitch ?? 0.35, smooth: o.smooth ?? 8, mouse: o.mouse !== false }; },
-      firstPerson: (e, o = {}) => { g.camCtl = { mode: 'first', target: e, height: o.height ?? 0.6, yaw: e.rotation.y + Math.PI, pitch: 0 }; e.object.traverse((m) => { if (m.isMesh) m.layers.set(1); }); },
-      topDown: (e, o = {}) => { g.camCtl = { mode: 'top', target: e, height: o.height ?? 14, tilt: o.tilt ?? 6, smooth: o.smooth ?? 6 }; },
-      fixed: (pos, look) => { g.camCtl = null; setVec(g.camera.position, pos); if (look) g.camera.lookAt(look?.object ? look.position : new THREE.Vector3().fromArray?.(look) || look); },
+      follow: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'follow', target: e, distance: o.distance ?? 7, height: o.height ?? 3, yaw: o.yaw ?? Math.atan2(g.camera.position.x - e.position.x, g.camera.position.z - e.position.z), pitch: o.pitch ?? 0.35, smooth: o.smooth ?? 8, mouse: o.mouse !== false }; },
+      firstPerson: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'first', target: e, height: o.height ?? 0.6, yaw: e.rotation.y + Math.PI, pitch: 0 }; e.object.traverse((m) => { if (m.isMesh) m.layers.set(1); }); },
+      topDown: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'top', target: e, height: o.height ?? 14, tilt: o.tilt ?? 6, smooth: o.smooth ?? 6 }; },
+      fixed: (pos, look) => { g.camKeysOff = true; g.camCtl = null; setVec(g.camera.position, pos); if (look) g.camera.lookAt(look?.object ? look.position : new THREE.Vector3().fromArray?.(look) || look); },
       lookAt: (x, y, z) => g.camera.lookAt(x?.object ? x.position : x?.isVector3 ? x : new THREE.Vector3(x, y, z)),
       shake: (amount = 0.3, seconds = 0.3) => { g.shake = { amount, time: seconds, total: seconds }; },
       get position() { return g.camera.position; }, get yaw() { return g.camCtl?.yaw ?? 0; },
@@ -440,13 +443,16 @@ export class Game {
     this.time.dt = dt; this.time.elapsed += dt; this.time.frame++;
     if (this.pending.length) { const list = this.pending; this.pending = []; for (const e of list) { if (e._autoplay) e.playAnimation(0); this.call(e, 'start'); } }
     if (dt > 0) {
+      const st = animSettings(this.doc); const kt = st.loop ? this.time.elapsed % Math.max(1e-3, st.length) : Math.min(this.time.elapsed, st.length); // keyframe time
       for (const e of this.entities.slice()) {
         if (!e.alive) continue;
         this.call(e, 'update', dt);
         if (e._timers.length) for (const t of e._timers.slice()) { t.t -= dt; if (t.t <= 0) { try { t.fn(); } catch (err) { this.reportError(err, e.name); } if (t.once) e._timers.splice(e._timers.indexOf(t), 1); else t.t += t.every; } }
         if (!e.body && e._vel && e._vel.lengthSq()) e.position.addScaledVector(e._vel, dt);
-        if (e.rec.anim?.length) applyAnimDelta(e, this.time.elapsed - dt, this.time.elapsed);
+        if (e.rec.keys && e.keysOn !== false) applyAnimated(e.object, e.rec, kt);
+        if (e.rec.anim?.length) applyAnimDelta(e, this.time.elapsed - dt, this.time.elapsed, e.keysOn !== false ? e.rec.keys : null);
       }
+      if (this.camRec?.keys && !this.camKeysOff && !this.camCtl) applyAnimated(this.camera, this.camRec, kt);
       for (const fn of this.extraUpdates) try { fn(dt); } catch (err) { this.reportError(err, 'update'); }
       this.physics.step(dt);
       for (const e of this.entities) if (e.alive && e.position.y < -60 && e.body?.type === 'dynamic') { if (this.sceneApi().player === e) this.end(false, 'You fell!'); else e.destroy(); }
@@ -482,9 +488,13 @@ const rand = (a, b) => { if (Array.isArray(a)) return a[Math.floor(Math.random()
 const fmt = (v) => { if (v?.isVector3) return `(${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)})`; if (v instanceof Entity) return `[${v.name}]`; if (typeof v === 'object') { try { return JSON.stringify(v); } catch { return String(v); } } return String(v); };
 
 // 3D-app animations (spin, float, …) applied as small per-frame changes so they combine with scripts and physics.
-function applyAnimDelta(e, t0, t1) {
+// keyed objects: moving with keys makes an automatic body kinematic, so moving platforms carry the player
+const keyedMove = (rec) => !!(rec.keys && (rec.keys.position?.length || rec.keys.rotation?.length || rec.keys.scale?.length));
+const LOOP_CH = { spin: 'rotation', bob: 'position', pulse: 'scale', orbit: 'position', sway: 'rotation' };
+function applyAnimDelta(e, t1a, t1, keyed) {
   const o = e.object;
   for (const b of e.rec.anim) {
+    const t0 = keyed?.[LOOP_CH[b.type]]?.length ? 0 : t1a; // keys reset that property every frame: add the loop's whole offset
     const sp = b.speed ?? (b.type === 'spin' ? 90 : b.type === 'orbit' ? 30 : b.type === 'pulse' ? 1 : 0.5);
     if (b.type === 'spin') o.rotation[b.axis || 'y'] += sp * DEG * (t1 - t0);
     else if (b.type === 'bob') o.position.y += (Math.sin(t1 * sp * Math.PI * 2) - Math.sin(t0 * sp * Math.PI * 2)) * (b.height ?? 0.25);

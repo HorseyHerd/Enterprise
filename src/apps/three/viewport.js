@@ -1,16 +1,24 @@
 // Editor viewport shared by Enterprise 3D and Enterprise Engine.
 import * as THREE from 'three';
 import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass } from 'three/addons';
-import { buildObject, applyTransform, setupEnvironment, animatePose, DEG, loadFont, geometryKey } from './build.js';
+import { buildObject, applyTransform, setupEnvironment, poseAt, DEG, loadFont, geometryKey } from './build.js';
+import { animSettings } from './anim.js';
 
 const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'camera', 'castShadow', 'receiveShadow'];
-const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => (k === 'geometry' ? geometryKey(r.geometry) : r[k])));
+// Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
+const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], fov: ['camera', 'fov'] };
+const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
+  if (k === 'geometry') return geometryKey(r.geometry);
+  let v = r[k]; if (r.keys && v && typeof v === 'object') for (const [ch, [obj, f]] of Object.entries(KEYED_FIELDS)) if (obj === k && r.keys[ch]?.length) v = { ...v, [f]: k === 'material' && f === 'opacity' ? (v.opacity ?? 1) < 1 || r.keys.opacity.some((x) => x.v < 1) : 0 };
+  return v;
+}));
 
 export class Viewport {
   /** opts: { getAssetURL(id), onSelect(id|null), onTransformStart(id), onTransform(id, pose), onTransformEnd(id), onContext(e, id) } */
   constructor(container, opts = {}) {
     this.opts = opts; this.container = container; this.objects = new Map(); this.sigs = new Map(); this.proxies = new Map();
-    this.selected = null; this.animating = false; this.showGrid = true; this.snap = false; this.needs = 2; this.t0 = performance.now();
+    this.selected = null; this.showGrid = true; this.snap = false; this.needs = 2;
+    this.time = 0; this.playing = false; this.lookThrough = null; this.renderAspect = 16 / 9; // animation time shown, and the camera being looked through
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }));
     r.setPixelRatio(Math.min(2, devicePixelRatio)); r.outputColorSpace = THREE.SRGBColorSpace; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
     container.append(r.domElement); r.domElement.style.display = 'block'; r.domElement.tabIndex = 0; r.domElement.style.outline = 'none';
@@ -19,7 +27,10 @@ export class Viewport {
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.05, 2000); this.camera.position.set(6, 5, 8);
     this.grid = new THREE.GridHelper(40, 40, 0x5b6270, 0x3a3f48); this.grid.material.transparent = true; this.grid.material.opacity = 0.55; this.grid.material.depthWrite = false; this.grid.renderOrder = -1; this.grid.position.y = 0.002; this.helpers.add(this.grid);
     this.orbit = new OrbitControls(this.camera, r.domElement); this.orbit.enableDamping = true; this.orbit.dampingFactor = 0.12; this.orbit.screenSpacePanning = true; this.orbit.zoomToCursor = true; this.orbit.target.set(0, 0.5, 0);
-    this.orbit.addEventListener('change', () => this.request());
+    this.orbit.addEventListener('change', () => { this.request(); if (this.lookThrough && this.lookDrag) { const pose = this.lookPose(); if (pose) opts.onLookMove?.(this.lookThrough, pose); } });
+    // looking through a scene camera: dragging the view moves that camera (frame the shot by hand)
+    this.orbit.addEventListener('start', () => { if (this.lookThrough) { this.lookDrag = true; opts.onLookStart?.(this.lookThrough); } });
+    this.orbit.addEventListener('end', () => { if (this.lookDrag) { this.lookDrag = false; opts.onLookEnd?.(this.lookThrough); } });
     this.gizmo = new TransformControls(this.camera, r.domElement); this.gizmo.setSize(0.9);
     this.gizmoHelper = this.gizmo.getHelper ? this.gizmo.getHelper() : this.gizmo; this.helpers.add(this.gizmoHelper);
     this.gizmo.addEventListener('dragging-changed', (e) => { this.orbit.enabled = !e.value; const id = this.gizmo.object?.userData.id; if (!id) return; if (e.value) opts.onTransformStart?.(id); else opts.onTransformEnd?.(id); });
@@ -52,15 +63,16 @@ export class Viewport {
     this.envSig = null; this.env = null;
   }
   request(n = 2) { this.needs = Math.max(this.needs, n); }
-  resize() { const w = this.container.clientWidth, h = this.container.clientHeight; if (!w || !h) return; this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.request(); }
+  resize() { const w = this.container.clientWidth, h = this.container.clientHeight; if (!w || !h) return; this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); if (this.lookThrough) this.applyLookThrough(); this.request(); }
   tick() {
-    const changed = this.orbit.update();
-    if (this.animating && this.doc) { const t = (performance.now() - this.t0) / 1000; for (const rec of this.doc.objects) if (rec.anim?.length) { const o = this.objects.get(rec.id); if (o && o !== this.gizmo.object) animatePose(o, rec, t); } this.selBox?.update(); this.needs = 1; }
+    const changed = this.lookThrough && !this.lookDrag ? false : this.orbit.update(); // keeps a camera's tilt while looking through it
+    const hideG = !!this.lookThrough && (this.gizmo.object?.userData.proxyFor || this.gizmo.object?.userData.id) === this.lookThrough; // no gizmo on the camera you look through
+    if (this.gizmo.enabled === hideG) { this.gizmo.enabled = !hideG; this.gizmoHelper.visible = !hideG && !!this.gizmo.object; }
     if (this.tool?.tick?.()) this.needs = Math.max(this.needs, 1);
     if (!this.needs && !changed) return; this.needs = Math.max(0, this.needs - 1);
     if (!this.container.isConnected || !this.container.clientWidth) return;
     for (const b of this.extraBoxes.values()) b.update();
-    for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = o.visible || this.selected === id; if (p.userData.line && o.target) { p.updateMatrixWorld(); const l = p.userData.line; l.geometry.setFromPoints([new THREE.Vector3(), p.worldToLocal(o.target.position.clone())]); l.computeLineDistances(); } } }
+    for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = (o.visible || this.selected === id) && id !== this.lookThrough; if (p.userData.line && o.target) { p.updateMatrixWorld(); const l = p.userData.line; l.geometry.setFromPoints([new THREE.Vector3(), p.worldToLocal(o.target.position.clone())]); l.computeLineDistances(); } } }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -85,15 +97,61 @@ export class Viewport {
         this.makeProxy(rec, o);
         if (this.selected === rec.id) reselect = true;
       }
-      if (o !== this.gizmo.object || !this.gizmo.dragging) applyTransform(o, rec);
       o.visible = rec.visible !== false; o.userData.rec = rec; o.name = rec.name || '';
+      if (o !== this.gizmo.object || !this.gizmo.dragging) poseAt(o, rec, this.time, this.playing); // after visibility: keys can hide and show
       if (o.isLight && o.target) o.target.position.fromArray(rec.light?.target || [0, 0, 0]);
     }
     // Parenting
     for (const rec of doc.objects) { const o = this.objects.get(rec.id); const parent = rec.parent ? this.objects.get(rec.parent) : this.content; if (o && parent && o.parent !== parent) parent.add(o); }
     if (reselect) this.select(this.selected);
     if (this.extraIds.length) this.setExtra(this.extraIds); // rebuilt objects need new outlines
-    this.grid.visible = this.showGrid; this.selBox?.update(); this.request();
+    this.grid.visible = this.showGrid; this.selBox?.update(); if (this.lookThrough) this.applyLookThrough(); this.request();
+  }
+  /* ---------------- Animation time ---------------- */
+  /** Pose every animated object for time t (loops such as spin only while playing). */
+  poseAll(t, loops = false) {
+    if (!this.doc) return;
+    for (const rec of this.doc.objects) {
+      const o = this.objects.get(rec.id); if (!o || (!rec.keys && !rec.anim?.length && !o.userData.animated && !o.userData.looped)) continue;
+      if (o === this.gizmo.object && this.gizmo.dragging) continue;
+      poseAt(o, rec, t, loops); o.userData.looped = loops && !!rec.anim?.length;
+    }
+  }
+  /** Show the scene at time t (seconds). */
+  setTime(t, playing = false) {
+    this.time = Math.max(0, t); this.playing = playing; this.poseAll(this.time, playing);
+    this.selBox?.update(); for (const b of this.extraBoxes.values()) b.update();
+    if (this.lookThrough) this.applyLookThrough(); this.request();
+  }
+  /** Look through a camera in the scene (null: back to the free view). A frame shows what a render will contain. */
+  setLookThrough(id) {
+    if (id && !this.objects.get(id)?.isCamera) id = null;
+    if (id && !this.lookThrough) this.savedView = { ...this.cameraState(), fov: this.camera.fov };
+    this.lookThrough = id || null; this.orbit.enableDamping = !this.lookThrough; this.lookDrag = false;
+    for (const [pid, p] of this.proxies) p.visible = pid !== this.lookThrough;
+    if (this.lookThrough) this.applyLookThrough();
+    else { if (this.savedView) { this.camera.fov = this.savedView.fov; this.camera.updateProjectionMatrix(); this.setCameraState(this.savedView); } this.savedView = null; this.frameGuide?.remove(); this.frameGuide = null; }
+    this.request();
+  }
+  /** The pose (in its parent's space) that puts the camera being looked through where the view is. */
+  lookPose() {
+    const o = this.objects.get(this.lookThrough); if (!o) return null;
+    const m = new THREE.Matrix4().compose(this.camera.position, this.camera.quaternion, new THREE.Vector3(1, 1, 1));
+    if (o.parent) { o.parent.updateWorldMatrix(true, false); m.premultiply(o.parent.matrixWorld.clone().invert()); }
+    const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(); m.decompose(p, q, s); const e = new THREE.Euler().setFromQuaternion(q);
+    const r3 = (v) => Math.round(v * 1000) / 1000; return { position: p.toArray().map(r3), rotation: [e.x, e.y, e.z].map((v) => r3(v / DEG)) };
+  }
+  applyLookThrough() {
+    if (this.lookDrag) return; // the view is moving the camera
+    const o = this.objects.get(this.lookThrough); if (!o?.isCamera) { this.setLookThrough(null); return; }
+    o.updateWorldMatrix(true, false); const s = new THREE.Vector3(); o.matrixWorld.decompose(this.camera.position, this.camera.quaternion, s);
+    const w = this.container.clientWidth || 1, hh = this.container.clientHeight || 1, a = w / hh, ra = this.renderAspect || 16 / 9;
+    // the render's picture fits inside the window: widen the view when the window is narrower than the picture
+    this.camera.fov = a < ra ? (2 * Math.atan(Math.tan((o.fov * DEG) / 2) * (ra / a))) / DEG : o.fov; this.camera.updateProjectionMatrix();
+    const d = Math.max(1, this.camera.position.distanceTo(this.orbit.target)); this.orbit.target.copy(this.camera.position).add(new THREE.Vector3(0, 0, -d).applyQuaternion(this.camera.quaternion));
+    if (!this.frameGuide) { this.frameGuide = document.createElement('div'); this.frameGuide.className = 'vp-frame-wrap'; this.frameGuide.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1'; this.frameGuide.innerHTML = '<div style="position:absolute;box-shadow:0 0 0 9999px rgba(0,0,0,.45);outline:1px solid rgba(255,255,255,.55)"></div>'; this.container.append(this.frameGuide); }
+    const fw = a < ra ? w : hh * ra, fh = a < ra ? w / ra : hh; Object.assign(this.frameGuide.firstChild.style, { left: (w - fw) / 2 + 'px', top: (hh - fh) / 2 + 'px', width: fw + 'px', height: fh + 'px' });
+    this.request();
   }
   removeObject(id, o) { if (this.gizmo.object === o || this.gizmo.object?.userData.proxyFor === id) this.gizmo.detach(); o.parent?.remove(o); if (o.target) this.helpers.remove(o.target); this.disposeObject(o); this.objects.delete(id); this.sigs.delete(id); const p = this.proxies.get(id); if (p) { this.helpers.remove(p); this.proxies.delete(id); } if (this.selected === id) this.select(null); }
   disposeObject(o) { o.traverse((m) => { if (m.isMesh && !m.userData.shared) { m.geometry?.dispose?.(); const mats = Array.isArray(m.material) ? m.material : [m.material]; mats.forEach((x) => x?.dispose?.()); } }); }
@@ -104,7 +162,7 @@ export class Viewport {
     const kind = rec.type === 'camera' ? 'camera' : rec.light?.kind || 'directional'; const color = rec.type === 'camera' ? 0x8ab4ff : new THREE.Color(rec.light?.color || '#ffffff').getHex();
     const mat = new THREE.MeshBasicMaterial({ color, wireframe: kind === 'camera', toneMapped: false, depthTest: true });
     let geo; if (kind === 'camera') geo = new THREE.ConeGeometry(0.35, 0.6, 4).rotateX(Math.PI / 2).rotateZ(Math.PI / 4); else if (kind === 'spot') geo = new THREE.ConeGeometry(0.2, 0.35, 12).rotateX(Math.PI / 2); else if (kind === 'directional') geo = new THREE.SphereGeometry(0.28, 16, 8); else geo = new THREE.SphereGeometry(0.16, 12, 8);
-    const p = new THREE.Mesh(geo, mat); p.userData = { proxyFor: rec.id, id: rec.id, kind, helper: true };
+    const p = new THREE.Mesh(geo, mat); p.userData = { proxyFor: rec.id, id: rec.id, kind, helper: true }; p.visible = rec.id !== this.lookThrough;
     if (kind === 'directional' || kind === 'spot') { const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color, dashSize: 0.2, gapSize: 0.12, transparent: true, opacity: 0.6 })); p.add(line); p.userData.line = line; }
     this.helpers.add(p); this.proxies.set(rec.id, p);
   }
@@ -146,7 +204,6 @@ export class Viewport {
   setSnap(on) { this.snap = on; this.gizmo.setTranslationSnap(on ? 0.25 : null); this.gizmo.setRotationSnap(on ? 15 * DEG : null); this.gizmo.setScaleSnap(on ? 0.1 : null); }
   setSpace(local) { this.gizmo.setSpace(local ? 'local' : 'world'); }
   setGrid(on) { this.showGrid = on; this.grid.visible = on; this.request(); }
-  setAnimating(on) { this.animating = on; this.t0 = performance.now(); if (!on && this.doc) for (const rec of this.doc.objects) { const o = this.objects.get(rec.id); if (o) applyTransform(o, rec); } this.request(); }
   frame(id) {
     const o = id ? this.objects.get(id) : this.content; if (!o) return;
     const box = new THREE.Box3().setFromObject(o); if (box.isEmpty()) box.setFromCenterAndSize(o.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(1, 1, 1));
@@ -196,33 +253,90 @@ export class Viewport {
       r.dispose(); r.forceContextLoss?.(); this.request();
     }
   }
-  /** Spin the camera around the scene and record a video (Blob). onProgress(0..1) */
-  async recordTurntable({ seconds = 6, fps = 30, width = 1280, height = 720, orbit = true, onProgress, signal } = {}) {
+  /**
+   * Render frames to a video file, frame by frame (exact timing, faster than real time on most computers).
+   * frame(i, t, cam) poses the scene for frame i and returns the camera to use (or nothing for `cam`).
+   * Returns { blob, ext, codec }, or null when cancelled. Throws an error with code NO_ENCODER when this computer cannot encode video.
+   */
+  async encodeVideo({ width, height, fps = 30, frames, format = 'mp4', bitrate, signal, onProgress, frame }) {
+    const M = await import('mediabunny'); const fmt = format === 'webm' ? 'webm' : 'mp4';
+    bitrate ||= Math.round(Math.min(60e6, Math.max(2e6, width * height * fps * 0.12)));
+    const codec = await M.getFirstEncodableVideoCodec(fmt === 'webm' ? ['vp9', 'vp8', 'av1'] : ['avc', 'hevc', 'vp9', 'av1'], { width, height, bitrate }).catch(() => null);
+    if (!codec) { const e = new Error('This computer has no video encoder for ' + fmt.toUpperCase() + ' files.'); e.code = 'NO_ENCODER'; throw e; }
+    const r = this.offscreen(width, height); const cam = this.camera.clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
+    const output = new M.Output({ format: fmt === 'webm' ? new M.WebMOutputFormat() : new M.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new M.BufferTarget() });
+    const src = new M.CanvasSource(r.domElement, { codec, quality: new M.Quality({ bitrate, bitrateMode: 'variable' }), keyFrameInterval: 2 });
+    output.addVideoTrack(src, { frameRate: fps });
+    const sc = this.scene; const saved = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity };
+    const tmpEnv = setupEnvironment(sc, r, this.doc?.settings || {}, null); // environment maps belong to the renderer that made them
+    const own = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity }; Object.assign(sc, saved);
+    let composer = null, composerCam = null;
+    try {
+      await output.start();
+      for (let i = 0; i < frames; i++) {
+        if (signal?.aborted) { await output.cancel(); return null; }
+        const t = i / fps; const use = frame?.(i, t, cam) || cam;
+        if (composerCam !== use) { composer?.dispose?.(); composer = this.composerFor(r, use, width, height); composerCam = use; }
+        Object.assign(sc, own);
+        try { this.withHelpersHidden(() => composer.render()); } finally { Object.assign(sc, saved); } // the editor keeps drawing in between
+        await src.add(t, 1 / fps); onProgress?.((i + 1) / frames);
+        if (i % 3 === 2) await new Promise((res) => setTimeout(res, 0)); // keep the window responsive (and Cancel clickable)
+      }
+      await output.finalize();
+      return { blob: new Blob([output.target.buffer], { type: output.format.mimeType }), ext: output.format.fileExtension.replace(/^\./, ''), codec };
+    } catch (e) {
+      try { if (output.state !== 'finalized' && output.state !== 'canceled') await output.cancel(); } catch { }
+      throw e;
+    } finally { tmpEnv.dispose(); Object.assign(sc, saved); composer?.dispose?.(); r.dispose(); r.forceContextLoss?.(); this.request(); }
+  }
+  /** Fallback for computers without a video encoder: record the canvas in real time (MediaRecorder). Same frame() as encodeVideo. */
+  async recordRealtime({ width, height, fps = 30, frames, signal, onProgress, frame }) {
     const r = this.offscreen(width, height); const cam = this.camera.clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
     const stream = r.domElement.captureStream(0); const track = stream.getVideoTracks()[0];
     const mime = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8e6 }); const chunks = []; rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     const done = new Promise((res) => (rec.onstop = res)); rec.start();
-    const target = this.orbit.target.clone(); const off = cam.position.clone().sub(target); const radius = Math.hypot(off.x, off.z), y = off.y, a0 = Math.atan2(off.x, off.z);
-    const c = this.composerFor(r, cam, width, height); const frames = Math.round(seconds * fps); const wasAnim = this.animating; this.animating = false;
-    const sc = this.scene; const saved = { bg: sc.background, env: sc.environment, fog: sc.fog, ei: sc.environmentIntensity }; const tmpEnv = setupEnvironment(sc, r, this.doc?.settings || {}, null);
-    const ownEnv = { bg: sc.background, env: sc.environment, fog: sc.fog, ei: sc.environmentIntensity };
+    const sc = this.scene; const saved = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity }; const tmpEnv = setupEnvironment(sc, r, this.doc?.settings || {}, null);
+    const own = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity }; Object.assign(sc, saved);
+    let composer = null, composerCam = null;
     try {
-      for (let i = 0; i <= frames; i++) {
-        Object.assign(sc, { background: ownEnv.bg, environment: ownEnv.env, fog: ownEnv.fog, environmentIntensity: ownEnv.ei });
-        if (signal?.aborted) break; const t = i / fps;
-        if (orbit) { const a = a0 + (i / frames) * Math.PI * 2; cam.position.set(target.x + Math.sin(a) * radius, target.y + y, target.z + Math.cos(a) * radius); cam.lookAt(target); }
-        for (const recd of this.doc.objects) if (recd.anim?.length) { const o = this.objects.get(recd.id); if (o) animatePose(o, recd, t); }
-        this.withHelpersHidden(() => c.render()); track.requestFrame?.();
-        Object.assign(sc, { background: saved.bg, environment: saved.env, fog: saved.fog, environmentIntensity: saved.ei }); // the editor keeps drawing in between
-        onProgress?.(i / frames); await new Promise((res) => setTimeout(res, 1000 / fps));
+      for (let i = 0; i < frames; i++) {
+        if (signal?.aborted) break; const use = frame?.(i, i / fps, cam) || cam;
+        if (composerCam !== use) { composer?.dispose?.(); composer = this.composerFor(r, use, width, height); composerCam = use; }
+        Object.assign(sc, own); try { this.withHelpersHidden(() => composer.render()); } finally { Object.assign(sc, saved); }
+        track.requestFrame?.(); onProgress?.((i + 1) / frames); await new Promise((res) => setTimeout(res, 1000 / fps));
       }
-    } finally {
-      tmpEnv.dispose(); Object.assign(sc, { background: saved.bg, environment: saved.env, fog: saved.fog, environmentIntensity: saved.ei });
-      rec.stop(); await done; for (const recd of this.doc.objects) { const o = this.objects.get(recd.id); if (o) applyTransform(o, recd); }
-      this.animating = wasAnim; c.dispose?.(); r.dispose(); r.forceContextLoss?.(); this.request();
-    }
-    return new Blob(chunks, { type: (mime || 'video/webm').split(';')[0] });
+    } finally { tmpEnv.dispose(); Object.assign(sc, saved); rec.stop(); await done; composer?.dispose?.(); r.dispose(); r.forceContextLoss?.(); this.request(); }
+    if (signal?.aborted) return null;
+    const type = (mime || 'video/webm').split(';')[0]; return { blob: new Blob(chunks, { type }), ext: type.includes('mp4') ? 'mp4' : 'webm', codec: null };
+  }
+  async encodeOrRecord(opts) { try { return await this.encodeVideo(opts); } catch (e) { if (e.code !== 'NO_ENCODER' || typeof MediaRecorder === 'undefined') throw e; return this.recordRealtime(opts); } }
+  /** Spin the camera around the scene and record a video (Blob, or null when cancelled). Animations play along. onProgress(0..1) */
+  async recordTurntable({ seconds = 6, fps = 30, width = 1280, height = 720, orbit = true, onProgress, signal } = {}) {
+    const target = this.orbit.target.clone(); const off = this.camera.position.clone().sub(target); const radius = Math.hypot(off.x, off.z), y = off.y, a0 = Math.atan2(off.x, off.z);
+    const frames = Math.max(1, Math.round(seconds * fps));
+    try {
+      const out = await this.encodeOrRecord({ width, height, fps, frames, signal, onProgress, frame: (i, t, cam) => {
+        if (orbit) { const a = a0 + (i / frames) * Math.PI * 2; cam.position.set(target.x + Math.sin(a) * radius, target.y + y, target.z + Math.cos(a) * radius); cam.lookAt(target); }
+        this.poseAll(t, true); return cam;
+      } });
+      return out?.blob || null;
+    } finally { this.setTime(this.time, false); }
+  }
+  /**
+   * Render the keyframe animation to a video: { blob, ext, codec } or null when cancelled.
+   * cameraId: a camera in the scene to film through (it can be animated); without one the current view is used.
+   */
+  async renderAnimation({ width = 1920, height = 1080, fps, from = 0, to, cameraId, format = 'mp4', bitrate, onProgress, signal } = {}) {
+    const S = animSettings(this.doc); fps ||= S.fps; to ??= S.length;
+    const frames = Math.max(1, Math.round((to - from) * fps)); const camObj = cameraId ? this.objects.get(cameraId) : null; const aspect0 = camObj?.aspect;
+    try {
+      return await this.encodeOrRecord({ width, height, fps, frames, format, bitrate, signal, onProgress, frame: (i, t, cam) => {
+        this.poseAll(from + t, true);
+        if (camObj?.isPerspectiveCamera) { camObj.aspect = width / height; camObj.updateProjectionMatrix(); camObj.updateWorldMatrix(true, false); return camObj; }
+        return cam;
+      } });
+    } finally { if (camObj?.isPerspectiveCamera) { camObj.aspect = aspect0; camObj.updateProjectionMatrix(); } this.setTime(this.time, false); }
   }
   thumbnail(size = 240) { this.withHelpersHidden(() => this.renderer.render(this.scene, this.camera)); const c = document.createElement('canvas'); const src = this.renderer.domElement; c.width = size; c.height = Math.round(size * (src.height / src.width)); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.8); }
   /** The scene (without editor helpers) for exporters. */

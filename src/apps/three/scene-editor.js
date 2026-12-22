@@ -4,15 +4,17 @@ import * as THREE from 'three';
 import { GLTFExporter, OBJExporter, STLExporter } from 'three/addons';
 import { h, clear, injectCSS, clamp, isTyping, mod, debounce } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
-import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, colorInput, slider, segmented, field, num, textInput, toggle, tabs, sep, emptyState } from '../../core/ui.js';
+import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, colorInput, slider, segmented, field, num, textInput, toggle, tabs, sep, emptyState, progress, select as selectInput } from '../../core/ui.js';
 import { JsonHistory } from '../../core/history.js';
 import { bus } from '../../core/bus.js';
 import { ai } from '../../ai/ai.js';
 import { Viewport } from './viewport.js';
-import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh } from './build.js';
+import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh, poseAt } from './build.js';
 import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
 import { createEditMode } from './edit-mode.js';
 import { createSculptMode } from './sculpt-mode.js';
+import * as A from './anim.js';
+import { createTimeline } from './timeline.js';
 import { BEHAVIORS } from './runtime.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
@@ -44,8 +46,20 @@ const CSS = `
 .se-sec { border-bottom: 1px solid var(--line); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
 .se-sec-h { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
 .se-sec-h .grow { flex: 1; }
-.se-xyz { display: grid; grid-template-columns: 62px repeat(3, minmax(0, 1fr)); gap: 4px; align-items: center; font-size: 12px; color: var(--text-2); }
-.se-xyz input.num { width: 100% !important; min-width: 0; }
+.se-xyz { display: grid; grid-template-columns: 72px repeat(3, minmax(0, 1fr)); gap: 4px; align-items: center; font-size: 12px; color: var(--text-2); }
+.se-xyz input.num { width: 100% !important; min-width: 0; padding-left: 5px; padding-right: 2px; }
+.se-xyz > span:first-child { display: flex; align-items: center; gap: 3px; white-space: nowrap; min-width: 0; }
+.se-key { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--text-3); opacity: .5; cursor: pointer; flex: none; vertical-align: middle; }
+.se-key:hover { opacity: 1; background: var(--bg-3); color: var(--text); }
+.se-key.anim { color: var(--accent); opacity: .95; }
+.se-key.on { color: var(--accent); opacity: 1; }
+:root[data-theme="light"] .se-key.anim, :root[data-theme="light"] .se-key.on { color: #b07d00; }
+.se-key.on svg { fill: currentColor; }
+.field-label .se-key { margin-right: 4px; }
+.slider-head .se-key { margin-right: 2px; }
+.slider-head:has(.se-key) > span:first-of-type { flex: 1; }
+.se-anim-sum { font-size: 12px; color: var(--text-2); line-height: 1.45; }
+
 .se-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .se-preset { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10.5px; color: var(--text-2); cursor: pointer; padding: 4px 2px; border-radius: 8px; border: 1px solid transparent; text-align: center; }
 .se-preset:hover { background: var(--bg-3); } .se-preset.on { border-color: var(--accent); }
@@ -99,6 +113,7 @@ export function createSceneEditor(ctx, opts = {}) {
   let doc = null, selId = null, visible = false, dirty = false, rightTab = 'object';
   const extra = new Set(); // other selected objects (Shift or Ctrl+click); selId is the one with the gizmo and the inspector
   let multi = null; // while several selected objects move together
+  let tl = null, dragBefore = null, keyTipShown = false; const keyBtns = []; // the timeline; animated values before a drag; the inspector's key buttons
   const S = shared(project); const history = () => shared(project).history;
 
   /* ---------- Layout ---------- */
@@ -137,9 +152,12 @@ export function createSceneEditor(ctx, opts = {}) {
       if (e && (e.shiftKey || mod(e))) { if (id) toggleSel(id); return; }
       select(id);
     },
-    onTransformStart: (id) => { history().checkpoint('Move', { merge: false }); startMulti(id); },
+    onTransformStart: (id) => { tl?.pause(); history().checkpoint('Move', { merge: false }); dragBefore = keyState(); startMulti(id); },
     onTransform: (id, pose) => { const r = rec(id); if (!r) return; Object.assign(r, pose); updateTransformInputs(r); if (multi?.id === id) moveMulti(r); },
-    onTransformEnd: () => { multi = null; touch(); bus.emit('scene:changed', { source: me }); },
+    onTransformEnd: () => { multi = null; afterDrag(); },
+    onLookStart: () => { tl?.pause(); history().checkpoint('Move camera', { merge: false }); dragBefore = keyState(); },
+    onLookMove: (id, pose) => { const r = rec(id); if (!r) return; r.position = pose.position; r.rotation = pose.rotation; vp.pose(id, r); updateTransformInputs(r); },
+    onLookEnd: () => afterDrag(),
     onContext: (e, id) => { if (id) contextMenu(e, objectMenu(rec(selId) || rec(id))); else contextMenu(e, [...addMenu(), '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }]); },
   });
   vp.renderer.domElement.addEventListener('dragover', (e) => e.preventDefault());
@@ -154,6 +172,7 @@ export function createSceneEditor(ctx, opts = {}) {
     doc = st.scenes.find((s) => s.id === id) || st.scenes[0] || null;
     if (!doc) { doc = newScene('My scene'); st.scenes.unshift(doc); }
     st.active = doc.id; SH.doc = doc; history().clear(); selId = null; vp.select(null);
+    if (vp.lookThrough) toggleLookThrough(false); vp.time = 0; vp.playing = false; tl?.reset();
     doc.settings ||= {}; vp.setCameraState(doc.camera); refresh(); if (!quiet) project.touch('scenes');
   }
   function addScene(tpl) {
@@ -174,20 +193,117 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Editing ---------- */
-  function edit(label, fn, { merge = false, soft = false, noUndo = false } = {}) {
-    if (!doc) return; if (!noUndo) history().checkpoint(label, { merge }); fn(); touch(); bus.emit('scene:changed', { source: me });
-    if (soft) { vp.sync(doc); renderTree(); } else refresh();
+  function edit(label, fn, { merge = false, soft = false, noUndo = false, unwrap = false } = {}) {
+    if (!doc) return; if (tl?.playing) tl.pause();
+    if (!noUndo) history().checkpoint(label, { merge });
+    const before = keyState(); fn(); if (keyChanges(before, { unwrap })) tl?.fitLength(true); bake();
+    touch(); bus.emit('scene:changed', { source: me });
+    if (soft) { vp.sync(doc); renderTree(); paintKeys(); tl?.draw(); } else refresh();
+  }
+  /* ---------- Keyframes ----------
+     The record always holds the values shown at the playhead ("baked"). A property with keys gets a key when it changes,
+     and with Auto key on, any property does. */
+  const near = (a, b) => (Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-4) : typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-6 : a === b);
+  function keyState() { const m = new Map(); if (doc) for (const r of doc.objects) { const o = {}; for (const ch of A.channelsFor(r)) { const v = A.CHANNELS[ch].get(r); o[ch] = Array.isArray(v) ? v.slice() : v; } m.set(r.id, o); } return m; }
+  function keyChanges(before, { unwrap = false } = {}) {
+    if (!doc || !before || !tl) return 0; const t = tl.time; let n = 0;
+    for (const r of doc.objects) {
+      const b = before.get(r.id); if (!b) continue;
+      for (const ch of A.channelsFor(r)) {
+        const now = A.CHANNELS[ch].get(r); if (near(now, b[ch])) continue;
+        const had = A.keysOf(r, ch).length > 0; if (!had && !tl.auto) continue;
+        if (!had && t > 1e-4) A.setKey(r, ch, 0, b[ch]); // Auto key on a still property: start from where it was, so the change animates
+        A.setKey(r, ch, t, ch === 'rotation' && unwrap ? A.nearAngles(b[ch], now) : now); n++;
+      }
+    }
+    return n;
+  }
+  function bake(t = tl?.time || 0) { if (!doc) return; for (const r of doc.objects) if (r.keys) for (const ch of Object.keys(r.keys)) if (r.keys[ch]?.length && A.CHANNELS[ch]) A.CHANNELS[ch].set(r, A.valueAt(r, ch, t)); }
+  function afterDrag() {
+    if (keyChanges(dragBefore, { unwrap: true })) tl?.fitLength(true); dragBefore = null; bake();
+    touch(); bus.emit('scene:changed', { source: me }); const r = rec(selId); if (r) updateTransformInputs(r); paintKeys(); tl?.draw();
+  }
+  /** The timeline moved: show the scene at time t. */
+  function onTime(t, playing) {
+    vp.setTime(t, playing); if (playing) return;
+    bake(t); const r = rec(selId); if (!r || tool) return;
+    updateTransformInputs(r); paintKeys();
+    if (r.keys && Object.keys(r.keys).some((c) => !A.TRANSFORM.includes(c))) panelSoon();
+  }
+  const panelSoon = debounce(() => { if (!right.contains(document.activeElement) || !document.activeElement.matches('input, textarea, select')) renderRight(); }, 160);
+  function keysChanged() { bake(); touch(); bus.emit('scene:changed', { source: me }); vp.setTime(tl.time, false); const r = rec(selId); if (r) updateTransformInputs(r); paintKeys(); renderTree(); }
+  function keyBtn(r, ch) {
+    const b = h('span.se-key', { role: 'button', onclick: (e) => { e.preventDefault(); e.stopPropagation(); toggleKey(r, ch); } }, icon('diamond', 11));
+    const k = { b, r, ch }; keyBtns.push(k); paintKey(k); return b;
+  }
+  function paintKey({ b, r, ch }) {
+    const has = A.keysOf(r, ch).length > 0, on = has && !!A.keyAt(r, ch, tl?.time || 0), name = A.CHANNELS[ch].label.toLowerCase();
+    b.classList.toggle('anim', has); b.classList.toggle('on', on);
+    b.title = on ? `Remove the ${name} key at this time` : has ? `Add a ${name} key at this time (${name} is animated)` : `Animate the ${name}: add a key at this time`;
+  }
+  function paintKeys() { for (const k of keyBtns) if (k.b.isConnected) paintKey(k); }
+  function toggleKey(r, ch) {
+    const t = tl.time; const first = !A.hasKeys(r);
+    if (A.keyAt(r, ch, t)) edit('Remove key', () => A.removeKey(r, ch, t), { soft: true });
+    else edit('Add key', () => A.setKey(r, ch, t, A.valueAt(r, ch, t)), { soft: true });
+    if (first) { tl.expand(); renderRight(); }
+  }
+  /** K: key the selected objects' position, rotation and size (and anything already animated) at the playhead. */
+  function keySelected() {
+    const ids = selIds(); if (!ids.length) { toast('Select an object first, then press K to save its position, rotation and size at this time.', { ms: 3200 }); return; }
+    const t = tl.time; const first = ids.some((id) => !A.hasKeys(rec(id)));
+    edit(ids.length > 1 ? 'Add keys' : 'Add key', () => { for (const id of ids) { const r = rec(id); for (const ch of new Set([...A.TRANSFORM, ...Object.keys(r.keys || {})])) if (A.CHANNELS[ch]) A.setKey(r, ch, t, A.valueAt(r, ch, t)); } }, { soft: true });
+    if (first) { tl.expand(); renderRight(); }
+    if (!keyTipShown) { keyTipShown = true; toast(`Key saved at ${t.toFixed(2)} s. Move the playhead, change something, and it animates.`, { ms: 2600 }); }
+  }
+  function sceneCenter(skip) {
+    const box = new THREE.Box3(), b = new THREE.Box3();
+    for (const r of doc.objects) { if (r.id === skip || r.type === 'camera' || r.type === 'light') continue; const o = vp.objects.get(r.id); if (!o) continue; b.setFromObject(o); if (!b.isEmpty()) box.union(b); }
+    return box.isEmpty() ? [0, 0, 0] : box.getCenter(new THREE.Vector3()).toArray().map(round);
+  }
+  function applyMotionTo(id, name) {
+    const r = rec(id); const m = A.MOTIONS[name]; if (!r || !m) return;
+    const st = A.animSettings(doc); const at = m.whole ? 0 : tl.time;
+    edit('Motion: ' + m.label, () => { A.applyMotion(r, name, at, { length: st.length, target: sceneCenter(r.id) }); tl.fitLength(true); }, { soft: true });
+    tl.expand(); renderRight();
+    toast(`Added “${m.label}” at ${at.toFixed(2)} s. Press Space to play it.`, { ms: 2400 });
+  }
+  /* ---------- Cameras ---------- */
+  const cameras = () => (doc?.objects || []).filter((o) => o.type === 'camera');
+  function activeCamera() { const cams = cameras(); return (cams.find((c) => c.id === doc.anim?.camera) || cams.find((c) => c.camera?.main !== false) || cams[0])?.id || null; }
+  function setActiveCamera(id) { edit('Film camera', () => { doc.anim = { ...A.animSettings(doc), camera: id }; }, { soft: true }); if (vp.lookThrough) vp.setLookThrough(id); }
+  function viewPose() { const c = vp.camera; const e = new THREE.Euler().setFromQuaternion(c.quaternion); return { position: c.position.toArray().map(round), rotation: [e.x, e.y, e.z].map((v) => round(v / DEG)) }; }
+  /** Put a camera where the editor view is, as a key at the playhead (do it at two times and the camera moves between them). */
+  function cameraToView(r) {
+    const t = tl.time, pose = viewPose(), rot = A.nearAngles(A.valueAt(r, 'rotation', t), pose.rotation);
+    edit('Camera to view', () => { r.position = pose.position; r.rotation = rot; A.setKey(r, 'position', t, pose.position); A.setKey(r, 'rotation', t, rot); tl.fitLength(true); }, { soft: true });
+    renderRight();
+  }
+  function cameraFromView() {
+    if (vp.lookThrough) { toast('You are looking through the camera: drag the view to move it.', { ms: 2600 }); return; }
+    let r = rec(selId); if (r?.type !== 'camera') r = rec(activeCamera());
+    if (!r) { const pose = viewPose(); r = newRecord('camera', { name: uniqueName('Camera'), position: pose.position, rotation: pose.rotation }); addObject(r, { ground: false, select: false }); toast('Added a camera at this view. Move the playhead, frame another view and choose this again to animate it.', { ms: 4200 }); }
+    const n = A.keyTimes(r, ['position']).length; cameraToView(r); tl.expand();
+    if (n) toast(`Camera key saved at ${tl.time.toFixed(2)} s.`, { ms: 1800 });
+  }
+  function renderAspect() { const [w, hh] = String(doc?.anim?.size || '1920x1080').split('x').map(Number); return w / hh || 16 / 9; }
+  function toggleLookThrough(force) {
+    const on = force ?? !vp.lookThrough; const id = on ? activeCamera() : null;
+    if (on && !id) { toast('Add a camera first: Camera ▸ Add a camera at this view.', { ms: 2800 }); return; }
+    vp.renderAspect = renderAspect(); vp.setLookThrough(id);
+    setHint(id ? `Looking through “${rec(id).name}” · Drag to move the camera · Esc to leave` : null);
   }
   function undo() { if (history().undo()) refresh(); }
   function redo() { if (history().redo()) refresh(); }
   function refresh() {
-    if (!doc) return; dirty = false;
+    if (!doc) return; dirty = false; bake();
     if (selId && !rec(selId)) selId = null;
     for (const x of [...extra]) if (!rec(x) || x === selId) extra.delete(x);
     if (!selId && extra.size) { selId = [...extra].pop(); extra.delete(selId); }
     vp.sync(doc).then(() => { if (vp.selected !== selId) vp.select(selId); vp.setExtra([...extra]); });
     clear(sceneBtn).append(icon(mode === 'engine' ? 'gamepad-2' : 'box', 14), h('span', doc.name), icon('chevron-down', 12));
-    renderTree(); renderRight(); status(); tool?.refresh?.();
+    renderTree(); renderRight(); status(); tool?.refresh?.(); tl?.refresh();
+    if (vp.lookThrough && !rec(vp.lookThrough)) toggleLookThrough(false);
   }
   function status() { const s = rec(selId); editBtn.disabled = sculptBtn.disabled = !tool && s?.type !== 'mesh'; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
   function select(id) { if (tool && id !== tool.id) tool.exit(); extra.clear(); selId = id && rec(id) ? id : null; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
@@ -360,7 +476,7 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Inspector ---------- */
   let xyzInputs = null;
   function renderRight() {
-    clear(right); xyzInputs = null; if (!doc) return;
+    clear(right); xyzInputs = null; keyBtns.length = 0; if (!doc) return;
     if (tool?.inspector) { right.append(...tool.inspector()); return; }
     const r = rec(selId);
     const extra = opts.rightTabs?.() || [];
@@ -374,7 +490,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const sec = (title, ...children) => h('div.se-sec', h('div.se-sec-h', typeof title === 'string' ? h('span.grow', title) : title), ...children.filter(Boolean));
   function vecRow(label, r, key, step, decimals = 3) {
     const ins = [0, 1, 2].map((i) => num({ value: +(r[key][i] ?? 0).toFixed(decimals), step, onChange: (v) => edit('Change ' + label.toLowerCase(), () => { r[key] = [...r[key]]; r[key][i] = v; }, { merge: true, soft: true }) }));
-    return { el: h('div.se-xyz', h('span', label), ...ins), ins };
+    return { el: h('div.se-xyz', h('span', keyBtn(r, key), label), ...ins), ins };
   }
   function updateTransformInputs(r) { if (!xyzInputs || r.id !== selId) return; for (const [key, ins] of Object.entries(xyzInputs)) ins.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = +(+r[key][i]).toFixed(3); }); }
   function objectSections(r) {
@@ -391,9 +507,9 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'mesh') out.push(modifierSection(r));
     if (r.type === 'mesh' || (r.type === 'model' && r.material)) out.push(materialSection(r));
     if (r.type === 'light') out.push(lightSection(r));
-    if (r.type === 'camera') out.push(sec('Camera', field('Field of view', num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera.fov = v; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), button({ label: 'Match the editor view', size: 'sm', onClick: () => { const cs = vp.cameraState(); const o = new THREE.Object3D(); o.position.fromArray(cs.position); o.lookAt(new THREE.Vector3().fromArray(cs.target)); edit('Camera view', () => { r.position = cs.position; r.rotation = [o.rotation.x, o.rotation.y, o.rotation.z].map((v) => round(v / DEG)); }); } })));
+    if (r.type === 'camera') out.push(sec('Camera', field([keyBtn(r, 'fov'), 'Field of view'], num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera = { ...r.camera, fov: v }; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), h('div.row.wrap', button({ label: 'Match the editor view', icon: 'camera', size: 'sm', title: 'Move this camera to the view you see (saves a key at the playhead)', onClick: () => { tl.pause(); cameraToView(r); } }), button({ label: vp.lookThrough === r.id ? 'Stop looking through' : 'Look through', icon: 'scan-eye', size: 'sm', variant: 'ghost', onClick: () => { if (vp.lookThrough === r.id) toggleLookThrough(false); else { if (activeCamera() !== r.id) setActiveCamera(r.id); toggleLookThrough(true); } renderRight(); } }))));
     if (r.type === 'model') out.push(sec('Model', h('div.small.muted', project.assets.get(r.model?.assetId)?.name || 'Missing file'), mode === 'engine' ? h('label.row.small', toggle({ value: r.model?.autoplay !== false, onChange: (v) => edit('Autoplay', () => { r.model.autoplay = v; }) }), 'Play its animation in the game') : null, h('label.row.small', toggle({ value: !!r.material?.override, onChange: (v) => edit('Material override', () => { r.material = { ...(r.material || { color: '#cccccc' }), override: v }; }) }), 'Replace its materials')));
-    if (r.type === 'mesh' || r.type === 'model' || r.type === 'group') out.push(animSection(r));
+    out.push(animSection(r));
     if (r.type === 'mesh' || r.type === 'model') out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
     out.push(...(opts.objectSections?.(r, { edit, sec, rec, refresh }) || []));
     return out;
@@ -459,10 +575,10 @@ export function createSceneEditor(ctx, opts = {}) {
     const presetGrid = h('div.se-presets', Object.entries(MATERIAL_PRESETS).map(([k, p]) => h('div', { class: 'se-preset' + (m.preset === k ? ' on' : ''), onclick: () => edit('Material', () => { const keep = { map: m.map }; r.material = { ...p, preset: k, ...(keep.map && !p.pattern ? keep : {}) }; delete r.material.label; }) }, h('div.se-ball', { style: { background: p.pattern === 'checker' ? `repeating-conic-gradient(${p.color} 0 25%, #7c7c7c 0 50%) 50%/12px 12px` : p.emissive ? `radial-gradient(circle at 40% 35%, #fff, ${p.color} 45%)` : p.metalness ? `radial-gradient(circle at 35% 30%, #fff 0, ${p.color} 35%, #333 100%)` : p.transmission ? `radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), ${p.color}55 60%)` : p.color } }), p.label)));
     const tex = m.map ? project.assets.get(m.map) : null;
     return sec(h('span.grow', 'Material'), presetGrid,
-      h('div.row', field('Color', colorInput({ value: m.color || '#cccccc', onInput: (v) => set({ color: v }) })), m.map ? null : h('div.spacer')),
+      h('div.row', field([keyBtn(r, 'color'), 'Color'], colorInput({ value: m.color || '#cccccc', onInput: (v) => set({ color: v }) })), m.map ? null : h('div.spacer')),
       slider({ label: 'Metal', min: 0, max: 1, step: 0.01, value: m.metalness ?? 0, onInput: (v) => set({ metalness: v }) }).el,
       slider({ label: 'Roughness', min: 0, max: 1, step: 0.01, value: m.roughness ?? 0.5, onInput: (v) => set({ roughness: v }) }).el,
-      slider({ label: 'Opacity', min: 0.05, max: 1, step: 0.01, value: m.opacity ?? 1, onInput: (v) => set({ opacity: v }) }).el,
+      withKey(slider({ label: 'Opacity', min: 0, max: 1, step: 0.01, value: m.opacity ?? 1, onInput: (v) => set({ opacity: v }) }).el, r, 'opacity'),
       h('div.row', field('Glow', colorInput({ value: m.emissive || '#000000', onInput: (v) => set({ emissive: v, emissiveIntensity: m.emissiveIntensity || 1.5 }) })), slider({ min: 0, max: 5, step: 0.1, value: m.emissiveIntensity ?? 0, onInput: (v) => set({ emissiveIntensity: v }) }).el),
       h('div.row.wrap', h('label.row.small', toggle({ value: !!m.wireframe, onChange: (v) => set({ wireframe: v }, 'Wireframe', false) }), 'Wireframe'), h('label.row.small', toggle({ value: !!m.flat, onChange: (v) => set({ flat: v }, 'Flat shading', false) }), 'Low-poly look'), h('label.row.small', toggle({ value: !!m.doubleSided, onChange: (v) => set({ doubleSided: v }, 'Two-sided', false) }), 'Two-sided')),
       h('div.se-item', h('div.se-item-h', icon('image', 14), h('span.grow', tex ? tex.name : 'Image texture'), tex ? iconBtn('x', 'Remove image', () => set({ map: undefined }, 'Remove image', false), { size: 'sm' }) : null),
@@ -485,31 +601,41 @@ export function createSceneEditor(ctx, opts = {}) {
     if (m.preset) clean.preset = m.preset;
     edit('Material: ' + text, () => { r.material = clean; }); toast('Material applied. Fine-tune it with the sliders.', { ms: 2200 });
   }
+  const withKey = (el, r, ch) => { el.querySelector('.slider-head')?.prepend(keyBtn(r, ch)); return el; };
   function lightSection(r) {
     const l = r.light; const set = (patch, soft = true) => edit('Light', () => { r.light = { ...r.light, ...patch }; }, { merge: true, soft });
     const tgt = l.target || [0, 0, 0];
-    return sec('Light', field('Color', colorInput({ value: l.color || '#ffffff', onInput: (v) => set({ color: v }) })),
-      slider({ label: 'Brightness', min: 0, max: 5, step: 0.05, value: l.intensity ?? 1, onInput: (v) => set({ intensity: v }) }).el,
+    return sec('Light', field([keyBtn(r, 'lightColor'), 'Color'], colorInput({ value: l.color || '#ffffff', onInput: (v) => set({ color: v }) })),
+      withKey(slider({ label: 'Brightness', min: 0, max: 5, step: 0.05, value: l.intensity ?? 1, onInput: (v) => set({ intensity: v }) }).el, r, 'intensity'),
       l.kind === 'spot' ? slider({ label: 'Cone angle', min: 5, max: 80, value: l.angle ?? 35, unit: '°', onInput: (v) => set({ angle: v }) }).el : null,
       l.kind === 'hemisphere' ? field('Ground color', colorInput({ value: l.groundColor || '#3a3027', onInput: (v) => set({ groundColor: v }) })) : null,
       l.kind === 'directional' || l.kind === 'spot' ? h('div.se-xyz', h('span', 'Aim at'), ...[0, 1, 2].map((i) => num({ value: tgt[i], step: 0.5, onChange: (v) => { const t = [...tgt]; t[i] = v; set({ target: t }, false); } }))) : null,
       l.kind !== 'hemisphere' && l.kind !== 'ambient' ? h('label.row.small', toggle({ value: l.castShadow !== false, onChange: (v) => set({ castShadow: v }, false) }), 'Casts shadows') : null);
   }
   function animSection(r) {
-    const list = r.anim ||= [];
-    const items = list.map((b, i) => { const def = ANIMATIONS[b.type]; return h('div.se-item', h('div.se-item-h', h('span.grow', def?.label || b.type), iconBtn('x', 'Remove', () => edit('Remove animation', () => { r.anim = list.filter((_, j) => j !== i); }), { size: 'sm' })), paramFields(def?.params || {}, b, (k, v) => edit('Animation', () => { r.anim = list.map((x, j) => (j === i ? { ...x, [k]: v } : x)); }, { merge: true, soft: true }), { axis: ['x', 'y', 'z'] })); });
-    return sec(h('span.grow', 'Animation'), ...items, h('div.row', button({ label: 'Add animation', icon: 'plus', size: 'sm', onClick: (e) => dropdown(e.currentTarget, Object.entries(ANIMATIONS).map(([k, d]) => ({ label: d.label, onClick: () => edit('Add animation', () => { r.anim = [...list, { type: k, ...d.params }]; }) }))) }), list.length ? button({ label: vp.animating ? 'Stop preview' : 'Preview', icon: vp.animating ? 'square' : 'play', size: 'sm', variant: 'ghost', onClick: () => { vp.setAnimating(!vp.animating); renderRight(); } }) : null));
+    const loops = r.anim || []; const times = A.keyTimes(r); const chans = Object.keys(r.keys || {}).filter((c) => r.keys[c]?.length && A.CHANNELS[c]);
+    const canLoop = r.type !== 'camera' && r.type !== 'light';
+    const items = loops.map((b, i) => { const def = ANIMATIONS[b.type]; return h('div.se-item', h('div.se-item-h', h('span.grow', def?.label || b.type), iconBtn('x', 'Remove', () => edit('Remove loop', () => { r.anim = loops.filter((_, j) => j !== i); }), { size: 'sm' })), paramFields(def?.params || {}, b, (k, v) => edit('Loop', () => { r.anim = loops.map((x, j) => (j === i ? { ...x, [k]: v } : x)); }, { merge: true, soft: true }), { axis: ['x', 'y', 'z'] })); });
+    const sum = times.length ? `${times.length} key${times.length === 1 ? '' : 's'} from ${times[0].toFixed(2)} to ${times[times.length - 1].toFixed(2)} s · ${chans.map((c) => A.CHANNELS[c].label.toLowerCase()).join(', ')}`
+      : r.type === 'camera' ? 'Frame a shot, then Camera ▸ Camera to this view. Do it again at another time and the camera glides between the shots.' : 'Pick a ready-made motion, or move the playhead, change something and press K.';
+    return sec(h('span.grow', 'Animation'), h('div.se-anim-sum', sum),
+      h('div.row.wrap', button({ icon: 'sparkles', label: 'Motion', size: 'sm', iconRight: 'chevron-down', title: 'Ready-made motions', onClick: (e) => dropdown(e.currentTarget, tl.motionItems(r), { minWidth: 230 }) }),
+        button({ icon: 'diamond', label: 'Key', size: 'sm', variant: 'ghost', title: 'Save position, rotation and size at the playhead (K)', onClick: () => { if (!selIds().includes(r.id)) select(r.id); keySelected(); } }),
+        times.length ? button({ icon: 'eraser', label: 'Clear keys', size: 'sm', variant: 'ghost', onClick: () => { edit('Clear keys', () => A.clearKeys(r, null, tl.time), { soft: true }); renderRight(); } }) : null),
+      canLoop ? h('div.small.muted', { style: 'margin-top:4px' }, 'Loops repeat forever, in renders and in games:') : null, ...(canLoop ? items : []),
+      canLoop ? h('div.row', button({ label: 'Add loop', icon: 'repeat', size: 'sm', variant: 'ghost', onClick: (e) => dropdown(e.currentTarget, Object.entries(ANIMATIONS).map(([k, d]) => ({ label: d.label, onClick: () => edit('Add loop', () => { r.anim = [...loops, { type: k, ...d.params }]; }) }))) }),
+        loops.length ? button({ label: 'Preview', icon: 'play', size: 'sm', variant: 'ghost', title: 'Play the animation (Space)', onClick: () => tl.toggle() }) : null) : null);
   }
   /** Generic param editor for behaviors and animations. */
   function paramFields(defs, values, onSet, options = {}) {
     return h('div.se-grid2', Object.keys(defs).map((k) => {
       const v = values[k] ?? defs[k]; const label = k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
-      if (options[k]) return field(label, select({ options: options[k], value: v, onChange: (x) => onSet(k, x) }));
+      if (options[k]) return field(label, selectInput({ options: options[k], value: v, onChange: (x) => onSet(k, x) }));
       if (typeof defs[k] === 'boolean') return h('label.row.small', toggle({ value: !!v, onChange: (x) => onSet(k, x) }), label);
       if (typeof defs[k] === 'number') return field(label, num({ value: v, step: Math.abs(defs[k]) >= 10 ? 1 : 0.1, onChange: (x) => onSet(k, x) }));
       if (/color/i.test(k)) return field(label, colorInput({ value: v, onInput: (x) => onSet(k, x) }));
-      if (k === 'object') return field(label, select({ options: [{ value: '', label: '(a random ball)' }, ...doc.objects.filter((o) => o.type === 'mesh' || o.type === 'model').map((o) => ({ value: o.name, label: o.name }))], value: v, onChange: (x) => onSet(k, x) }));
-      if (k === 'sound') return field(label, select({ options: [{ value: '', label: '(none)' }, ...['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'].map((s) => ({ value: s, label: 'Effect: ' + s })), ...project.assets.list('audio').map((a) => ({ value: a.name.replace(/\.\w+$/, ''), label: a.name }))], value: v, onChange: (x) => onSet(k, x) }));
+      if (k === 'object') return field(label, selectInput({ options: [{ value: '', label: '(a random ball)' }, ...doc.objects.filter((o) => o.type === 'mesh' || o.type === 'model').map((o) => ({ value: o.name, label: o.name }))], value: v, onChange: (x) => onSet(k, x) }));
+      if (k === 'sound') return field(label, selectInput({ options: [{ value: '', label: '(none)' }, ...['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'].map((s) => ({ value: s, label: 'Effect: ' + s })), ...project.assets.list('audio').map((a) => ({ value: a.name.replace(/\.\w+$/, ''), label: a.name }))], value: v, onChange: (x) => onSet(k, x) }));
       return field(label, textInput({ value: v, onChange: (x) => onSet(k, x) }));
     }));
   }
@@ -537,11 +663,32 @@ export function createSceneEditor(ctx, opts = {}) {
     }
     return used;
   }
+  /** glTF lights shine along their own −Z and only come as sun, point and spot: aim them at their targets and leave out sky and ambient light while exporting. */
+  function lightsForExport(root) {
+    const undo = [];
+    root.traverse((o) => {
+      if (!o.isLight) return;
+      if (!o.isDirectionalLight && !o.isPointLight && !o.isSpotLight) { if (o.visible) { o.visible = false; undo.push(() => { o.visible = true; }); } return; }
+      const t = o.target; if (!t || t.parent === o) return;
+      const parent = t.parent, tp = t.position.clone(), q = o.quaternion.clone();
+      o.updateWorldMatrix(true, false); t.updateWorldMatrix(true, false); o.lookAt(new THREE.Vector3().setFromMatrixPosition(t.matrixWorld)); // lights look along −Z
+      parent?.remove(t); o.add(t); t.position.set(0, 0, -1);
+      undo.push(() => { o.remove(t); parent?.add(t); t.position.copy(tp); o.quaternion.copy(q); });
+    });
+    return () => { for (const f of undo.reverse()) f(); };
+  }
   async function exportModel(fmt, onlySelected) {
     const root = vp.exportRoot(onlySelected ? selId : null); if (!root) return;
     const name = (onlySelected ? rec(selId)?.name : doc.name) || 'model';
     try {
-      if (fmt === 'glb') { const out = await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true }); await platform.download(new Blob([out], { type: 'model/gltf-binary' }), name + '.glb'); }
+      if (fmt === 'glb') {
+        // keyframes and loops go along as one animation clip (games and other apps play it)
+        const entries = doc.objects.filter((r) => (r.keys || r.anim?.length) && (!onlySelected || r.id === selId)).map((r) => ({ node: vp.objects.get(r.id), rec: r })).filter((e) => e.node);
+        const st = A.animSettings(doc); const animations = entries.some((e) => A.hasKeys(e.rec) || e.rec.anim?.length) ? [A.sampleClip(entries, { fps: st.fps, length: st.length, name: doc.name || 'Animation', pose: (o, r, t) => poseAt(o, r, t, true) })] : [];
+        const restore = lightsForExport(root);
+        try { const out = await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations }); await platform.download(new Blob([out], { type: 'model/gltf-binary' }), name + '.glb'); }
+        finally { restore(); vp.setTime(tl.time, false); }
+      }
       else if (fmt === 'obj') await platform.download(new Blob([new OBJExporter().parse(root)], { type: 'text/plain' }), name + '.obj');
       else if (fmt === 'stl') await platform.download(new Blob([new STLExporter().parse(root, { binary: true })], { type: 'model/stl' }), name + '.stl');
       toast('Exported ' + name + '.' + fmt, { kind: 'ok' });
@@ -549,11 +696,44 @@ export function createSceneEditor(ctx, opts = {}) {
   }
   const exportMenu = () => [{ header: 'Export 3D model' }, { label: 'GLB (games, web, Blender)', icon: 'package', onClick: () => exportModel('glb') }, { label: 'OBJ', icon: 'file', onClick: () => exportModel('obj') }, { label: 'STL (3D printing)', icon: 'printer', onClick: () => exportModel('stl') }, selId ? { label: 'Only the selected object (GLB)', icon: 'box', onClick: () => exportModel('glb', true) } : null];
 
+  /* ---------- Animation video ---------- */
+  const VIDEO_SIZES = [['1280x720', '720p HD'], ['1920x1080', '1080p Full HD'], ['3840x2160', '4K Ultra HD'], ['1080x1080', 'Square 1080'], ['1080x1920', 'Vertical for phones 1080 × 1920']];
+  function renderAnimationDialog() {
+    if (!doc) return; tl.pause(); const st = A.animSettings(doc); const cams = cameras(); const ac = activeCamera();
+    const R = { size: st.size || '1920x1080', camera: ac || '', format: st.format || 'mp4' };
+    const info = h('div.small.muted');
+    const paint = () => { const [w, hh] = R.size.split('x').map(Number); info.textContent = `${st.length} s at ${st.fps} frames a second (${Math.round(st.length * st.fps)} frames), ${w} × ${hh}${R.camera ? '' : ', from the view you see now'}.`; };
+    const still = !A.lastKeyTime(doc) && !doc.objects.some((o) => o.anim?.length || A.hasKeys(o));
+    const body = h('div.stack',
+      field('Size', selectInput({ options: VIDEO_SIZES.map(([value, label]) => ({ value, label })), value: R.size, onChange: (v) => { R.size = v; paint(); } })),
+      field('Camera', selectInput({ options: [...cams.map((c) => ({ value: c.id, label: c.name })), { value: '', label: 'The view you see now' }], value: R.camera, onChange: (v) => { R.camera = v; paint(); } })),
+      field('Format', selectInput({ options: [{ value: 'mp4', label: 'MP4 (plays everywhere)' }, { value: 'webm', label: 'WebM' }], value: R.format, onChange: (v) => (R.format = v) })),
+      info, still ? h('div.small', { style: 'color:var(--warn, #e5a50a)' }, 'Nothing is animated yet, so the video will be still. Add a motion or some keys first.') : null,
+      !cams.length ? h('div.small.muted', 'Tip: add a camera (Camera ▸ Add a camera at this view) to plan and animate your shot.') : null);
+    paint();
+    modal({ title: 'Render animation video', width: 470, body, actions: [{ label: 'Cancel' }, { label: 'Render', icon: 'clapperboard', primary: true, onClick: () => { runAnimationRender(R); } }] });
+  }
+  async function runAnimationRender(R) {
+    const [w, hh] = R.size.split('x').map(Number);
+    doc.anim = { ...A.animSettings(doc), size: R.size, format: R.format, ...(R.camera ? { camera: R.camera } : {}) }; touch(); vp.renderAspect = w / hh; if (vp.lookThrough) vp.applyLookThrough();
+    const p = progress({ title: 'Rendering animation…' }); const t0 = performance.now();
+    try {
+      const out = await vp.renderAnimation({ width: w, height: hh, cameraId: R.camera || null, format: R.format, signal: p.signal, onProgress: (f) => { const el = (performance.now() - t0) / 1000, left = f > 0.03 ? Math.round((el / f) * (1 - f)) : null; p.set(f, `${Math.round(f * 100)}%${left != null ? ` · about ${left < 60 ? left + ' s' : Math.ceil(left / 60) + ' min'} left` : ''}`); } });
+      p.close(); if (!out || p.cancelled) return;
+      const name = `${doc.name} animation.${out.ext}`; const url = URL.createObjectURL(out.blob);
+      modal({ title: 'Your animation', width: 820, body: h('video', { src: url, controls: true, autoplay: true, loop: true, style: 'width:100%;border-radius:8px;background:#000' }), onClose: () => setTimeout(() => URL.revokeObjectURL(url), 500),
+        actions: [{ label: 'Save video', icon: 'download', onClick: () => { platform.download(out.blob, name); return false; } },
+          { label: 'Add to media library', icon: 'folder-plus', onClick: async () => { await project.assets.add(out.blob, { name, type: 'video' }); toast('Added to the media library', { kind: 'ok' }); return false; } },
+          { label: 'Open in Video', icon: 'clapperboard', primary: true, onClick: async () => { const a = await project.assets.add(out.blob, { name, type: 'video' }); shell.send('video', { kind: 'asset', assetId: a.id }); } }] });
+    } catch (e) { p.close(); toast('Render failed: ' + e.message, { kind: 'error' }); }
+  }
+
   /* ---------- Keyboard ---------- */
   window.addEventListener('keydown', (e) => {
     if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (opts.keyGuard?.(e)) return;
-    if (tool && (e.defaultPrevented || tool.key?.(e))) return; // a suite shortcut already handled it (e.g. Ctrl+Shift+I)
+    if (e.defaultPrevented || (tool && tool.key?.(e))) return; // a suite shortcut already handled it (e.g. Ctrl+Shift+I)
+    if (!tool && tl?.active && tl.key(e)) return; // Space plays, arrows step, K keys
     const k = e.key.toLowerCase();
     if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); if (rec(selId)?.type === 'mesh') editMode.enter(selId); else toast('Select a shape, then press Tab to edit it point by point.', { ms: 2200 }); return; }
     if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(topSelected()); }
@@ -565,7 +745,7 @@ export function createSceneEditor(ctx, opts = {}) {
     else if (k === 'r') { modeSeg.set('scale'); vp.setMode('scale'); }
     else if (k === 'f') vp.frame(selId);
     else if (k === 'g') vp.setGrid(!vp.showGrid);
-    else if (e.key === 'Escape') select(null);
+    else if (e.key === 'Escape') { if (vp.lookThrough) toggleLookThrough(false); else select(null); }
   });
   bus.on('scene:changed', ({ source }) => { if (source === me) return; dirty = true; if (visible) refresh(); });
 
@@ -575,7 +755,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const vec = { type: 'array', items: { type: 'number' }, description: '[x, y, z]' };
   function baseTools() {
     return [
-      { name: 'list_objects', title: 'Look at the scene', description: 'List objects in the current 3D scene with positions, sizes and materials.', parameters: { type: 'object', properties: {} }, run: async () => ({ scene: doc.name, environment: doc.settings.env, objects: doc.objects.map((o) => ({ name: o.name, type: o.type, shape: o.geometry?.kind, position: o.position, rotation: o.rotation, scale: o.scale, color: o.material?.color, preset: o.material?.preset, parent: o.parent ? rec(o.parent)?.name : undefined, behaviors: o.behaviors?.map((b) => b.type), scripts: o.scripts?.map((s) => s.name) })) }) },
+      { name: 'list_objects', title: 'Look at the scene', description: 'List objects in the current 3D scene with positions, sizes and materials.', parameters: { type: 'object', properties: {} }, run: async () => ({ scene: doc.name, environment: doc.settings.env, objects: doc.objects.map((o) => ({ name: o.name, type: o.type, shape: o.geometry?.kind, position: o.position, rotation: o.rotation, scale: o.scale, color: o.material?.color, preset: o.material?.preset, parent: o.parent ? rec(o.parent)?.name : undefined, behaviors: o.behaviors?.map((b) => b.type), scripts: o.scripts?.map((s) => s.name), keys: A.hasKeys(o) ? Object.fromEntries(Object.entries(o.keys).map(([ch, l]) => [ch, l.map((k) => k.t)])) : undefined, loops: o.anim?.length ? o.anim.map((b) => b.type) : undefined })), animation: { ...A.animSettings(doc), playhead: tl?.time || 0 } }) },
       T('add_object', 'Add an object', `Add a shape, light or camera. kind: ${Object.keys(PRIMITIVES).join(', ')}, sun, point, spot, camera, empty. Units are meters, y is up, the ground is y=0 (shapes are placed resting on the ground unless position[1] is given). preset: ${Object.keys(MATERIAL_PRESETS).join(', ')}.`,
         { kind: { type: 'string' }, name: { type: 'string' }, position: vec, rotation: { ...vec, description: 'degrees [x, y, z]' }, scale: vec, color: { type: 'string' }, preset: { type: 'string' }, params: { type: 'object', description: 'shape parameters, e.g. {"width":2,"height":1,"depth":1} or {"radius":0.5} or {"text":"Hi"}' }, parent: { type: 'string', description: 'name of a group to put it in' } },
         async (a) => {
@@ -598,21 +778,50 @@ export function createSceneEditor(ctx, opts = {}) {
           return { ok: true };
         }, ['object']),
       T('delete_object', 'Delete an object', 'Delete an object (and anything grouped inside it) by name.', { object: { type: 'string' } }, async ({ object }) => { const r = findRec(object); if (!r) return { error: 'Not found' }; removeObject(r.id); return { ok: true }; }, ['object']),
+      T('add_motion', 'Animate with a motion', `Add a ready-made motion to an object as keyframes on the timeline. motion: ${Object.keys(A.MOTIONS).join(', ')}. orbit, pushIn, pullOut and craneUp are camera moves (use them on a camera). start: when it begins, in seconds (default: the playhead). Loop motions (turntable, float) fill the whole animation.`,
+        { object: { type: 'string' }, motion: { type: 'string' }, start: { type: 'number' } },
+        async (a) => {
+          const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
+          if (!A.MOTIONS[a.motion]) return { error: 'Unknown motion. Use one of: ' + Object.keys(A.MOTIONS).join(', ') };
+          if (a.start != null) tl.setTime(Math.max(0, +a.start)); applyMotionTo(r.id, a.motion); return { ok: true, keyTimes: A.keyTimes(r), animation: A.animSettings(doc) };
+        }, ['object', 'motion']),
+      T('set_keyframe', 'Set a keyframe', 'Save a key for an object at a time (seconds). Between keys it moves smoothly. Give any of: position, rotation (degrees), scale, color (hex), opacity (0-1), visible, fov (cameras), intensity (lights). easing (how it moves into the next key): smooth (default), linear, in, out, inout, back, bounce, elastic, step.',
+        { object: { type: 'string' }, time: { type: 'number' }, position: vec, rotation: vec, scale: vec, color: { type: 'string' }, opacity: { type: 'number' }, visible: { type: 'boolean' }, fov: { type: 'number' }, intensity: { type: 'number' }, easing: { type: 'string' } },
+        async (a) => {
+          const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
+          const t = Math.max(0, +a.time || 0); const done = [];
+          edit('AI: key ' + r.name, () => {
+            for (const ch of A.channelsFor(r)) {
+              let v = a[ch]; if (v == null) continue; const type = A.CHANNELS[ch].type;
+              if (type === 'vec3') { if (!Array.isArray(v) || v.length !== 3 || v.some((x) => !isFinite(+x))) continue; v = v.map(Number); } else if (type === 'number') { v = +v; if (!isFinite(v)) continue; } else if (type === 'bool') v = !!v; else v = String(v);
+              A.setKey(r, ch, t, v, A.EASINGS[a.easing] ? a.easing : 'smooth'); done.push(ch);
+            }
+            tl.fitLength(true);
+          }, { soft: true });
+          if (done.length) tl.expand();
+          return done.length ? { ok: true, time: t, keyed: done } : { error: 'Give at least one value to key: position, rotation, scale, color, opacity, visible, fov or intensity.' };
+        }, ['object', 'time']),
+      T('set_animation', 'Animation length and speed', 'Set the animation length in seconds, frames per second (24, 25, 30 or 60) and whether it loops.', { length: { type: 'number' }, fps: { type: 'number' }, loop: { type: 'boolean' } },
+        async (a) => { edit('AI: animation settings', () => { const s0 = A.animSettings(doc); doc.anim = { ...s0, ...(a.length > 0 ? { length: clamp(+a.length, 0.5, 600) } : {}), ...([24, 25, 30, 60].includes(+a.fps) ? { fps: +a.fps } : {}), ...(a.loop != null ? { loop: !!a.loop } : {}) }; }, { soft: true }); tl.refresh(); return { ok: true, ...A.animSettings(doc) }; }),
       T('set_environment', 'Change the environment', `Set lighting/background. env: ${Object.keys(ENV_PRESETS).join(', ')}. Optional background (hex), bloom (0-2), exposure (0.2-2.5), fog (0-0.08).`, { env: { type: 'string' }, background: { type: 'string' }, bloom: { type: 'number' }, exposure: { type: 'number' }, fog: { type: 'number' } },
         async (a) => { edit('AI: environment', () => { const s = { ...doc.settings }; if (ENV_PRESETS[a.env]) { s.env = a.env; delete s.background; } if (a.background) s.background = a.background; if (a.bloom != null) s.bloom = clamp(+a.bloom, 0, 2); if (a.exposure != null) s.exposure = clamp(+a.exposure, 0.2, 2.5); if (a.fog != null) s.fog = clamp(+a.fog, 0, 0.08); doc.settings = s; }); return { ok: true }; }),
     ];
+  }
+  function animNote() {
+    const st = A.animSettings(doc); const keyed = doc.objects.filter((o) => A.hasKeys(o));
+    return `\nAnimation: ${st.length} s, ${st.fps} fps, ${st.loop ? 'looping' : 'plays once'}, playhead at ${(tl?.time || 0).toFixed(2)} s.` + (keyed.length ? ` Animated: ${keyed.slice(0, 20).map((o) => `${o.name} (${Object.keys(o.keys).join(', ')})`).join('; ')}.` : ' Nothing has keys yet.');
   }
   function sceneSummary() {
     if (!doc) return 'No scene open.';
     const r = rec(selId);
     const lines = doc.objects.slice(0, 60).map((o) => `- ${o.name} (${o.type === 'mesh' ? o.geometry?.kind : o.type}) at [${o.position.map((v) => +(+v).toFixed(2)).join(', ')}]${o.material?.color ? ' color ' + o.material.color : ''}${o.behaviors?.length ? ' behaviors: ' + o.behaviors.map((b) => b.type).join(', ') : ''}${o.scripts?.length ? ' scripts: ' + o.scripts.map((s) => s.name).join(', ') : ''}`);
     const more = [...extra].map((x) => rec(x)?.name).filter(Boolean);
-    return `Scene "${doc.name}" (environment ${doc.settings.env || 'studio'}). ${doc.objects.length} objects:\n${lines.join('\n')}${doc.objects.length > 60 ? '\n…' : ''}${r ? `\nSelected: ${r.name}${more.length ? ` (also selected: ${more.slice(0, 20).join(', ')})` : ''}` : ''}`;
+    return `Scene "${doc.name}" (environment ${doc.settings.env || 'studio'}). ${doc.objects.length} objects:\n${lines.join('\n')}${doc.objects.length > 60 ? '\n…' : ''}${r ? `\nSelected: ${r.name}${more.length ? ` (also selected: ${more.slice(0, 20).join(', ')})` : ''}` : ''}` + animNote();
   }
 
   /* ---------- Lifecycle ---------- */
   function onShow() { visible = true; st = project.data('scenes', () => ({ scenes: [], active: null })); if (!doc || !st.scenes.includes(doc)) openScene(st.active, { quiet: true }); else { SH.doc = doc; refresh(); } vp.resize(); }
-  function onHide() { tool?.exit(); visible = false; if (doc) { doc.camera = vp.cameraState(); try { doc.thumb = vp.thumbnail(200); } catch { } } }
+  function onHide() { tool?.exit(); tl?.hide(); visible = false; if (doc) { doc.camera = vp.cameraState(); try { doc.thumb = vp.thumbnail(200); } catch { } } }
   function onProject() { tool?.exit(); st = project.data('scenes', () => ({ scenes: [], active: null })); doc = null; shared(project); if (visible) openScene(st.active, { quiet: true }); }
 
   const E = {
@@ -624,8 +833,14 @@ export function createSceneEditor(ctx, opts = {}) {
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
     get scenes() { return st.scenes; }, history,
     setTool, hint: setHint, refreshPanel: () => renderRight(), get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, view,
+    // animation
+    get timeline() { return tl; }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
+    cameraFromView, toggleLookThrough: () => toggleLookThrough(), get lookThrough() { return vp.lookThrough; }, activeCamera, setActiveCamera, frame: (id) => vp.frame(id),
+    renderAnimationDialog: () => renderAnimationDialog(),
   };
   const editMode = createEditMode(E);
   const sculptMode = createSculptMode(E);
+  tl = createTimeline(E, { embedded: !!opts.bottom });
+  if (!opts.bottom) center.append(tl.el);
   return E;
 }

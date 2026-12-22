@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry, TeapotGeometry, TextGeometry, FontLoader, SimplexNoise, RoomEnvironment, Sky, GLTFLoader, OBJLoader, STLLoader } from 'three/addons';
 import { csg } from './csg.js';
 import { meshFromPrimitive, meshFromGeometry, decodeMesh, encodeMesh, applyModifiers, toGeometry, MODIFIERS } from './mesh.js';
+import { applyAnimated } from './anim.js';
 
 export const DEG = Math.PI / 180;
 const rid = () => 'obj_' + Math.random().toString(36).slice(2, 10);
@@ -196,14 +197,15 @@ export function makeMaterial(m = {}, ctx = {}, opts = {}) {
 
 /* ============================== Lights & objects ============================== */
 export function makeLight(l = {}) {
-  const color = new THREE.Color(l.color || '#ffffff'); const I = l.intensity ?? 1; let o;
+  const color = new THREE.Color(l.color || '#ffffff'); const k = { point: 20, spot: 40, hemisphere: 1, ambient: 1 }[l.kind] ?? 2; const I = (l.intensity ?? 1) * k; let o;
   switch (l.kind) {
-    case 'point': o = new THREE.PointLight(color, I * 20, l.distance ?? 0, 2); break;
-    case 'spot': o = new THREE.SpotLight(color, I * 40, l.distance ?? 0, (l.angle ?? 35) * DEG, l.penumbra ?? 0.35, 2); break;
+    case 'point': o = new THREE.PointLight(color, I, l.distance ?? 0, 2); break;
+    case 'spot': o = new THREE.SpotLight(color, I, l.distance ?? 0, (l.angle ?? 35) * DEG, l.penumbra ?? 0.35, 2); break;
     case 'hemisphere': o = new THREE.HemisphereLight(color, new THREE.Color(l.groundColor || '#3a3027'), I); break;
     case 'ambient': o = new THREE.AmbientLight(color, I); break;
-    default: o = new THREE.DirectionalLight(color, I * 2);
+    default: o = new THREE.DirectionalLight(color, I);
   }
+  o.userData.intensityScale = k; // animated brightness uses the same scale
   if (o.shadow && l.castShadow !== false && l.kind !== 'hemisphere' && l.kind !== 'ambient') {
     o.castShadow = true; o.shadow.mapSize.set(2048, 2048); o.shadow.bias = -0.0004; o.shadow.normalBias = 0.03;
     if (o.isDirectionalLight) { const r = l.shadowArea ?? 25; Object.assign(o.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 0.5, far: 200 }); }
@@ -307,10 +309,17 @@ export const ANIMATIONS = {
   orbit: { label: 'Orbit', params: { radius: 2, speed: 30 } },
   sway: { label: 'Sway', params: { angle: 10, speed: 0.5 } },
 };
-/** Absolute pose for preview/turntable rendering: base transform + behaviors at time t (seconds). */
-export function animatePose(o, rec, t) {
-  if (!rec.anim?.length) return;
+/**
+ * The pose an object shows at time t (seconds): its own transform, then its keyframes, then (when `loops`)
+ * its looping animations (spin, float, …). Loops only show while playing, rendering and in games.
+ */
+export function poseAt(o, rec, t, loops = true) {
   applyTransform(o, rec);
+  if (rec.keys || o.userData.animated) applyAnimated(o, rec, t);
+  if (loops && rec.anim?.length) addLoops(o, rec, t);
+}
+export const animatePose = (o, rec, t) => poseAt(o, rec, t, true);
+function addLoops(o, rec, t) {
   for (const b of rec.anim) {
     const p = { ...(ANIMATIONS[b.type]?.params || {}), ...b };
     if (b.type === 'spin') o.rotation[p.axis || 'y'] += p.speed * DEG * t;
