@@ -27,6 +27,7 @@
     "test:build": "node tools/test-build.mjs",
     "test:data": "node tools/test-data.mjs",
     "test:floorplan": "node tools/test-floorplan.mjs",
+    "test:learn": "node tools/test-learn.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac",

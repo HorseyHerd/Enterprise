@@ -23,5 +23,6 @@ export const APPS = [
   { id: 'plan', name: 'Enterprise Plan', short: 'Plan', icon: 'kanban', color: '#34c38f', group: 'Work', desc: 'Plan projects, events and your week on boards, lists, timelines and calendars.', load: () => import('./plan/plan.js') },
   { id: 'diagrams', name: 'Enterprise Diagrams', short: 'Diagrams', icon: 'workflow', color: '#f59e0b', group: 'Work', desc: 'Flowcharts, mind maps, org charts and network diagrams with lines that route themselves.', load: () => import('./diagrams/diagrams.js') },
   { id: 'data', name: 'Enterprise Data', short: 'Data', icon: 'chart-column', color: '#6366f1', group: 'Work', desc: 'Open spreadsheets and CSV files, clean them up, ask questions in plain words and build charts and dashboards.', load: () => import('./data/data.js') },
+  { id: 'learn', name: 'Enterprise Learn', short: 'Learn', icon: 'graduation-cap', color: '#e042c4', group: 'Work', desc: 'Courses and quizzes for anything: write the questions or let AI draft them, practise a little each day, and teach a class.', load: () => import('./learn/learn.js') },
 ];
 export const appById = (id) => APPS.find((a) => a.id === id || a.alias?.includes(id));

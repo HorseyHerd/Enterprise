@@ -10,6 +10,8 @@ export const CSS = `
 .ln-tabs { margin-left: 8px; }
 .ln-grow { flex: 1; }
 .ln-body { flex: 1; min-height: 0; overflow: auto; position: relative; }
+.ln-body.ln-full { overflow: hidden; }
+.ln-body.ln-full > .ln-ed { height: 100%; }
 .ln-wrap { max-width: 1180px; margin: 0 auto; padding: 22px 28px 48px; }
 .ln h1, .ln h2, .ln h3 { margin: 0; }
 .ln-muted { color: var(--text-3); }
