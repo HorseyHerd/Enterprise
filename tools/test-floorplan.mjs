@@ -223,7 +223,12 @@ async function uiTests(chromium) {
   const tool = (name, a) => E(async ([name, a]) => { const t = window.__inst().aiTools().find((x) => x.name === name); return t ? JSON.parse(JSON.stringify(await t.run(a || {}))) : { error: 'no tool ' + name }; }, [name, a]);
   // a point on the plan (cm) to a point on the screen
   const screenOf = (p) => E(([x, y]) => { const g = document.querySelector('.app-view[data-app="floorplan"] .fp-plan'); const m = g.getScreenCTM(); const q = new DOMPoint(x, y).matrixTransform(m); return [q.x, q.y]; }, p);
-  const exportItem = async (text) => { await page.locator('.fpw-bar button', { hasText: 'Export' }).click(); await wait(150); await page.locator('.menu-item', { hasText: text }).first().click(); await wait(400); };
+  // picks an Export menu entry and waits (up to 30 s) for the file it saves
+  const exportItem = async (text) => {
+    const n0 = await E(() => window.__dl.length + window.__pdf.length);
+    await page.locator('.fpw-bar button', { hasText: 'Export' }).click(); await wait(150); await page.locator('.menu-item', { hasText: text }).first().click();
+    await page.waitForFunction((n) => window.__dl.length + window.__pdf.length > n, n0, { timeout: 30000 }).catch(() => { });
+  };
   const lastDl = () => E(() => window.__dl[window.__dl.length - 1] || null);
   try {
     await page.goto(srv.url + '#floorplan'); await page.waitForSelector('.app-view[data-app="floorplan"].active .fps-in', { timeout: 30000 }); await wait(500);
@@ -238,6 +243,10 @@ async function uiTests(chromium) {
     await shot('01-template');
     const ctx = await E(() => window.__inst().getContext());
     ok(/Rooms: /.test(ctx) && /Living room/.test(ctx), 'the AI panel is told what is in the plan', ctx.slice(0, 200));
+    await page.setViewportSize({ width: 1024, height: 680 }); await wait(500);
+    const overflow = await E(() => { const bar = document.querySelector('.app-view[data-app="floorplan"] .fpw-bar'); return bar.scrollWidth - bar.clientWidth; });
+    ok(overflow <= 1, 'the toolbar fits a small window', overflow);
+    await page.setViewportSize({ width: 1440, height: 900 }); await wait(400);
 
     /* a room, furniture suggestions, the checker, undo */
     const liv = await E(() => { const st = window.__P.data('floorplan'); const p = st.plans.find((x) => x.id === st.active); const lv = p.levels[p.li]; return lv.rooms.find((r) => r.name === 'Living room').at; });

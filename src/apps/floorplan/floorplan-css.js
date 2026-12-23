@@ -43,6 +43,7 @@ export const CSS = `
 .fpw-zoom { min-width: 58px; justify-content: center; font-variant-numeric: tabular-nums; }
 .fpw-mode { flex: none; }
 @container fpw (max-width: 1180px) { .fpw-lbl > span { display: none; } .fpw-lbl { padding: 0 8px; } }
+@container fpw (max-width: 1040px) { .fpw-bar { gap: 4px; padding: 6px 8px; } .fpw-zoom { min-width: 50px; } }
 @container fpw (max-width: 800px) { .fpw-title { flex-basis: 110px; } }
 .fpw-main { flex: 1; display: flex; min-height: 0; position: relative; }
 .fpw-left { width: 236px; flex: none; border-right: 1px solid var(--line); background: var(--bg-1); display: flex; flex-direction: column; min-height: 0; }
