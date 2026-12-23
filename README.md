@@ -17,7 +17,7 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 | **Enterprise Design** | Posters, social posts, logos, cards, thumbnails | Start from 26 sizes (Instagram, stories, YouTube thumbnails, A4/Letter flyers, posters, business cards, invitations, logos, slides…) or 20 templates; text with 21 design fonts and 12 font pairs, 10 text styles (shadow, neon, outline, gradient…), 21 shapes, lines and arrows, **photo frames** you drop photos into, 2,000+ searchable icons, a pen and pencil; smart guides, groups, layers, alignment, effects (shadow, glow, blur), photo filters and cropping; recolor everything at once from palettes, color harmonies, a photo or your **brand kit**; **resize** a design for another use; AI checks that text is easy to read, cuts photos out, suggests headlines and can lay out a page; downloads PNG, JPG, SVG and print-ready PDF at the exact page size |
 | **Enterprise 3D** | Modeling, sculpting, characters, animation, rendering | Shapes, 3D text, terrain, **Edit mode** for points, edges and faces (extrude, inset, bevel, loop cut, merge, separate, soft selection), 10 editable **modifiers** (smooth, mirror, repeat, thickness, bend, twist, taper…), **Sculpt** with 8 clay brushes and mirroring, **characters** (people, mannequins and robots; child, cartoon, tall and strong bodies) you **pose** by dragging hands and feet, 23 ready-made poses, **keyframe animation** with a timeline and 9 kinds of easing, 23 ready-made motions for anything (pop in, bounce, spin, float, orbit, camera push-in, crane up…) plus 19 for characters (walk, run, wave, dance, jump…), walking along a path with planted feet, booleans (merge/cut/intersect), select several objects to move, copy, group or delete them together, 18 materials, 7 environments, procedural forests/cities/rocks, HD/4K renders with **soft contact shadows** and **depth of field**, MP4 animation videos and turntables, GLB/OBJ/STL import and export |
 | **Enterprise Music** | Songs, beats and recording | 22 built-in instruments (pianos, guitars, basses, strings, brass, choir, synths, bells), piano roll with chords from the song's key, automatic bass lines, beat maker with five drum kits and styles, song starter, autotune and pitch change, key and tempo detection, metronome and count-in, MIDI keyboards and MIDI files, multitrack recording, effect presets, noise reduction, transcription, WAV export |
-| **Enterprise Code** | Write and run programs | CodeMirror editor, runs 20+ languages installed on your machine (Python, C/C++, Rust, Go, Java, …) plus Python/JS without installs, live web preview, AI pair programmer with diffs you approve |
+| **Enterprise Code** | Write and run programs, or build apps with blocks | CodeMirror editor, runs 20+ languages installed on your machine (Python, C/C++, Rust, Go, Java, …) plus Python/JS without installs, live web preview, AI pair programmer with diffs you approve. **Block apps** for young coders: drag buttons, text, pictures and drawing areas onto a phone, tablet or computer screen, then snap blocks together to make them work (events, loops, logic, a turtle pen, sprites, sounds, memory). Live preview, 11 templates, 5 lessons that check each step, *Check my app*, readable JavaScript, export as a web page or as code files |
 | **Enterprise Engine** | Make games | Uses the same scenes as 3D. No-code behaviors, visual block scripting **and** JavaScript, physics, characters that walk, run and turn on their own (scripts can call `self.playAnimation('wave')` or `self.setPose('cheer')`), keyframed moving platforms, sound effects, HUD, 2-player split-screen testing, multiplayer, one-file web export |
 | **Enterprise Server** | Run things | Host websites and games on your network, keep programs running with live logs, multiplayer relay |
 | **Enterprise Writings** | Documents | Templates, AI rewrite/continue, offline proofreader and readability, Word (.docx) import/export, PDF |
@@ -77,6 +77,7 @@ npm run check   # every file parses, every app is present
 
 ```bash
 npm test        # opens every app in a headless browser (needs Playwright)
+npm run test:blocks   # block apps: templates, lessons, checks, AI tools, undo and exports
 ```
 
 ```bash
@@ -116,7 +117,7 @@ Pushing a tag like `v1.2.0`, or creating a release with a new tag on the GitHub 
 - Your projects live in the app's own storage on your computer. Nothing is uploaded unless you use a cloud AI provider (then only what you send to it goes to that provider).
 - The desktop app talks to a small built-in service on `127.0.0.1` (port 43117, or the next of a few fixed ports if that one is busy) with a secret token, which runs code, hosts sites and serves local AI. Requests from other origins and hostnames are refused.
 - Your answers to quick questions are kept with the app's settings on this computer. When you chat with an AI, they are included in its instructions so it can follow them; with a cloud provider, that means they are sent along with your message.
-- Website previews run on a separate origin, and games run in a locked-down sandboxed frame with no access to your files, keys or the service. Imported documents and slides are cleaned of scripts.
+- Website previews run on a separate origin, and games and block apps run in a locked-down sandboxed frame with no access to your files, keys or the service. Imported documents and slides are cleaned of scripts.
 - Only the app itself can use the microphone; games get pointer lock and fullscreen only.
 - API keys are stored in the app's local storage on this computer, not encrypted. Use your operating system's account security, and revoke a key at its provider if a computer is lost.
 - On Windows and Linux, Electron downloads a spell-check dictionary the first time you type.
@@ -130,7 +131,7 @@ src/core/  Shell, UI kit, projects and assets, undo, settings, platform bridge
 src/ai/    Providers, agent loop, chat UI, offline assistant, media (images, speech, transcription)
 src/vision/ On-device vision: segmentation, inpainting, adjustments
 src/apps/  One folder or file per app (three/ holds 3D + Engine: scene model, physics, game runtime, visual scripting)
-vendor/    Bundled third-party libraries (three.js, CodeMirror, Anthropic SDK, Mediabunny, PDF.js, pdf-lib, fonts, icons) and their licenses
+vendor/    Bundled third-party libraries (three.js, CodeMirror, Blockly, Anthropic SDK, Mediabunny, PDF.js, pdf-lib, fonts, icons) and their licenses
 tools/     Vendoring, checks and the smoke test
 ```
 
@@ -144,4 +145,4 @@ tools/     Vendoring, checks and the smoke test
 
 ## Licenses
 
-Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, the 21 Design fonts (SIL Open Font License), PDF.js (Apache 2.0), pdf-lib (the @cantoo fork, MIT), fontkit (MIT), node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.
+Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, the 21 Design fonts (SIL Open Font License), PDF.js (Apache 2.0), Blockly (Apache 2.0), pdf-lib (the @cantoo fork, MIT), fontkit (MIT), node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.

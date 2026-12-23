@@ -1,6 +1,6 @@
 {
   "name": "enterprise-suite",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Enterprise: an all-in-one creative and productivity suite with local and bring-your-own-key AI. Desktop app for Windows, macOS and Linux.",
   "homepage": "https://github.com/HorseyHerd/Enterprise#readme",
   "repository": {
@@ -21,6 +21,7 @@
     "vendor": "node tools/vendor.mjs",
     "icons": "node tools/icons.mjs",
     "test": "node tools/smoke-test.mjs",
+    "test:blocks": "node tools/test-block-apps.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac",
@@ -79,6 +80,7 @@
     "@lezer/highlight": "^1.2.5",
     "@mediapipe/tasks-vision": "1.5.0",
     "@pdf-lib/fontkit": "^1.1.1",
+    "blockly": "^13.5.1",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.24",

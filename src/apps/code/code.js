@@ -8,6 +8,9 @@ import { LANGS, langFromPath } from '../../core/runners.js';
 import { TEMPLATES } from './templates.js';
 import { lineDiff, renderDiff } from './diff.js';
 import { CODE_CSS } from './code-css.js';
+import { newApp, serializeApp, parseApp, describeApp } from './blocks/app-model.js';
+import { BLOCK_TEMPLATES } from './blocks/templates-blocks.js';
+import { LESSONS, lessonById } from './blocks/coach.js';
 
 const LANG_EXT = {
   js: () => CM.javascript(), mjs: () => CM.javascript(), cjs: () => CM.javascript(), jsx: () => CM.javascript({ jsx: true }), ts: () => CM.javascript({ typescript: true }), tsx: () => CM.javascript({ jsx: true, typescript: true }),
@@ -23,6 +26,9 @@ const LANG_EXT = {
 };
 const extOf = (p) => (p.toLowerCase().endsWith('dockerfile') ? 'dockerfile' : (p.split('.').pop() || '').toLowerCase());
 const langFor = (p) => (LANG_EXT[extOf(p)] || (() => []))();
+const isBlockFile = (p) => !!p && /\.eapp$/i.test(p);
+const CODE_GUIDE = 'You are a senior engineer pair-programming. Read files before changing them, make focused changes (prefer edit_file for small edits), then run the code to verify. Keep explanations short. Never claim code works unless you ran it.';
+const BLOCK_GUIDE = 'The open file is a block app (.eapp): an app made with blocks, probably by someone learning to code, maybe a child. Help first, do second: explain simply, give one hint at a time, and name the blocks to use as they appear in the toolbox (for example: Blocks → Screen1 → Button1 → “when Button1 is clicked”). Encourage them to try it themselves. Only build or change the app with the app_* tools when they clearly ask you to; then call app_describe first, app_block_reference before app_add_blocks, and app_check plus app_run afterwards. Keep blocks small and readable, give things clear names, and never claim the app works unless app_run showed it.';
 
 export default async function create(ctx) {
   injectCSS('code', CODE_CSS);
@@ -55,18 +61,74 @@ export default async function create(ctx) {
   }
   function openFile(path) {
     if (!(path in st.files)) return;
-    if (current && current !== path) states.set(current, view.state);
+    if (current && current !== path && !isBlockFile(current)) states.set(current, view.state);
     current = path; st.active = path; if (!st.open.includes(path)) st.open.push(path);
+    if (isBlockFile(path)) { showBlockFile(path); renderTabs(); renderTree(); renderStatus(); emptyEd.style.display = 'none'; return; }
+    hideBlockFiles();
     const s = stateFor(path);
     if (s.doc.toString() !== (st.files[path] ?? '')) states.set(path, s.update({ changes: { from: 0, to: s.doc.length, insert: st.files[path] ?? '' } }).state);
     view.setState(states.get(path)); view.dispatch({ effects: themeC.reconfigure(themeExt()) });
     renderTabs(); renderTree(); renderStatus(); view.focus(); emptyEd.style.display = 'none';
   }
   function closeFile(path) {
-    st.open = st.open.filter((p) => p !== path); if (current === path) { current = null; const next = st.open[st.open.length - 1]; if (next) openFile(next); else { view.setState(CM.EditorState.create({ doc: '' })); emptyEd.style.display = ''; renderTabs(); } } else renderTabs();
+    dropBlockApp(path);
+    st.open = st.open.filter((p) => p !== path); if (current === path) { current = null; const next = st.open[st.open.length - 1]; if (next) openFile(next); else { hideBlockFiles(); view.setState(CM.EditorState.create({ doc: '' })); emptyEd.style.display = ''; renderTabs(); } } else renderTabs();
+  }
+
+  /* ---------- Block apps (.eapp): build apps with blocks ---------- */
+  const blockApps = new Map(); // path -> block app editor
+  const blockHost = h('div.code-block-host', { style: { display: 'none' } });
+  let blockModule = null;
+  async function showBlockFile(path) {
+    center.classList.add('code-blocks-mode'); blockHost.style.display = '';
+    for (const [p, b] of blockApps) b.el.style.display = p === path ? '' : 'none';
+    let b = blockApps.get(path);
+    if (!b) {
+      const wait = h('div.code-block-loading', icon('puzzle', 20), 'Getting the blocks ready…'); blockHost.append(wait);
+      try { blockModule ||= await import('./blocks/block-app.js'); } catch (e) { wait.remove(); toast('Block coding could not start: ' + e.message, { kind: 'error' }); return; }
+      wait.remove();
+      if (current !== path || !(path in st.files)) return;
+      b = blockApps.get(path);
+      if (!b) {
+        const appStore = () => ((st.appStore ||= {})[path] ||= {});
+        b = blockModule.createBlockApp(ctx, {
+          text: st.files[path], path,
+          onChange: (t) => { if (!(path in st.files)) return; st.files[path] = t; if (st.folder) { dirty.add(path); renderTabs(); } else project.touch('code'); },
+          store: () => ({ ...appStore() }),
+          onStore: (k, v) => { const o = appStore(); if (v === undefined) delete o[k]; else o[k] = v; project.touch('code'); },
+          onCodeFiles: (files, open) => { for (const [k, v] of Object.entries(files)) setFile(k, v); if (open) openFile(open); },
+          onNewLesson: (id) => newLessonApp(id),
+        });
+        blockApps.set(path, b); blockHost.append(b.el); blockAppReady(b);
+      }
+    }
+    b.el.style.display = ''; b.onShow();
+  }
+  function hideBlockFiles() { center.classList.remove('code-blocks-mode'); blockHost.style.display = 'none'; }
+  function dropBlockApp(path) { const b = blockApps.get(path); if (!b) return; try { b.flush(); } catch { /* closed */ } b.dispose(); b.el.remove(); blockApps.delete(path); }
+  const activeBlockApp = () => (isBlockFile(current) ? blockApps.get(current) : null);
+  function blockAppReady(b) { blockAppHooks.forEach((fn) => fn(b)); }
+  const blockAppHooks = [];
+  function newLessonApp(id) {
+    const L = lessonById(id); if (!L) return;
+    const app = newApp({ name: L.title }); app.lesson = { id, step: 0 };
+    let file = `Lesson - ${L.title}.eapp`, i = 2; while (file in st.files) file = `Lesson - ${L.title} ${i++}.eapp`;
+    setFile(file, serializeApp(app), { open: true }); return file;
+  }
+  async function newBlockApp(template) {
+    const t = typeof template === 'string' ? BLOCK_TEMPLATES.find((x) => x.id === template) : template;
+    const base = (t && t.id !== 'blank' ? t.name : await ask({ title: 'New block app', label: 'What is your app called?', value: 'My app', okLabel: 'Create' }))?.trim();
+    if (!base) return;
+    let name = base.replace(/[\\/:*?"<>|]+/g, '').trim() || 'My app', file = name + '.eapp', i = 2;
+    while (file in st.files) file = `${name} ${i++}.eapp`;
+    const app = t?.make ? t.make() : newApp({ name }); if (app.blocks) app.fresh = true;
+    app.name = t && t.id !== 'blank' ? t.name : name;
+    setFile(file, serializeApp(app), { open: true });
+    return file;
   }
   function setFile(path, content, { open = false } = {}) {
-    st.files[path] = content; if (states.has(path)) { const s = states.get(path); states.set(path, s.update({ changes: { from: 0, to: s.doc.length, insert: content } }).state); }
+    st.files[path] = content; const ba = blockApps.get(path); if (ba) ba.load(content);
+    if (states.has(path)) { const s = states.get(path); states.set(path, s.update({ changes: { from: 0, to: s.doc.length, insert: content } }).state); }
     if (current === path) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
     if (st.folder) dirty.add(path); project.touch('code'); if (open) openFile(path); renderTree(); renderTabs();
   }
@@ -89,7 +151,7 @@ export default async function create(ctx) {
   const side = h('aside.app-side.code-side',
     h('div.panel-head', h('span.grow', 'Files'), iconBtn('file-plus', 'New file', () => newFile()), iconBtn('folder-plus', 'New folder', () => newFolder()), iconBtn('ellipsis', 'More', (e) => dropdown(e.currentTarget, projectMenu()))),
     tree);
-  const editorCol = h('div.code-editor-col', tabsBar, h('div.code-editor-wrap', editorHost, emptyEd));
+  const editorCol = h('div.code-editor-col', tabsBar, h('div.code-editor-wrap', editorHost, emptyEd, blockHost));
   const mainRow = h('div.code-main-row', editorCol, h('div.resizer'), previewPane);
   const bottomResizer = h('div.resizer.y');
   const center = h('div.app-center', h('div.app-toolbar',
@@ -113,7 +175,7 @@ export default async function create(ctx) {
   function renderTree() {
     clear(tree);
     const paths = Object.keys(st.files).sort((a, b) => { const da = a.split('/').length, db = b.split('/').length; return a.localeCompare(b, undefined, { numeric: true }); });
-    if (!paths.length) { tree.append(h('div.code-tree-empty', 'No files yet.', h('br'), button({ label: 'Start a project', icon: 'plus', size: 'sm', variant: 'primary', onClick: () => templateDialog() }))); return; }
+    if (!paths.length) { tree.append(h('div.code-tree-empty', 'No files yet.', h('br'), button({ label: 'Start a project', icon: 'plus', size: 'sm', variant: 'primary', onClick: () => templateDialog('code') }), h('br'), button({ label: 'Make an app with blocks', icon: 'puzzle', size: 'sm', onClick: () => templateDialog() }))); return; }
     const root = { children: new Map(), files: [] };
     for (const p of paths) { const parts = p.split('/'); let node = root; for (let i = 0; i < parts.length - 1; i++) { if (!node.children.has(parts[i])) node.children.set(parts[i], { children: new Map(), files: [], path: parts.slice(0, i + 1).join('/') }); node = node.children.get(parts[i]); } if (parts[parts.length - 1] !== '.keep') node.files.push(p); }
     const walk = (node, depth) => {
@@ -128,22 +190,22 @@ export default async function create(ctx) {
     };
     walk(root, 0);
   }
-  const fileIcon = (p) => { const e = extOf(p); const c = { js: '#f7df1e', ts: '#3178c6', py: '#3776ab', html: '#e34f26', css: '#1572b6', json: '#999', md: '#888', rs: '#dea584', go: '#00add8', java: '#b07219', c: '#5c6bc0', cpp: '#f34b7d', cs: '#178600', rb: '#cc342d', php: '#777bb4' }[e]; const i = icon(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(e) ? 'image' : 'file-code', 14); if (c) i.style.color = c; return i; };
+  const fileIcon = (p) => { const e = extOf(p); if (e === 'eapp') { const b = icon('puzzle', 14); b.style.color = '#4f6bff'; return b; } const c = { js: '#f7df1e', ts: '#3178c6', py: '#3776ab', html: '#e34f26', css: '#1572b6', json: '#999', md: '#888', rs: '#dea584', go: '#00add8', java: '#b07219', c: '#5c6bc0', cpp: '#f34b7d', cs: '#178600', rb: '#cc342d', php: '#777bb4' }[e]; const i = icon(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(e) ? 'image' : 'file-code', 14); if (c) i.style.color = c; return i; };
   function fileMenu(p) { return [{ label: 'Open', onClick: () => openFile(p) }, { label: 'Rename…', icon: 'pencil', onClick: () => renamePath(p) }, { label: 'Duplicate', icon: 'copy', onClick: () => { const n = p.replace(/(\.\w+)?$/, ' copy$1'); setFile(n, st.files[p]); } }, '-', { label: 'Run this file', icon: 'play', onClick: () => { openFile(p); run(); } }, { label: 'Ask AI about this file', icon: 'sparkles', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', `Explain what ${p} does and suggest improvements.`); } }, '-', { label: 'Delete', icon: 'trash-2', danger: true, onClick: () => deletePath(p) }]; }
   function folderMenu(dir) { return [{ label: 'New file here…', icon: 'file-plus', onClick: () => newFile(dir + '/') }, { label: 'Rename folder…', icon: 'pencil', onClick: () => renamePath(dir, true) }, { label: 'Delete folder', icon: 'trash-2', danger: true, onClick: () => deletePath(dir, true) }]; }
   async function newFile(prefix = '') { const n = await ask({ title: 'New file', value: prefix, placeholder: 'e.g. src/utils.js', okLabel: 'Create' }); if (!n?.trim()) return; const p = n.trim().replace(/^\/+/, ''); if (p in st.files) return openFile(p); setFile(p, starterFor(p), { open: true }); }
   async function newFolder() { const n = await ask({ title: 'New folder', placeholder: 'e.g. src', okLabel: 'Create' }); if (!n?.trim()) return; st.files[n.trim().replace(/\/+$/, '') + '/.keep'] = ''; project.touch('code'); renderTree(); }
   async function renamePath(p, isDir) {
     const n = await ask({ title: 'Rename', value: p }); if (!n?.trim() || n.trim() === p) return; const np = n.trim();
-    for (const k of Object.keys(st.files)) if (k === p || (isDir && k.startsWith(p + '/'))) { const nk = np + k.slice(p.length); st.files[nk] = st.files[k]; delete st.files[k]; states.delete(k); st.open = st.open.map((o) => (o === k ? nk : o)); if (current === k) current = nk; }
+    for (const k of Object.keys(st.files)) if (k === p || (isDir && k.startsWith(p + '/'))) { const nk = np + k.slice(p.length); dropBlockApp(k); st.files[nk] = st.files[k]; delete st.files[k]; states.delete(k); st.open = st.open.map((o) => (o === k ? nk : o)); if (current === k) current = nk; }
     project.touch('code'); renderTree(); renderTabs(); if (current) openFile(current);
   }
   async function deletePath(p, isDir) {
     if (!(await confirmDialog({ title: `Delete ${p}?`, message: st.folder ? 'This also deletes it from the folder on your computer.' : '', okLabel: 'Delete', danger: true }))) return;
-    for (const k of Object.keys(st.files)) if (k === p || (isDir && k.startsWith(p + '/'))) { delete st.files[k]; states.delete(k); if (st.open.includes(k)) closeFile(k); if (st.folder) platform.api('/api/fs/delete', { path: st.folder + '/' + k }).catch(() => { }); }
+    for (const k of Object.keys(st.files)) if (k === p || (isDir && k.startsWith(p + '/'))) { dropBlockApp(k); delete st.files[k]; states.delete(k); if (st.open.includes(k)) closeFile(k); if (st.folder) platform.api('/api/fs/delete', { path: st.folder + '/' + k }).catch(() => { }); }
     project.touch('code'); renderTree();
   }
-  const starterFor = (p) => ({ html: '<!DOCTYPE html>\n<html>\n<head>\n  <meta charset="utf-8">\n  <title>New page</title>\n</head>\n<body>\n  \n</body>\n</html>\n', py: '# New Python file\n', js: '// New JavaScript file\n', md: '# Title\n' }[extOf(p)] || '');
+  const starterFor = (p) => extOf(p) === 'eapp' ? serializeApp(newApp({ name: p.split('/').pop().replace(/\.eapp$/i, '') || 'My app' })) : ({ html: '<!DOCTYPE html>\n<html>\n<head>\n  <meta charset="utf-8">\n  <title>New page</title>\n</head>\n<body>\n  \n</body>\n</html>\n', py: '# New Python file\n', js: '// New JavaScript file\n', md: '# Title\n' }[extOf(p)] || '');
 
   /* ---------- Tabs & status ---------- */
   function renderTabs() {
@@ -153,6 +215,7 @@ export default async function create(ctx) {
   function renderStatus() {
     clear(statusEl);
     if (st.folder) statusEl.append(h('span.chip', { dataset: { tip: st.folder } }, icon('hard-drive', 12), st.folder.split(/[\\/]/).pop()));
+    if (isBlockFile(current)) { statusEl.append(h('span.chip', icon('puzzle', 12), 'Block app')); return; }
     if (current) { const L = langFromPath(current); const ok = !L || ['javascript', 'html'].includes(L) || tools?.[L]?.available; statusEl.append(h('span.chip', icon(ok ? 'circle-check' : 'circle-alert', 12), LANGS[L]?.name || extOf(current).toUpperCase() || 'Text', !ok && tools ? ' (not installed)' : '')); }
   }
 
@@ -163,6 +226,7 @@ export default async function create(ctx) {
   function showPreview(on) { previewPane.style.display = on ? '' : 'none'; mainRow.children[1].style.display = on ? '' : 'none'; }
   showPreview(false);
   async function run() {
+    if (isBlockFile(current)) { const b = activeBlockApp(); if (b) b.run(); return; }
     if (current) st.files[current] = view.state.doc.toString();
     if (st.folder && dirty.size) await saveAll();
     outTab = 'output'; renderOutTabs(); output.style.display = ''; termBox.style.display = 'none';
@@ -240,17 +304,18 @@ export default async function create(ctx) {
     if (!platform.desktop) { toast('Opening folders needs the Enterprise desktop app.', { kind: 'warn' }); return; }
     const dir = await platform.pickFolder(); if (!dir) return;
     const r = await platform.api('/api/fs/readdir', { dir }); const files = {}; for (const [k, v] of Object.entries(r.files)) if (v != null) files[k] = v;
+    for (const bp of [...blockApps.keys()]) dropBlockApp(bp); hideBlockFiles();
     st.files = files; st.folder = dir; st.open = []; st.active = null; states.clear(); dirty.clear(); current = null; cwd = dir; updateCwd(); project.touch('code');
     renderTree(); renderTabs(); renderStatus(); const first = ['index.html', 'main.py', 'README.md', 'package.json'].find((f) => f in files) || Object.keys(files)[0]; if (first) openFile(first);
     toast(`Opened ${Object.keys(files).length} files from ${dir.split(/[\\/]/).pop()}`, { kind: 'ok' });
   }
-  async function saveActive() { if (!current) return; st.files[current] = view.state.doc.toString(); if (st.folder) { await platform.api('/api/fs/writefile', { path: st.folder + '/' + current, content: st.files[current] }); dirty.delete(current); renderTabs(); renderTree(); toast('Saved ' + current, { ms: 1000 }); } else { project.save(); toast('Saved', { ms: 800 }); } }
+  async function saveActive() { if (!current) return; if (isBlockFile(current)) activeBlockApp()?.flush(); else st.files[current] = view.state.doc.toString(); if (st.folder) { await platform.api('/api/fs/writefile', { path: st.folder + '/' + current, content: st.files[current] }); dirty.delete(current); renderTabs(); renderTree(); toast('Saved ' + current, { ms: 1000 }); } else { project.save(); toast('Saved', { ms: 800 }); } }
   async function saveAll() { for (const p of [...dirty]) { await platform.api('/api/fs/writefile', { path: st.folder + '/' + p, content: st.files[p] }); dirty.delete(p); } renderTabs(); renderTree(); }
   async function saveToFolder() { const dir = await platform.pickFolder(); if (!dir) return; for (const [k, v] of Object.entries(st.files)) if (v != null && !k.endsWith('.keep')) await platform.api('/api/fs/writefile', { path: dir + '/' + k, content: v }); st.folder = dir; dirty.clear(); renderStatus(); toast('Project saved to ' + dir, { kind: 'ok' }); }
   async function downloadZip() { const z = await zip(Object.entries(st.files).filter(([k, v]) => v != null && !k.endsWith('.keep')).map(([name, data]) => ({ name, data }))); platform.download(z, (project.current.name || 'code') + '.zip'); }
   async function importFiles() { const files = await platform.openFiles({ multiple: true }); for (const f of files) setFile(f.name, await f.text()); if (files[0]) openFile(files[0].name); }
   function projectMenu() {
-    return [{ label: 'New project from template…', icon: 'layout-template', onClick: templateDialog }, '-',
+    return [{ label: 'New project from template…', icon: 'layout-template', onClick: () => templateDialog('code') }, { label: 'New block app…', icon: 'puzzle', onClick: () => templateDialog() }, '-',
       platform.desktop ? { label: 'Open folder…', icon: 'folder-open', onClick: openFolder } : null,
       platform.desktop ? { label: 'Save project to folder…', icon: 'hard-drive', onClick: saveToFolder } : null,
       st.folder ? { label: 'Save all to disk', icon: 'save', shortcut: 'Ctrl+Shift+S', onClick: saveAll } : null,
@@ -258,13 +323,25 @@ export default async function create(ctx) {
       { label: 'Host as a website', icon: 'server', onClick: () => shell.send('server', { kind: 'host', files: st.files, name: project.current.name }) },
       { label: 'Program input (stdin)…', icon: 'keyboard', onClick: async () => { const v = await ask({ title: 'Program input', label: 'Text sent to your program’s standard input when it runs.', value: stdinVal, multiline: true }); if (v !== null) stdinVal = v; } }];
   }
-  function templateDialog() {
+  function templateDialog(focus) {
+    const blocksGrid = h('div.code-templates');
+    for (const t of BLOCK_TEMPLATES) blocksGrid.append(h('button.code-template', { type: 'button', onclick: () => { m.close(); newBlockApp(t); } },
+      h('div.code-template-icon', { style: { color: t.color } }, icon(t.icon, 22)), h('div.code-template-name', t.name, t.level ? h('span.code-template-level', t.level) : null), h('div.small.muted', t.desc)));
     const grid = h('div.code-templates');
     for (const t of TEMPLATES) grid.append(h('button.code-template', { type: 'button', onclick: async () => {
       if (Object.keys(st.files).length && !(await confirmDialog({ title: 'Start a new project?', message: 'This replaces the files in this code workspace. Download a .zip first if you want to keep them.', okLabel: 'Replace' }))) return;
+      for (const bp of [...blockApps.keys()]) dropBlockApp(bp); hideBlockFiles();
       st.files = { ...t.files }; st.folder = null; st.open = []; states.clear(); dirty.clear(); current = null; project.touch('code'); m.close(); renderTree(); renderStatus(); openFile(t.open || Object.keys(t.files)[0]); if (t.run) run();
     } }, h('div.code-template-icon', { style: { color: t.color } }, icon(t.icon, 22)), h('div.code-template-name', t.name), h('div.small.muted', t.desc)));
-    const m = modal({ title: 'Start a project', icon: 'layout-template', width: 760, body: grid, actions: [{ label: 'Cancel' }] });
+    const lessonsGrid = h('div.code-templates.code-lessons');
+    for (const l of LESSONS) lessonsGrid.append(h('button.code-template', { type: 'button', onclick: () => { m.close(); newLessonApp(l.id); } },
+      h('div.code-template-icon', { style: { color: l.color } }, icon(l.icon, 22)), h('div.code-template-name', l.title, h('span.code-template-level', `${l.steps.length} steps`)), h('div.small.muted', l.desc)));
+    const body = h('div.code-template-sections',
+      h('div.code-template-head', icon('graduation-cap', 15), h('span', 'Learn step by step'), h('span.muted', ' · each lesson checks your work as you go')), lessonsGrid,
+      h('div.code-template-head', icon('puzzle', 15), h('span', 'Make an app with blocks'), h('span.muted', ' · no typing needed, great for learning')), blocksGrid,
+      h('div.code-template-head', icon('code', 15), h('span', 'Code projects'), h('span.muted', ' · write code in any language')), grid);
+    const m = modal({ title: 'Start a project', icon: 'layout-template', width: 800, body, actions: [{ label: 'Cancel' }] });
+    if (focus === 'code') requestAnimationFrame(() => grid.scrollIntoView({ block: 'start' }));
   }
 
   /* ---------- AI helpers ---------- */
@@ -277,13 +354,27 @@ export default async function create(ctx) {
     shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', sel ? `Explain this code from ${current} step by step:\n\`\`\`\n${sel.slice(0, 6000)}\n\`\`\`` : `Explain what ${current} does, in simple terms.`);
   }
 
-  emptyEd.append(emptyState({ icon: 'code', title: 'Write code in any language', text: 'Start from a template, open a folder from your computer, or ask the AI to build something for you.', actions: [button({ label: 'Start a project', icon: 'layout-template', variant: 'primary', onClick: templateDialog }), platform.desktop ? button({ label: 'Open folder', icon: 'folder-open', onClick: openFolder }) : null, button({ label: 'Ask AI to build it', icon: 'sparkles', onClick: () => { shell.toggleAI(true); } })].filter(Boolean) }));
+  emptyEd.append(emptyState({ icon: 'code', title: 'Write code in any language', text: 'Start from a template, open a folder from your computer, or ask the AI to build something for you.', actions: [button({ label: 'Start a project', icon: 'layout-template', variant: 'primary', onClick: () => templateDialog('code') }), button({ label: 'Make an app with blocks', icon: 'puzzle', onClick: () => templateDialog() }), platform.desktop ? button({ label: 'Open folder', icon: 'folder-open', onClick: openFolder }) : null, button({ label: 'Ask AI to build it', icon: 'sparkles', onClick: () => { shell.toggleAI(true); } })].filter(Boolean) }));
   renderTree(); renderTabs();
   if (st.active && st.active in st.files) openFile(st.active); else emptyEd.style.display = '';
 
   /* ---------- AI tools for the pair programmer ---------- */
   const T = (name, title, description, properties, run, extra = {}) => ({ name, title, description, parameters: { type: 'object', properties, required: extra.required || Object.keys(properties) }, run, mutates: !!extra.mutates, summarize: extra.summarize, preview: extra.preview });
-  const aiTools = () => [
+  const B = (name, title, description, properties, action, extra = {}) => T(name, title, description, properties, async (args) => { const b = activeBlockApp(); if (!b) return { error: 'No block app is open. Open a .eapp file first.' }; return b.aiCall(action, args); }, extra);
+  const blockTools = () => [
+    B('app_describe', 'Look at the block app', 'Describe the open block app: its screens, the things on them (names and settings), the ids of its top blocks, and its blocks written as JavaScript.', {}, 'describe', { required: [] }),
+    B('app_block_reference', 'List the blocks', 'List every block type with its fields and inputs, and show how to write blocks as JSON for app_add_blocks. Call this before adding blocks.', {}, 'reference', { required: [] }),
+    B('app_check', 'Check the block app', 'Look for mistakes: names that point at nothing, empty events, loose blocks, unused buttons and more. Same as the Check my app button.', {}, 'check', { required: [] }),
+    B('app_run', 'Run the block app', 'Run the app in the preview and return what it printed and any errors.', { seconds: { type: 'number', description: 'how long to watch, default 2' } }, 'run', { required: [] }),
+    B('app_add_thing', 'Add to the screen', `Add a thing to a screen of the block app. Types: ${['button', 'label (Text)', 'textbox', 'image (Picture)', 'canvas (Drawing area)', 'list', 'checkbox', 'slider', 'dropdown', 'progress', 'row', 'space'].join(', ')}.`, { type: { type: 'string' }, name: { type: 'string', description: 'optional name, letters/numbers/_ (blocks use it)' }, screen: { type: 'string', description: 'screen name, default the current one' }, inside: { type: 'string', description: 'optional Row to put it in' }, props: { type: 'object', description: 'settings, e.g. {"text":"Play","background":"#22c55e"}' } }, 'add_thing', { mutates: true, required: ['type'], summarize: (a) => a.type + (a.name ? ' ' + a.name : '') }),
+    B('app_set_property', 'Change a setting', 'Change a setting of a thing or a screen in the Design view, e.g. text, color, background, fontSize, visible.', { name: { type: 'string' }, prop: { type: 'string' }, value: {} }, 'set_property', { mutates: true, summarize: (a) => `${a.name}.${a.prop}` }),
+    B('app_rename_thing', 'Rename a thing', 'Rename a thing on a screen. Blocks that use it are updated.', { name: { type: 'string' }, new_name: { type: 'string' } }, 'rename_thing', { mutates: true, summarize: (a) => `${a.name} → ${a.new_name}` }),
+    B('app_remove_thing', 'Remove a thing', 'Delete a thing from its screen.', { name: { type: 'string' } }, 'remove_thing', { mutates: true, summarize: (a) => a.name }),
+    B('app_add_screen', 'Add a screen', 'Add a new screen to the block app.', { name: { type: 'string' }, title: { type: 'string' } }, 'add_screen', { mutates: true, required: ['name'], summarize: (a) => a.name }),
+    B('app_add_blocks', 'Add blocks', 'Add one stack of blocks, written as Blockly JSON: one top block (usually an event like ea_on_event or ea_on_start) with nested blocks. Call app_block_reference first.', { blocks: { type: 'object', description: 'one top block as Blockly JSON' } }, 'add_blocks', { mutates: true, summarize: (a) => a.blocks?.type || 'blocks' }),
+    B('app_remove_blocks', 'Remove blocks', 'Delete a top block (and everything inside it) by its id from app_describe.', { id: { type: 'string' } }, 'remove_blocks', { mutates: true, summarize: (a) => a.id }),
+  ];
+  const aiTools = () => [...(activeBlockApp() ? blockTools() : []),
     T('list_files', 'List files', 'List every file in the project with its size.', {}, async () => Object.entries(st.files).filter(([k]) => !k.endsWith('.keep')).map(([k, v]) => `${k} (${v == null ? 'binary' : fmtBytes(v.length)})`).join('\n') || '(no files)', { required: [] }),
     T('read_file', 'Read a file', 'Read a file. Returns its content with line numbers.', { path: { type: 'string' } }, async ({ path }) => { const c = st.files[path]; if (c == null) return { error: 'No such file: ' + path }; return c.split('\n').map((l, i) => `${String(i + 1).padStart(4)}| ${l}`).join('\n'); }, { summarize: (a) => a.path }),
     T('write_file', 'Write a file', 'Create or overwrite a file with the complete new content.', { path: { type: 'string' }, content: { type: 'string' } }, async ({ path, content }) => { setFile(path, content, { open: true }); return { ok: true, path, lines: content.split('\n').length }; }, { mutates: true, summarize: (a) => a.path, preview: (a) => renderDiff(lineDiff(st.files[a.path] ?? '', a.content ?? ''), a.path) }),
@@ -307,10 +398,10 @@ export default async function create(ctx) {
     toast(`Selected everything else (${out.length} part${out.length === 1 ? '' : 's'}). Typing or deleting now changes all of them.`, { ms: 3000 });
   }
   return {
-    el, invertSelection,
-    onShow: () => { view.requestMeasure(); },
-    onProject: () => { st = project.data('code', () => ({ files: {}, open: [], active: null, folder: null, runTarget: 'auto' })); states.clear(); current = null; renderTree(); renderTabs(); if (st.active) openFile(st.active); else emptyEd.style.display = ''; },
-    undo: () => CM.undo(view), redo: () => CM.redo(view),
+    el, invertSelection, get blockApp() { return activeBlockApp(); }, newBlockApp,
+    onShow: () => { view.requestMeasure(); activeBlockApp()?.onShow(); },
+    onProject: () => { for (const bp of [...blockApps.keys()]) dropBlockApp(bp); hideBlockFiles(); st = project.data('code', () => ({ files: {}, open: [], active: null, folder: null, runTarget: 'auto' })); states.clear(); current = null; renderTree(); renderTabs(); if (st.active) openFile(st.active); else emptyEd.style.display = ''; },
+    undo: () => { const b = activeBlockApp(); if (b) return b.undo(); CM.undo(view); }, redo: () => { const b = activeBlockApp(); if (b) return b.redo(); CM.redo(view); },
     acceptFiles: async (files) => { for (const f of files) { if (f.size > 2e6) continue; setFile(f.name, await f.text()); } if (files[0]) openFile(files[0].name); return true; },
     receive(p) {
       if (p.kind === 'code') { const ext = { javascript: 'js', js: 'js', python: 'py', py: 'py', html: 'html', css: 'css', typescript: 'ts', ts: 'ts', rust: 'rs', go: 'go', java: 'java', c: 'c', cpp: 'cpp', 'c++': 'cpp', csharp: 'cs', ruby: 'rb', php: 'php', bash: 'sh', sh: 'sh', json: 'json', sql: 'sql', lua: 'lua', swift: 'swift', kotlin: 'kt' }[String(p.lang || '').toLowerCase()] || 'txt'; const name = p.file || ('snippet-' + Object.keys(st.files).length + '.' + ext); setFile(name, p.code, { open: true }); }
@@ -319,21 +410,22 @@ export default async function create(ctx) {
     },
     sendTargets: () => [{ app: 'server', label: 'Host this project as a website', run: () => shell.send('server', { kind: 'host', files: st.files, name: project.current.name }) }, { app: 'engine', label: 'Use this script in Enterprise Engine', run: () => current && shell.send('engine', { kind: 'script', name: current, code: st.files[current] }) }],
     menus: () => [
-      { label: 'File', items: [{ label: 'New file…', icon: 'file-plus', onClick: () => newFile() }, { label: 'New project from template…', icon: 'layout-template', onClick: templateDialog }, platform.desktop ? { label: 'Open folder…', icon: 'folder-open', onClick: openFolder } : null, '-', { label: 'Save', icon: 'save', shortcut: 'Ctrl+S', onClick: saveActive }, st.folder ? { label: 'Save all', shortcut: 'Ctrl+Shift+S', onClick: saveAll } : null, platform.desktop ? { label: 'Save project to folder…', onClick: saveToFolder } : null, { label: 'Download as .zip', icon: 'download', onClick: downloadZip }] },
+      { label: 'File', items: [{ label: 'New file…', icon: 'file-plus', onClick: () => newFile() }, { label: 'New block app…', icon: 'puzzle', onClick: () => templateDialog() }, { label: 'New project from template…', icon: 'layout-template', onClick: templateDialog }, platform.desktop ? { label: 'Open folder…', icon: 'folder-open', onClick: openFolder } : null, '-', { label: 'Save', icon: 'save', shortcut: 'Ctrl+S', onClick: saveActive }, st.folder ? { label: 'Save all', shortcut: 'Ctrl+Shift+S', onClick: saveAll } : null, platform.desktop ? { label: 'Save project to folder…', onClick: saveToFolder } : null, { label: 'Download as .zip', icon: 'download', onClick: downloadZip }] },
       { label: 'Run', items: [{ label: 'Run', icon: 'play', shortcut: 'Ctrl+Enter', onClick: () => run() }, { label: 'Stop', icon: 'square', onClick: stopRun }, { label: 'Program input (stdin)…', onClick: projectMenu().find((x) => x?.label?.startsWith('Program'))?.onClick }, '-', { label: 'Host as a website', icon: 'server', onClick: () => shell.send('server', { kind: 'host', files: st.files, name: project.current.name }) }] },
       { label: 'AI', items: [{ label: 'Fix the last error', icon: 'bug', onClick: fixError }, { label: 'Explain selection', icon: 'lightbulb', onClick: explainSelection }, { label: 'Write tests for this file', icon: 'circle-check', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', `Write tests for ${current}, add them as a new file, and run them.`); } }, { label: 'Add comments', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', `Add helpful comments to ${current} without changing behavior.`); } }] },
     ],
     commands: [
       { id: 'code.run', title: 'Run code', icon: 'play', shortcut: 'Ctrl+Enter', allowWhileTyping: true, run: () => run() },
       { id: 'code.newfile', title: 'New file', icon: 'file-plus', run: () => newFile() },
+      { id: 'code.blockapp', title: 'New block app (make an app with blocks)', icon: 'puzzle', keywords: ['blocks', 'block coding', 'visual', 'kids', 'scratch', 'app inventor', 'beginner', 'learn to code'], run: () => templateDialog() },
       { id: 'code.template', title: 'New code project from template', icon: 'layout-template', keywords: ['website', 'python', 'game', 'server'], run: templateDialog },
       { id: 'code.saveall', title: 'Save all files', shortcut: 'Ctrl+Shift+S', allowWhileTyping: true, run: () => (st.folder ? saveAll() : project.save()) },
       { id: 'code.folder', title: 'Open folder', icon: 'folder-open', run: openFolder },
     ],
     aiPlaceholder: 'Ask me to build, fix or explain code…',
     aiSuggestions: ['Build a snake game in index.html', 'Explain this file', 'Find and fix bugs in my code', 'Add a dark mode toggle'],
-    aiGuide: 'You are a senior engineer pair-programming. Read files before changing them, make focused changes (prefer edit_file for small edits), then run the code to verify. Keep explanations short. Never claim code works unless you ran it.',
-    getContext: () => `Files: ${Object.keys(st.files).filter((k) => !k.endsWith('.keep')).slice(0, 80).join(', ') || 'none'}. Open file: ${current || 'none'}.${current ? `\nFirst 60 lines of ${current}:\n${(st.files[current] || '').split('\n').slice(0, 60).join('\n')}` : ''}${lastError ? `\nLast error:\n${lastError.slice(-1200)}` : ''}`,
+    get aiGuide() { return activeBlockApp() ? BLOCK_GUIDE : CODE_GUIDE; },
+    getContext: () => (activeBlockApp() ? `The open file ${current} is a block app (made with blocks in the Blocks tab, not typed code).\n${describeApp(activeBlockApp().app)}\nIts blocks as JavaScript:\n${(activeBlockApp().code('read') || '(no blocks yet)').slice(0, 3000)}` : '') + `\nFiles: ${Object.keys(st.files).filter((k) => !k.endsWith('.keep')).slice(0, 80).join(', ') || 'none'}. Open file: ${current || 'none'}.${current ? `\nFirst 60 lines of ${current}:\n${(st.files[current] || '').split('\n').slice(0, 60).join('\n')}` : ''}${lastError ? `\nLast error:\n${lastError.slice(-1200)}` : ''}`,
     aiTools,
   };
 }

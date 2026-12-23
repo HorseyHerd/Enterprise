@@ -121,6 +121,22 @@ fs.writeFileSync(cmTmp, cmEntry);
 await build({ entryPoints: [cmTmp], bundle: true, format: 'esm', minify: true, outfile: out('codemirror.js'), nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning' });
 fs.unlinkSync(cmTmp);
 
+// ---- Blockly (block coding in Enterprise Code), bundled into one ESM file ----
+const blocklyTmp = path.join(root, 'tools', '.blockly-entry.mjs');
+fs.writeFileSync(blocklyTmp, `import * as Blockly from 'blockly/core';
+import 'blockly/blocks';
+import * as En from 'blockly/msg/en';
+import { javascriptGenerator, Order } from 'blockly/javascript';
+import { pythonGenerator, Order as PythonOrder } from 'blockly/python';
+Blockly.setLocale(En);
+export { Blockly, javascriptGenerator, Order, pythonGenerator, PythonOrder };
+`);
+await build({ entryPoints: [blocklyTmp], bundle: true, format: 'esm', minify: true, platform: 'browser', outfile: out('blockly.js'), nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning' });
+fs.unlinkSync(blocklyTmp);
+// its cursors, icons and sounds, so nothing is fetched from the internet
+fs.mkdirSync(out('blockly-media'), { recursive: true });
+for (const f of fs.readdirSync(nm('blockly/media'))) fs.copyFileSync(nm('blockly/media/' + f), out('blockly-media/' + f));
+
 // ---- Official Anthropic SDK (used for bring-your-own-key Claude access) ----
 const sdkTmp = path.join(root, 'tools', '.sdk-entry.mjs');
 fs.writeFileSync(sdkTmp, `export { default } from '@anthropic-ai/sdk';\nexport * from '@anthropic-ai/sdk';\n`);

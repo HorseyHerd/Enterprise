@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ICONS = `arrow-big-right move-up-right group ungroup frame locate square-dashed-mouse-pointer copy-plus bring-to-front send-to-back align-start-vertical align-center-vertical align-end-vertical align-start-horizontal align-center-horizontal align-end-horizontal move-right arrow-left-right columns-3 rows-3 face-slightly-smiling
+const ICONS = `tablet rectangle-horizontal text-cursor-input space arrow-big-right move-up-right group ungroup frame locate square-dashed-mouse-pointer copy-plus bring-to-front send-to-back align-start-vertical align-center-vertical align-end-vertical align-start-horizontal align-center-horizontal align-end-horizontal move-right arrow-left-right columns-3 rows-3 face-slightly-smiling
 house sparkles message-square clapperboard image wand-sparkles code gamepad-2 feather presentation sheet box server audio-waveform palette folder terminal
 plus minus x check chevron-down chevron-up chevron-left chevron-right ellipsis ellipsis-vertical search settings sun moon undo-2 redo-2 save download upload share-2 copy clipboard clipboard-paste scissors trash-2 eye eye-off lock lock-open
 play pause square skip-back skip-forward rewind fast-forward repeat volume-2 volume-x mic mic-off camera film music music-2 type bold italic underline strikethrough align-left align-center align-right align-justify list list-ordered list-checks quote link heading-1 heading-2 heading-3 image-plus table table-2

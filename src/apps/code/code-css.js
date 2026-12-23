@@ -51,4 +51,14 @@ export const CODE_CSS = `
 .diff-line.add { background: rgba(52, 209, 127, .14); } .diff-line.del { background: rgba(255, 90, 100, .14); text-decoration: line-through; text-decoration-color: rgba(255,90,100,.5); }
 .diff-sign { display: inline-block; width: 14px; color: var(--text-3); }
 .diff-gap { color: var(--text-3); text-align: center; background: var(--bg-2); }
+
+.code-block-host { position: absolute; inset: 0; z-index: 3; background: var(--bg-1); }
+.code-block-host > .ba { position: absolute; inset: 0; }
+.code-block-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--text-2); font-weight: 600; }
+.code-blocks-mode > .app-toolbar, .code-blocks-mode .code-preview, .code-blocks-mode .code-main-row > .resizer, .code-blocks-mode > .resizer.y, .code-blocks-mode > .code-bottom { display: none !important; }
+.code-template-sections { display: flex; flex-direction: column; gap: 10px; }
+.code-template-head { display: flex; align-items: center; gap: 7px; font-weight: 650; font-size: 13.5px; margin-top: 4px; }
+.code-template-head .muted { font-weight: 500; color: var(--text-3); font-size: 12.5px; }
+.code-template { position: relative; }
+.code-template-level { position: absolute; top: 12px; right: 12px; font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--bg-4); color: var(--text-2); white-space: nowrap; }
 `;

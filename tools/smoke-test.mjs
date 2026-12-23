@@ -35,6 +35,20 @@ for (const id of APPS) {
   if (shots) await page.screenshot({ path: path.join(shots, id + '.png') });
   console.log('opened', id);
 }
+// Block apps in Enterprise Code: make one from a template, run it in its sandboxed preview and click its button.
+if (APPS.includes('code')) {
+  try {
+    await page.evaluate(() => (location.hash = 'code')); await page.waitForTimeout(600);
+    await page.evaluate(async () => { const { shell } = await import('/src/core/shell.js'); await shell.instance('code').newBlockApp('hello'); });
+    await page.waitForSelector('.ba .blocklyMainBackground', { timeout: 20000 }); await page.waitForTimeout(800);
+    await page.evaluate(async () => { const { shell } = await import('/src/core/shell.js'); shell.instance('code').blockApp.run(); });
+    const frame = await (await page.waitForSelector('.ba-frame', { timeout: 10000 })).contentFrame();
+    await frame.waitForSelector('.ea-btn', { timeout: 10000 }); await frame.click('.ea-btn'); await page.waitForTimeout(500);
+    const text = await frame.textContent('.ea-label');
+    if (!/Hello, world!/.test(text)) errors.push('[block-app] the Hello button app did not change its text: ' + text);
+    else console.log('ran a block app');
+  } catch (e) { errors.push('[block-app] ' + e.message.split('\n')[0]); }
+}
 await browser.close(); await srv.close();
 if (errors.length) { console.log('\nERRORS:\n' + errors.join('\n')); process.exit(1); }
 console.log('\nAll apps opened without errors.');
