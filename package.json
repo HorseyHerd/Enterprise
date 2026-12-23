@@ -26,6 +26,7 @@
     "test:reference": "node tools/test-reference.mjs",
     "test:build": "node tools/test-build.mjs",
     "test:data": "node tools/test-data.mjs",
+    "test:floorplan": "node tools/test-floorplan.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac",

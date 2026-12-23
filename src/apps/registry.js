@@ -9,6 +9,7 @@ export const APPS = [
   { id: 'photo', name: 'Enterprise Photo', short: 'Photo', icon: 'image', color: '#22c3ee', group: 'Create', desc: 'Layers, presets, retouching and AI Select.', load: () => import('./photo/photo.js') },
   { id: 'design', name: 'Enterprise Design', short: 'Design', icon: 'pen-tool', color: '#c084fc', group: 'Create', desc: 'Posters, social posts, logos and cards from 20 templates.', load: () => import('./design/design.js') },
   { id: '3d', name: 'Enterprise 3D', short: '3D', icon: 'box', color: '#f5c518', group: 'Create', desc: 'Model, light and render 3D scenes.', load: () => import('./three/studio3d.js') },
+  { id: 'floorplan', alias: ['floor-plan'], name: 'Enterprise Floor Plan', short: 'Floor Plan', icon: 'floor-plan', color: '#0ea5a4', group: 'Create', desc: 'Draw homes and offices to scale, furnish them and walk through them in 3D.', load: () => import('./floorplan/floorplan.js') },
   { id: 'audio', alias: ['music'], name: 'Enterprise Music', short: 'Music', icon: 'piano', color: '#ec4899', group: 'Create', desc: 'Record, make beats and songs with 22 instruments, autotune.', load: () => import('./music/music.js') },
 
   { id: 'code', name: 'Enterprise Code', short: 'Code', icon: 'code', color: '#2dd4bf', group: 'Build', desc: 'Write and run code in any language, with an AI pair programmer.', load: () => import('./code/code.js') },

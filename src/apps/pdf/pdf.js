@@ -921,6 +921,7 @@ export default async function create(ctx) {
       { app: 'photo', label: 'Edit this page as a picture in Photo', run: async () => shell.send('photo', { kind: 'image', blob: await pagePNG(viewer.current), name: `${doc.name} p${viewer.current + 1}` }) },
       { app: 'design', label: 'Use this page in Design', run: async () => shell.send('design', { kind: 'image', blob: await pagePNG(viewer.current), name: `${doc.name} p${viewer.current + 1}` }) },
       { app: 'presents', label: 'Put this page on a slide', run: async () => shell.send('presents', { kind: 'image', blob: await pagePNG(viewer.current) }) },
+      { app: 'floorplan', label: 'Trace this page as a floor plan', run: async () => shell.send('floorplan', { kind: 'image', blob: await pagePNG(viewer.current), name: `${doc.name} p${viewer.current + 1}` }) },
     ] : [],
     menus: () => [
       { label: 'File', items: [

@@ -53,6 +53,7 @@ const QUICK = [
   { label: 'Plan a project', icon: 'kanban', app: 'plan', payload: { kind: 'new' } },
   { label: 'Draw a flowchart', icon: 'workflow', app: 'diagrams', payload: { kind: 'new' } },
   { label: 'Make a dashboard from data', icon: 'chart-column', app: 'data', payload: { kind: 'new' } },
+  { label: 'Plan a room or a home', icon: 'floor-plan', app: 'floorplan', payload: { kind: 'new' } },
   { label: 'Make a song', icon: 'piano', app: 'audio', payload: { kind: 'starter' } },
 ];
 

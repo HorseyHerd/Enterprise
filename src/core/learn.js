@@ -114,6 +114,14 @@ export const QUESTIONS = [
     context: (v) => ({ auto: 'On charts they make in Data, numbers on the marks only where they fit.', all: 'On charts they make in Data, they like a number on every bar and point.', none: 'On charts they make in Data, they prefer no numbers on the marks (axes only).' })[v],
   },
   {
+    id: 'floorplan.amount', app: 'floorplan', label: 'How full suggested rooms are (Floor Plan)', after: { event: 'floorplan.furnish', count: 2 },
+    text: 'When AI suggests furniture for a room, how much should it put in?',
+    options: [{ value: 'essentials', label: 'Just the essentials' }, { value: 'balanced', label: 'A comfortable amount' }, { value: 'full', label: 'Plants and extras too' }],
+    why: 'The next furniture suggestions will have about that much in them. Rooms you have already furnished stay as they are.',
+    learned: (v) => ({ essentials: 'Suggestions will keep to the furniture a room needs, without rugs or plants.', balanced: 'Suggestions will furnish rooms comfortably.', full: 'Suggestions will add plants and extras where they fit.' })[v],
+    context: (v) => ({ essentials: 'When furnishing floor plans for them, keep to the furniture a room needs (no rugs, plants or decor).', balanced: 'When furnishing floor plans for them, use a comfortable amount of furniture.', full: 'When furnishing floor plans for them, they like rooms fully furnished, with plants and extras.' })[v],
+  },
+  {
     id: '3d.renderLook', app: '3d', label: 'Look of new scenes (3D)', after: { event: '3d.render', count: 2 },
     text: 'When you render in 3D, what look do you usually want?',
     options: [{ value: 'clean', label: 'Clean' }, { value: 'natural', label: 'Natural' }, { value: 'cinematic', label: 'Cinematic' }],
