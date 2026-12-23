@@ -937,8 +937,8 @@ function drawScatter(ctx) {
 
 /* --------------------------------------------------------------- export */
 /** The chart as an SVG file (light theme by default, title included). */
-export function chartSVG(model, { width = 960, height = 560, theme = 'light', title, subtitle } = {}) {
-  const c = renderChart(model, { width, height, theme, interactive: false, title, subtitle });
+export function chartSVG(model, { width = 960, height = 560, theme = 'light', title, subtitle, labels } = {}) {
+  const c = renderChart(model, { width, height, theme, interactive: false, title, subtitle, labels: labels || model.spec?.labels });
   const svg = c.svg; svg.setAttribute('xmlns', NS); svg.setAttribute('version', '1.1');
   const desc = S('desc', null, describeModel(model)); svg.insertBefore(desc, svg.firstChild);
   return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg);

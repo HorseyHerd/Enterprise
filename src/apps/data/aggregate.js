@@ -72,8 +72,15 @@ export function datePartShort(k, part, prev) {
 
 /** Rows that pass the filters (the same conditions as filter steps). */
 export function rowsFor(t, filters = [], ctx = {}) {
-  const usable = filters.filter((f) => f && (f.op === 'formula' || colIndex(t, f.col) >= 0) && !(f.op === 'is' && !f.values?.length && !f.allowEmpty));
-  return filterIndex(t, usable, ctx);
+  const usable = filters.filter((f) => f && f.op !== 'key' && (f.op === 'formula' || colIndex(t, f.col) >= 0) && !(f.op === 'is' && !f.values?.length && !f.allowEmpty));
+  let idx = filterIndex(t, usable, ctx);
+  // a picked mark on a chart (“this month”, “this range”): rows whose group key matches
+  for (const f of filters) {
+    if (!f || f.op !== 'key' || colIndex(t, f.col) < 0 || !f.keys?.length) continue;
+    const d = dimension(t, { col: f.col, part: f.part, bin: f.bin }, idx); const want = new Set(f.keys.map((k) => JSON.stringify(k ?? null)));
+    idx = idx.filter((r) => want.has(JSON.stringify(d.key(r) ?? null)));
+  }
+  return idx;
 }
 
 /** Describes how a dimension groups rows: key(row) → group key, label(key), and whether keys are times. */
@@ -87,7 +94,7 @@ export function dimension(t, d, rows) {
     return { col, name: col.name, part, time: !seasonal && part !== 'exact' ? true : part === 'exact', seasonal, key: (r) => (v[r] == null ? null : truncDate(v[r], part)), label: (k) => datePartLabel(k, part), short: (k, prev) => datePartShort(k, part, prev), type: seasonal ? 'number' : 'date', order: seasonal ? 'num' : 'num' };
   }
   if (col.type === 'number' && (d.bin || (col.role !== 'dim' && d.bin !== false))) {
-    let size = +d.bin?.size || 0;
+    let size = typeof d.bin === 'number' ? d.bin : +d.bin?.size || 0;
     if (!size) { let mn = Infinity, mx = -Infinity; for (const r of rows) { const x = v[r]; if (x != null) { if (x < mn) mn = x; if (x > mx) mx = x; } } size = niceStep((mx - mn) / (d.bin?.count || 12)) || 1; }
     return { col, name: col.name, bin: size, key: (r) => (v[r] == null ? null : Math.floor(v[r] / size + 1e-9) * size), label: (k) => (k == null ? '(missing)' : `${fmt(k, col, { short: true })}–${fmt(k + size, col, { short: true })}`), type: 'number', order: 'num' };
   }
@@ -201,7 +208,7 @@ const keyOf = (k) => (typeof k === 'string' ? 's' + k : String(k));
 export function measureTitle(m) {
   if (!m.col) return m.name || 'Count';
   const show = m.show && m.show !== 'value' ? ` (${SHOW_AS[m.show].toLowerCase()})` : '';
-  if (m.agg === 'sum' || (m.spec && m.spec.as)) return m.name + show;
+  if (m.agg === 'sum' || m.agg === 'none' || (m.spec && m.spec.as)) return m.name + show;
   if (m.col.type === 'bool' && m.agg === 'avg') return `Share of ${m.name}${show}`;
   return `${AGGS[m.agg] || m.agg} of ${m.name}${show}`;
 }

@@ -32,6 +32,10 @@ const CUSTOM = {
   'chart-box': '<path d="M8 3v4M8 17v4M16 5v3M16 16v4"/><rect x="5" y="7" width="6" height="10" rx="1"/><rect x="13" y="8" width="6" height="8" rx="1"/><path d="M5 12.5h6M13 11h6"/>',
   'trending-up': '<path d="M3 17.5 9.5 11l4 4L21 7.5"/><path d="M15.5 7.5H21V13"/>',
   'trending-down': '<path d="M3 6.5 9.5 13l4-4L21 16.5"/><path d="M15.5 16.5H21V11"/>',
+  'sort-asc': '<path d="M7 20V4"/><path d="m3 8 4-4 4 4"/><path d="M13 6h3M13 12h5.5M13 18h8"/>',
+  'flask-conical': '<path d="M9 3h6"/><path d="M10 3v6.2L4.7 18.4A1.7 1.7 0 0 0 6.2 21h11.6a1.7 1.7 0 0 0 1.5-2.6L14 9.2V3"/><path d="M7.4 15h9.2"/>',
+  'list-x': '<path d="M3 6h12M3 12h12M3 18h7"/><path d="m15 15 6 6M21 15l-6 6"/>',
+  'copy-minus': '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/><path d="M12 14.5h5"/>',
 };
 
 export function iconSvg(name, size = 16) {
