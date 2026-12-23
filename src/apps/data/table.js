@@ -11,25 +11,37 @@ export const TYPES = {
 };
 
 const MISSING = new Set(['', 'na', 'n/a', '#n/a', 'null', 'none', 'nan', '-', '--', 'nil', 'undefined', '#null!', '#value!', '#div/0!', '#ref!', '#num!', '#name?']);
-export const isMissingText = (s) => s == null || (typeof s === 'string' && (s.length === 0 || MISSING.has(s.trim().toLowerCase())));
+export const isMissingText = (s) => {
+  if (s == null) return true;
+  if (typeof s !== 'string') return false;
+  const n = s.length; if (n === 0) return true;
+  if (n > 16 && s.charCodeAt(0) > 32) return false; // the longest marker ('undefined') is 9 letters, with room for spaces around it
+  const c = s.charCodeAt(0); if (c >= 48 && c <= 57) return false; // starts with a digit
+  return MISSING.has(s.trim().toLowerCase());
+};
 
 /* ------------------------------------------------------------------ numbers */
 const CUR_LEAD = /^([-+\u2212]?)\s*(US\$|A\$|C\$|NZ\$|HK\$|R\$|[$€£¥₹₩₽₺₪฿₫₴₦])\s*/;
 const CUR_TAIL = /\s*([$€£¥₹₩₽₺₪฿₫₴₦]|kr|zł|Kč|Ft|CHF|USD|EUR|GBP|JPY|INR)$/i;
 const PLAIN = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i;
 const SIMPLE_INT = /^-?\d{1,15}$/;
+const FAST_DEC = /^-?\d{1,15}(?:\.(\d{1,12}))?$/;
+const CUR1 = new Set(['$', '€', '£', '¥', '₹']);
 /**
  * Reads a number the way people write it: 1,234.5  $1,234  12%  (45)  1 234,5 (with decimal ',').
  * Returns { v, pct, cur, dec } or null when the text is not a number.
  */
 export function readNumber(raw, decimal = '.') {
   if (typeof raw === 'number') return Number.isFinite(raw) ? { v: raw, dec: decimalsOf(raw) } : null;
-  let s = String(raw).trim(); if (!s) return null;
-  if (SIMPLE_INT.test(s)) return { v: +s, dec: 0 };
+  let s = typeof raw === 'string' ? raw : String(raw);
+  if (s.length && (s.charCodeAt(0) <= 32 || s.charCodeAt(s.length - 1) <= 32)) s = s.trim();
+  if (!s) return null;
+  let m = FAST_DEC.exec(s); if (m && (decimal !== ',' || !m[1])) return { v: +s, dec: m[1] ? m[1].length : 0 }; // (with decimal commas, 1.234 is a thousand)
+  if (CUR1.has(s[0])) { const rest = s.slice(1); m = FAST_DEC.exec(rest); if (m && (decimal !== ',' || !m[1])) return { v: +rest, pct: false, cur: s[0], dec: m[1] ? m[1].length : 0 }; }
   let neg = false, pct = false, cur = null;
   if (s[0] === '(' && s[s.length - 1] === ')') { neg = true; s = s.slice(1, -1).trim(); }
   if (s.endsWith('%')) { pct = true; s = s.slice(0, -1).trim(); }
-  let m = CUR_LEAD.exec(s); if (m) { cur = m[2]; s = m[1] + s.slice(m[0].length); }
+  m = CUR_LEAD.exec(s); if (m) { cur = m[2]; s = m[1] + s.slice(m[0].length); }
   if (!cur) { m = CUR_TAIL.exec(s); if (m) { cur = m[1]; s = s.slice(0, m.index); } }
   s = s.replace(/^\u2212/, '-').replace(/[\u00a0\u202f]/g, ' ');
   if (decimal === ',') {
@@ -59,15 +71,17 @@ const RX_YM = /^(\d{4})-(\d{2})$/;
 const RX_YQ = /^(\d{4})[\s-]*Q([1-4])$/i;
 const WEEKDAY = /^(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\.?,?\s+/i;
 
+const DIM = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const daysIn = (y, m) => (m === 1 && ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0) ? 29 : DIM[m]);
 function build(y, mo, d, hh, mi, ss, frac, ap, tz) {
   if (y < 100) y += y < 50 ? 2000 : 1900;
-  if (mo < 0 || mo > 11 || d < 1 || d > 31) return null;
+  if (mo < 0 || mo > 11 || d < 1 || d > daysIn(y, mo)) return null;
   let H = hh ? +hh : 0; const M = mi ? +mi : 0, S = ss ? +ss : 0;
   if (ap) { const pm = /^p/i.test(ap); if (H < 1 || H > 12) return null; H = (H % 12) + (pm ? 12 : 0); }
   if (H > 23 || M > 59 || S > 60) return null;
   const ms = frac ? Math.round(+('0.' + frac) * 1000) : 0;
   let t = Date.UTC(y, mo, d, H, M, S, ms);
-  const back = new Date(t); if (back.getUTCDate() !== d || back.getUTCMonth() !== mo) return null;
+  if (S === 60 && new Date(t).getUTCDate() !== d) return null; // a leap second that would roll into the next day
   if (tz && !/^(z|utc|gmt)$/i.test(tz)) { const m = /^([+-])(\d{2}):?(\d{2})?$/.exec(tz); if (m) t -= (m[1] === '-' ? -1 : 1) * ((+m[2]) * 60 + (+(m[3] || 0))) * 60000; }
   return t;
 }
@@ -75,8 +89,24 @@ function build(y, mo, d, hh, mi, ss, frac, ap, tz) {
  * Reads a date: 2026-03-14, 2026-03-14 10:30, 3/14/2026, 14.03.2026, Mar 14 2026, 14 March 2026, March 2026,
  * 2026-03, 2026 Q1. order 'mdy' or 'dmy' decides 03/04/2026. Returns UTC milliseconds or null.
  */
+// 2026-03-14, 2026-03-14 10:30 and 2026-03-14T10:30:05 without a regex (most files write dates this way)
+const dg = (s, i) => { const c = s.charCodeAt(i) - 48; return c >= 0 && c <= 9 ? c : -100; };
+function fastIso(s) {
+  const n = s.length; if ((n !== 10 && n !== 16 && n !== 19) || s.charCodeAt(4) !== 45 || s.charCodeAt(7) !== 45) return undefined;
+  const y = dg(s, 0) * 1000 + dg(s, 1) * 100 + dg(s, 2) * 10 + dg(s, 3), mo = dg(s, 5) * 10 + dg(s, 6) - 1, d = dg(s, 8) * 10 + dg(s, 9);
+  if (y < 1000 || mo < -1 || d < 0) return undefined;
+  let H = 0, M = 0, S = 0;
+  if (n > 10) {
+    const sep = s.charCodeAt(10); if ((sep !== 84 && sep !== 32) || s.charCodeAt(13) !== 58) return undefined;
+    H = dg(s, 11) * 10 + dg(s, 12); M = dg(s, 14) * 10 + dg(s, 15); if (H < 0 || M < 0) return undefined;
+    if (n === 19) { if (s.charCodeAt(16) !== 58) return undefined; S = dg(s, 17) * 10 + dg(s, 18); if (S < 0 || S === 60) return undefined; }
+  }
+  if (mo < 0 || mo > 11 || d < 1 || d > daysIn(y, mo) || H > 23 || M > 59 || S > 60) return null;
+  return Date.UTC(y, mo, d, H, M, S);
+}
 export function readDate(raw, order = 'mdy') {
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw.getTime();
+  if (typeof raw === 'string') { const f = fastIso(raw); if (f !== undefined) return f; }
   let s = String(raw).trim(); if (s.length < 6 || s.length > 40) return null;
   s = s.replace(WEEKDAY, '');
   let m;
@@ -127,7 +157,9 @@ export function inferColumn(name, raw, { decimal = '.', dateOrder, forceType } =
   const n = raw.length;
   const sampleIdx = [];
   const step = Math.max(1, Math.floor(n / 4000));
-  for (let i = 0; i < n; i += step) if (!isMissingText(raw[i])) sampleIdx.push(i);
+  // rows spread over the whole file, each moved a little, so data that repeats in a pattern
+  // (every other row, every 4th row…) is not always read at the same place in the pattern
+  for (let j = 0, i = 0; i < n; j++, i = j * step + (step > 1 ? (j * 7919) % step : 0)) if (!isMissingText(raw[i])) sampleIdx.push(i);
   const sample = sampleIdx.map((i) => raw[i]);
   const order = dateOrder || guessDateOrder(sample);
   let type = forceType;
@@ -183,6 +215,8 @@ export function inferColumn(name, raw, { decimal = '.', dateOrder, forceType } =
   } else {
     for (let i = 0; i < n; i++) { const r = raw[i]; col.v[i] = r == null || r === '' ? null : r instanceof Date ? isoDate(r.getTime()) : String(r); }
   }
+  // the rows looked at said numbers (or dates), but far more values than that don't fit: keep the text
+  if (!forceType && type !== 'text' && badCount > Math.max(50, n * 0.1)) return inferColumn(name, raw, { decimal, dateOrder: order, forceType: 'text' });
   if (badCount) { col.bad = bad; col.badCount = badCount; }
   col.role = guessRole(col);
   return col;

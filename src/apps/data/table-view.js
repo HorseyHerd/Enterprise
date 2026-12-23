@@ -10,15 +10,29 @@ import { profile } from './stats.js';
 import { createGrid } from './grid.js';
 import { formDialog, filterEditor, formulaDialog, filterText } from './bits.js';
 
+// Every row is counted (a sample of every nth row can miss values in data that repeats in a pattern).
+// Big tables show their rows first; the pictures under the column names follow a column at a time.
 const profiles = new WeakMap();
+const PROFILE_NOW = 200000;
 function profileOf(col) {
   let p = profiles.get(col); if (p) return p;
-  if (col.v.length > 250000) { const step = Math.ceil(col.v.length / 250000); const v = []; for (let i = 0; i < col.v.length; i += step) v.push(col.v[i]); p = { ...profile({ ...col, v }), sampled: true, n: col.v.length }; }
-  else p = profile(col);
-  profiles.set(col, p); return p;
+  p = profile(col); profiles.set(col, p); return p;
 }
 
 export function createTableView(env) {
+  let profJob = 0;
+  function headerProfiles(t, onMore) {
+    const list = t.cols.map((c) => profiles.get(c) || (t.n <= PROFILE_NOW ? profileOf(c) : null));
+    const job = ++profJob; if (list.every(Boolean)) return list;
+    const next = () => {
+      if (job !== profJob) return; // the table changed since
+      const i = list.findIndex((p) => !p); if (i < 0) return;
+      list[i] = profileOf(t.cols[i]); onMore(list.slice());
+      if (list.some((p) => !p)) setTimeout(next, 0);
+    };
+    setTimeout(next, 30);
+    return list;
+  }
   const el = h('div.dtv');
   const bar = h('div.dtv-bar');
   const banner = h('div.dtv-banner'); banner.hidden = true;
@@ -64,7 +78,8 @@ export function createTableView(env) {
   function drawGrid() {
     const sortStep = [...tb.steps].reverse().find((s) => s.type === 'sort' && !s.off);
     const key = sortStep ? (sortStep.keys?.[0] || { col: sortStep.col, desc: sortStep.desc }) : null;
-    grid.set(T, { widths: view.widths, sort: key, active, profiles: T.cols.map(profileOf), bad: true, showProfile: env.prefs().profile !== false });
+    const t = T;
+    grid.set(T, { widths: view.widths, sort: key, active, profiles: headerProfiles(T, (ps) => { if (T === t) grid.setProfiles(ps); }), bad: true, showProfile: env.prefs().profile !== false });
   }
   function drawBar() {
     clear(bar);
@@ -112,7 +127,7 @@ export function createTableView(env) {
       button({ icon: 'chart-column', label: 'Chart', size: 'sm', onClick: () => env.quickChart(tb, c.name) }),
       button({ icon: 'ellipsis', title: 'More', size: 'sm', onClick: (e) => columnMenu(active, e, e.currentTarget) }));
     colBox.append(h('div.dtv-colh', icon(c.formula ? 'sigma' : TYPES[c.type]?.icon || 'type', 15), title, iconBtn('x', 'Close', () => { active = -1; drawSide(); drawGrid(); }, { size: 'sm' })),
-      h('div.dtv-row2', typeSel, c.type === 'number' ? roleToggle(c) : null), c.formula ? h('div.dtv-formula', h('code', `= ${c.formula}`)) : null, stats, top, p.sampled ? h('div.dim.small', 'Worked out from a sample of the rows.') : null, actions);
+      h('div.dtv-row2', typeSel, c.type === 'number' ? roleToggle(c) : null), c.formula ? h('div.dtv-formula', h('code', `= ${c.formula}`)) : null, stats, top, actions);
   }
   function roleToggle(c) {
     const sel = h('select.select', { title: 'In charts, add this number up, or use each value as a group' }, h('option', { value: 'measure' }, 'Add it up'), h('option', { value: 'dim' }, 'Use as groups'));

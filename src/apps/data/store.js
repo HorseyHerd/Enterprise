@@ -11,14 +11,34 @@ export const newBook = (title = 'Untitled workbook') => { const now = Date.now()
 export const newView = (kind, props = {}) => ({ id: uid('dvw'), kind, ...props });
 export const VIEW_ICON = { table: 'table', chart: 'chart-column', dash: 'layout-dashboard', sql: 'database' };
 
-/** A table as text for storage: column arrays, with dates kept as numbers. */
+/**
+ * A table as text for storage: column arrays, with dates kept as numbers. Text that repeats (stores,
+ * products, countries…) is kept once in a list, and each row stores its place in that list.
+ */
 export function encodeTable(t) {
-  return JSON.stringify({ v: 1, name: t.name, cols: t.cols.map(({ v, ...rest }) => ({ ...rest, v: Array.from(v) })) });
+  return JSON.stringify({ v: 2, name: t.name, cols: t.cols.map(({ v, ...rest }) => {
+    if (rest.type === 'text' && v.length > 64) {
+      const ids = new Map(); const dict = []; const idx = new Array(v.length); const most = v.length / 2; let ok = true;
+      for (let i = 0; i < v.length; i++) {
+        const x = v[i]; if (x == null) { idx[i] = -1; continue; }
+        let k = ids.get(x); if (k === undefined) { if (dict.length >= most) { ok = false; break; } k = dict.length; dict.push(x); ids.set(x, k); }
+        idx[i] = k;
+      }
+      if (ok) return { ...rest, dict, idx };
+    }
+    return { ...rest, v: Array.from(v) };
+  }) });
 }
 export function decodeTable(text) {
   const o = typeof text === 'string' ? JSON.parse(text) : text;
   if (!o || !Array.isArray(o.cols)) throw new Error('This table’s data could not be read.');
-  return makeTable(o.name, o.cols);
+  const cols = o.cols.map((c) => {
+    if (!Array.isArray(c.dict) || !Array.isArray(c.idx)) return c;
+    const { dict, idx, ...rest } = c; const v = new Array(idx.length);
+    for (let i = 0; i < idx.length; i++) { const k = idx[i]; v[i] = k >= 0 ? dict[k] ?? null : null; }
+    return { ...rest, v };
+  });
+  return makeTable(o.name, cols);
 }
 
 /** Every table a step reads from another table (joins and appends). */

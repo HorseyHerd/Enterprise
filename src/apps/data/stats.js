@@ -11,6 +11,33 @@ const finite = (v) => { const out = []; for (const x of v) if (typeof x === 'num
 const mean = (a) => { let s = 0; for (const x of a) s += x; return a.length ? s / a.length : null; };
 const sd = (a, m = mean(a)) => { if (a.length < 2) return 0; let s = 0; for (const x of a) s += (x - m) ** 2; return Math.sqrt(s / (a.length - 1)); };
 const pct = (x, d = 0) => `${(x * 100).toFixed(d)}%`;
+const filled = (v) => { let n = 0; for (let i = 0; i < v.length; i++) if (v[i] != null && v[i] !== '') n++; return n; };
+/** How many different filled values there are, counting no further than limit. */
+const distinctUpTo = (v, limit) => { const s = new Set(); for (let i = 0; i < v.length; i++) { const x = v[i]; if (x != null && !s.has(x)) { s.add(x); if (s.size >= limit) break; } } return s.size; };
+/** Number of rows that repeat an earlier row exactly (rows are hashed first; only rows with the same hash are compared). */
+export function duplicateRows(t) {
+  const n = t.n, cols = t.cols; const hashes = new Int32Array(n);
+  for (const c of cols) {
+    const v = c.v; const ids = new Map();
+    for (let r = 0; r < n; r++) {
+      const x = v[r]; let code;
+      if (x == null) code = 0x9e3779b1;
+      else if (typeof x === 'number') { code = (x * 1000003) | 0; code ^= (x / 4294967296) | 0; }
+      else if (typeof x === 'boolean') code = x ? 0x51ed27 : 0x2f6b1d;
+      else { code = ids.get(x); if (code === undefined) { code = (ids.size + 1) * 0x27d4eb2d; ids.set(x, code); } }
+      hashes[r] = Math.imul(hashes[r] ^ code, 0x01000193) + 0x7f4a7c15 | 0;
+    }
+  }
+  // an open-addressing table of row numbers (0 = empty slot), probed by hash
+  const same = (a, b) => { for (const c of cols) { const x = c.v[a], y = c.v[b]; if (x !== y && !(x == null && y == null)) return false; } return true; };
+  const size = 2 ** Math.ceil(Math.log2(n * 2 + 2)); const mask = size - 1; const slots = new Int32Array(size); let dup = 0;
+  for (let r = 0; r < n; r++) {
+    const h = hashes[r]; let i = (h ^ (h >>> 15)) & mask; let found = false;
+    while (slots[i]) { const s2 = slots[i] - 1; if (hashes[s2] === h && same(s2, r)) { found = true; break; } i = (i + 1) & mask; }
+    if (found) dup++; else slots[i] = r + 1;
+  }
+  return dup;
+}
 
 /* ---------------------------------------------------------------- scales */
 /** Rounded axis limits and tick marks for a range of numbers. */
@@ -40,21 +67,37 @@ export function timeTicks(lo, hi, max = 8) {
 /** A summary of one column: how full it is, its range and spread, its most common values. */
 export function profile(col, { bins = 24 } = {}) {
   const v = col.v; const n = v.length; let missing = 0;
-  for (const x of v) if (x == null || x === '') missing++;
-  const out = { name: col.name, type: col.type, n, missing, filled: n - missing, bad: col.badCount || 0 };
+  const out = { name: col.name, type: col.type, n, missing: 0, filled: 0, bad: col.badCount || 0 };
   if (col.type === 'number' || col.type === 'date') {
-    const xs = finite(v); const sorted = Float64Array.from(xs).sort();
-    const q = (p) => { if (!sorted.length) return null; const i = (sorted.length - 1) * p; const lo = Math.floor(i), hi = Math.ceil(i); return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo); };
-    Object.assign(out, { min: sorted[0] ?? null, max: sorted[sorted.length - 1] ?? null, median: q(0.5), q1: q(0.25), q3: q(0.75) });
-    if (col.type === 'number') { const m = mean(xs); Object.assign(out, { mean: m, sum: xs.reduce((s, x) => s + x, 0), sd: sd(xs, m), zeros: xs.filter((x) => x === 0).length, negatives: xs.filter((x) => x < 0).length }); }
-    out.distinct = new Set(xs).size;
-    out.hist = histogram(xs, { bins, date: col.type === 'date' });
+    // one pass to collect the numbers (and their sum, zeros and negatives), then one sort gives the
+    // smallest, largest, quartiles and the number of different values (neighbors that differ)
+    const a = new Float64Array(n); let k = 0, sum = 0, zeros = 0, negatives = 0;
+    for (let i = 0; i < n; i++) {
+      const x = v[i]; if (x == null || x === '') { missing++; continue; }
+      if (typeof x === 'number' && Number.isFinite(x)) { a[k++] = x; sum += x; if (x === 0) zeros++; else if (x < 0) negatives++; }
+    }
+    const xs = a.subarray(0, k);
+    let m = null, spread = 0;
+    if (col.type === 'number' && k) { m = sum / k; if (k > 1) { let ss = 0; for (let i = 0; i < k; i++) { const d = xs[i] - m; ss += d * d; } spread = Math.sqrt(ss / (k - 1)); } }
+    const sorted = xs.sort();
+    const q = (p) => { if (!k) return null; const i = (k - 1) * p; const lo = Math.floor(i), hi = Math.ceil(i); return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo); };
+    Object.assign(out, { min: k ? sorted[0] : null, max: k ? sorted[k - 1] : null, median: q(0.5), q1: q(0.25), q3: q(0.75) });
+    if (col.type === 'number') Object.assign(out, { mean: m, sum, sd: spread, zeros, negatives });
+    let distinct = k ? 1 : 0; for (let i = 1; i < k; i++) if (sorted[i] !== sorted[i - 1]) distinct++;
+    out.distinct = distinct;
+    out.hist = histogram(sorted, { bins, date: col.type === 'date', lo: k ? sorted[0] : undefined, hi: k ? sorted[k - 1] : undefined });
   } else {
-    const counts = new Map(); for (const x of v) if (x != null && x !== '') { const k = col.type === 'bool' ? (x ? 'Yes' : 'No') : x; counts.set(k, (counts.get(k) || 0) + 1); }
+    const counts = new Map(); const isBool = col.type === 'bool'; let len = 0, c = 0;
+    for (let i = 0; i < n; i++) {
+      const x = v[i]; if (x == null || x === '') { missing++; continue; }
+      const key = isBool ? (x ? 'Yes' : 'No') : x; counts.set(key, (counts.get(key) || 0) + 1);
+      if (typeof x === 'string') { len += x.length; c++; }
+    }
     out.distinct = counts.size;
-    out.top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([value, count]) => ({ value, count }));
-    if (col.type === 'text') { let len = 0, c = 0; for (const x of v) if (x) { len += x.length; c++; } out.avgLength = c ? len / c : 0; }
+    out.top = [...counts.entries()].sort((a2, b2) => b2[1] - a2[1]).slice(0, 12).map(([value, count]) => ({ value, count }));
+    if (col.type === 'text') out.avgLength = c ? len / c : 0;
   }
+  out.missing = missing; out.filled = n - missing;
   out.unique = out.distinct === out.filled && out.filled > 0;
   return out;
 }
@@ -165,7 +208,8 @@ function holt(y, a, b, g, m, H) {
 /* ------------------------------------------------------------- outliers */
 export function outlierFences(xs) {
   if (xs.length < 8) return null;
-  const q1 = quantileOf(xs, 0.25), q3 = quantileOf(xs, 0.75), iqr = q3 - q1; if (!(iqr > 0)) return null;
+  const a = Float64Array.from(xs).sort(); const q = (p) => { const i = (a.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i); return a[lo] + (a[hi] - a[lo]) * (i - lo); };
+  const q1 = q(0.25), q3 = q(0.75), iqr = q3 - q1; if (!(iqr > 0)) return null;
   return { lo: q1 - 1.5 * iqr, hi: q3 + 1.5 * iqr, q1, q3 };
 }
 
@@ -178,12 +222,13 @@ export function mainMeasures(t) {
     let s = 0; const low = c.name.toLowerCase(); const k = MEASURE_WORDS.findIndex((w) => low.includes(w));
     if (k >= 0) s += 10 - Math.min(9, k / 4);
     if (c.fmt?.kind === 'currency') s += 4; if (c.fmt?.kind === 'percent') s -= 2;
-    s += (c.v.filter((x) => x != null).length / Math.max(1, c.v.length)) * 2; if (c.formula) s += 1; return s;
+    s += (filled(c.v) / Math.max(1, c.v.length)) * 2; if (c.formula) s += 1; return s;
   };
-  return ms.slice().sort((a, b) => score(b) - score(a));
+  const scores = new Map(ms.map((c) => [c, score(c)]));
+  return ms.slice().sort((a, b) => scores.get(b) - scores.get(a));
 }
 export function categoryCols(t, max = 60) {
-  return t.cols.filter((c) => (c.type === 'text' || c.type === 'bool' || (c.type === 'number' && c.role === 'dim' && !/id$|^id|code|zip|phone/i.test(c.name)))).map((c) => ({ c, d: new Set(c.v.filter((x) => x != null)).size })).filter((x) => x.d >= 2 && x.d <= max && x.d < t.n * 0.9).sort((a, b) => a.d - b.d).map((x) => x.c);
+  return t.cols.filter((c) => (c.type === 'text' || c.type === 'bool' || (c.type === 'number' && c.role === 'dim' && !/id$|^id|code|zip|phone/i.test(c.name)))).map((c) => ({ c, d: distinctUpTo(c.v, max + 1) })).filter((x) => x.d >= 2 && x.d <= max && x.d < t.n * 0.9).sort((a, b) => a.d - b.d).map((x) => x.c);
 }
 export const dateCols = (t) => t.cols.filter((c) => c.type === 'date' && c.v.some((x) => x != null));
 
@@ -268,14 +313,14 @@ export function insights(t, { max = 14 } = {}) {
     const xs = finite(m.v); if (!xs.length) continue;
     const neg = xs.filter((x) => x < 0).length;
     if (neg && neg <= xs.length * 0.02) add({ kind: 'negative', score: 6.5, icon: 'circle-alert', title: `${neg} negative ${m.name} value${neg === 1 ? '' : 's'}`, text: `${neg.toLocaleString()} row${neg === 1 ? ' has' : 's have'} a ${m.name} below zero while the rest are positive. They may be refunds or typing mistakes.`, cols: [m.name], filter: { col: m.name, op: '<', value: 0 } });
-    if (new Set(xs).size < 12) continue;
+    if (distinctUpTo(xs, 12) < 12) continue;
     const f = outlierFences(xs); if (!f) continue;
     const hi = xs.filter((x) => x > f.hi).length, lo = xs.filter((x) => x < f.lo && !(x < 0 && neg)).length; const k = hi + lo;
     if (k && k <= xs.length * 0.03) add({ kind: 'outliers', score: 5 + Math.min(2, k / 10), icon: 'triangle-alert', title: `${k} unusual ${m.name} value${k === 1 ? '' : 's'}`, text: `${k.toLocaleString()} row${k === 1 ? ' has' : 's have'} a ${m.name} far from the rest (${hi ? `above ${vf(m, f.hi)}` : ''}${hi && lo ? ' or ' : ''}${lo ? `below ${vf(m, f.lo)}` : ''}). Check them before you trust averages.`, cols: [m.name], chart: { type: 'box', y: [{ col: m.name, agg: 'none' }] }, filter: { col: m.name, op: hi ? '>' : '<', value: hi ? f.hi : f.lo } });
   }
   // 6) gaps and duplicates
-  for (const c of t.cols) { const miss = c.v.filter((x) => x == null || x === '').length; if (miss && miss / t.n >= 0.05) add({ kind: 'missing', score: 3 + Math.min(3, (miss / t.n) * 6), icon: 'circle-alert', title: `${c.name} is often missing`, text: `${c.name} is missing in ${miss.toLocaleString()} rows (${pct(miss / t.n)}). Fill it in or filter those rows out in the table.`, cols: [c.name] }); }
-  { const seen = new Set(); let dup = 0; for (let r = 0; r < t.n; r++) { const k = t.cols.map((c) => c.v[r]).join('\u0001'); if (seen.has(k)) dup++; else seen.add(k); } if (dup) add({ kind: 'dupes', score: 4, icon: 'layers', title: `${dup} duplicate row${dup === 1 ? '' : 's'}`, text: `${dup.toLocaleString()} row${dup === 1 ? ' is an exact copy' : 's are exact copies'} of another row. Remove them with Clean up → Remove duplicates if they are mistakes.`, cols: [] }); }
+  for (const c of t.cols) { const miss = t.n - filled(c.v); if (miss && miss / t.n >= 0.05) add({ kind: 'missing', score: 3 + Math.min(3, (miss / t.n) * 6), icon: 'circle-alert', title: `${c.name} is often missing`, text: `${c.name} is missing in ${miss.toLocaleString()} rows (${pct(miss / t.n)}). Fill it in or filter those rows out in the table.`, cols: [c.name] }); }
+  { const dup = duplicateRows(t); if (dup) add({ kind: 'dupes', score: 4, icon: 'layers', title: `${dup} duplicate row${dup === 1 ? '' : 's'}`, text: `${dup.toLocaleString()} row${dup === 1 ? ' is an exact copy' : 's are exact copies'} of another row. Remove them with Clean up → Remove duplicates if they are mistakes.`, cols: [] }); }
   // keep a mix: no kind takes over the list
   const CAP = { trend: 2, peak: 1, season: 1, top: 3, pareto: 2, diff: 4, corr: 2, outliers: 2, negative: 2, missing: 3, dupes: 1 };
   const used = {}; const picked = [];
@@ -287,10 +332,13 @@ const NON_ADDITIVE = /(price|rate|ratio|score|exam|grade|rating|avg|average|mean
 export const isAdditive = (c) => c && c.type === 'number' && c.fmt?.kind !== 'percent' && !NON_ADDITIVE.test(c.name);
 const partitionKey = (t, c) => { const first = new Map(); const ids = new Array(Math.min(t.n, 4000)); for (let r = 0; r < ids.length; r++) { const k = c.v[r]; if (!first.has(k)) first.set(k, first.size); ids[r] = first.get(k); } return ids.join(','); };
 function etaSquared(t, cat, m) {
-  const groups = new Map(); const all = [];
-  for (let r = 0; r < t.n; r++) { const y = m.v[r], k = cat.v[r]; if (typeof y !== 'number' || k == null) continue; all.push(y); let g = groups.get(k); if (!g) groups.set(k, (g = [])); g.push(y); }
-  if (all.length < 10 || groups.size < 2) return null;
-  const gm = mean(all); let ssb = 0, sst = 0; for (const y of all) sst += (y - gm) ** 2; for (const g of groups.values()) ssb += g.length * (mean(g) - gm) ** 2;
+  // two passes with running sums: group means first, then the spread around the overall mean
+  const groups = new Map(); let N = 0, S = 0; const y = m.v, kv = cat.v;
+  for (let r = 0; r < t.n; r++) { const v = y[r], k = kv[r]; if (typeof v !== 'number' || k == null) continue; N++; S += v; let g = groups.get(k); if (!g) groups.set(k, (g = { s: 0, c: 0 })); g.s += v; g.c++; }
+  if (N < 10 || groups.size < 2) return null;
+  const gm = S / N; let ssb = 0, sst = 0;
+  for (let r = 0; r < t.n; r++) { const v = y[r]; if (typeof v !== 'number' || kv[r] == null) continue; sst += (v - gm) * (v - gm); }
+  for (const g of groups.values()) { const d = g.s / g.c - gm; ssb += g.c * d * d; }
   return sst ? ssb / sst : null;
 }
 

@@ -867,7 +867,9 @@ const corrWords = (r) => { const a = Math.abs(r); if (a >= 0.999) return 'The sa
 function drawScatter(ctx) {
   const { svg, T, box, model: m, state, opts } = ctx;
   const multi = m.series.length > 1;
-  const legendItems = [...(multi ? m.series.map((s, i) => ({ key: String(i), name: s.name, color: colorOf(s.color, T), shape: 'dot', off: state.isolated != null && state.isolated !== String(i) })) : []), ...(m.trend ? [{ key: null, name: m.trend.text, color: T.text2, shape: 'dash' }] : [])];
+  // a small preview keeps the names of both axes; the dashed trend line is then shown without its legend
+  const small = box.h < 150;
+  const legendItems = [...(multi ? m.series.map((s, i) => ({ key: String(i), name: s.name, color: colorOf(s.color, T), shape: 'dot', off: state.isolated != null && state.isolated !== String(i) })) : []), ...(m.trend && !small ? [{ key: null, name: m.trend.text, color: T.text2, shape: 'dash' }] : [])];
   if (legendItems.length) drawLegend(ctx, legendItems, { min: 1, onClick: multi ? (k) => { state.isolated = state.isolated === k ? null : k; ctx.hideTip(); redrawSame(ctx); } : null });
   const pts = state.isolated == null ? m.points : m.points.filter((p) => String(p.s) === state.isolated);
   let xlo = Infinity, xhi = -Infinity, ylo = Infinity, yhi = -Infinity; for (const p of m.points) { if (p.x < xlo) xlo = p.x; if (p.x > xhi) xhi = p.x; if (p.y < ylo) ylo = p.y; if (p.y > yhi) yhi = p.y; }
@@ -875,8 +877,10 @@ function drawScatter(ctx) {
   const ys = niceScale(ylo, yhi, Math.max(2, Math.min(8, Math.round(box.h / 50))), { zero: ylo >= 0 && ylo < yhi * 0.25 });
   const yf = axisFormatter(ys, { fmt: m.y.fmtv?.fmt }); const ylabels = ys.ticks.map(yf);
   const tickW = Math.max(...ylabels.map((l) => textWidth(l, 11))) + 10;
-  svg.append(S('text', { x: box.x, y: box.y + 9, 'font-size': 11, fill: T.text2 }, fit(m.y.name, box.w * 0.6, 11))); box.y += 16; box.h -= 16;
-  const P = { x0: box.x + tickW, x1: box.x + box.w - 12, y0: box.y + 4, y1: box.y + box.h - 36 }; const pw = P.x1 - P.x0, ph = P.y1 - P.y0;
+  // the names of both axes, when there is room for them and a plot at least 36px high
+  const named = box.h >= 16 + 36 + 4 + 36;
+  if (named) { svg.append(S('text', { x: box.x, y: box.y + 9, 'font-size': 11, fill: T.text2 }, fit(m.y.name, box.w * 0.6, 11))); box.y += 16; box.h -= 16; }
+  const P = { x0: box.x + tickW, x1: box.x + box.w - 12, y0: box.y + 4, y1: box.y + box.h - (named ? 36 : 20) }; const pw = P.x1 - P.x0, ph = P.y1 - P.y0;
   if (pw < 40 || ph < 30) return drawEmpty(ctx, 'Make the chart bigger to see it.');
   const xs = isDate ? null : niceScale(xlo, xhi, Math.max(2, Math.min(10, Math.round(pw / 80))), { zero: xlo >= 0 && xlo < xhi * 0.25 });
   const XL = isDate ? xlo : xs.lo, XH = isDate ? (xhi > xlo ? xhi : xlo + 1) : xs.hi;
@@ -885,7 +889,7 @@ function drawScatter(ctx) {
   ys.ticks.forEach((t, i) => { const yy = Math.round(y(t)) + 0.5; grid.append(S('line', { x1: P.x0, x2: P.x1, y1: yy, y2: yy, stroke: T.grid })); grid.append(S('text', { x: P.x0 - 8, y: yy + 4, 'text-anchor': 'end', 'font-size': 11, fill: T.text2 }, ylabels[i])); });
   if (isDate) { const tt = timeTicks(XL, XH, Math.max(2, Math.floor(pw / 90))); tt.ticks.forEach((t) => { const xx = Math.round(x(t)) + 0.5; grid.append(S('line', { x1: xx, x2: xx, y1: P.y0, y2: P.y1, stroke: T.grid })); grid.append(S('text', { x: xx, y: P.y1 + 16, 'text-anchor': 'middle', 'font-size': 11, fill: T.text2 }, tt.unit === 'year' ? String(new Date(t).getUTCFullYear()) : `${MONTH_NAMES[new Date(t).getUTCMonth()]} ${new Date(t).getUTCFullYear()}`)); }); }
   else { const xf = axisFormatter(xs, { fmt: m.x.fmtv?.fmt }); xs.ticks.forEach((t) => { const xx = Math.round(x(t)) + 0.5; grid.append(S('line', { x1: xx, x2: xx, y1: P.y0, y2: P.y1, stroke: T.grid })); grid.append(S('text', { x: xx, y: P.y1 + 16, 'text-anchor': 'middle', 'font-size': 11, fill: T.text2 }, xf(t))); }); }
-  grid.append(S('text', { x: (P.x0 + P.x1) / 2, y: P.y1 + 32, 'text-anchor': 'middle', 'font-size': 11, fill: T.text2 }, fit(m.x.name, pw, 11)));
+  if (named) grid.append(S('text', { x: (P.x0 + P.x1) / 2, y: P.y1 + 32, 'text-anchor': 'middle', 'font-size': 11, fill: T.text2 }, fit(m.x.name, pw, 11)));
   // dots: size for bubbles, a ring in the background color so overlapping dots stay readable
   let zlo = Infinity, zhi = -Infinity; if (m.size) for (const p of m.points) if (Number.isFinite(p.z)) { if (p.z < zlo) zlo = p.z; if (p.z > zhi) zhi = p.z; }
   const rOf = (p) => (m.size && Number.isFinite(p.z) ? 4 + Math.sqrt(Math.max(0, (p.z - Math.min(0, zlo)) / ((zhi - Math.min(0, zlo)) || 1))) * 18 : 4);

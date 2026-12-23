@@ -198,6 +198,8 @@ export function createGrid(opts = {}) {
   return {
     el: root, set, copy, reveal,
     refresh: () => { if (T) render(); },
+    /** New pictures under the column names (worked out after the table first shows, for big tables). */
+    setProfiles: (ps) => { if (!T || !T.cols.length) return; o = { ...o, profiles: ps }; drawHead(); },
     selection: () => normSel(),
     clearSelection: () => { sel = null; cur = null; later(); },
     selectAll: () => { if (T) { sel = { r0: 0, c0: 0, r1: T.n - 1, c1: T.cols.length - 1 }; later(); } },

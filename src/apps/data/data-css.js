@@ -69,6 +69,8 @@ export const APP_CSS = `
 .dtw-views { flex: 1; min-width: 0; display: flex; position: relative; }
 .dtw-views > * { flex: 1; min-width: 0; }
 .dtw-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-3); }
+.dt-busy { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(0, 0, 0, .28); }
+.dt-busyc { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-radius: 10px; background: var(--bg-2); border: 1px solid var(--line-2); box-shadow: var(--shadow); font-size: 13.5px; color: var(--text); }
 .dtw-tabs { display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 6px 0 8px; border-top: 1px solid var(--line); background: var(--bg-1); flex: none; }
 .dtw-tabs[hidden] { display: none; }
 .dtw-tabstrip { position: relative; display: flex; align-items: center; gap: 3px; height: 100%; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }

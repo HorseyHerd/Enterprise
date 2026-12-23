@@ -263,6 +263,7 @@ export default async function create(ctx) {
   function newChart(tableId, spec, { name = '', open = true, label = 'New chart' } = {}) {
     const tb = (tableId && env.table(tableId)) || currentTable(); if (!tb) { toast('Add some data first.'); return null; }
     const s = normalizeSpec(spec || { type: 'column', y: [], filters: [] }); if (name) s.name = name;
+    if (!s.labels) { const pref = learn.pref('data.labels', 'auto'); if (pref !== 'auto') s.labels = pref; } // “Numbers on new charts”, if they answered
     const v = newView('chart', { table: tb.id, name: s.name || '', spec: s });
     const at = cur ? book.views.indexOf(cur) + 1 : book.views.length;
     edit(label, () => { book.views.splice(at, 0, v); });
@@ -305,20 +306,31 @@ export default async function create(ctx) {
     edit('Add sample table', () => { book.tables.push(tb); book.views.push(v); });
     openView(v.id);
   }
+  /** A cover with a spinner while a big file is read (the reading itself keeps the computer busy). */
+  async function busy(text) {
+    const cover = h('div.dt-busy', { role: 'status' }, h('div.dt-busyc', h('span.spinner', { style: { width: '18px', height: '18px' } }), h('span', text)));
+    el.append(cover);
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40))); // let it show before the work starts
+    return () => cover.remove();
+  }
+  const sizeText = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
   async function importFiles(files) {
     files ||= await pickFiles({ accept: DATA_ACCEPT, multiple: true }); if (!files?.length) return false;
     let made = 0;
     for (const f of files) {
+      const done = f.size > 3e6 ? await busy(`Opening ${f.name} (${sizeText(f.size)})…`) : null;
       try {
         const parts = await readDataFile(f);
         for (const p of parts) { await addTable(p.table, { file: f.name, note: p.note, open: made === 0, label: `Open ${f.name}` }); made++; }
       } catch (e) { toast(`${f.name}: ${e.message || e}`, { kind: 'error', ms: 7000 }); }
+      finally { done?.(); }
     }
     if (made > 1) toast(`Added ${plural(made, 'table')}.`);
     return made > 0;
   }
   async function replaceSource(tb) {
     const [f] = (await pickFiles({ accept: DATA_ACCEPT })) || []; if (!f) return;
+    const done = f.size > 3e6 ? await busy(`Opening ${f.name} (${sizeText(f.size)})…`) : null;
     try {
       const parts = await readDataFile(f);
       const p = parts.find((x) => x.name.toLowerCase() === tb.name.toLowerCase()) || parts[0];
@@ -328,7 +340,7 @@ export default async function create(ctx) {
       store.prime(tb, p.table); afterChange();
       const r = env.result(tb); const bad = r ? r.errors.size : 0;
       toast(bad ? `New data is in. ${plural(bad, 'step')} no longer fit${bad === 1 ? 's' : ''} it and ${bad === 1 ? 'is' : 'are'} marked in red.` : `New data is in: ${plural(p.table.n, 'row')}. Every step still works.`, { kind: bad ? 'warn' : 'ok', ms: 5000 });
-    } catch (e) { toast(e.message || String(e), { kind: 'error' }); }
+    } catch (e) { toast(e.message || String(e), { kind: 'error' }); } finally { done?.(); }
   }
   async function saveResult(t, name) {
     if (!t) return;
@@ -554,7 +566,7 @@ export default async function create(ctx) {
         button({ label: 'Open a file', icon: 'folder-open', variant: 'primary', size: 'lg', title: 'CSV, Excel (.xlsx), JSON or text files', onClick: () => importFiles() }),
         button({ label: 'Paste data', icon: 'clipboard-paste', size: 'lg', title: 'Rows copied from a spreadsheet or a table on a web page', onClick: () => pasteDialog() }),
         button({ label: 'Empty workbook', icon: 'plus', size: 'lg', variant: 'ghost', onClick: () => { const b = newWorkbook(); openBook(b.id); } })),
-      h('div.dts-hint', icon('lock', 13), h('span', 'Your data stays on this computer. Files up to a few million rows open in seconds.')),
+      h('div.dts-hint', icon('lock', 13), h('span', 'Your data stays on this computer. A file with a million rows opens in a few seconds.')),
       st.books.length ? h('div.dts-sec', h('div.dts-sech', h('h2', 'Your workbooks')), h('div.dts-grid', ...st.books.map(card))) : null,
       h('div.dts-sec', h('div.dts-sech', h('h2', 'Try a sample'), h('span.dim', 'Made-up data with charts and a dashboard to explore')), h('div.dts-grid', ...SAMPLES.map(sampleCard)))));
     // sample pictures are drawn one by one after the screen is up

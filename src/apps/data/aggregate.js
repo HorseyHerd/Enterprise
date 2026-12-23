@@ -26,7 +26,21 @@ export function autoDatePart(min, max) {
   if (span <= 365 * 15) return 'quarter';
   return 'year';
 }
+// Parts that only depend on the day are worked out once per day and remembered (a column of
+// millions of times usually covers only a few hundred days).
+const DAY_PARTS = new Set(['year', 'quarter', 'month', 'week', 'day', 'monthOfYear', 'quarterOfYear', 'dayOfWeek']);
+const TRUNC_MEMO = new Map();
 export function truncDate(t, part) {
+  if (part === 'hour') return t - (((t % 36e5) + 36e5) % 36e5);
+  if (part === 'hourOfDay') return Math.floor((((t % DAY) + DAY) % DAY) / 36e5);
+  if (!DAY_PARTS.has(part)) return t;
+  const di = Math.floor(t / DAY);
+  let memo = TRUNC_MEMO.get(part); if (!memo) TRUNC_MEMO.set(part, (memo = new Map()));
+  let k = memo.get(di); if (k !== undefined) return k;
+  if (memo.size > 100000) memo.clear();
+  k = truncDay(di * DAY, part); memo.set(di, k); return k;
+}
+function truncDay(t, part) {
   const d = new Date(t); const y = d.getUTCFullYear(), m = d.getUTCMonth();
   switch (part) {
     case 'year': return Date.UTC(y, 0, 1);
@@ -123,14 +137,20 @@ export function groupBy(t, spec, ctx = {}) {
     const a = col.type !== 'number' && !['count', 'countd', 'min', 'max', 'first', 'last'].includes(agg) ? 'count' : agg;
     return { name: m.as || col.name, agg: a, v: col.v, col, show: m.show || 'value', spec: m };
   });
-  const map = new Map(); const groups = [];
-  const nd = dims.length, nm = measures.length;
+  // groups are found through maps keyed by the values themselves (one map per dimension), so no key text
+  // is built for each row
+  const root = new Map(); const groups = []; let only = null;
+  const nd = dims.length, nm = measures.length; const kb = new Array(nd); const d0 = dims[0];
+  const newGroup = (k) => { const g = { k, acc: measures.map((m) => ({ s: 0, c: 0, min: null, max: null, vals: ACC_KEEP.has(m.agg) ? [] : null })), n: 0 }; groups.push(g); return g; };
   for (const r of rows) {
-    let key = '', k = null;
-    if (nd === 1) { const x = dims[0].key(r); k = [x]; key = typeof x === 'string' ? 's' + x : String(x); }
-    else if (nd > 1) { k = dims.map((d) => d.key(r)); key = JSON.stringify(k); }
-    let g = map.get(key);
-    if (!g) { g = { k: k || [], acc: measures.map((m) => ({ s: 0, c: 0, min: null, max: null, vals: ACC_KEEP.has(m.agg) ? [] : null })), n: 0 }; map.set(key, g); groups.push(g); }
+    let g;
+    if (nd === 0) g = only || (only = newGroup([]));
+    else if (nd === 1) { let x = d0.key(r); if (x === undefined) x = null; g = root.get(x); if (!g) { g = newGroup([x]); root.set(x, g); } }
+    else {
+      for (let j = 0; j < nd; j++) { const x = dims[j].key(r); kb[j] = x === undefined ? null : x; }
+      let node = root; for (let j = 0; j < nd - 1; j++) { let nx = node.get(kb[j]); if (!nx) node.set(kb[j], (nx = new Map())); node = nx; }
+      g = node.get(kb[nd - 1]); if (!g) { g = newGroup(kb.slice()); node.set(kb[nd - 1], g); }
+    }
     g.n++;
     for (let j = 0; j < nm; j++) {
       const m = measures[j]; const a = g.acc[j];

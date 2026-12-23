@@ -106,6 +106,14 @@ export const QUESTIONS = [
     context: (v) => ({ brief: 'When drawing diagrams for them, keep to the main steps (few shapes).', balanced: 'When drawing diagrams for them, use a moderate number of steps.', detailed: 'When drawing diagrams for them, include detailed steps and branches.' })[v],
   },
   {
+    id: 'data.labels', app: 'data', label: 'Numbers on new charts (Data)', after: { event: 'data.chart', count: 3 },
+    text: 'Should new charts show their numbers on the bars and lines?',
+    options: [{ value: 'auto', label: 'Where they fit' }, { value: 'all', label: 'On every one' }, { value: 'none', label: 'No numbers' }],
+    why: 'New charts will start that way, and each chart can still change it under Value labels. Charts you already made stay as they are.',
+    learned: (v) => ({ auto: 'New charts will show numbers where they fit.', all: 'New charts will show a number on every bar and point.', none: 'New charts will start without numbers on them.' })[v],
+    context: (v) => ({ auto: 'On charts they make in Data, numbers on the marks only where they fit.', all: 'On charts they make in Data, they like a number on every bar and point.', none: 'On charts they make in Data, they prefer no numbers on the marks (axes only).' })[v],
+  },
+  {
     id: '3d.renderLook', app: '3d', label: 'Look of new scenes (3D)', after: { event: '3d.render', count: 2 },
     text: 'When you render in 3D, what look do you usually want?',
     options: [{ value: 'clean', label: 'Clean' }, { value: 'natural', label: 'Natural' }, { value: 'cinematic', label: 'Cinematic' }],

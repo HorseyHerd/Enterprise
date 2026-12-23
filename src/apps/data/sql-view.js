@@ -66,6 +66,7 @@ export function createSqlView(env) {
     if (date && num) out.push([`${num.name} by month`, `SELECT YEARMONTH(${sqlName(date.name)}) AS month, SUM(${sqlName(num.name)}) AS total\nFROM ${T}\nGROUP BY month\nORDER BY month`]);
     if (num) out.push([`The 10 largest ${num.name}`, `SELECT *\nFROM ${T}\nORDER BY ${sqlName(num.name)} DESC\nLIMIT 10`]);
     if (num && cat) out.push([`Average ${num.name} for groups with over 100 rows`, `SELECT ${sqlName(cat.name)}, AVG(${sqlName(num.name)}) AS average, COUNT(*) AS rows\nFROM ${T}\nGROUP BY ${sqlName(cat.name)}\nHAVING COUNT(*) > 100\nORDER BY average DESC`]);
+    if (num) out.push([`Rows with ${num.name} above the average`, `WITH avg AS (\n  SELECT AVG(${sqlName(num.name)}) AS average FROM ${T}\n)\nSELECT ${T}.*\nFROM ${T}, avg\nWHERE ${sqlName(num.name)} > avg.average\nLIMIT 100`]);
     return out;
   }
   function run() {

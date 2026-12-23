@@ -103,10 +103,25 @@ export function parseSql(src) {
  * Runs a query. tables: { name → table } (names are matched without caring about case). Returns a table.
  */
 export function runSql(src, tables, { maxRows = 1_000_000, now } = {}) {
-  let ast; try { ast = parseSql(src); } catch (e) { throw e instanceof SqlError || e instanceof FormulaError ? new SqlError(e.message, e.pos) : e; }
+  let ast; try { ast = parseSql(src); } catch (e) {
+    if (!(e instanceof SqlError || e instanceof FormulaError)) throw e;
+    const inner = innerSelect(String(src || ''));
+    if (inner >= 0) throw new SqlError('A query inside a condition, like “> (SELECT AVG(…) …)”, is not supported. Work it out first with WITH, then JOIN it, for example: WITH avg AS (SELECT AVG(Total) AS a FROM sales) SELECT * FROM sales, avg WHERE Total > avg.a', inner);
+    throw new SqlError(e.message, e.pos);
+  }
   const named = new Map(Object.entries(tables).map(([k, v]) => [k.toLowerCase(), v]));
   try { return runQuery(ast, named, { maxRows, now, names: Object.keys(tables) }); }
   catch (e) { if (e instanceof SqlError) throw e; if (e instanceof FormulaError) throw new SqlError(e.message, e.pos); throw e; }
+}
+// Where a SELECT in brackets is used as a value (after =, >, IN, AND…) rather than as a table (after FROM, JOIN, AS, UNION); -1 if nowhere.
+function innerSelect(src) {
+  const plain = src.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, (m) => ' '.repeat(m.length));
+  for (const m of plain.matchAll(/\(\s*SELECT\b/gi)) {
+    const before = plain.slice(0, m.index).trimEnd();
+    if (!before || /(?:\bFROM|\bJOIN|\bAS|\bUNION(?:\s+ALL)?|\(|,\s*\w+\s+AS)$/i.test(before) || /\bFROM\s*(?:\([^()]*\)\s*\w*\s*,\s*)+$/i.test(before)) continue;
+    return m.index;
+  }
+  return -1;
 }
 function runQuery(q, named, opt) {
   const scope = new Map(named);

@@ -9,10 +9,11 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { parseCSV, parseJSON, toCSV, toXLSX, readDataFile, rowsFromPaste, tableFromRows } from '../src/apps/data/io.js';
-import { fmt, colIndex } from '../src/apps/data/table.js';
+import { fmt, colIndex, inferColumn, readNumber, readDate, makeTable } from '../src/apps/data/table.js';
 import { runSteps, describeStep } from '../src/apps/data/steps.js';
 import { runSql } from '../src/apps/data/sql.js';
-import { insights, keyDrivers, forecast } from '../src/apps/data/stats.js';
+import { insights, keyDrivers, forecast, profile, duplicateRows } from '../src/apps/data/stats.js';
+import { encodeTable, decodeTable } from '../src/apps/data/store.js';
 import { groupBy, OTHER } from '../src/apps/data/aggregate.js';
 import { chartModel, modelTable, describeModel, suggestChart, normalizeSpec, CHART_TYPES } from '../src/apps/data/chart-model.js';
 import { questionToSpec, exampleQuestions, readAiSpec } from '../src/apps/data/ask.js';
@@ -123,6 +124,12 @@ const coffee = SAMPLES.find((s) => s.id === 'coffee').make();
   ok(jn.n === 6 && jn.cols[1].v.filter(Boolean).length === 1, 'SQL: LEFT JOIN', jn.n);
   let msg = ''; try { runSql('SELECT Nope FROM coffee_sales', tables); } catch (e) { msg = e.message; }
   ok(/Nope/.test(msg), 'SQL: an unknown column is named in the error', msg);
+  msg = ''; try { runSql('SELECT Store FROM coffee_sales WHERE Total > (SELECT AVG(Total) FROM coffee_sales)', tables); } catch (e) { msg = e.message; }
+  ok(/WITH/.test(msg), 'SQL: a query inside a condition explains how to use WITH instead', msg);
+  const w = runSql('WITH avg AS (SELECT AVG(Total) AS a FROM coffee_sales) SELECT COUNT(*) AS n FROM coffee_sales, avg WHERE Total > avg.a', tables);
+  ok(w.n === 1 && w.cols[0].v[0] > 1000 && w.cols[0].v[0] < coffee.n, 'SQL: WITH and a join answer “above average” questions', w.cols[0].v[0]);
+  const sub = runSql('SELECT * FROM (SELECT Store, SUM(Total) AS s FROM coffee_sales GROUP BY Store) x WHERE s > 0 UNION ALL SELECT \'All\', SUM(Total) FROM coffee_sales', tables);
+  ok(sub.n === 5, 'SQL: a query after FROM, and UNION ALL', sub.n);
   msg = ''; try { runSql('DELETE FROM coffee_sales', tables); } catch (e) { msg = e.message; }
   ok(msg.length > 0, 'SQL: only reading queries run', msg);
 }
@@ -159,6 +166,29 @@ for (const s of SAMPLES) {
   const ai = readAiSpec(coffee, 'Here it is:\n```json\n{"type":"column","x":{"col":"store"},"y":[{"col":"total","agg":"sum"}]}\n```');
   ok(ai && ai.x.col === 'Store' && ai.y[0].col === 'Total', 'Questions: an AI answer is checked against the real column names', ai);
   ok(readAiSpec(coffee, '{"type":"column","x":{"col":"Nope"},"y":[{"col":"Total"}]}') === null, 'Questions: an AI answer with a made-up column is refused');
+}
+
+/* ---------- 4b. Big files and data that repeats in a pattern ---------- */
+{
+  const n = 300000; const stores = ['Downtown', 'Riverside', 'Airport', 'University'];
+  const t = makeTable('pattern', [
+    { name: 'Store', type: 'text', v: Array.from({ length: n }, (_, i) => stores[i % 4]) },
+    { name: 'Units', type: 'number', v: Array.from({ length: n }, (_, i) => (i % 8 === 0 ? null : i % 4)), fmt: { kind: 'number', dec: 0 } },
+  ]);
+  const ps = profile(t.cols[0]), pn = profile(t.cols[1]);
+  ok(ps.distinct === 4 && ps.top[0].count === n / 4, 'Big tables: column summaries count every row (4 stores that repeat every 4 rows)', ps.top);
+  ok(pn.distinct === 4 && pn.missing === n / 8 && pn.min === 0 && pn.max === 3, 'Big tables: number summaries are exact (values, gaps, smallest and largest)', { d: pn.distinct, m: pn.missing, min: pn.min, max: pn.max });
+  const mixed = inferColumn('Code', Array.from({ length: 80000 }, (_, i) => (i % 2 ? `A-${i}` : String(i))));
+  ok(mixed.type === 'text' && mixed.v[1] === 'A-1', 'Types: numbers and words taking turns are kept as text, not read as numbers with half the values lost', mixed.type);
+  ok(readNumber('1.234', ',').v === 1234 && readNumber('1.5', '.').v === 1.5 && readNumber('$4.60').cur === '$', 'Numbers: the quick path still knows decimal commas and currency signs');
+  ok(readDate('2026-02-30') == null && readDate('2024-02-29') === Date.UTC(2024, 1, 29) && readDate('2026-03-14 10:30') === Date.UTC(2026, 2, 14, 10, 30), 'Dates: the quick path checks days in the month and reads times');
+  const dupT = makeTable('d', [{ name: 'a', type: 'text', v: ['x', 'y', 'x', null, null, 'x'] }, { name: 'b', type: 'number', v: [1, 2, 1, null, null, 2] }]);
+  ok(duplicateRows(dupT) === 2, 'Insights: duplicate rows are counted exactly', duplicateRows(dupT));
+  const enc = encodeTable(t); const back = decodeTable(enc);
+  ok(enc.length < JSON.stringify(t.cols.map((c) => c.v)).length * 0.8 && back.cols[0].v[5] === 'Riverside' && back.cols[1].v[8] === null && back.n === n, 'Saving: repeated text is stored once and reads back the same', enc.length);
+  ok(decodeTable(JSON.stringify({ v: 1, name: 'old', cols: [{ name: 'a', type: 'text', v: ['x', null] }] })).cols[0].v[0] === 'x', 'Saving: tables saved by the last version still open');
+  const g2 = groupBy(t, { dims: [{ col: 'Store' }, { col: 'Units', bin: false }], measures: [{ agg: 'count' }] });
+  ok(g2.groups.length === 5 && g2.groups.reduce((a, x) => a + x.v[0], 0) === n, 'Charts: grouping by two columns finds every pair, with missing values as their own group', g2.groups.map((x) => x.k.join('/') + '=' + x.v[0]));
 }
 
 /* ---------- 5. The app in the suite window ---------- */
