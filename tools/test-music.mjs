@@ -243,6 +243,24 @@ async function uiTests(chromium) {
     });
     const badEng = engraved.out.filter((r) => r.error || r.pages < 1 || r.notes < 10 || (r.kind === 'frets' && r.tab < 10) || (r.kind === 'fingers' && r.charts < 15) || (['harmonica', 'valves', 'slide'].includes(r.kind) && r.texts < 15));
     ok(!badEng.length, `every instrument's part engraves: notes, tabs, fingering charts and numbers (${engraved.out.length} parts in ${Math.round(engraved.ms)} ms)`, badEng);
+
+    /* fast runs: the fingering charts under the notes shrink so that they never overlap */
+    const crowd = await E(async () => {
+      const N = await import('/src/apps/music/notation.js'); const { instrumentById } = await import('/src/apps/music/instruments.js');
+      const run = [69, 71, 72, 74, 76, 77, 79, 81], events = Array.from({ length: 64 }, (_, i) => ({ t: i * 0.25, d: 0.25, p: run[i % 8] }));
+      const r = await N.engrave(N.buildPart(events, instrumentById('ocarina'), { key: { tonic: 0, scale: 'major' } }), { title: 'Fast', partName: 'Ocarina', tempo: 100 });
+      const rows = new Map(); let charts = 0, minScale = Infinity;
+      for (const svg of r.pages) for (const g of svg.querySelectorAll('.fg')) {
+        const m = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([\d.]+)\)/.exec(g.getAttribute('transform') || ''); if (!m) continue;
+        const row = rows.get(g.parentNode) || new Map(); rows.set(g.parentNode, row);
+        const list = row.get(m[2]) || []; row.set(m[2], list); list.push({ x: +m[1], w: 58 * +m[3] });
+        charts++; minScale = Math.min(minScale, +m[3]);
+      }
+      let overlaps = 0;
+      for (const row of rows.values()) for (const list of row.values()) { list.sort((a, b) => a.x - b.x); for (let i = 1; i < list.length; i++) if (list[i].x < list[i - 1].x + list[i - 1].w - 0.5) overlaps++; }
+      return { charts, overlaps, minScale: +minScale.toFixed(3) };
+    });
+    ok(crowd.charts >= 64 && crowd.overlaps === 0 && crowd.minScale >= 0.6, `a fast ocarina run: ${crowd.charts} fingering charts, none overlapping (smallest at ${Math.round(crowd.minScale / 1.15 * 100)}% size)`, crowd);
     const html = await E(async () => { const N = await import('/src/apps/music/notation.js'); const { instrumentById } = await import('/src/apps/music/instruments.js'); const r = await N.engrave(N.buildPart([{ t: 0, d: 1, p: 72 }], instrumentById('ocarina'), { key: { tonic: 0, scale: 'major' } }), { title: '<b>x</b>', paper: 'a4' }); return N.partHTML(r.pages, { title: '<b>x</b>', paper: 'a4' }); });
     ok(/@page \{ size: 8.27in 11.69in; margin: 0; \}/.test(html) && !/<script/i.test(html) && !html.includes('<b>x</b>') && html.includes('&lt;b&gt;x&lt;/b&gt;') && /<svg[^>]+viewBox/.test(html), 'the PDF page is static HTML at the paper size, with the title escaped and no scripts');
 

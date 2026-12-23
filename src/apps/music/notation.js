@@ -427,8 +427,8 @@ const DIAGRAM = { ocarina: { w: 58, h: 38, k: 1.15 }, recorder: { w: 15, h: 66, 
 /** The printed size of one fingering chart. */
 export const diagramSize = (chart) => { const d = DIAGRAM[chart]; return d ? { w: d.w * d.k, h: d.h * d.k } : null; };
 /** Draws one fingering diagram into an SVG group at (x, y) = top-left. */
-export function drawFingering(parent, f, x, y) {
-  const g = el('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${DIAGRAM[f.chart]?.k ?? 1})`, class: 'fg' }); parent.appendChild(g);
+export function drawFingering(parent, f, x, y, mul = 1) {
+  const g = el('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${((DIAGRAM[f.chart]?.k ?? 1) * mul).toFixed(3)})`, class: 'fg' }); parent.appendChild(g);
   const hole = (cx, cy, r, state, extra = {}) => {
     g.appendChild(el('circle', { cx, cy, r, fill: state === 1 ? '#111' : '#fff', stroke: '#111', 'stroke-width': 0.8, ...extra }));
     if (state === 0.5) g.appendChild(el('path', { d: `M${cx} ${cy - r} A${r} ${r} 0 0 0 ${cx} ${cy + r} Z`, fill: '#111' }));
@@ -750,10 +750,17 @@ export async function engrave(part, opts = {}) {
       // fingering diagrams in a row under the notes (below whatever hangs under the staff)
       if (diag) {
         const bb = svgLine.getBBox(), dy = Math.max(bb.y + bb.height + 10, bottomLine + 26);
+        const row = [];
         for (const nn of made) for (const a of nn.attacks) {
           const ps = a.ev.notes.filter((x) => !x.cont).map((x) => x.n.sp); if (!ps.length) continue;
-          const f = fingering(part.inst, Math.max(...ps)); const cx = headCenter(a.note);
-          if (f) drawFingering(svgLine, f, cx - diag.w / 2, dy);
+          row.push({ f: fingering(part.inst, Math.max(...ps)), cx: headCenter(a.note) });
+        }
+        // In fast runs the notes stand closer than a chart is wide: shrink this line's charts to keep a small gap.
+        const xs = row.map((r) => r.cx).sort((a, b) => a - b);
+        let gap = Infinity; for (let i = 1; i < xs.length; i++) gap = Math.min(gap, xs[i] - xs[i - 1]);
+        const mul = Math.max(0.55, Math.min(1, (gap - 5) / diag.w));
+        for (const { f, cx } of row) {
+          if (f) drawFingering(svgLine, f, cx - diag.w * mul / 2, dy, mul);
           else { const t = el('text', { x: cx, y: dy + 14, 'text-anchor': 'middle', 'font-family': 'Arial, sans-serif', 'font-size': 10, fill: '#a00' }); t.textContent = '–'; svgLine.appendChild(t); }
         }
       }
