@@ -478,6 +478,7 @@ export default async function create(ctx) {
       { app: 'plan', label: 'Make tasks from this sheet (one per row)', run: () => shell.send('plan', { kind: 'table', name: book.name, rows: sheetRows() }) },
       { app: 'diagrams', label: 'Make an org chart from this sheet (Name, Title, Manager columns)', run: () => shell.send('diagrams', { kind: 'table', name: book.name, rows: sheetRows() }) },
       { app: 'data', label: 'Analyze this sheet in Data (charts, dashboards, insights)', run: () => shell.send('data', { kind: 'table', name: book.name, rows: sheetRows() }) },
+      { app: 'learn', label: 'Make flashcards and quizzes from the first two columns', run: () => shell.send('learn', { kind: 'table', name: book.name, rows: sheetRows() }) },
       { app: 'writings', label: 'Insert the selection as a table in a document', run: () => { const rows = []; for (let r = Math.min(sel.r, sel.r2); r <= Math.max(sel.r, sel.r2); r++) { const row = []; for (let c = Math.min(sel.c, sel.c2); c <= Math.max(sel.c, sel.c2); c++) row.push(`<td>${escapeHtml(formatValue(value(sheet, c, r), sheet.cells[addr(c, r)]?.st))}</td>`); rows.push(`<tr>${row.join('')}</tr>`); } shell.send('writings', { kind: 'html', html: `<table><tbody>${rows.join('')}</tbody></table><p><br></p>`, title: book.name }); } },
     ] : [],
     menus: () => [

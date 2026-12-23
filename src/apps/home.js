@@ -49,6 +49,7 @@ const QUICK = [
   { label: 'Make a game', icon: 'gamepad-2', app: 'engine' },
   { label: 'Write a document', icon: 'feather', app: 'writings' },
   { label: 'Make slides', icon: 'presentation', app: 'presents' },
+  { label: 'Make a quiz or a course', icon: 'graduation-cap', app: 'learn', payload: { kind: 'new' } },
   { label: 'Fill in & sign a PDF', icon: 'file-text', app: 'pdf', payload: { kind: 'new' } },
   { label: 'Plan a project', icon: 'kanban', app: 'plan', payload: { kind: 'new' } },
   { label: 'Draw a flowchart', icon: 'workflow', app: 'diagrams', payload: { kind: 'new' } },

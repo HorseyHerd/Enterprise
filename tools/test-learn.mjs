@@ -5,7 +5,7 @@
 //  2. the app in the real suite window (needs Playwright): sample courses, playing lessons and earning XP, the editor
 //     with undo, the makers, every export (the web page is played in a browser and its results file read back),
 //     results, live classes (learners join in other browser windows, at their own pace or together), the AI tools,
-//     and reopening after a restart.
+//     sending documents, sheets, slides and PDFs to Learn from the other apps, and reopening after a restart.
 // Run: npm run test:learn            (add --no-ui to skip the browser part, --shots to save screenshots)
 import fs from 'node:fs';
 import http from 'node:http';
@@ -279,6 +279,16 @@ else {
 
 console.log(`\n${passed} passed, ${fails} failed${skipped ? `, ${skipped} skipped` : ''}`);
 process.exit(fails ? 1 : 0);
+
+// A one-page PDF with real text (Helvetica), for checking PDF → Learn.
+function tinyPDF(lines) {
+  const content = `BT /F1 14 Tf 72 720 Td ${lines.map((l, i) => `${i ? '0 -22 Td ' : ''}(${l.replace(/[()\\]/g, '\\$&')}) Tj`).join(' ')} ET`;
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${content.length} >>\nstream\n${content}\nendstream`];
+  let out = '%PDF-1.4\n'; const offs = [];
+  objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const x = out.length;
+  return out + `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+}
 
 async function uiTests(chromium) {
   const shots = args.includes('--shots') ? fs.mkdtempSync(path.join(os.tmpdir(), 'ent-learn-shots-')) : null;
@@ -555,6 +565,35 @@ async function uiTests(chromium) {
     const over = await E((v) => { const b = document.querySelector(`${v} .ln-body`); return b ? b.scrollWidth - b.clientWidth : 0; }, V);
     ok(over <= 1, 'nothing sticks out of a narrow window', over); await shot('12-narrow');
     await page.setViewportSize({ width: 1440, height: 900 });
+
+    /* other apps send their words to Learn; Home has a way in */
+    const openIn = (app, payload) => E(async ([app, payload]) => { const { shell } = await import('/src/core/shell.js'); if (payload?.pdf) payload = { kind: 'pdf', name: payload.name, blob: new Blob([payload.pdf], { type: 'application/pdf' }) }; await shell.send(app, payload); }, [app, payload]);
+    const sendFrom = (app) => E(async (app) => { const { shell } = await import('/src/core/shell.js'); const t = shell.instance(app)?.sendTargets?.().find((x) => x.app === 'learn'); if (!t) return 'no Learn target'; await t.run(); return 'ok'; }, app);
+    const maker = async () => {
+      await page.waitForSelector('.modal textarea.ln-ta', { timeout: 10000 }).catch(() => { }); await wait(600);
+      return E(() => ({ learn: !!document.querySelector('.app-view[data-app="learn"].active'), text: document.querySelector('.modal textarea.ln-ta')?.value || '', info: document.querySelector('.modal .ln-help')?.textContent || '', title: document.querySelector('.modal input.ln-in[placeholder="Course title"]')?.value || '' }));
+    };
+    const closeMaker = async () => { await page.click('.modal button:has-text("Cancel")').catch(() => { }); await wait(300); };
+    await openIn('writings', { kind: 'markdown', title: 'Rivers', markdown: '# Rivers\n\nThe Nile is the longest river in Africa. The Amazon carries more water than any other river. The Danube flows through ten countries in Europe.' }); await wait(700);
+    let r = await sendFrom('writings'), m = await maker();
+    ok(r === 'ok' && m.learn && m.text.includes('The Amazon carries more water') && /Notes with \d+ sentences/.test(m.info) && m.title === 'Rivers', 'Writings → Learn: a document opens the notes maker with its text and title', { r, ...m, text: m.text.slice(0, 80) });
+    await closeMaker();
+    await openIn('sheets', { kind: 'table', name: 'Spanish words', rows: [['Word', 'Meaning'], ['hola', 'hello'], ['gracias', 'thank you'], ['adiós', 'goodbye'], ['por favor', 'please']] }); await wait(700);
+    r = await sendFrom('sheets'); m = await maker();
+    ok(r === 'ok' && m.learn && /Found 4 pairs: “hola” → “hello”/.test(m.info) && m.title === 'Spanish words', 'Spreadsheets → Learn: two columns become word pairs (the header row is left out)', { r, ...m, text: m.text.slice(0, 80) });
+    await closeMaker();
+    await openIn('presents', { kind: 'outline', title: 'Volcanoes', slides: [{ title: 'Volcanoes' }, { title: 'How volcanoes form', bullets: ['Magma rises through cracks in the crust.', 'Pressure builds until the volcano erupts.'] }, { title: 'Famous volcanoes', bullets: ['Mount Vesuvius buried the city of Pompeii.', 'Mauna Loa is the largest volcano on Earth.'] }] }); await wait(900);
+    r = await sendFrom('presents'); m = await maker();
+    ok(r === 'ok' && m.learn && /crust\.\s*\n\s*Pressure builds/.test(m.text) && m.text.includes('Mauna Loa is the largest volcano') && m.title === 'Volcanoes', 'Presents → Learn: the slides\' titles and bullets, one per line', { r, ...m, text: m.text.slice(0, 160) });
+    await closeMaker();
+    await openIn('pdf', { name: 'Facts.pdf', pdf: tinyPDF(['The Nile is the longest river in Africa.', 'Mount Everest is the highest mountain on Earth.']) });
+    await page.waitForFunction(async () => { const { shell } = await import('/src/core/shell.js'); return shell.instance('pdf')?.sendTargets?.().some((x) => x.app === 'learn'); }, null, { timeout: 15000 }).catch(() => { }); await wait(500);
+    r = await sendFrom('pdf'); m = await maker();
+    ok(r === 'ok' && m.learn && m.text.includes('The Nile is the longest river in Africa.') && m.text.includes('Mount Everest') && /^Facts/.test(m.title), 'PDF → Learn: the PDF\'s text', { r, ...m, text: m.text.slice(0, 120) });
+    await closeMaker();
+    await E(async () => { const { shell } = await import('/src/core/shell.js'); await shell.open('home'); }); await wait(500);
+    await page.click('.home-chips button:has-text("Make a quiz or a course")'); await page.waitForSelector(`${V}.active`, { timeout: 8000 }).catch(() => { }); await wait(400);
+    ok(await E((v) => !!document.querySelector(`${v}.active .ln-wrap`), V), 'Home: “Make a quiz or a course” opens Learn');
 
     /* saved and opened again */
     const before = (await st()).courses.length;

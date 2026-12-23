@@ -444,6 +444,12 @@ export default async function create(ctx) {
   if (!st.decks.length) newDeck('My presentation'); else openDeck(st.active || st.decks[0].id);
 
   const T = (name, title, description, properties, run, required) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates: true, summarize: (a) => a.title || a.theme || '' });
+  // The deck's words, slide by slide: titles, bullets, other text boxes and speaker notes. DOMParser documents run no
+  // scripts and load no pictures, so this is safe for any text a deck holds.
+  function deckText() {
+    const plain = (html) => new DOMParser().parseFromString(String(html || '').replace(/<\/(p|li|div|h[1-6])>|<br\s*\/?>/gi, '\n'), 'text/html').body.textContent.replace(/\n{2,}/g, '\n').trim();
+    return deck.slides.map((sl) => [...sl.elements.filter((e) => e.type === 'text').map((e) => plain(e.html)), String(sl.notes || '').trim()].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+  }
   return {
     el,
     onShow: () => { fitStage(); renderThumbs(); },
@@ -454,7 +460,7 @@ export default async function create(ctx) {
       if (p.kind === 'outline') newDeck(p.title || 'Presentation', 'graphite', p.slides || []);
       else if (p.kind === 'image') { if (!deck) newDeck(); await addImage(p.blob); }
     },
-    sendTargets: () => deck ? [{ app: 'writings', label: 'Turn this deck into a document', run: () => shell.send('writings', { kind: 'markdown', title: deck.title, markdown: deck.slides.map((sl) => { const t = sl.elements.filter((e) => e.type === 'text'); return `## ${(t[0]?.html || '').replace(/<[^>]+>/g, '')}\n` + [...(t[1]?.html || '').matchAll(/<li>(.*?)<\/li>/g)].map((m) => `- ${m[1].replace(/<[^>]+>/g, '')}`).join('\n') + (sl.notes ? `\n\n${sl.notes}` : ''); }).join('\n\n') }) }, { app: 'photo', label: 'Edit this slide as an image in Photo', run: async () => shell.send('photo', { kind: 'image', blob: await slidePNG(slide()), name: deck.title }) }] : [],
+    sendTargets: () => deck ? [{ app: 'writings', label: 'Turn this deck into a document', run: () => shell.send('writings', { kind: 'markdown', title: deck.title, markdown: deck.slides.map((sl) => { const t = sl.elements.filter((e) => e.type === 'text'); return `## ${(t[0]?.html || '').replace(/<[^>]+>/g, '')}\n` + [...(t[1]?.html || '').matchAll(/<li>(.*?)<\/li>/g)].map((m) => `- ${m[1].replace(/<[^>]+>/g, '')}`).join('\n') + (sl.notes ? `\n\n${sl.notes}` : ''); }).join('\n\n') }) }, { app: 'learn', label: 'Make practice questions from these slides', run: () => { const text = deckText(); if (!text) { toast('Add some text to the slides first. Its key words become the questions.'); return; } shell.send('learn', { kind: 'text', title: deck.title, text }); } }, { app: 'photo', label: 'Edit this slide as an image in Photo', run: async () => shell.send('photo', { kind: 'image', blob: await slidePNG(slide()), name: deck.title }) }] : [],
     menus: () => [
       { label: 'File', items: [{ label: 'New presentation', icon: 'plus', onClick: () => newDeck() }, { label: 'Draft a deck with AI…', icon: 'sparkles', onClick: aiDeck }, '-', ...exportMenu()] },
       { label: 'Slide', items: [...Object.entries(LAYOUT_NAMES).map(([k, n]) => ({ label: 'New: ' + n, onClick: () => addSlide(k) })), '-', { label: 'Duplicate slide', icon: 'copy', onClick: () => slideMenu(slideIdx)[1].onClick() }, { label: 'Delete slide', icon: 'trash-2', onClick: () => slideMenu(slideIdx)[4].onClick() }] },
