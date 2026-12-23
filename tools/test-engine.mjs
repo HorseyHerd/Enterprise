@@ -1,7 +1,7 @@
 // Tests Enterprise Engine games: real physics (stacking, tumbling, rolling, players, moving platforms, triggers, joints,
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
 // looks, time of day, shadows that follow the player, water, particle effects).
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim]
+// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,controls,camera,save]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -152,6 +152,7 @@ if (want('shapes')) {
   });
   await p.G(() => { window.game.sceneApi().find('Fast').velocity.set(0, -40, 0); });
   await p.until(4);
+  await p.waitForFunction(() => window.game.sceneApi().find('Drop').velocity.length() < 0.05 || window.game.time.elapsed > 12, null, { timeout: 90000, polling: 100 }); // a slow computer gives the ball longer to roll
   const r = await p.G(() => { const f = (n) => window.game.sceneApi().find(n); const d = f('Drop'); const hit = window.game.sceneApi().raycast(new __T.Vector3(d.position.x, 30, d.position.z), new __T.Vector3(0, -1, 0), 60); return { drop: d.position.toArray(), ground: hit ? 30 - hit.distance : null, hitName: hit?.entity?.name, through: f('Through').position.y, onTube: f('OnTube').position.y, fast: f('Fast').position.y, kinds: [f('Hills').body.kind, f('Ring').body.kind, f('Thin floor').body.kind] }; });
   check(r.hitName === 'Drop' || r.hitName === 'Hills', 'raycasts hit things', r.hitName);
   const groundAt = await p.G(() => { const d = window.game.sceneApi().find('Drop'); const hit = window.game.physics.raycast(new __T.Vector3(d.position.x + 0.0, 30, d.position.z), new __T.Vector3(0, -1, 0), 60, { ignore: d.body }); return hit ? 30 - hit.distance : null; });
@@ -567,6 +568,104 @@ if (want('swim')) {
   const b = await p.G(() => ({ y: window.game.sceneApi().find('Hero').position.y, wet: window.game.sceneApi().find('Hero').inWater }));
   check(a < 1.4 && b.y > a + 0.8, 'in deep water the player sinks slowly, and holding Space swims up', { a, b });
   check(!p.logs.length, 'swim: no errors', p.logs); await p.close();
+}
+
+/* ---------------- Controls and progress: gamepad, on-screen touch controls, sounds placed in the world, saved progress ---------------- */
+if (want('controls')) {
+  const p = await run('controls', (B, R, s) => {
+    s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', speed: 6, jump: 7, camera: 'third-person' }, { type: 'shooter' }] } }));
+  });
+  const wait = async (sec) => { const t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + sec); };
+  await p.until(0.6);
+  await p.G(() => { const btn = () => ({ pressed: false, value: 0 }); window.__pad = { id: 'Test pad', buttons: Array.from({ length: 17 }, btn), axes: [0, 0, 0, 0] }; navigator.getGamepads = () => [window.__pad]; });
+  const a0 = await p.G(() => window.game.sceneApi().find('Hero').position.toArray());
+  await p.G(() => { window.__pad.axes[0] = 1; }); await wait(0.6); await p.G(() => { window.__pad.axes[0] = 0; });
+  const a1 = await p.G(() => window.game.sceneApi().find('Hero').position.toArray());
+  check(Math.hypot(a1[0] - a0[0], a1[2] - a0[2]) > 1.5, 'the gamepad’s left stick moves the player', { a0, a1 });
+  await wait(0.4); await p.G(() => { window.__pad.buttons[0].pressed = true; }); await wait(0.2);
+  const j = await p.G(() => ({ y: window.game.sceneApi().find('Hero').position.y, vy: window.game.sceneApi().find('Hero').velocity.y }));
+  await p.G(() => { window.__pad.buttons[0].pressed = false; });
+  check(j.y > 1.2 || j.vy > 1, 'A jumps', j);
+  await wait(0.8);
+  const yaw0 = await p.G(() => window.game.camCtl.yaw); await p.G(() => { window.__pad.axes[2] = 1; }); await wait(0.5); await p.G(() => { window.__pad.axes[2] = 0; });
+  const yaw1 = await p.G(() => window.game.camCtl.yaw);
+  check(Math.abs(yaw1 - yaw0) > 0.3, 'the right stick turns the camera', { yaw0, yaw1 });
+  const b0 = await p.G(() => window.game.entities.filter((e) => e.alive && e.has('bullet')).length);
+  await p.G(() => { window.__pad.buttons[7].pressed = true; }); await wait(0.15); await p.G(() => { window.__pad.buttons[7].pressed = false; });
+  const b1 = await p.G(() => window.game.entities.filter((e) => e.alive && e.has('bullet')).length);
+  check(b1 === b0 + 1, 'the right trigger shoots (once per press)', { b0, b1 });
+  await p.G(() => { navigator.getGamepads = () => []; });
+
+  await p.G(() => window.game.showTouchControls());
+  const ui = await p.G(() => ({ stick: !!document.querySelector('.eg-stick'), buttons: [...document.querySelectorAll('.eg-tbtn')].map((b) => b.textContent), touch: window.game.input.touch }));
+  check(ui.stick && ui.buttons.join() === 'Jump,Shoot,Run' && ui.touch, 'on phones: a joystick and Jump, Shoot and Run buttons', ui);
+  const ev = `(el, type, id, dx = 0) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: r.left + r.width / 2 + dx, clientY: r.top + r.height / 2, bubbles: true, cancelable: true })); }`;
+  const ax = await p.G(`(${ev})(document.querySelector('.eg-stick'), 'pointerdown', 7); (${ev})(document.querySelector('.eg-stick'), 'pointermove', 7, 60); window.game.input.axis('horizontal')`);
+  const ax2 = await p.G(`(${ev})(document.querySelector('.eg-stick'), 'pointerup', 7, 60); window.game.input.axis('horizontal')`);
+  check(ax > 0.9 && ax2 === 0, 'dragging the joystick moves, letting go stops', { ax, ax2 });
+  const jb = `[...document.querySelectorAll('.eg-tbtn')].find((x) => x.textContent === 'Jump')`, rb = `[...document.querySelectorAll('.eg-tbtn')].find((x) => x.textContent === 'Run')`;
+  const k1 = await p.G(`(${ev})(${jb}, 'pointerdown', 8); window.game.input.key('space')`);
+  const k2 = await p.G(`(${ev})(${jb}, 'pointerup', 8); window.game.input.key('space')`);
+  const r1 = await p.G(`(${ev})(${rb}, 'pointerdown', 9); (${ev})(${rb}, 'pointerup', 9); window.game.input.key('shift')`);
+  const r2 = await p.G(`(${ev})(${rb}, 'pointerdown', 9); (${ev})(${rb}, 'pointerup', 9); window.game.input.key('shift')`);
+  check(k1 && !k2, 'holding Jump holds Space', { k1, k2 });
+  check(r1 && !r2, 'Run switches running on and off', { r1, r2 });
+  const added = await p.G(() => { window.game.input.touchButton('e', 'Use'); return [...document.querySelectorAll('.eg-tbtn')].map((b) => b.textContent); });
+  check(added.includes('Use'), 'scripts can add their own on-screen buttons', added);
+
+  const au = await p.G(() => new Promise((res) => { const a = window.game.audio; a.unlock(); a.sfx('hit', { at: [5, 1, 0] }); a.sfx('coin', { at: window.game.sceneApi().find('Hero'), volume: 0.5 }); a.volume = 0.5; setTimeout(() => { const L = a.context.listener; const c = window.game.camera.getWorldPosition(new window.__T.Vector3()); res({ vol: a.volume, lx: L.positionX ? L.positionX.value : c.x, lz: L.positionZ ? L.positionZ.value : c.z, cx: c.x, cz: c.z }); }, 250); }));
+  check(au.vol === 0.5 && Math.abs(au.lx - au.cx) < 0.6 && Math.abs(au.lz - au.cz) < 0.6, 'sounds can be placed in the world, and the listener follows the camera', au);
+  check(!p.logs.length, 'controls: no errors', p.logs); await shot(p, 'controls.png'); await p.close();
+}
+
+if (want('camera')) {
+  const p = await run('camera', (B, R, s) => {
+    s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', camera: 'third-person' }] } }));
+    s.objects.push(R('box', { name: 'Wall', params: { width: 10, height: 6, depth: 0.5 }, position: [0, 3, 2.2] }));
+    s.objects.push(R('box', { name: 'Crate', params: { width: 1, height: 1, depth: 1 }, position: [-3, 0.5, 1], extra: { physics: { body: 'dynamic' } } }));
+  });
+  await p.until(1.5);
+  const a = await p.G(() => ({ cam: window.game.camera.position.toArray(), hero: window.game.sceneApi().find('Hero').position.toArray() }));
+  check(a.cam[2] < 1.95 && a.cam[2] > a.hero[2], 'a following camera stops in front of a wall instead of hiding the player behind it', a);
+  await p.G(() => { window.game.sceneApi().find('Hero').position.set(0, 1, -8); });
+  const t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + 1.5);
+  const b = await p.G(() => ({ cam: window.game.camera.position.toArray(), hero: window.game.sceneApi().find('Hero').position.toArray(), want: window.game.camCtl.distance }));
+  check(b.cam[2] - b.hero[2] > b.want * 0.7, 'away from the wall it goes back to its usual distance', b);
+  check(!p.logs.length, 'camera: no errors', p.logs); await p.close();
+}
+
+if (want('save')) {
+  const p = await run('save', (B, R, s) => { s.settings.saveBest = true; s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', camera: 'fixed' }] } })); });
+  await p.until(0.3);
+  const a = await p.G(() => {
+    const g = window.game.gameApi(); g.save('level', 3); g.save({ coins: 12, name: 'Sam' });
+    let bad = ''; try { g.save('fn', () => 1); } catch (e) { bad = e.message; }
+    g.score = 5; const hud = document.querySelector('.eg-hud')?.textContent || '';
+    const out = { level: g.load('level'), coins: g.load('coins'), missing: g.load('nope', 7), all: Object.keys(g.load()).sort().join(), bad, hud, best: g.load('best') };
+    g.clearSave(); out.cleared = Object.keys(g.load()).length; return out;
+  });
+  check(a.level === 3 && a.coins === 12 && a.missing === 7 && a.all === 'best,coins,level,name', 'game.save and game.load keep numbers, words and objects', a);
+  check(/keeps numbers/.test(a.bad), 'saving something that cannot be kept says what can', a.bad);
+  check(/Best: 5/.test(a.hud) && a.best === 5, '“Remember the best score” shows and keeps the best', a.hud);
+  check(a.cleared === 0, 'game.clearSave() forgets everything', a.cleared);
+  check(!p.logs.length, 'save: no errors', p.logs); await p.close();
+
+  // Inside Enterprise, progress saved while testing is still there the next time you press Play.
+  await page.evaluate(async () => { const { shell } = await import('/src/core/shell.js'); const E = shell.instance('engine').editor; E.addScene(); E.addObject(window.__B.newRecord('capsule', { name: 'Hero', position: [0, 1, 0] }), { select: false }); E.select(null); });
+  const playBtn = page.locator('button', { hasText: /^Play$/ }).first();
+  const gameFrame = async () => { for (let i = 0; i < 100; i++) { const f = page.frames().find((x) => x !== page.mainFrame() && x.url() === 'about:srcdoc'); if (f && await f.evaluate(() => !!window.game?.physics && window.game.time.frame > 2).catch(() => false)) return f; await page.waitForTimeout(150); } return null; };
+  await playBtn.click(); let f = await gameFrame();
+  await f.evaluate(() => window.game.gameApi().save('level', 4)); await page.waitForTimeout(300);
+  const stored = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('enterprise.gameSave.')).map((k) => localStorage.getItem(k)));
+  await page.locator('button', { hasText: /^Stop$/ }).first().click(); await page.waitForTimeout(300);
+  await playBtn.click(); f = await gameFrame();
+  const level = await f.evaluate(() => window.game.gameApi().load('level'));
+  await page.locator('button', { hasText: /^Stop$/ }).first().click(); await page.waitForTimeout(300);
+  check(stored.some((v) => v.includes('"level":4')) && level === 4, 'progress saved while testing is there the next time you press Play', { stored, level });
+  const row = await page.evaluate(() => [...document.querySelectorAll('.se-sec')].map((x) => x.textContent).find((t) => /saved progress/i.test(t)) || '');
+  await page.locator('.se-sec button', { hasText: 'Clear' }).first().click(); await page.waitForTimeout(200);
+  const left = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('enterprise.gameSave.')).map((k) => localStorage.getItem(k)).filter((v) => v.includes('"level":4')).length);
+  check(/1 value/.test(row) && left === 0, 'the Game settings show saved progress and can clear it', { row: row.slice(-120), left });
 }
 
 /* ---------------- Performance: instancing, shared spawns, dynamic resolution, Check performance ---------------- */

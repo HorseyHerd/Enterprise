@@ -61,17 +61,21 @@ effects and water
   self.inWater (0 = dry … 1 = under)   things float in water objects; set Physics ▸ Floats below 1 to make them sink
 input
   input.key('w') (held)  input.pressed('space') (this frame)  input.released('e')
-  input.axis('horizontal' | 'vertical')  ->  -1..1 from WASD, arrow keys or a gamepad
+  input.axis('horizontal' | 'vertical')  ->  -1..1 from WASD, arrow keys, a gamepad or the on-screen joystick
   input.mouse  { x, y, dx, dy, left, right, wheel }   input.lockPointer()
+  gamepads press keys: A space · B shift · X f · Y r · bumpers q/e · right trigger mouse0 · Start enter · d-pad arrows
+  input.touch (on-screen controls showing)  input.touchButton('e', 'Use') adds a button on phones and tablets
 time     time.dt  time.elapsed  time.scale (set below 1 for slow motion)
 camera   camera.follow(entity, { distance, height })  camera.chase(entity) (behind it, like a car)  camera.firstPerson(entity)  camera.topDown(entity)
          camera.fixed(position, lookAt)  camera.shake(amount, seconds)  camera.forward()  camera.right()
 ui       ui.text(id, text, { x, y, right, bottom, size, color, center })  ui.message(text, seconds)
          ui.bar(id, 0..1, { x, y, width, color })  ui.button(id, label, onClick)  ui.remove(id)
 audio    audio.sfx('coin' | 'jump' | 'hit' | 'explosion' | 'laser' | 'powerup' | 'win' | 'lose' | 'click')
-         audio.play('sound name', { volume, loop })  audio.beep(frequency, seconds)  audio.stop(name)
+         audio.play('sound name', { volume, loop })  audio.beep(frequency, seconds)  audio.stop(name)  audio.volume (0..2)
+         { at: self } (or a position) places a sound in the world: louder close by, from the side it comes from
 game     game.score  game.lives  game.state (shared variables)  game.win(message)  game.over(message)
          game.restart()  game.pause()  game.resume()  game.emit(event, data)  game.on(event, fn)  game.quality ('auto', 'low', 'medium', 'high', 'ultra')
+         game.save('level', 3)  game.load('level', 1)  game.clearSave()   saved progress that is still there next time
 net      net.syncPlayer(entity)  net.send(type, data)  net.on(type, (data, from) => ...)
          net.players  net.id  net.onJoin(fn)  net.onLeave(fn)
 helpers  vec3(x, y, z)  random(min, max)  random([a, b, c])  log(...)  await wait(seconds)  THREE`;
@@ -327,6 +331,9 @@ export default async function create(ctx) {
       h('div.se-grid2', field('Lives', num({ value: s.lives || 0, min: 0, max: 99, step: 1, title: '0 = no lives: the first catch ends the game (or goes back to a checkpoint)', onChange: (v) => set({ lives: v > 0 ? Math.round(v) : undefined }, 'Lives') })),
         field('Time limit (s)', num({ value: s.timeLimit || 0, min: 0, max: 3600, step: 5, title: '0 = no time limit', onChange: (v) => set({ timeLimit: v > 0 ? v : undefined }, 'Time limit') }))),
       h('label.row.small', toggle({ value: !!s.winWhenCollected, onChange: (v) => set({ winWhenCollected: v || undefined }, 'Win when collected') }), 'Win when everything is collected'),
+      h('label.row.small', toggle({ value: !!s.saveBest, onChange: (v) => set({ saveBest: v || undefined }, 'Remember the best score') }), 'Remember the best score'),
+      h('label.row.small', toggle({ value: s.touchControls !== false, onChange: (v) => set({ touchControls: v ? undefined : false }, 'On-screen controls') }), 'On-screen controls on phones and tablets'),
+      (() => { const n = Object.keys(readGameSave()).length; return h('div.row', h('span.small.muted', { style: 'flex:1' }, n ? `Saved progress from testing: ${n} ${n === 1 ? 'value' : 'values'}` : 'No saved progress yet'), button({ label: 'Clear', icon: 'trash-2', size: 'sm', variant: 'ghost', disabled: !n, title: 'Forget what game.save and the best score kept while testing', onClick: () => { clearGameSave(); toast('Saved progress cleared'); E.refreshPanel(); } })); })(),
       field('Player name', textInput({ value: s.playerName || settings.get('net.name') || 'Player', onChange: (v) => set({ playerName: v.trim() || 'Player' }) })),
       field('Multiplayer server', textInput({ value: s.relayUrl || '', placeholder: 'ws://192.168.1.20:7777/ws (for exported games)', onChange: (v) => set({ relayUrl: v.trim() }) })),
       h('div.small.muted', 'Inside Enterprise, multiplayer uses Settings → Multiplayer. Exported games connect to the server above. Start one on your network in Enterprise Server → Multiplayer.'))];
@@ -356,7 +363,7 @@ export default async function create(ctx) {
   async function play({ players = 1 } = {}) {
     if (playing) stop(); if (!E.doc) return; E.timeline?.pause();
     const busy = toast('Starting your game…', { ms: 0 });
-    let html; try { html = await gameHTML(compiledScene(), { assets: project.assets.list().concat((project.current.assets || []).filter((a) => a.internal)), getBlob: (id) => project.assets.blob(id), bridge: true }); } catch (e) { busy(); toast('Could not start: ' + e.message, { kind: 'error' }); return; }
+    let html; try { html = await gameHTML(compiledScene(), { assets: project.assets.list().concat((project.current.assets || []).filter((a) => a.internal)), getBlob: (id) => project.assets.blob(id), bridge: true, save: readGameSave() }); } catch (e) { busy(); toast('Could not start: ' + e.message, { kind: 'error' }); return; }
     busy(); logs = []; log('info', `▶ ${E.doc.name} started${players > 1 ? ' with 2 players' : ''}`);
     const wrap = h('div.en-play'); const stats = h('div.en-stats');
     const frames = Array.from({ length: players }, (_, i) => { const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); f.setAttribute('allow', 'fullscreen; gamepad; autoplay'); f.title = 'Game' + (players > 1 ? ' player ' + (i + 1) : ''); f.srcdoc = html; wrap.append(f); return f; });
@@ -370,6 +377,7 @@ export default async function create(ctx) {
       if (m.type === 'log') log(m.level === 'error' ? 'error' : 'info', String(m.text).slice(0, 4000), m.stack ? String(m.stack).slice(0, 2000) : '');
       else if (m.type === 'stats' && f === frames[0] && (trackRun(m), true)) stats.textContent = `${m.fps} fps · ${m.entities} objects` + (m.calls ? ` · ${m.calls} draw calls, ${fmtCount(m.triangles)} triangles` : '') + (m.physics?.bodies ? ` · physics ${m.physics.awake}/${m.physics.bodies} moving, ${(+m.physics.ms || 0).toFixed(1)} ms` : '') + (m.quality ? ` · ${QUALITY[m.quality]?.label.replace(/ \(.*\)/, '') || m.quality} quality` + (m.scale && m.scale < 1 ? ` at ${Math.round(m.scale * 100)}% sharpness` : '') : '');
       else if (m.type === 'ready') f.focus();
+      else if (m.type === 'save' && m.data && typeof m.data === 'object') writeGameSave(m.data);
       else if (m.type === 'net' && m.op === 'join' && !nets.has(f)) {
         try {
           const hub = await platform.net.join('game-' + String(m.room).slice(0, 80), { name: String(m.name || 'Player').slice(0, 40) }); nets.set(f, hub);
@@ -385,12 +393,17 @@ export default async function create(ctx) {
     frames[0].focus(); renderBottom();
   }
   function post(f, m) { f.contentWindow?.postMessage({ __enterprise: true, ...m }, '*'); }
+  /* Saved progress while testing (game.save, the best score): kept on this computer for each project and scene. */
+  const saveKey = () => 'enterprise.gameSave.' + (project.current?.id || 'project') + '.' + (E.doc?.id || 'scene');
+  function readGameSave() { try { const v = JSON.parse(localStorage.getItem(saveKey()) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } }
+  function writeGameSave(data) { try { const json = JSON.stringify(data); if (json.length <= 200000) localStorage.setItem(saveKey(), json); } catch { /* storage full: keep playing */ } }
+  function clearGameSave() { try { localStorage.removeItem(saveKey()); } catch { } }
   function stop() {
     if (!playing) return; const p = playing; playing = null;
     window.removeEventListener('message', p.onMsg); for (const hub of p.nets.values()) try { hub.leave(); } catch { }
     p.wrap.remove(); p.bar.remove(); p.stats.remove(); log('info', '■ Stopped');
     playBtn.querySelector('span').textContent = 'Play'; playBtn.querySelector('svg')?.replaceWith(icon('play', 16)); play2Btn.disabled = false;
-    E.vp.request(); renderBottom();
+    E.vp.request(); renderBottom(); E.refreshPanel?.(); // shows saved progress from the test
   }
 
   /* ---------- Export ---------- */

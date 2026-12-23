@@ -385,10 +385,11 @@ export class Physics {
     return [...out];
   }
   /** Nearest hit along a ray: { body, point, normal, distance } or null. */
-  raycast(origin, dir, maxDist = 100, { ignore, triggers = false } = {}) {
+  raycast(origin, dir, maxDist = 100, { ignore, triggers = false, moving = true } = {}) {
     const d = _v.copy(dir); if (d.lengthSq() < 1e-12) return null; d.normalize();
     const ray = new R.Ray(xyz(origin), xyz(d));
-    const hit = this.world.castRayAndGetNormal(ray, maxDist, true, triggers ? undefined : R.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, ignore?.rb || undefined);
+    const flags = (triggers ? 0 : R.QueryFilterFlags.EXCLUDE_SENSORS) | (moving ? 0 : R.QueryFilterFlags.EXCLUDE_DYNAMIC); // moving: false sees only scenery
+    const hit = this.world.castRayAndGetNormal(ray, maxDist, true, flags || undefined, undefined, undefined, ignore?.rb || undefined);
     if (!hit) return null; const b = this.byCollider.get(hit.collider.handle); if (!b) return null;
     return { body: b, point: new THREE.Vector3(origin.x + d.x * hit.timeOfImpact, origin.y + d.y * hit.timeOfImpact, origin.z + d.z * hit.timeOfImpact), normal: new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z), distance: hit.timeOfImpact };
   }

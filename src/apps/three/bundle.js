@@ -3,7 +3,7 @@
 // which run anywhere: double-click the file, put it on a website, or host it with Enterprise Server.
 import { blobToDataURL } from '../../core/dom.js';
 
-const MODULES = ['csg', 'mesh', 'character', 'anim', 'fx', 'build', 'physics', 'gfx', 'systems', 'runtime']; // dependency order
+const MODULES = ['csg', 'mesh', 'character', 'anim', 'fx', 'build', 'physics', 'gfx', 'systems', 'controls', 'runtime']; // dependency order
 const here = (f) => new URL(f, import.meta.url).href;
 const vendor = (f) => new URL('../../../vendor/three/' + f, import.meta.url).href;
 const textCache = new Map();
@@ -37,11 +37,12 @@ const PAGE_CSS = 'html,body{margin:0;height:100%;overflow:hidden;background:#000
 const safe = (code) => code.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
 
 /** A complete game in one HTML page. bridge: talk to Enterprise (Play window) through postMessage. */
-export async function gameHTML(scene, { assets = [], getBlob, title, bridge = false } = {}) {
+export async function gameHTML(scene, { assets = [], getBlob, title, bridge = false, save = null } = {}) {
   const [three, rapier, runtime] = await Promise.all([getText(vendor('three-game.js')), getText(new URL('../../../vendor/rapier/rapier-game.js', import.meta.url).href), runtimeScript()]);
   const map = {};
   for (const id of usedAssets(scene, assets)) { const a = assets.find((x) => x.id === id); const blob = await getBlob(id); if (blob) map[id] = { url: await blobToDataURL(blob), name: a?.name || id }; }
   const data = { scene, assets: map, bridge };
+  if (bridge && save) data.save = save; // saved progress while testing inside Enterprise
   if (scene.objects.some((o) => o.geometry?.kind === 'text')) data.fontURL = 'data:application/json;base64,' + utf8b64(await getText(vendor('helvetiker_bold.typeface.json')));
   const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `<!DOCTYPE html>

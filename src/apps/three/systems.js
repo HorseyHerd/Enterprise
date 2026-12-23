@@ -66,6 +66,7 @@ export function resetSystems(g) {
 }
 /** Scene settings that start the game: lives, a time limit, winning when everything is collected. */
 export function applyGameSettings(g, settings = {}) {
+  if (settings.saveBest) { g.sys.best = Math.max(0, +g.saveData?.best || 0); g.gameApi().score = g._score; } // shows “Score · Best” and remembers the best between plays
   const api = g.gameApi();
   if (settings.lives > 0) api.lives = Math.round(settings.lives);
   if (settings.timeLimit > 0) { g.sys.timeLeft = settings.timeLimit; drawTimer(g); }
@@ -92,7 +93,7 @@ export function damage(g, e, amount = 1, from = null) {
   flash(g, e);
   const player = isPlayer(e);
   if (player) { drawHealth(g, e); g.cameraApi().shake(0.3, 0.25); g.audio.sfx('hit'); if (e._hp > 0) invincible(g, e, 1.2); }
-  else g.audio.sfx('hit');
+  else g.audio.sfx('hit', { at: e });
   if (from?.position && e.body?.type === 'dynamic') { // a little knock back, away from what hit it
     _v.subVectors(e.position, from.position); _v.y = 0; if (_v.lengthSq() < 1e-6) _v.set(0, 0, 1); _v.normalize();
     e.body.velocity.x += _v.x * 4; e.body.velocity.z += _v.z * 4; e.body.velocity.y = Math.max(e.body.velocity.y, 3);
@@ -234,7 +235,7 @@ export function breakApart(g, e, from, { pieces = 10, points = 0 } = {}) {
     s.body.velocity.copy(base).addScaledVector(_v2, rand(2.5, 5.5)); s.body.angularVelocity.set(rand(-6, 6), rand(-6, 6), rand(-6, 6));
     s.after(rand(2.2, 3.4), () => s.destroy());
   }
-  g.burst('puff', center, { size: Math.max(0.6, Math.max(size.x, size.y, size.z) * 0.8) }); g.audio.sfx('hit');
+  g.burst('puff', center, { size: Math.max(0.6, Math.max(size.x, size.y, size.z) * 0.8) }); g.audio.sfx('hit', { at: center });
   if (points) g.gameApi().score = (g.gameApi().score || 0) + points;
   g.gameApi().emit('broken', e);
 }
@@ -247,7 +248,7 @@ export function explosion(g, at, o = {}) {
   const hit = g.physics.explode(at, radius, force);
   if (o.shake !== false) g.cameraApi().shake(0.35, 0.35);
   if (o.effect !== false) { const k = Math.max(0.4, radius / 5); g.burst('explosion', at, { size: 1.1 * k, speed: 7 * k }); g.burst('puff', at, { size: 1.3 * k }); g.burst('sparks', at, { count: 30 }); }
-  if (o.sound) g.audio.sfx('explosion');
+  if (o.sound) g.audio.sfx('explosion', { at, volume: 1.3 });
   const dmg = o.damage ?? 1;
   if (dmg > 0) {
     const seen = new Set();
@@ -328,7 +329,7 @@ export function makeGameBehavior(g, self, b, p) {
     };
     case 'door': {
       let open = false, t = 0, closed = null, offset = null, lastMsg = -9, fadeMats = null;
-      const setOpen = (v) => { if (v === open) return; open = v; g.audio.sfx(v ? 'powerup' : 'click'); g.gameApi().emit(v ? 'doorOpened' : 'doorClosed', self); if (p.opens === 'fade' && self.body) self.body.enabled = !v; };
+      const setOpen = (v) => { if (v === open) return; open = v; g.audio.sfx(v ? 'powerup' : 'click', { at: self }); g.gameApi().emit(v ? 'doorOpened' : 'doorClosed', self); if (p.opens === 'fade' && self.body) self.body.enabled = !v; };
       return {
         _label: 'Door',
         start() {
@@ -368,7 +369,7 @@ export function makeGameBehavior(g, self, b, p) {
         else { if (cool > 0) return; cool = 0.35; on = p.action === 'on' ? true : p.action === 'off' ? false : !on; }
         used = true;
         for (const tg of targets) activate(g, tg, on, self);
-        self.setEmissive(on ? '#3ddc84' : '#000000', on ? 0.55 : 0); g.audio.sfx('click');
+        self.setEmissive(on ? '#3ddc84' : '#000000', on ? 0.55 : 0); g.audio.sfx('click', { at: self });
         g.gameApi().emit('switch', { name: self.name, on });
         if (p.target && !targets.length) g.reportError(new Error(`${self.name}: nothing called “${p.target}” to switch`), 'Switch');
       };

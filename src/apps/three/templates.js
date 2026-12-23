@@ -75,6 +75,17 @@ function clickerGraph() {
   const links = [L(click, 'next', color, 'in'), L(color, 'next', score, 'in'), L(score, 'next', sound, 'in'), L(sound, 'next', iff, 'in'), L(cmp, 'value', iff, 'cond'), L(sc, 'value', cmp, 'a'), L(ten, 'value', cmp, 'b'), L(iff, 'then', win, 'in'), L(upd, 'next', spin, 'in')];
   return { nodes, links };
 }
+/** A wall torch: a stick, a small fire and a warm light that casts no shadow (cheap enough to have several). */
+function torch(x, z) {
+  const glow = R('point', { name: 'Torch light', position: [x * 0.92, 2.7, z], intensity: 2.2, color: '#ffae5c' }); glow.light.distance = 11; glow.light.castShadow = false; glow.castShadow = false;
+  return [R('cylinder', { name: 'Torch', params: { radiusTop: 0.09, radiusBottom: 0.06, height: 0.6, detail: 10 }, position: [x, 2.1, z], material: mat('wood', { color: '#6b4a2b' }), physics: { body: 'none' }, castShadow: false }),
+    R('fire', { name: 'Torch fire', position: [x, 2.45, z], particles: { rate: 26, size: 0.42, life: 0.7, area: [0.12, 0, 0.12] } }), glow];
+}
+/** A palm tree: identical trunks and leaves are drawn together (one draw call each, however many trees). */
+function palm(x, y, z) {
+  return [R('cylinder', { name: 'Palm trunk', params: { radiusTop: 0.14, radiusBottom: 0.22, height: 3.2, detail: 10 }, position: [x, y + 1.6, z], rotation: [0, 0, 6], material: mat('wood', { color: '#8a6a45' }) }),
+    R('sphere', { name: 'Palm leaves', params: { radius: 1.1, detail: 12 }, scale: [1.5, 0.45, 1.5], position: [x + 0.18, y + 3.3, z], material: mat('matte', { color: '#3f9d4a' }) })];
+}
 const RULES = (code) => { const r = newRecord('empty', { name: 'Game rules', position: [0, 0, 0] }); r.scripts = [script('Rules', code)]; return r; };
 const player = (o = {}) => R('capsule', { name: 'Player', position: o.position || [0, 1, 6], rotation: o.rotation || [0, 0, 0], material: mat('plastic', { color: o.color || '#3e7bfa' }), behaviors: [{ type: 'player', speed: 6, jump: 7.5, camera: o.camera || 'third-person' }, ...(o.extra || [])], tags: ['player'], physics: { body: 'auto' } });
 
@@ -127,5 +138,77 @@ export const GAME_TEMPLATES = [
     RULES(`function start() {\n  ui.message('WASD or arrow keys to move, Shift to run, Space to jump.', 4);\n  game.on('allCollected', () => game.win('You found every coin!'));\n}`),
     ...lights(),
   ], { position: [0, 4, 14], target: [0, 1, 4] }) },
+  { id: 'dungeon', name: 'Dungeon escape', desc: 'Find the key, stomp the slimes, hold the gate open with a crate and cross the crumbling bridge to the treasure. No code needed.', icon: 'key-round', color: '#8e4ec6', make: () => {
+    const wall = (name, w, h, d, pos) => R('box', { name, params: { width: w, height: h, depth: d }, position: pos, material: mat('bricks', { color: '#9a8f8a', repeat: Math.max(1, Math.round(Math.max(w, d) / 3)) }) });
+    const slime = (name, position, range) => R('sphere', { name, params: { radius: 0.5, detail: 24 }, scale: [1, 0.75, 1], position, material: mat('plastic', { color: '#5bd16b', roughness: 0.25 }), behaviors: [{ type: 'enemy', speed: 2, range, damage: 1, health: 1, points: 5, stomp: true }] });
+    const sun = lights([6, 14, 4], 0.5); sun[0].light.intensity = 0.6;
+    return scene('Dungeon escape', { env: 'night', bloom: 0.5, lives: 3 }, [
+      R('box', { name: 'Floor', params: { width: 16, height: 1, depth: 30 }, position: [0, -0.5, -9], material: mat('stone', { repeat: 8 }) }),
+      R('box', { name: 'Far floor', params: { width: 16, height: 1, depth: 10 }, position: [0, -0.5, -35], material: mat('stone', { repeat: 3 }) }),
+      R('box', { name: 'Lava', params: { width: 16, height: 0.5, depth: 6 }, position: [0, -1.45, -27], material: mat('neon', { color: '#ff5a1f', emissive: '#ff3d00', emissiveIntensity: 1.8 }), behaviors: [{ type: 'hazard', damage: 1, message: 'Too hot!' }], castShadow: false }),
+      wall('Left wall', 0.5, 6, 47, [-8.25, 1, -17]), wall('Right wall', 0.5, 6, 47, [8.25, 1, -17]), wall('Back wall', 17, 6, 0.5, [0, 1, 6.25]), wall('End wall', 17, 6, 0.5, [0, 1, -40.25]),
+      wall('Wall 1 left', 6.5, 4, 0.5, [-4.75, 2, -8]), wall('Wall 1 right', 6.5, 4, 0.5, [4.75, 2, -8]), wall('Wall 1 top', 3, 1, 0.5, [0, 3.5, -8]),
+      R('box', { name: 'Gold door', params: { width: 3, height: 3, depth: 0.35 }, position: [0, 1.5, -8], material: mat('wood', { color: '#b0773a' }), behaviors: [{ type: 'door', key: 'gold', opens: 'down', message: '', keepKey: false }] }),
+      wall('Wall 2 left', 6.5, 4, 0.5, [-4.75, 2, -20]), wall('Wall 2 right', 6.5, 4, 0.5, [4.75, 2, -20]), wall('Wall 2 top', 3, 1, 0.5, [0, 3.5, -20]),
+      R('box', { name: 'Iron gate', params: { width: 3, height: 3, depth: 0.3 }, position: [0, 1.5, -20], material: mat('steel'), behaviors: [{ type: 'door', key: '', opens: 'left', message: 'The gate is shut. Something heavy on the plate would hold it open…' }] }),
+      player({ position: [0, 1, 3], extra: [{ type: 'health', health: 3, whenOut: 'auto' }] }),
+      R('cylinder', { name: 'Altar', params: { radiusTop: 1, radiusBottom: 1.1, height: 0.12, detail: 32 }, position: [-5, 0.06, -3], material: mat('stone', { color: '#6f6a75' }) }),
+      R('torus', { name: 'Gold key', params: { radius: 0.22, tube: 0.07, detail: 32 }, position: [-5, 0.9, -3], material: mat('gold'), behaviors: [{ type: 'key', name: 'gold', sound: 'powerup' }, { type: 'spin', axis: 'y', speed: 120 }], castShadow: false }),
+      slime('Slime', [4, 0.4, -4], 6),
+      R('box', { name: 'Crate', params: { width: 1, height: 1, depth: 1 }, position: [-2, 0.5, -11], material: mat('wood'), physics: { body: 'dynamic', mass: 1 } }),
+      R('box', { name: 'Pressure plate', params: { width: 1.6, height: 0.06, depth: 1.6 }, position: [-5, 0.03, -14], material: mat('steel', { color: '#8a8f98' }), physics: { body: 'trigger' }, behaviors: [{ type: 'switch', target: 'Iron gate', press: 'step', action: 'hold', once: false }] }),
+      slime('Big slime', [4, 0.4, -15], 6),
+      R('box', { name: 'Health potion', params: { width: 0.45, height: 0.45, depth: 0.45 }, position: [6, 0.45, -11], material: mat('neon', { color: '#ff4d6d', emissive: '#ff1f4d', emissiveIntensity: 0.6 }), behaviors: [{ type: 'powerup', kind: 'heal', amount: 1, seconds: 8 }, { type: 'spin', axis: 'y', speed: 90 }], castShadow: false }),
+      R('cylinder', { name: 'Checkpoint', params: { radiusTop: 0.9, radiusBottom: 0.9, height: 0.08, detail: 32 }, position: [0, 0.04, -22], material: mat('neon', { color: '#3ddc84', emissive: '#1f9d55', emissiveIntensity: 0.4 }), behaviors: [{ type: 'checkpoint', message: 'Checkpoint!' }], castShadow: false }),
+      ...[-25, -27, -29].map((z, i) => R('box', { name: 'Old plank ' + (i + 1), params: { width: 2.2, height: 0.3, depth: 1.8 }, position: [i === 1 ? 0.6 : -0.4, -0.15, z], material: mat('wood', { color: '#8b5a2b' }), behaviors: [{ type: 'crumble', delay: 0.5, comesBack: 4 }] })),
+      slime('Guard slime', [3, 0.4, -35], 5),
+      R('box', { name: 'Treasure', params: { width: 1.4, height: 0.9, depth: 0.9 }, position: [0, 0.45, -38], material: mat('gold'), behaviors: [{ type: 'goal', message: 'You escaped with the treasure!' }] }),
+      coin([5, 0.6, 2]), coin([-5, 0.6, 2]), coin([0, 0.6, -12]), coin([6, 0.6, -18]), coin([-0.4, 0.8, -25]), coin([0.6, 0.8, -27]), coin([-0.4, 0.8, -29]),
+      ...torch(-7.7, 2), ...torch(7.7, -4), ...torch(-7.7, -12), ...torch(7.7, -17), ...torch(-7.7, -26), ...torch(7.7, -33),
+      RULES(`// Runs once when the game starts.\nfunction start() {\n  ui.message('Find the gold key. Jump on slimes to beat them!', 3.5);\n  game.on('item', () => ui.message('Now find the door it opens!', 2));\n}\n`),
+      ...sun,
+    ], { position: [0, 10, 14], target: [0, 0, -8] });
+  } },
+  { id: 'blast', name: 'Barrel blast', desc: 'First-person: shoot the crates and red barrels to bring the tower down before time runs out. Explosions set each other off.', icon: 'flame', color: '#e5484d', make: () => {
+    const crate = (x, y, z) => R('box', { name: 'Crate', position: [x, y, z], material: mat('wood'), tags: ['target'], physics: { body: 'dynamic', mass: 1 }, behaviors: [{ type: 'breakable', strength: 7, pieces: 8, points: 10 }] });
+    const barrel = (x, y, z) => R('cylinder', { name: 'Barrel', params: { radiusTop: 0.42, radiusBottom: 0.42, height: 1, detail: 20 }, position: [x, y, z], material: mat('plastic', { color: '#d23b3b', roughness: 0.5 }), behaviors: [{ type: 'explosive', radius: 4.5, force: 12, damage: 2, strength: 6 }] });
+    return scene('Barrel blast', { env: 'daylight', timeLimit: 60, saveBest: true }, [
+      R('box', { name: 'Ground', params: { width: 40, height: 1, depth: 40 }, position: [0, -0.5, 0], material: mat('grass') }),
+      player({ position: [0, 1, 8], rotation: [0, 180, 0], camera: 'first-person', extra: [{ type: 'shooter', speed: 30, size: 0.12, color: '#ffd84d' }] }),
+      R('box', { name: 'Platform', params: { width: 7, height: 1, depth: 3.5 }, position: [0, 0.5, -8], material: mat('stone', { repeat: 2 }) }),
+      crate(-1.02, 1.5, -8), barrel(0, 1.5, -8), crate(1.02, 1.5, -8),
+      crate(-1.02, 2.5, -8), crate(0, 2.5, -8), crate(1.02, 2.5, -8),
+      crate(-1.02, 3.5, -8), barrel(0, 3.5, -8), crate(1.02, 3.5, -8),
+      crate(-0.51, 4.5, -8), crate(0.51, 4.5, -8),
+      crate(-7.5, 0.5, -6), crate(-6.5, 0.5, -6), crate(-7, 1.5, -6), barrel(-5.4, 0.5, -6),
+      barrel(6.4, 0.5, -6), crate(7.5, 0.5, -6), crate(7, 1.5, -6),
+      R('box', { name: 'Backstop', params: { width: 24, height: 7, depth: 0.6 }, position: [0, 3.5, -15], material: mat('bricks', { repeat: 6 }) }),
+      RULES(`// Shoot every crate before the clock runs out.\nfunction start() {\n  ui.message('Click to shoot. Red barrels explode!', 3);\n  game.on('broken', () => after(0.2, check));\n}\n\nfunction check() {\n  if (scene.findAll('target').length === 0) game.win('Tower down!');\n}\n`),
+      ...lights([8, 14, 10], 0.55),
+    ], { position: [0, 4, 12], target: [0, 2, -8] });
+  } },
+  { id: 'island', name: 'Island hop', desc: 'Swim and jump between islands at sunset to find every coin. Shows water, swimming, a day and night cycle and power-ups.', icon: 'sunset', color: '#f5a524', make: () => {
+    const sand = (extra = {}) => mat('matte', { color: '#e6cf98', ...extra });
+    const isle = (name, r, x, z, top) => R('cylinder', { name, params: { radiusTop: r, radiusBottom: r * 1.25, height: 5, detail: 40 }, position: [x, top - 2.5, z], material: sand() });
+    const shell = (name, kind, position, color) => R('box', { name, params: { width: 0.5, height: 0.5, depth: 0.5 }, position, material: mat('neon', { color, emissive: color, emissiveIntensity: 0.5 }), behaviors: [{ type: 'powerup', kind, amount: 1, seconds: 10 }, { type: 'spin', axis: 'y', speed: 90 }], castShadow: false });
+    const pad = (name, position, extra = {}) => R('cylinder', { name, params: { radiusTop: 0.8, radiusBottom: 0.8, height: 0.08, detail: 32 }, position, material: mat('neon', { color: '#a78bfa', emissive: '#7c3aed', emissiveIntensity: 0.4 }), castShadow: false, ...extra });
+    const fireLight = R('point', { name: 'Campfire light', position: [3, 2, 2.2], intensity: 2.5, color: '#ffa552' }); fireLight.light.distance = 14; fireLight.light.castShadow = false; fireLight.castShadow = false;
+    return scene('Island hop', { env: 'sunset', timeOfDay: 17.4, dayMinutes: 4, winWhenCollected: true, bloom: 0.25 }, [
+      R('box', { name: 'Sea floor', params: { width: 140, height: 1, depth: 140 }, position: [0, -4.5, 0], material: sand({ color: '#c9b27c' }) }),
+      R('water', { name: 'Sea', params: { width: 140, depth: 140 }, position: [0, 0, 0] }),
+      isle('Home island', 7, 0, 0, 1), isle('Palm island', 3, 13, -5, 0.9), isle('Rocky island', 3.2, -12, -9, 1.1), isle('Far island', 3, 3, -19, 1),
+      R('box', { name: 'Rock pillar', params: { width: 1.4, height: 3.2, depth: 1.4 }, position: [-12.5, 2.7, -9.5], material: mat('stone') }),
+      R('box', { name: 'Log raft', params: { width: 3, height: 0.4, depth: 1.4 }, position: [1.5, 0.75, -10], material: mat('wood', { color: '#8b5a2b' }), behaviors: [{ type: 'patrol', axis: 'z', distance: 2.5, speed: 0.8 }] }),
+      player({ position: [0, 2, 4] }),
+      ...palm(-3, 1, -2), ...palm(4, 1, -3), ...palm(-4.5, 1, 3), ...palm(13.5, 0.9, -5.5), ...palm(3.5, 1, -19.5),
+      ...[[2.6, 1.08, 2.2], [3.4, 1.08, 2.2], [3, 1.08, 2.8], [3, 1.08, 1.6]].map((p) => R('sphere', { name: 'Fire stone', params: { radius: 0.2, detail: 10 }, position: p, material: mat('stone') })),
+      R('fire', { name: 'Campfire', position: [3, 1.1, 2.2] }), fireLight,
+      shell('Speed shell', 'speed', [-2.5, 1.5, 2.5], '#38bdf8'), shell('Jump shell', 'jump', [-11, 1.6, -8.2], '#facc15'),
+      pad('Home pad', [0, 1.04, 5]), pad('Teleporter', [3.6, 1.04, -18.5], { behaviors: [{ type: 'teleporter', target: 'Home pad' }] }),
+      coin([13, 1.6, -6]), coin([14.2, 1.6, -4.2]), coin([-12.5, 5, -9.5]), coin([-11, 1.8, -10]), coin([1.5, 1.6, -10]), coin([2.5, 1.7, -18.5]), coin([7, 0.5, -2.5]), coin([-6, 0.5, -12]),
+      RULES(`function start() {\n  ui.message('Find all 8 coins! In deep water, hold Space to swim up.', 4);\n}\n`),
+      ...lights([-12, 10, -14], 0.5),
+    ], { position: [0, 8, 16], target: [0, 1, -4] });
+  } },
   { id: 'blank-game', name: 'Blank game', desc: 'A ground and a player you can walk around with. Build from here.', icon: 'gamepad-2', color: '#5b6270', make: () => scene('My game', { env: 'daylight' }, [R('box', { name: 'Ground', params: { width: 30, height: 1, depth: 30 }, position: [0, -0.5, 0], material: mat('grass') }), player(), ...lights()], { position: [6, 6, 14], target: [0, 1, 0] }) },
 ];
