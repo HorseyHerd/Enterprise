@@ -24,6 +24,11 @@ self (this object)
   self.position  self.rotation (radians)  self.scale     three.js vectors you can change
   self.velocity  self.onGround  self.visible  self.name  self.tags  self.data (your own values)
   self.move(x, z, speed)  self.jump(force)  self.push(x, y, z)  self.turn(degrees)
+physics (real rigid bodies: things fall, tumble, stack, roll and bounce)
+  self.angularVelocity (spin speed)  self.spin(x, y, z) (degrees per second)  self.applyForce(x, y, z) (every frame, like an engine)
+  self.pushAt(force, point) (a push at a point; off-center pushes make it spin)  self.physics ('dynamic', 'kinematic', 'static', 'trigger', 'none')
+  self.setPhysics('dynamic' | 'kinematic' | 'static' | 'none')  (e.g. a platform that falls when stepped on)
+  self.connect(other or null, { type: 'hinge' | 'ball' | 'rope' | 'spring' | 'fixed' | 'slider', point, axis, length, limits, motor })
   self.face(target)  self.lookAt(target)  self.forward()  self.distanceTo(o)  self.directionTo(o)
   self.setColor('#ff0000')  self.setEmissive(color, strength)  self.playAnimation(nameOrIndex)
 characters (people, mannequins and robots stand, walk, run and jump by themselves as they move)
@@ -35,12 +40,13 @@ scene
   scene.find(name)  scene.findAll(tagOrName)  scene.player  scene.entities  scene.gravity
   scene.spawn('box' | 'sphere' | 'Name of an object', { position, color, physics, tags, velocity })
   scene.raycast(from, direction, distance)  ->  { entity, point, normal, distance }
+  scene.explode(position or entity, { radius, force })  ->  the things it pushed   scene.overlap(position, radius)  ->  things there
 input
   input.key('w') (held)  input.pressed('space') (this frame)  input.released('e')
   input.axis('horizontal' | 'vertical')  ->  -1..1 from WASD, arrow keys or a gamepad
   input.mouse  { x, y, dx, dy, left, right, wheel }   input.lockPointer()
 time     time.dt  time.elapsed  time.scale (set below 1 for slow motion)
-camera   camera.follow(entity, { distance, height })  camera.firstPerson(entity)  camera.topDown(entity)
+camera   camera.follow(entity, { distance, height })  camera.chase(entity) (behind it, like a car)  camera.firstPerson(entity)  camera.topDown(entity)
          camera.fixed(position, lookAt)  camera.shake(amount, seconds)  camera.forward()  camera.right()
 ui       ui.text(id, text, { x, y, right, bottom, size, color, center })  ui.message(text, seconds)
          ui.bar(id, 0..1, { x, y, width, color })  ui.button(id, label, onClick)  ui.remove(id)
@@ -97,6 +103,7 @@ const CSS = `
 .en-play iframe + iframe { border-left: 2px solid #333; }
 .en-playbar { position: absolute; top: 8px; right: 8px; z-index: 6; display: flex; gap: 4px; }
 .en-playbar .btn { background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
+.en-playbar .btn.active { background: var(--accent); border-color: var(--accent); color: #0b0c0f; }
 .en-stats { position: absolute; top: 10px; left: 12px; z-index: 6; font: 600 11px var(--mono); color: rgba(255,255,255,.7); background: rgba(0,0,0,.4); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
 .en-ref { font: 12px/1.55 var(--mono); white-space: pre; overflow: auto; max-height: 60vh; background: var(--bg-3); padding: 12px; border-radius: 8px; }
 .en-beh-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
@@ -182,6 +189,29 @@ export default async function create(ctx) {
   function showReference() { modal({ title: 'Scripting reference', width: 820, body: h('div.stack', h('div.small.muted', 'Scripts are JavaScript. Each object’s scripts can use these names. Press Ctrl+Space in the editor for suggestions.'), h('div.en-ref', SCRIPT_API)), actions: [{ label: 'Close', primary: true }] }); }
 
   /* ---------- Inspector additions ---------- */
+  const isWalker = (r) => r.type === 'character' || (r.behaviors || []).some((b) => ['player', 'topdown', 'chase'].includes(b.type));
+  const JOINTS = [{ value: '', label: 'Nothing (free)' }, { value: 'hinge', label: 'Hinge (doors, wheels, flaps)' }, { value: 'ball', label: 'Ball joint (swings any way)' }, { value: 'rope', label: 'Rope' }, { value: 'spring', label: 'Spring' }, { value: 'fixed', label: 'Glue (stuck on)' }, { value: 'slider', label: 'Slider (slides along a line)' }];
+  const POINTS = [['center', 'Middle'], ['top', 'Top'], ['bottom', 'Bottom'], ['left', 'Left side'], ['right', 'Right side'], ['front', 'Front'], ['back', 'Back']].map(([value, label]) => ({ value, label }));
+  // Joints tie an object to another object or to the world: a swinging sign, a door, a wrecking ball, a bridge.
+  function jointFields(r, p, setP) {
+    const j = p.joint || null; const setJ = (patch, soft = false) => setP({ joint: patch === null ? undefined : { ...(p.joint || {}), ...patch } }, soft);
+    const out = [field('Attached with', select({ options: JOINTS, value: j?.type || '', onChange: (v) => setJ(v ? { type: v } : null) }))];
+    if (!j) return out;
+    const others = E.doc.objects.filter((o) => o.id !== r.id && (o.type === 'mesh' || o.type === 'model' || o.type === 'character'));
+    const stretchy = j.type === 'rope' || j.type === 'spring', turns = j.type === 'hinge' || j.type === 'slider';
+    out.push(h('div.se-grid2', field('To', select({ options: [{ value: '', label: 'The world (stays put)' }, ...others.map((o) => ({ value: o.id, label: o.name }))], value: j.to || '', onChange: (v) => setJ({ to: v || undefined }) })),
+      field(stretchy ? 'Tied at its' : 'Held at its', select({ options: POINTS, value: j.point || (stretchy ? 'top' : 'center'), onChange: (v) => setJ({ point: v }) }))));
+    if (turns) out.push(h('div.se-grid2', field(j.type === 'hinge' ? 'Turns around' : 'Slides along', select({ options: [{ value: 'x', label: 'Left–right (x)' }, { value: 'y', label: 'Up–down (y)' }, { value: 'z', label: 'Front–back (z)' }], value: j.axis || 'y', onChange: (v) => setJ({ axis: v }) })),
+      field(j.type === 'hinge' ? 'Motor (°/s)' : 'Motor (m/s)', num({ value: j.motor || 0, step: j.type === 'hinge' ? 10 : 0.5, title: '0 = no motor. A motor keeps it turning (fans, windmills) or sliding.', onChange: (v) => setJ({ motor: v || undefined }, true) }))),
+      h('div.se-grid2', h('label.row.small', toggle({ value: !!j.limits, onChange: (v) => setJ({ limits: v ? (j.type === 'hinge' ? [-90, 90] : [-1, 1]) : undefined }) }), 'Limit how far'),
+        j.limits ? h('div.row', num({ value: j.limits[0], step: j.type === 'hinge' ? 5 : 0.1, width: 56, onChange: (v) => setJ({ limits: [v, j.limits[1]] }, true) }), h('span.small.muted', 'to'), num({ value: j.limits[1], step: j.type === 'hinge' ? 5 : 0.1, width: 56, onChange: (v) => setJ({ limits: [j.limits[0], v] }, true) }), h('span.small.muted', j.type === 'hinge' ? '°' : 'm')) : null));
+    const to = j.to && E.doc.objects.find((o) => o.id === j.to); const gap = to ? Math.hypot(...to.position.map((v, i) => v - r.position[i])) : 3;
+    if (stretchy) out.push(h('div.se-grid2', field('Length', num({ value: +(j.length ?? gap).toFixed(2), min: 0.05, step: 0.1, onChange: (v) => setJ({ length: v }, true) })),
+      j.type === 'spring' ? field('Stiffness', num({ value: j.stiffness ?? 40, min: 1, step: 5, onChange: (v) => setJ({ stiffness: v }, true) })) : null,
+      j.type === 'spring' ? field('Damping', num({ value: j.damping ?? 2, min: 0, step: 0.5, title: 'How quickly the bouncing dies down', onChange: (v) => setJ({ damping: v }, true) })) : null));
+    out.push(h('div.small.muted', j.to ? 'Both objects move with physics, held together.' : stretchy ? 'It hangs from a point above it.' : 'It stays held at that point and moves around it.'));
+    return out;
+  }
   function objectSections(r, { edit, sec }) {
     if (r.type !== 'mesh' && r.type !== 'model' && r.type !== 'group') return [];
     const out = [];
@@ -191,7 +221,10 @@ export default async function create(ctx) {
       out.push(sec('Physics',
         field('Behaves like', select({ options: [{ value: 'auto', label: 'Automatic' }, { value: 'static', label: 'Solid, never moves' }, { value: 'dynamic', label: 'Falls and can be pushed' }, { value: 'kinematic', label: 'Moved by scripts (pushes others)' }, { value: 'trigger', label: 'Trigger area (not solid)' }, { value: 'none', label: 'No collisions' }], value: p.body || 'auto', onChange: (v) => setP({ body: v }, false) })),
         p.body === 'dynamic' || p.body === 'auto' ? h('div.se-grid2', field('Weight', num({ value: p.mass ?? 1, min: 0.05, max: 1000, step: 0.5, onChange: (v) => setP({ mass: v }) })), field('Bounciness', num({ value: p.bounciness ?? 0.1, min: 0, max: 1, step: 0.1, onChange: (v) => setP({ bounciness: v }) })), field('Grip', num({ value: p.friction ?? 0.6, min: 0, max: 1, step: 0.1, onChange: (v) => setP({ friction: v }) })), field('Gravity', num({ value: p.gravity ?? 1, min: -2, max: 5, step: 0.1, onChange: (v) => setP({ gravity: v }) }))) : null,
-        field('Collision shape', select({ options: [{ value: 'auto', label: 'Automatic' }, { value: 'box', label: 'Box' }, { value: 'sphere', label: 'Ball' }, { value: 'capsule', label: 'Capsule (characters)' }], value: p.shape || 'auto', onChange: (v) => setP({ shape: v }, false) })),
+        field('Collision shape', select({ options: [{ value: 'auto', label: 'Automatic' }, { value: 'box', label: 'Box' }, { value: 'sphere', label: 'Ball' }, { value: 'capsule', label: 'Capsule (characters)' }, { value: 'cylinder', label: 'Cylinder' }, { value: 'hull', label: 'Wrapped around it' }, { value: 'mesh', label: 'Exact (scenery that never moves)' }], value: p.shape || 'auto', onChange: (v) => setP({ shape: v }, false) })),
+        p.body === 'dynamic' || p.body === 'auto' ? h('div.se-grid2', field('Gravity', num({ value: p.gravity ?? 1, min: -5, max: 5, step: 0.1, title: '1 = normal, 0 = floats, below 0 = rises', onChange: (v) => setP({ gravity: v }) })),
+          h('label.row.small', { title: 'Players, chasers and characters never tip over' }, toggle({ value: p.upright ?? isWalker(r), onChange: (v) => setP({ upright: v }) }), 'Never tips over')) : null,
+        ...jointFields(r, p, setP),
         h('div.small.muted', 'Automatic: scenery is solid, players and chasers fall and move, collectibles and goals are trigger areas.')));
     }
     const list = r.behaviors ||= [];
@@ -238,13 +271,14 @@ export default async function create(ctx) {
     busy(); logs = []; log('info', `▶ ${E.doc.name} started${players > 1 ? ' with 2 players' : ''}`);
     const wrap = h('div.en-play'); const stats = h('div.en-stats');
     const frames = Array.from({ length: players }, (_, i) => { const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); f.setAttribute('allow', 'fullscreen; gamepad; autoplay'); f.title = 'Game' + (players > 1 ? ' player ' + (i + 1) : ''); f.srcdoc = html; wrap.append(f); return f; });
-    const bar = h('div.en-playbar', button({ icon: 'rotate-ccw', label: 'Restart', size: 'sm', onClick: () => frames.forEach((f) => post(f, { type: 'restart' })) }), button({ icon: 'maximize', title: 'Full screen', size: 'sm', onClick: () => wrap.requestFullscreen?.() }), button({ icon: 'square', label: 'Stop', size: 'sm', onClick: () => stop() }));
+    let shapes = false; const shapesBtn = button({ icon: 'scan', title: 'Show collision shapes (what the physics sees)', size: 'sm', onClick: () => { shapes = !shapes; shapesBtn.classList.toggle('active', shapes); frames.forEach((f) => post(f, { type: 'debug', physics: shapes })); } });
+    const bar = h('div.en-playbar', button({ icon: 'rotate-ccw', label: 'Restart', size: 'sm', onClick: () => frames.forEach((f) => post(f, { type: 'restart' })) }), shapesBtn, button({ icon: 'maximize', title: 'Full screen', size: 'sm', onClick: () => wrap.requestFullscreen?.() }), button({ icon: 'square', label: 'Stop', size: 'sm', onClick: () => stop() }));
     view.append(wrap, bar, stats);
     const nets = new Map(); // frame -> hub
     const onMsg = async (e) => {
       const f = frames.find((x) => x.contentWindow === e.source); if (!f || !e.data?.__enterprise) return; const m = e.data;
       if (m.type === 'log') log(m.level === 'error' ? 'error' : 'info', String(m.text).slice(0, 4000), m.stack ? String(m.stack).slice(0, 2000) : '');
-      else if (m.type === 'stats' && f === frames[0]) stats.textContent = `${m.fps} fps · ${m.entities} objects`;
+      else if (m.type === 'stats' && f === frames[0]) stats.textContent = `${m.fps} fps · ${m.entities} objects` + (m.physics?.bodies ? ` · physics ${m.physics.awake}/${m.physics.bodies} moving, ${(+m.physics.ms || 0).toFixed(1)} ms` : '');
       else if (m.type === 'ready') f.focus();
       else if (m.type === 'net' && m.op === 'join' && !nets.has(f)) {
         try {
@@ -301,8 +335,21 @@ export default async function create(ctx) {
           let s; E.edit('AI: script', () => { r.scripts ||= []; s = r.scripts.find((x) => x.name === name); if (s) s.code = code; else { s = { id: 'scr_' + Math.random().toString(36).slice(2, 8), name, code }; r.scripts.push(s); } });
           E.select(r.id); activeScript = s.id; bottomTab = 'script'; renderBottom(); return { ok: true };
         }, ['object', 'code']),
-      T('set_physics', 'Change physics', 'Set how an object collides. body: auto, static, dynamic, kinematic, trigger, none. Optional mass, bounciness (0-1), friction (0-1), gravity (scale), shape (auto, box, sphere, capsule).', { object: { type: 'string' }, body: { type: 'string' }, mass: { type: 'number' }, bounciness: { type: 'number' }, friction: { type: 'number' }, gravity: { type: 'number' }, shape: { type: 'string' } },
-        async (a) => { const r = E.findRec(a.object); if (!r) return { error: 'Not found' }; E.edit('AI: physics', () => { const p = { ...(r.physics || {}) }; for (const k of ['body', 'mass', 'bounciness', 'friction', 'gravity', 'shape']) if (a[k] != null) p[k] = a[k]; r.physics = p; }); return { ok: true }; }, ['object']),
+      T('set_physics', 'Change physics', 'Set how an object collides. body: auto, static (solid scenery), dynamic (falls, tumbles, can be pushed), kinematic (moved by scripts, pushes others), trigger (area, not solid), none. Optional mass, bounciness (0-1), friction (0-1), gravity (scale: 1 normal, 0 floats), shape (auto, box, sphere, capsule, cylinder, hull = wrapped around it, mesh = exact, for scenery), upright (true: never tips over).', { object: { type: 'string' }, body: { type: 'string' }, mass: { type: 'number' }, bounciness: { type: 'number' }, friction: { type: 'number' }, gravity: { type: 'number' }, shape: { type: 'string' }, upright: { type: 'boolean' } },
+        async (a) => { const r = E.findRec(a.object); if (!r) return { error: 'Not found' }; E.edit('AI: physics', () => { const p = { ...(r.physics || {}) }; for (const k of ['body', 'mass', 'bounciness', 'friction', 'gravity', 'shape', 'upright']) if (a[k] != null) p[k] = a[k]; r.physics = p; }); return { ok: true }; }, ['object']),
+      T('connect_objects', 'Connect with a joint', 'Tie an object to another object or to the world with a physics joint. type: hinge (doors, wheels, flaps; axis x|y|z, optional limits [min, max] in degrees and motor in degrees per second), ball (swings any way), rope (length), spring (length, stiffness, damping), fixed (glued on), slider (axis, limits in meters, motor), or none to remove it. to: the other object name; leave it out to hold it in place in the world. point: center, top, bottom, left, right, front or back of the object. The object is made to fall with physics.', { object: { type: 'string' }, type: { type: 'string' }, to: { type: 'string' }, point: { type: 'string' }, axis: { type: 'string' }, limits: { type: 'array', items: { type: 'number' } }, motor: { type: 'number' }, length: { type: 'number' }, stiffness: { type: 'number' }, damping: { type: 'number' } },
+        async (a) => {
+          const r = E.findRec(a.object); if (!r) return { error: 'No object named ' + a.object };
+          if (a.type === 'none') { E.edit('AI: remove joint', () => { const p = { ...(r.physics || {}) }; delete p.joint; r.physics = p; }); return { ok: true }; }
+          if (!['hinge', 'ball', 'rope', 'spring', 'fixed', 'slider'].includes(a.type)) return { error: 'type must be hinge, ball, rope, spring, fixed, slider or none' };
+          const other = a.to ? E.findRec(a.to) : null; if (a.to && !other) return { error: 'No object named ' + a.to };
+          if (other === r) return { error: 'An object cannot be connected to itself' };
+          const j = { type: a.type }; if (other) j.to = other.id;
+          for (const k of ['point', 'axis', 'motor', 'length', 'stiffness', 'damping']) if (a[k] != null) j[k] = a[k];
+          if (Array.isArray(a.limits) && a.limits.length === 2) j.limits = a.limits.map(Number);
+          E.edit('AI: connect', () => { r.physics = { ...(r.physics || {}), body: 'dynamic', joint: j }; });
+          return { ok: true };
+        }, ['object', 'type']),
       { name: 'play_game', title: 'Play the game', description: 'Start the game so the user can try it. Errors appear in the console.', parameters: { type: 'object', properties: {} }, run: async () => { await play(); return { ok: true, note: 'The game is running. Check the console for errors.' }; } },
     ];
   }
@@ -334,7 +381,7 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for game ideas, behaviors or scripts…',
     aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
-    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
+    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
     getContext: () => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript) || r?.scripts?.[0]; const errs = logs.filter((l) => l.level === 'error').slice(-5).map((l) => l.text); return `${E.sceneSummary()}${s ? `\n\nOpen script "${s.name}" on ${r.name}:\n\`\`\`js\n${s.code.slice(0, 4000)}\n\`\`\`` : ''}${errs.length ? '\n\nRecent errors:\n' + errs.join('\n') : ''}`; },
     aiTools: () => [...E.baseTools(), ...engineTools()],
   };

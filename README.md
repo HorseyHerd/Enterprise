@@ -18,7 +18,7 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**. 
 | **Enterprise 3D** | Modeling, sculpting, characters, animation, rendering | Shapes, 3D text, terrain, **Edit mode** for points, edges and faces (extrude, inset, bevel, loop cut, merge, separate, soft selection), 10 editable **modifiers** (smooth, mirror, repeat, thickness, bend, twist, taper…), **Sculpt** with 8 clay brushes and mirroring, **characters** (people, mannequins and robots; child, cartoon, tall and strong bodies) you **pose** by dragging hands and feet, 23 ready-made poses, **keyframe animation** with a timeline and 9 kinds of easing, 23 ready-made motions for anything (pop in, bounce, spin, float, orbit, camera push-in, crane up…) plus 19 for characters (walk, run, wave, dance, jump…), walking along a path with planted feet, booleans (merge/cut/intersect), select several objects to move, copy, group or delete them together, 18 materials, 7 environments, procedural forests/cities/rocks, HD/4K renders with **soft contact shadows** and **depth of field**, MP4 animation videos and turntables, GLB/OBJ/STL import and export |
 | **Enterprise Music** | Songs, beats and recording | 22 built-in instruments (pianos, guitars, basses, strings, brass, choir, synths, bells), piano roll with chords from the song's key, automatic bass lines, beat maker with five drum kits and styles, song starter, autotune and pitch change, key and tempo detection, metronome and count-in, MIDI keyboards and MIDI files, multitrack recording, effect presets, noise reduction, transcription, WAV export |
 | **Enterprise Code** | Write and run programs, or build apps with blocks | CodeMirror editor, runs 20+ languages installed on your machine (Python, C/C++, Rust, Go, Java, …) plus Python/JS without installs, live web preview, AI pair programmer with diffs you approve. **Block apps** for young coders: drag buttons, text, pictures and drawing areas onto a phone, tablet or computer screen, then snap blocks together to make them work (events, loops, logic, a turtle pen, sprites, sounds, memory). Live preview, 11 templates, 5 lessons that check each step, *Check my app*, readable JavaScript, export as a web page or as code files |
-| **Enterprise Engine** | Make games | Uses the same scenes as 3D. No-code behaviors, visual block scripting **and** JavaScript, physics, characters that walk, run and turn on their own (scripts can call `self.playAnimation('wave')` or `self.setPose('cheer')`), keyframed moving platforms, sound effects, HUD, 2-player split-screen testing, multiplayer, one-file web export |
+| **Enterprise Engine** | Make games | Uses the same scenes as 3D. No-code behaviors, visual block scripting **and** JavaScript, real physics (things fall, tumble, stack, roll and bounce; hinges, ropes, springs and sliders; drivable cars; explosions; a view of the collision shapes), characters that walk, run and turn on their own (scripts can call `self.playAnimation('wave')` or `self.setPose('cheer')`), keyframed moving platforms, sound effects, HUD, 2-player split-screen testing, multiplayer, one-file web export |
 | **Enterprise Server** | Run things | Host websites and games on your network, keep programs running with live logs, multiplayer relay |
 | **Enterprise Writings** | Documents | Templates, AI rewrite/continue, offline proofreader and readability, Word (.docx) import/export, PDF |
 | **Enterprise Spreadsheets** | Numbers | 105 formulas, charts, sorting, AI formula help, Excel (.xlsx) import/export |
@@ -78,6 +78,7 @@ npm run check   # every file parses, every app is present
 ```bash
 npm test        # opens every app in a headless browser (needs Playwright)
 npm run test:blocks   # block apps: templates, lessons, checks, AI tools, undo and exports
+npm run test:engine   # games: physics, joints, cars, explosions, physics blocks and every template
 ```
 
 ```bash
@@ -131,18 +132,17 @@ src/core/  Shell, UI kit, projects and assets, undo, settings, platform bridge
 src/ai/    Providers, agent loop, chat UI, offline assistant, media (images, speech, transcription)
 src/vision/ On-device vision: segmentation, inpainting, adjustments
 src/apps/  One folder or file per app (three/ holds 3D + Engine: scene model, physics, game runtime, visual scripting)
-vendor/    Bundled third-party libraries (three.js, CodeMirror, Blockly, Anthropic SDK, Mediabunny, PDF.js, pdf-lib, fonts, icons) and their licenses
+vendor/    Bundled third-party libraries (three.js, Rapier, CodeMirror, Blockly, Anthropic SDK, Mediabunny, PDF.js, pdf-lib, fonts, icons) and their licenses
 tools/     Vendoring, checks and the smoke test
 ```
 
 ## Known limits
 
 - Video export renders every frame exactly and is usually faster than real time; on a computer whose browser engine has no video encoder it falls back to recording the preview in real time. MP4 sound is AAC where the system provides an AAC encoder, otherwise Opus (plays in browsers, VLC and most editors; some older players need AAC). Video LUTs must be 3D .cube files.
-- Engine physics keeps bodies upright (no tumbling); great for platformers, top-down and arena games, not for physics sandboxes.
 - Word/Excel/PowerPoint support covers common formatting, not every feature of those apps.
 - Photoshop files: Enterprise reads and writes 8-bit layers, masks, opacity and blend modes (and reads 16/32-bit, grayscale and CMYK files). Photoshop's own adjustment layers (other than Invert, Posterize and Threshold), layer effects, smart objects and text layers come in as plain pictures or are left out, with a note saying which. Enterprise's adjustment layers are saved into PSD files as picture layers that look the same.
 - Local model speed depends on your hardware; small models (1.5–4B) are quick on most laptops, 7B+ wants 8–16 GB of memory. Small models handle simple edit requests well but choose amounts and write longer text less well than 7B+ or cloud models: keep "Suggest, I approve" (Settings → AI) on to see each change before it applies.
 
 ## Licenses
 
-Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, the 21 Design fonts (SIL Open Font License), PDF.js (Apache 2.0), Blockly (Apache 2.0), pdf-lib (the @cantoo fork, MIT), fontkit (MIT), node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.
+Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, the 21 Design fonts (SIL Open Font License), PDF.js (Apache 2.0), Blockly (Apache 2.0), Rapier (Apache 2.0), pdf-lib (the @cantoo fork, MIT), fontkit (MIT), node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.

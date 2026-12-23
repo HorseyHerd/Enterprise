@@ -8,7 +8,7 @@ const t = (id, label, def = '') => ({ id, kind: 'text', label, default: def });
 const SFX = ['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'];
 const KEYS = ['space', 'w', 'a', 's', 'd', 'up', 'down', 'left', 'right', 'shift', 'enter', 'e', 'q', 'f', 'r', '1', '2', '3', 'mouse0'];
 
-export const CATEGORIES = { Events: '#e5484d', Actions: '#3e7bfa', Logic: '#f5a524', Values: '#30a46c', Math: '#12a594' };
+export const CATEGORIES = { Events: '#e5484d', Actions: '#3e7bfa', Physics: '#8e4ec6', Logic: '#f5a524', Values: '#30a46c', Math: '#12a594' };
 
 export const NODE_TYPES = {
   // ---- Events (start a chain) ----
@@ -45,6 +45,12 @@ export const NODE_TYPES = {
   'act.camera': { cat: 'Actions', label: 'Camera follows this', ins: [ex('in')], outs: [ex()] },
   'act.shake': { cat: 'Actions', label: 'Shake the camera', ins: [ex('in'), n('amount', 'amount', 0.3)], outs: [ex()] },
   'act.send': { cat: 'Actions', label: 'Send message (multiplayer)', fields: [{ id: 'name', type: 'text', default: 'hello' }], ins: [ex('in'), { id: 'data', kind: 'any', label: 'data', default: '' }], outs: [ex()] },
+  'phys.explode': { cat: 'Physics', label: 'Explode here', ins: [ex('in'), n('radius', 'radius', 5), n('force', 'force', 12)], outs: [ex()] },
+  'phys.spin': { cat: 'Physics', label: 'Give it a spin', ins: [ex('in'), n('x', '° x / sec'), n('y', '° y / sec', 360), n('z', '° z / sec')], outs: [ex()] },
+  'phys.force': { cat: 'Physics', label: 'Push steadily (use every frame)', ins: [ex('in'), n('x', 'x'), n('y', 'y', 12), n('z', 'z')], outs: [ex()] },
+  'phys.velocity': { cat: 'Physics', label: 'Set speed', ins: [ex('in'), n('x', 'x / sec'), n('y', 'y / sec'), n('z', 'z / sec')], outs: [ex()] },
+  'phys.mode': { cat: 'Physics', label: 'Physics: make it…', fields: [{ id: 'mode', type: 'select', options: ['fall', 'stay still', 'move only by scripts', 'pass through things'], default: 'fall' }], ins: [ex('in')], outs: [ex()] },
+  'phys.gravity': { cat: 'Physics', label: 'Set gravity', ins: [ex('in'), n('value', 'strength', 9.81)], outs: [ex()] },
   'act.log': { cat: 'Actions', label: 'Print to console', ins: [ex('in'), { id: 'value', kind: 'any', label: 'value', default: 'hi' }], outs: [ex()] },
   // ---- Logic ----
   'logic.if': { cat: 'Logic', label: 'If', ins: [ex('in'), { id: 'cond', kind: 'boolean', label: 'condition' }], outs: [ex('then', 'yes'), ex('else', 'no')] },
@@ -64,6 +70,7 @@ export const NODE_TYPES = {
   'val.distance': { cat: 'Values', label: 'Distance to player', outs: [{ id: 'value', kind: 'number', label: '' }] },
   'val.keyHeld': { cat: 'Values', label: 'Is key held?', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'space' }], outs: [{ id: 'value', kind: 'boolean', label: '' }] },
   'val.onGround': { cat: 'Values', label: 'Is on the ground?', outs: [{ id: 'value', kind: 'boolean', label: '' }] },
+  'val.speed': { cat: 'Values', label: 'My speed', outs: [{ id: 'value', kind: 'number', label: 'meters / sec' }] },
   'val.join': { cat: 'Values', label: 'Join text', ins: [t('a', 'a', 'Score: '), { id: 'b', kind: 'any', label: 'b', default: '' }], outs: [{ id: 'value', kind: 'text', label: '' }] },
   // ---- Math ----
   'math.add': { cat: 'Math', label: 'Add', ins: [n('a', 'a'), n('b', 'b', 1)], outs: [n('value', '')] },
@@ -107,6 +114,7 @@ export function compileGraph(graph) {
       case 'val.distance': return '(scene.player && scene.player !== self ? self.distanceTo(scene.player) : 9999)';
       case 'val.keyHeld': return `input.key(${lit(v.key)})`;
       case 'val.onGround': return 'self.onGround';
+      case 'val.speed': return 'self.velocity.length()';
       case 'val.join': return `(String(${E('a')}) + String(${E('b')}))`;
       case 'math.add': return `(${E('a')} + ${E('b')})`;
       case 'math.sub': return `(${E('a')} - ${E('b')})`;
@@ -151,6 +159,12 @@ export function compileGraph(graph) {
       case 'act.shake': code = `camera.shake(${E('amount')}, 0.3);`; break;
       case 'act.send': code = `net.send(${lit(v.name || 'hello')}, ${E('data')});`; break;
       case 'act.log': code = `log(${E('value')});`; break;
+      case 'phys.explode': code = `scene.explode(self, { radius: ${E('radius')}, force: ${E('force')} }); audio.sfx('explosion');`; break;
+      case 'phys.spin': code = `self.spin(${E('x')}, ${E('y')}, ${E('z')});`; break;
+      case 'phys.force': code = `self.applyForce(${E('x')}, ${E('y')}, ${E('z')});`; break;
+      case 'phys.velocity': code = `self.velocity.set(${E('x')}, ${E('y')}, ${E('z')});`; break;
+      case 'phys.mode': code = `self.setPhysics(${lit({ fall: 'dynamic', 'stay still': 'static', 'move only by scripts': 'kinematic', 'pass through things': 'none' }[v.mode] || 'dynamic')});`; break;
+      case 'phys.gravity': code = `scene.gravity = -(${E('value')});`; break;
       case 'logic.if': return `${pad}if (${E('cond')}) {\n${chain(node, 'then', s2, ind + 1)}${pad}} else {\n${chain(node, 'else', s2, ind + 1)}${pad}}\n`;
       case 'logic.chance': return `${pad}if (Math.random() * 100 < ${numLit(v.percent ?? 50)}) {\n${chain(node, 'then', s2, ind + 1)}${pad}} else {\n${chain(node, 'else', s2, ind + 1)}${pad}}\n`;
       default: if (NODE_TYPES[node.type]?.cat === 'Events') warnings.push('An event block cannot be in the middle of a chain'); return '';

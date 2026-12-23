@@ -38,7 +38,7 @@ const safe = (code) => code.replace(/<\/script/gi, '<\\/script').replace(/<!--/g
 
 /** A complete game in one HTML page. bridge: talk to Enterprise (Play window) through postMessage. */
 export async function gameHTML(scene, { assets = [], getBlob, title, bridge = false } = {}) {
-  const [three, runtime] = await Promise.all([getText(vendor('three-game.js')), runtimeScript()]);
+  const [three, rapier, runtime] = await Promise.all([getText(vendor('three-game.js')), getText(new URL('../../../vendor/rapier/rapier-game.js', import.meta.url).href), runtimeScript()]);
   const map = {};
   for (const id of usedAssets(scene, assets)) { const a = assets.find((x) => x.id === id); const blob = await getBlob(id); if (blob) map[id] = { url: await blobToDataURL(blob), name: a?.name || id }; }
   const data = { scene, assets: map, bridge };
@@ -46,10 +46,11 @@ export async function gameHTML(scene, { assets = [], getBlob, title, bridge = fa
   const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title || scene.name)}</title>
-<!-- Made with Enterprise Engine. three.js is MIT licensed (https://threejs.org). -->
+<!-- Made with Enterprise Engine. three.js is MIT licensed (https://threejs.org). Rapier physics is Apache-2.0 licensed (https://rapier.rs). -->
 <style>${PAGE_CSS}</style></head>
 <body><div id="game"></div>
 <script>${safe(three)}</script>
+<script>${safe(rapier)}</script>
 <script>window.__GAME__ = ${json};</script>
 <script>${safe(runtime)}</script>
 <script>window.__ENTERPRISE_GAME.boot();</script>

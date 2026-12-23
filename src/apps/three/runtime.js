@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { EffectComposer, RenderPass, UnrealBloomPass, OutputPass } from 'three/addons';
 import { buildObject, setupEnvironment, loadFont, newRecord, PRIMITIVES, DEG } from './build.js';
-import { Physics } from './physics.js';
+import { Physics, loadPhysics } from './physics.js';
 import { applyAnimated, animSettings, evalChannel } from './anim.js';
 import { applyPose, readPose, presetPose, poseName, CharacterAnimator, CHAR_MOTIONS, motionKeys } from './character.js';
 
@@ -24,6 +24,7 @@ export const BEHAVIORS = {
   lifetime: { label: 'Disappear after time', icon: 'timer', params: { seconds: 5 } },
   clickable: { label: 'Show a message when clicked', icon: 'mouse-pointer-click', params: { message: 'Hello!' } },
   music: { label: 'Play music / sound on start', icon: 'music', params: { sound: '', volume: 0.6, loop: true } },
+  car: { label: 'Car: drive with WASD', icon: 'car', params: { speed: 28, acceleration: 14, steering: 32, camera: 'chase' }, options: { camera: ['chase', 'fixed'] } },
 };
 
 /* ============================== Sound ============================== */
@@ -196,12 +197,30 @@ class Entity {
   get visible() { return this.object.visible; } set visible(v) { this.object.visible = !!v; }
   get body() { return this.object.userData.body || null; }
   get velocity() { return this.body ? this.body.velocity : (this._vel ||= new THREE.Vector3()); }
+  set velocity(v) { setVec(this.velocity, v); }
+  get angularVelocity() { return this.body ? this.body.angularVelocity : (this._angVel ||= new THREE.Vector3()); }
   get onGround() { return this.body ? this.body.onGround : this.position.y <= 0.001; }
+  /** How it moves with physics: 'dynamic' (falls and tumbles), 'kinematic' (moved by scripts), 'static' or 'none'. */
+  get physics() { const b = this.body; return !b ? 'none' : !b.enabled ? 'none' : b.trigger ? 'trigger' : b.type; }
+  setPhysics(type) {
+    const b = this.body; if (!b) return false;
+    if (type === 'none') { b.enabled = false; return true; }
+    b.enabled = true; if (type === 'trigger') return false;
+    this._g.physics.setType(b, type === 'falls' ? 'dynamic' : type); return true;
+  }
+  /** Spin it (degrees per second around x, y and z). Upright things only turn with their rotation. */
+  spin(x, y = 0, z = 0) { if (x?.isVector3) ({ x, y, z } = x); const b = this.body; if (b && !b.upright) { b.angularVelocity.x += x * DEG; b.angularVelocity.y += y * DEG; b.angularVelocity.z += z * DEG; b.wake(); } }
+  /** A push at a point (in the world): pushing off-center makes things spin. */
+  pushAt(force, point) { const b = this.body; if (!b) return; b.applyImpulse(_v1.copy(force), point?.object ? point.position : point); }
+  /** A steady push for this frame (call it every frame, like an engine or wind). */
+  applyForce(x, y = 0, z = 0) { if (x?.isVector3) ({ x, y, z } = x); this.body?.applyForce(_v1.set(x, y, z)); }
+  /** Tie this to another object (or to the world): { type: 'hinge' | 'ball' | 'rope' | 'spring' | 'fixed' | 'slider', point, axis, length }. */
+  connect(other, o = {}) { return this._g.connect(this, other, o); }
   has(tag) { return this.tags.has(tag); }
   /** Walk/drive along the world x and z directions (each -1..1) at `speed` units per second. */
   move(x, z, speed = 5) {
     const b = this.body; const tx = x * speed, tz = z * speed;
-    if (b && b.type === 'dynamic') { const k = Math.min(1, this._g.time.dt * (b.onGround ? 14 : 4)); b.velocity.x += (tx - b.velocity.x) * k; b.velocity.z += (tz - b.velocity.z) * k; }
+    if (b && b.type === 'dynamic') { const ground = b.onGround, k = Math.min(1, this._g.time.dt * (ground ? 14 : 4)); const gv = ground ? b.groundVelocity : null; b.velocity.x += (tx + (gv?.x || 0) - b.velocity.x) * k; b.velocity.z += (tz + (gv?.z || 0) - b.velocity.z) * k; if (b.upright) b.grip = tx || tz ? 0 : 1; }
     else { this.position.x += tx * this._g.time.dt; this.position.z += tz * this._g.time.dt; }
   }
   moveForward(amount) { this.position.addScaledVector(this.forward(), amount); }
@@ -284,6 +303,7 @@ export class Game {
   async start() {
     const doc = this.data.scene;
     if (doc.objects.some((o) => o.geometry?.kind === 'text')) await loadFont(this.data.fontURL || './font.json');
+    await loadPhysics();
     this.build(JSON.parse(JSON.stringify(doc)));
     this.resize(); this._last = performance.now();
     const loop = (t) => { this._raf = requestAnimationFrame(loop); const dt = Math.min(0.05, (t - this._last) / 1000); this._last = t; this.frame(dt); };
@@ -295,12 +315,13 @@ export class Game {
     const b = this.data.scene.objects.flatMap((o) => (o.behaviors || []).map((x) => x.type));
     if (b.includes('player')) return 'WASD or arrow keys to move · Space to jump · drag the mouse to look around';
     if (b.includes('topdown')) return 'WASD or arrow keys to move';
+    if (b.includes('car')) return 'W and S to drive · A and D to steer · Space to brake · R to flip back over';
     return '';
   }
 
   build(doc) {
     this.doc = doc; this.scene = new THREE.Scene(); this.entities = []; this.byId = new Map(); this.pending = []; this.mixers.clear(); this.extraUpdates = [];
-    this.physics = new Physics({ gravity: doc.settings?.gravity ?? -9.81 });
+    this.physics?.dispose(); this.physics = new Physics({ gravity: doc.settings?.gravity ?? -9.81 });
     this.physics.onCollision = (a, b, n) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate() }); } };
     this.physics.onTrigger = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTrigger', eo); this.call(eo, 'onTrigger', et); } };
     this.physics.onTriggerExit = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTriggerExit', eo); this.call(eo, 'onTriggerExit', et); } };
@@ -313,7 +334,7 @@ export class Game {
     else { this.camera.position.fromArray(doc.camera?.position || [6, 5, 8]); this.camera.lookAt(new THREE.Vector3().fromArray(doc.camera?.target || [0, 0, 0])); }
     this.camCtl = null; this.shake = { amount: 0, time: 0 };
     // Build objects in parent order.
-    const ctx = { getAssetURL: (id) => this.data.assets?.[id]?.url, onAsync: () => { } };
+    const ctx = { getAssetURL: (id) => this.data.assets?.[id]?.url, onAsync: (o) => { o.updateMatrixWorld(true); o.userData.body?.rebuild(); } };
     const recs = doc.objects; const made = new Map();
     const make = (rec) => {
       if (made.has(rec.id)) return made.get(rec.id); const o = buildObject(rec, ctx); made.set(rec.id, o);
@@ -324,6 +345,7 @@ export class Game {
     for (const rec of recs) { if (rec.type === 'camera') continue; make(rec); }
     this.scene.updateMatrixWorld(true);
     for (const rec of recs) { const o = made.get(rec.id); if (!o || rec.tags?.includes('template')) { if (o) o.visible = false; continue; } this.addEntity(o, rec); }
+    for (const e of this.entities) if (e.rec.physics?.joint && e.body) this.jointFromRecord(e, e.rec.physics.joint);
     // Composer (bloom) only when asked for.
     this.composer = null;
     if ((doc.settings?.bloom || 0) > 0) { const c = new EffectComposer(this.renderer); c.addPass(new RenderPass(this.scene, this.camera)); c.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), doc.settings.bloom, 0.4, 0.82)); c.addPass(new OutputPass()); this.composer = c; }
@@ -346,13 +368,53 @@ export class Game {
     if (rec.type !== 'mesh' && rec.type !== 'model' && rec.type !== 'character') return;
     let body = rec.physics?.body || 'auto';
     const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'chase');
-    if (body === 'auto') body = hasPlayer ? 'dynamic' : (rec.behaviors || []).some((b) => b.type === 'collectible' || b.type === 'goal') ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') || keyedMove(rec) ? 'kinematic' : rec.visible === false ? 'none' : 'static';
+    const isCar = (rec.behaviors || []).some((b) => b.type === 'car');
+    if (body === 'auto') body = hasPlayer || isCar ? 'dynamic' : (rec.behaviors || []).some((b) => b.type === 'collectible' || b.type === 'goal') ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') || keyedMove(rec) ? 'kinematic' : rec.visible === false ? 'none' : 'static';
     if (body === 'none') return;
     const p = rec.physics || {};
-    const shape = p.shape && p.shape !== 'auto' ? p.shape : rec.type === 'character' || (hasPlayer && rec.geometry?.kind !== 'sphere') ? 'capsule' : 'auto';
+    const shape = p.shape && p.shape !== 'auto' ? p.shape : rec.type === 'character' || (hasPlayer && rec.geometry?.kind !== 'sphere') ? 'capsule' : isCar ? 'box' : 'auto';
+    const upright = p.upright ?? (hasPlayer || rec.type === 'character');
     if (rec.type === 'character') applyPose(e.object, {}); // measured standing straight, arms down (a raised arm should not make it wide)
-    this.physics.add(e.object, { type: body === 'trigger' ? 'static' : body, trigger: body === 'trigger' || !!p.trigger, shape, mass: p.mass ?? 1, restitution: p.bounciness ?? (rec.geometry?.kind === 'sphere' && body === 'dynamic' ? 0.3 : 0.02), friction: p.friction ?? (hasPlayer ? 0.2 : 0.6), gravityScale: p.gravity ?? 1 });
+    this.physics.add(e.object, { type: body === 'trigger' ? 'static' : body, trigger: body === 'trigger' || !!p.trigger, shape, mass: p.mass ?? 1, restitution: p.bounciness ?? (rec.geometry?.kind === 'sphere' && body === 'dynamic' ? 0.3 : 0.02), friction: p.friction ?? (hasPlayer ? 0.2 : 0.6), gravityScale: p.gravity ?? 1, upright, mass: p.mass ?? (isCar ? 10 : 1) });
     if (rec.type === 'character') { applyPose(e.object, rec.pose); if (rec.keys) applyAnimated(e.object, rec, 0); }
+  }
+  /** A joint saved on an object: { type, to (object id, empty = the world), point ('center', 'top', … or [x, y, z]), axis ('x' | 'y' | 'z'), limits, motor, length, stiffness, damping } */
+  jointFromRecord(e, j) {
+    const other = j.to ? this.byId.get(j.to) : null;
+    if (j.to && !other) { this.reportError(new Error(`${e.name}: the object it is connected to is gone`), 'Joint'); return null; }
+    return this.connect(e, other, { ...j, point: j.point || (j.type === 'rope' || j.type === 'spring' ? 'top' : 'center') });
+  }
+  /** Where a named point of an object is in the world ('center', 'top', 'bottom', 'left', 'right', 'front', 'back' or local [x, y, z]). */
+  pointOf(e, where) {
+    if (where?.isVector3) return where.clone(); if (where?.object) return where.position.clone();
+    const o = e.object; o.updateMatrixWorld(true);
+    if (Array.isArray(where)) return new THREE.Vector3().fromArray(where).applyMatrix4(o.matrixWorld);
+    const box = new THREE.Box3(); const inv = new THREE.Matrix4().copy(o.matrixWorld).invert(); const tb = new THREE.Box3();
+    o.traverse((m) => { if (m.isMesh && m.geometry && (m === o || !m.userData.rec)) { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); tb.copy(m.geometry.boundingBox).applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld)); box.union(tb); } });
+    if (box.isEmpty()) box.set(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5));
+    const c = box.getCenter(new THREE.Vector3()); const p = c.clone();
+    const side = { top: ['y', 'max'], bottom: ['y', 'min'], right: ['x', 'max'], left: ['x', 'min'], front: ['z', 'max'], back: ['z', 'min'] }[where];
+    if (side) p[side[0]] = box[side[1]][side[0]];
+    return p.applyMatrix4(o.matrixWorld);
+  }
+  connect(e, other, o = {}) {
+    const b = e.body; if (!b) { this.reportError(new Error(`${e.name} has no physics, so it cannot be connected`), 'Joint'); return null; }
+    if (b.type !== 'dynamic' && (!other?.body || other.body.type !== 'dynamic')) this.physics.setType(b, 'dynamic'); // something has to be free to move
+    const type = o.type || 'ball'; const stretchy = type === 'rope' || type === 'spring';
+    const point = this.pointOf(e, o.point ?? (stretchy ? 'top' : 'center'));
+    const axisName = typeof o.axis === 'string' ? o.axis : null; const axis = o.axis?.isVector3 ? o.axis.clone() : new THREE.Vector3(axisName === 'x' ? 1 : 0, !axisName || axisName === 'y' ? 1 : 0, axisName === 'z' ? 1 : 0).applyQuaternion(e.object.getWorldQuaternion(new THREE.Quaternion()));
+    let point2;
+    if (stretchy) point2 = o.point2 ? this.pointOf(other || e, o.point2) : other ? this.pointOf(other, 'center') : point.clone().add(new THREE.Vector3(0, o.length ?? 3, 0));
+    const rec = this.physics.addJoint(b, other?.body || null, { type, point, point2, axis, limits: o.limits, motor: o.motor, length: o.length, stiffness: o.stiffness, damping: o.damping });
+    if (rec && stretchy && o.visible !== false) this.drawLine(rec, e, other, point, point2);
+    return rec ? { type, remove: () => { this.physics.removeJoint(rec); rec.line?.removeFromParent(); } } : null;
+  }
+  // Ropes and springs are drawn as a line between their ends.
+  drawLine(rec, e, other, p1, p2) {
+    const a1 = e.object.worldToLocal(p1.clone()), a2 = other ? other.object.worldToLocal(p2.clone()) : p2.clone();
+    const geo = new THREE.BufferGeometry().setFromPoints([p1, p2]); const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: rec.type === 'spring' ? '#e8b04a' : '#c8c2b4' }));
+    line.frustumCulled = false; line.userData.helper = true; this.scene.add(line); rec.line = line;
+    this.addUpdate(() => { if (!e.alive || !rec.joint.isValid?.()) { line.removeFromParent(); return; } const pos = geo.attributes.position; const w1 = e.object.localToWorld(_v1.copy(a1)); pos.setXYZ(0, w1.x, w1.y, w1.z); const w2 = other ? other.object.localToWorld(_v2.copy(a2)) : a2; pos.setXYZ(1, w2.x, w2.y, w2.z); pos.needsUpdate = true; });
   }
   attachScript(e, code, label) {
     try {
@@ -376,6 +438,8 @@ export class Game {
       spawn: (what, opts = {}) => g.spawn(what, opts),
       raycast: (from, dir, dist = 100) => { const h = g.physics.raycast(from?.object ? from.position.clone().add(new THREE.Vector3(0, 0.1, 0)) : from, dir, dist, { ignore: from?.body }); return h ? { entity: h.body.obj.userData.entity, point: h.point, normal: h.normal, distance: h.distance } : null; },
       get gravity() { return g.physics.gravity.y; }, set gravity(v) { g.physics.gravity.y = v; },
+      explode: (at, o = {}) => { const p = at?.object ? at.position.clone() : at?.isVector3 ? at : new THREE.Vector3().fromArray(toArr(at)); const hit = g.physics.explode(p, o.radius ?? 5, o.force ?? 12); if (o.shake !== false) g.cameraApi().shake(0.35, 0.35); return hit.map((b) => b.obj.userData.entity).filter(Boolean); },
+      overlap: (at, radius = 1) => { const p = at?.object ? at.position : at; return g.physics.overlapSphere(p, radius).map((b) => b.obj.userData.entity).filter((x) => x && x !== at); },
       get three() { return g.scene; },
     });
   }
@@ -398,6 +462,7 @@ export class Game {
     return (this._camApi = {
       follow: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'follow', target: e, distance: o.distance ?? 7, height: o.height ?? 3, yaw: o.yaw ?? Math.atan2(g.camera.position.x - e.position.x, g.camera.position.z - e.position.z), pitch: o.pitch ?? 0.35, smooth: o.smooth ?? 8, mouse: o.mouse !== false }; },
       firstPerson: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'first', target: e, height: o.height ?? 0.6, yaw: e.rotation.y + Math.PI, pitch: 0 }; e.object.traverse((m) => { if (m.isMesh) m.layers.set(1); }); },
+      chase: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'chase', target: e, distance: o.distance ?? 8, height: o.height ?? 3.2, smooth: o.smooth ?? 4 }; },
       topDown: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'top', target: e, height: o.height ?? 14, tilt: o.tilt ?? 6, smooth: o.smooth ?? 6 }; },
       fixed: (pos, look) => { g.camKeysOff = true; g.camCtl = null; setVec(g.camera.position, pos); if (look) g.camera.lookAt(look?.object ? look.position : new THREE.Vector3().fromArray?.(look) || look); },
       lookAt: (x, y, z) => g.camera.lookAt(x?.object ? x.position : x?.isVector3 ? x : new THREE.Vector3(x, y, z)),
@@ -464,7 +529,9 @@ export class Game {
     this.listeners.clear(); this.audio.stopAll(); this.ui.clear(); this.env?.dispose();
     this.scene.traverse((m) => { if (m.isMesh) { m.geometry?.dispose?.(); } });
     this._sceneApi = this._gameApi = this._camApi = null; this.time.elapsed = 0; this.time.frame = 0;
+    const debug = !!this.debugMesh; this.debugMesh = null;
     this.build(JSON.parse(JSON.stringify(this.data.scene)));
+    if (debug) this.setDebug(true);
   }
   frame(dtReal) {
     const dt = this.paused || this.ended ? 0 : dtReal * this.time.scale;
@@ -483,6 +550,7 @@ export class Game {
       if (this.camRec?.keys && !this.camKeysOff && !this.camCtl) applyAnimated(this.camera, this.camRec, kt);
       for (const fn of this.extraUpdates) try { fn(dt); } catch (err) { this.reportError(err, 'update'); }
       this.physics.step(dt);
+      if (this.debugMesh) this.updateDebug();
       for (const e of this.entities) if (e.alive && e.rec.type === 'character') e._animate(dt);
       for (const e of this.entities) if (e.alive && e.position.y < -60 && e.body?.type === 'dynamic') { if (this.sceneApi().player === e) this.end(false, 'You fell!'); else e.destroy(); }
       for (const m of this.mixers) m.update(dt);
@@ -490,7 +558,18 @@ export class Game {
     this.updateCamera(dtReal);
     this.input._endFrame();
     if (this.composer) this.composer.render(); else this.renderer.render(this.scene, this.camera);
-    if (this.time.frame % 30 === 0) this.host?.send({ type: 'stats', fps: Math.round(1 / Math.max(1e-3, dtReal)), entities: this.entities.length });
+    if (this.time.frame % 30 === 0) this.host?.send({ type: 'stats', fps: Math.round(1 / Math.max(1e-3, dtReal)), entities: this.entities.length, physics: { ...this.physics.stats } });
+  }
+  /** Outline every collision shape (Play window: "Show collision shapes"). */
+  setDebug(on) {
+    if (!on) { this.debugMesh?.removeFromParent(); this.debugMesh?.geometry.dispose(); this.debugMesh = null; return; }
+    if (this.debugMesh) return;
+    this.debugMesh = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, depthTest: false }));
+    this.debugMesh.frustumCulled = false; this.debugMesh.renderOrder = 999; this.debugMesh.userData.helper = true; this.scene.add(this.debugMesh); this.updateDebug();
+  }
+  updateDebug() {
+    const { vertices, colors } = this.physics.debugLines(); const g = this.debugMesh.geometry;
+    g.setAttribute('position', new THREE.BufferAttribute(vertices, 3)); g.setAttribute('color', new THREE.BufferAttribute(colors, 4));
   }
   updateCamera(dt) {
     const c = this.camCtl, cam = this.camera; const m = this.input.mouse;
@@ -505,6 +584,10 @@ export class Game {
       if (m.locked || m.left) { c.yaw -= m.dx * 0.0025; c.pitch = Math.max(-1.45, Math.min(1.45, c.pitch - m.dy * 0.0025)); }
       const t = c.target.position; cam.position.set(t.x, t.y + c.height, t.z); cam.rotation.set(c.pitch, c.yaw, 0, 'YXZ'); c.target.rotation.y = c.yaw + Math.PI;
       cam.layers.enable(0); cam.layers.disable(1);
+    } else if (c?.mode === 'chase') {
+      const t = c.target.position; const f = _v1.set(0, 0, 1).applyQuaternion(c.target.object.quaternion); f.y = 0; if (f.lengthSq() < 1e-4) f.set(0, 0, 1); f.normalize();
+      c.distance = Math.max(3, Math.min(30, c.distance + m.wheel * 0.8));
+      cam.position.lerp(_v2.set(t.x - f.x * c.distance, t.y + c.height, t.z - f.z * c.distance), Math.min(1, dt * c.smooth)); cam.lookAt(t.x + f.x * 2, t.y + 0.8, t.z + f.z * 2);
     } else if (c?.mode === 'top') {
       const t = c.target.position; cam.position.lerp(new THREE.Vector3(t.x, t.y + c.height, t.z + c.tilt), Math.min(1, dt * c.smooth)); cam.lookAt(t);
     }
@@ -570,6 +653,33 @@ function makeBehavior(g, self, b) {
     case 'lifetime': return { _label: 'Lifetime', start() { self.after(p.seconds, () => self.destroy()); } };
     case 'clickable': return { _label: 'Clickable', onClick() { g.ui.message(p.message, 2); g.audio.sfx('click'); } };
     case 'music': return { _label: 'Music', start() { if (p.sound) g.audio.play(p.sound, { volume: p.volume, loop: p.loop }); } };
+    case 'car': {
+      let v = null; const wheels = []; const pos = new THREE.Vector3(), q = new THREE.Quaternion(); let own = [];
+      return {
+        _label: 'Car',
+        start() {
+          self.tags.add('player'); v = g.physics.addVehicle(self.body, { topSpeed: p.speed, accel: p.acceleration, steer: p.steering });
+          if (!v) { g.reportError(new Error(`${self.name}: a car needs physics that falls ("Falls and can be pushed")`), 'Car'); return; }
+          self.object.traverse((m) => { if (m !== self.object && /wheel|tire|tyre/i.test(m.name)) own.push(m); });
+          if (!own.length) for (const w of v.wheels) { // simple wheels when the car has none of its own
+            const geo = new THREE.CylinderGeometry(w.radius, w.radius, w.radius * 0.7, 20).rotateZ(Math.PI / 2);
+            const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: '#1d1f24', roughness: 0.8 })); mesh.castShadow = true; mesh.userData.helper = true;
+            const hub = new THREE.Mesh(new THREE.CylinderGeometry(w.radius * 0.45, w.radius * 0.45, w.radius * 0.72, 12).rotateZ(Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#c9ccd2', metalness: 0.6, roughness: 0.35 })); hub.userData.helper = true; mesh.add(hub);
+            g.scene.add(mesh); wheels.push(mesh);
+          }
+          if (p.camera !== 'fixed') cam().chase(self);
+        },
+        update(dt) {
+          if (!v) return;
+          v.control(input.axis('vertical'), -input.axis('horizontal'), input.key('space') ? 1 : 0);
+          if (input.pressed('r')) { const yaw = new THREE.Euler().setFromQuaternion(self.object.quaternion, 'YXZ').y; self.object.quaternion.setFromEuler(new THREE.Euler(0, yaw, 0)); self.position.y += 1.2; self.velocity.set(0, 0, 0); self.angularVelocity.set(0, 0, 0); }
+          wheels.forEach((m, i) => { v.wheelLocal(i, pos, q); m.position.copy(pos.applyQuaternion(self.object.quaternion).add(self.position)); m.quaternion.copy(self.object.quaternion).multiply(q); });
+          own.forEach((m, i) => { const w = v.wheels[Math.min(i, v.wheels.length - 1)]; m.rotation.x = w.spin; });
+          g.ui.text('__speed', Math.round(Math.abs(v.speed) * 3.6) + ' km/h', { right: 16, bottom: 14 });
+        },
+        onDestroy() { wheels.forEach((m) => m.removeFromParent()); },
+      };
+    }
   }
   return null;
 }
@@ -585,7 +695,7 @@ export async function boot() {
   let host = null;
   if (data.bridge && window.parent !== window) {
     host = { send: (m) => window.parent.postMessage({ __enterprise: true, ...m }, '*') };
-    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'restart') game.restart(); });
+    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'restart') game.restart(); else if (m.type === 'debug') game.setDebug(!!m.physics); });
     addEventListener('error', (e) => host.send({ type: 'log', level: 'error', text: e.message }));
     addEventListener('unhandledrejection', (e) => host.send({ type: 'log', level: 'error', text: String(e.reason?.message || e.reason) }));
   }

@@ -165,6 +165,14 @@ export { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 await build({ entryPoints: [gameTmp], bundle: true, format: 'iife', globalName: '__T', minify: true, platform: 'browser', outfile: out('three/three-game.js'), nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning', legalComments: 'none', banner: { js: '/* three.js (MIT License, Copyright 2010-2024 three.js authors) bundled for Enterprise Engine games */' } });
 fs.unlinkSync(gameTmp);
 
+// ---- Rapier (Apache-2.0): real physics for Enterprise Engine games, as one classic script (global RAPIER) ----
+// The compat build carries its WebAssembly inside the script, so games and the Play window need no extra files.
+fs.mkdirSync(out('rapier'), { recursive: true });
+const rapierTmp = path.join(root, 'tools', '.rapier-entry.mjs');
+fs.writeFileSync(rapierTmp, `export * from '@dimforge/rapier3d-compat';\n`);
+await build({ entryPoints: [rapierTmp], bundle: true, format: 'iife', globalName: 'RAPIER', minify: true, platform: 'browser', outfile: out('rapier/rapier-game.js'), nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning', legalComments: 'none', banner: { js: `/* Rapier physics engine ${JSON.parse(fs.readFileSync(nm('@dimforge/rapier3d-compat/package.json'), 'utf8')).version} (Apache-2.0, https://rapier.rs) bundled for Enterprise Engine games */` } });
+fs.unlinkSync(rapierTmp);
+
 // ---- MediaPipe vision (Apache-2.0): runs Smart Select's detector and promptable segmenter in a worker ----
 // Only the ES-module build of the runtime is needed (the selection worker is a module worker).
 fs.mkdirSync(out('mediapipe/wasm'), { recursive: true });
@@ -232,6 +240,8 @@ const lic = [
   ['html-entities (MIT), bundled in @cantoo/pdf-lib', 'html-entities/LICENSE'],
   ['@pdf-lib/fontkit (MIT) - a fork of fontkit by Devon Govett. Source: https://github.com/Hopding/fontkit', 'text:MIT License\n\nCopyright (c) Devon Govett and the fontkit contributors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.'],
   ['pako (MIT and Zlib), bundled in fontkit', 'pako/LICENSE'],
+  ['Blockly (Apache-2.0) - block coding in Enterprise Code. Copyright 2011 Google LLC and Blockly contributors. Source: https://github.com/RaspberryPiFoundation/blockly', 'blockly/LICENSE'],
+  ['Rapier (Apache-2.0) - physics in Enterprise Engine games. Copyright 2020 Dimforge EURL. Source: https://github.com/dimforge/rapier', '@dimforge/rapier3d-compat/LICENSE'],
 ].map(([title, p]) => `==== ${title} ====\n` + (p.startsWith('text:') ? p.slice(5) : fs.existsSync(nm(p)) ? fs.readFileSync(nm(p), 'utf8') : '(see package)') + '\n').join('\n');
 fs.writeFileSync(out('LICENSES.txt'), lic);
 

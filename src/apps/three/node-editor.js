@@ -45,7 +45,7 @@ export function createNodeEditor({ onChange }) {
 
   function addMenu(at) {
     const cats = {}; for (const [type, d] of Object.entries(NODE_TYPES)) (cats[d.cat] ||= []).push([type, d]);
-    return Object.entries(cats).map(([cat, list]) => ({ label: cat, icon: { Events: 'zap', Actions: 'play', Logic: 'split', Values: 'hash', Math: 'calculator' }[cat], submenu: list.map(([type, d]) => ({ label: d.label, onClick: () => { const nd = newNode(type, at.x, at.y); graph.nodes.push(nd); sel = nd.id; render(); emit(); } })), subWidth: 230 }));
+    return Object.entries(cats).map(([cat, list]) => ({ label: cat, icon: { Events: 'zap', Actions: 'play', Physics: 'magnet', Logic: 'split', Values: 'hash', Math: 'calculator' }[cat], submenu: list.map(([type, d]) => ({ label: d.label, onClick: () => { const nd = newNode(type, at.x, at.y); graph.nodes.push(nd); sel = nd.id; render(); emit(); } })), subWidth: 230 }));
   }
   root.addEventListener('contextmenu', (e) => { if (e.target.closest('.ne-node')) return; contextMenu(e, addMenu(screenToGraph({ x: e.clientX, y: e.clientY })), { minWidth: 200 }); });
   // Pan (drag background) and zoom (wheel)

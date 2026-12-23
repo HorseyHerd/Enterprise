@@ -1,234 +1,487 @@
-// Enterprise Engine physics: gravity, collisions between boxes (oriented), spheres, capsules and terrain,
-// bounciness, friction, moving platforms, triggers, collision events and raycasts.
-// Bodies move without tumbling (no angular dynamics), which keeps games stable and predictable.
+// Enterprise Engine physics, powered by Rapier (Apache-2.0, https://rapier.rs).
+// Real rigid bodies: things tumble, roll, stack and topple, while players and characters stay upright.
+// Also: joints (hinges, ropes, springs, sliders, welds), cars, explosions, collision events, raycasts and a debug view.
+// The game page loads Rapier as the global RAPIER (vendor/rapier/rapier-game.js). Call loadPhysics() once before new Physics().
 import * as THREE from 'three';
 
-const V = () => new THREE.Vector3();
-const SLOP = 0.002, PERCENT = 0.85;
+let R = null;
+/** Loads the physics engine once (it unpacks and compiles its WebAssembly). */
+export async function loadPhysics() {
+  if (R) return R;
+  const lib = globalThis.RAPIER;
+  if (!lib) throw new Error('The physics engine is missing from this game page.');
+  if (typeof WebAssembly !== 'object') throw new Error('This browser cannot run the physics engine: it needs WebAssembly.');
+  if (!lib.__ready) { await lib.init(); lib.__ready = true; }
+  return (R = lib);
+}
+
+const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _s = new THREE.Vector3(), _m = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _e = new THREE.Euler();
+const T = { x: 0, y: 0, z: 0 }, Q = { x: 0, y: 0, z: 0, w: 1 }, N = { x: 0, y: 0, z: 0 }; // reused Rapier read targets
+const xyz = (v) => ({ x: v.x, y: v.y, z: v.z });
+const near = (a, b, e = 1e-6) => Math.abs(a.x - b.x) <= e && Math.abs(a.y - b.y) <= e && Math.abs(a.z - b.z) <= e;
+const nearQ = (a, b) => Math.abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) >= 1 - 1e-10;
+const SMALL = 0.6; // bodies smaller than this get continuous collision detection, so fast ones never pass through walls
 
 export class Body {
-  constructor(obj, o = {}) {
-    this.obj = obj; this.type = o.type || 'static'; this.shape = o.shape || 'auto';
+  constructor(phys, obj, o = {}) {
+    this.phys = phys; this.obj = obj;
+    this.type = o.type || 'static'; // static | dynamic | kinematic
+    this.shape = o.shape || 'auto'; // auto | box | sphere | capsule | cylinder | cone | hull | mesh | terrain
     this.mass = Math.max(0.01, +o.mass || 1); this.restitution = o.restitution ?? 0.05; this.friction = o.friction ?? 0.6;
     this.trigger = !!o.trigger; this.gravityScale = o.gravityScale ?? 1; this.damping = o.damping ?? 0.05;
-    this.velocity = V(); this.onGround = false; this.ground = null; this.groundNormal = new THREE.Vector3(0, 1, 0); this.enabled = true;
-    this.local = { center: V(), half: new THREE.Vector3(0.5, 0.5, 0.5), radius: 0.5, halfLen: 0, hf: null };
-    this.w = { center: V(), axes: [V(), V(), V()], half: V(), r: 0, a: V(), b: V(), min: V(), max: V(), inv: new THREE.Matrix4(), sy: 1 };
-    this.lastPos = V(); this.kVel = V(); this.id = ++Body.count; this.userData = {};
+    this.upright = !!o.upright; // never tips over (players, characters, chasers)
+    this.ccd = o.ccd ?? null; // null: decided by size
+    this.grip = null; // walkers: 1 = stand firm, 0 = glide (their own movement code sets the speed)
+    this.velocity = new THREE.Vector3(); this.angularVelocity = new THREE.Vector3();
+    this.enabled = true; this.userData = {}; this.id = ++Body.count;
+    this.rb = null; this.colliders = []; this.kind = null; this.size = new THREE.Vector3(1, 1, 1);
+    this._p = new THREE.Vector3(); this._q = new THREE.Quaternion(); this._v = new THREE.Vector3(); this._w = new THREE.Vector3();
+    this._scale = new THREE.Vector3(1, 1, 1); this._lp = new THREE.Vector3(); this._lq = new THREE.Quaternion(); this._ls = new THREE.Vector3(1, 1, 1);
+    this._p0 = new THREE.Vector3(); this._q0 = new THREE.Quaternion(); this._m0 = new THREE.Matrix4(); this._m1 = new THREE.Matrix4();
+    this._groundFrame = -1; this._ground = null; this._groundNormal = new THREE.Vector3(0, 1, 0);
+    this._enabledSent = true; this._gs = this.gravityScale; this._gripSent = null; this._moving = false;
+    this._vPrev = new THREE.Vector3(); this._wPrev = new THREE.Vector3(); this._gv = new THREE.Vector3(); this._carried = -1;
   }
   get invMass() { return this.type === 'dynamic' && this.enabled ? 1 / this.mass : 0; }
+  /** Standing on something (worked out on demand, once per frame). */
+  get onGround() { this.phys._groundOf(this); return !!this._ground; }
+  get ground() { this.phys._groundOf(this); return this._ground; }
+  get groundNormal() { this.phys._groundOf(this); return this._groundNormal; }
+  /** How fast the ground under it is moving (a moving platform, a spinning disc, a car roof), so walkers can ride along. */
+  get groundVelocity() { const g = this.ground; return g ? this.phys.pointVelocity(g, this.obj.position, this._gv) : this._gv.set(0, 0, 0); }
+  get sleeping() { return !!this.rb?.isSleeping(); }
+  /** A sudden push. With a point (in the world), it also makes the body spin. */
+  applyImpulse(impulse, point) {
+    if (this.type !== 'dynamic' || !this.rb) return;
+    this.velocity.addScaledVector(impulse, 1 / this.mass);
+    if (point && !this.upright) { const com = this.rb.worldCom(); const r = _v2.set(point.x - com.x, point.y - com.y, point.z - com.z); this.rb.applyTorqueImpulse(xyz(r.cross(impulse)), true); }
+    this.rb.wakeUp();
+  }
+  /** A steady push for this frame (call it every frame, like a rocket engine). */
+  applyForce(force) { if (this.type !== 'dynamic' || !this.rb) return; this.rb.addForce(xyz(force), true); this.phys._forced.add(this); }
+  /** Spin it: a sudden twist around the x, y and z axes. */
+  applyTorqueImpulse(t) { if (this.type !== 'dynamic' || !this.rb || this.upright) return; this.rb.applyTorqueImpulse(xyz(t), true); }
+  applyTorque(t) { if (this.type !== 'dynamic' || !this.rb || this.upright) return; this.rb.addTorque(xyz(t), true); this.phys._forced.add(this); }
+  wake() { this.rb?.wakeUp(); }
+  /** Rebuild the collision shape (after a model loads or the object changes size). */
+  rebuild() { this.phys._colliders(this); }
 }
 Body.count = 0;
 
-/** Measure an object's collision shape in its local space. shape: auto | box | sphere | capsule | terrain */
-export function measureShape(body) {
-  const obj = body.obj; obj.updateMatrixWorld(true);
-  const box = new THREE.Box3(); const inv = new THREE.Matrix4().copy(obj.matrixWorld).invert(); const tmp = new THREE.Box3(); const m = new THREE.Matrix4();
-  obj.traverse((x) => { if (x.isMesh && x.geometry && !x.userData.helper) { if (!x.geometry.boundingBox) x.geometry.computeBoundingBox(); tmp.copy(x.geometry.boundingBox).applyMatrix4(m.multiplyMatrices(inv, x.matrixWorld)); box.union(tmp); } });
-  if (box.isEmpty()) box.set(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5));
-  const g = obj.isMesh ? obj.geometry : null; let kind = body.shape;
-  if (kind === 'auto' || !kind) kind = g?.userData?.heightfield ? 'terrain' : g?.type === 'SphereGeometry' || g?.type === 'IcosahedronGeometry' ? 'sphere' : g?.type === 'CapsuleGeometry' ? 'capsule' : 'box';
-  if (kind === 'terrain' && !g?.userData?.heightfield) kind = 'box';
-  const size = box.getSize(V()); const L = body.local;
-  box.getCenter(L.center); L.half.copy(size).multiplyScalar(0.5);
-  L.radius = kind === 'sphere' ? Math.max(size.x, size.y, size.z) / 2 : Math.max(size.x, size.z) / 2;
-  L.halfLen = kind === 'capsule' ? Math.max(0, size.y / 2 - L.radius) : 0; L.hf = kind === 'terrain' ? g.userData.heightfield : null;
-  body.shape = kind; return body;
-}
-
-function updateWorld(b) {
-  const o = b.obj; o.updateMatrixWorld(); const m = o.matrixWorld; const e = m.elements; const w = b.w; const L = b.local;
-  const sx = Math.hypot(e[0], e[1], e[2]) || 1, sy = Math.hypot(e[4], e[5], e[6]) || 1, sz = Math.hypot(e[8], e[9], e[10]) || 1;
-  w.center.copy(L.center).applyMatrix4(m); w.sy = sy;
-  w.axes[0].set(e[0] / sx, e[1] / sx, e[2] / sx); w.axes[1].set(e[4] / sy, e[5] / sy, e[6] / sy); w.axes[2].set(e[8] / sz, e[9] / sz, e[10] / sz);
-  if (b.shape === 'sphere') { w.r = L.radius * Math.max(sx, sy, sz); w.min.copy(w.center).subScalar(w.r); w.max.copy(w.center).addScalar(w.r); }
-  else if (b.shape === 'capsule') {
-    w.r = L.radius * Math.max(sx, sz); const hl = L.halfLen * sy;
-    w.a.copy(w.axes[1]).multiplyScalar(-hl).add(w.center); w.b.copy(w.axes[1]).multiplyScalar(hl).add(w.center);
-    w.min.copy(w.a).min(w.b).subScalar(w.r); w.max.copy(w.a).max(w.b).addScalar(w.r);
-  } else {
-    w.half.set(L.half.x * sx, L.half.y * sy, L.half.z * sz);
-    for (let k = 0; k < 3; k++) { const ext = Math.abs(w.axes[0].getComponent(k)) * w.half.x + Math.abs(w.axes[1].getComponent(k)) * w.half.y + Math.abs(w.axes[2].getComponent(k)) * w.half.z; w.min.setComponent(k, w.center.getComponent(k) - ext); w.max.setComponent(k, w.center.getComponent(k) + ext); }
-    if (b.shape === 'terrain') w.inv.copy(m).invert();
-  }
-}
-
-/* ---------------- Narrow phase. Each returns { n (pointing from B to A), d (depth) } or null ---------------- */
-const _d = V(), _q = V(), _t = V(), _p = V();
-function closestOnBox(p, w, out) {
-  _d.subVectors(p, w.center); out.copy(w.center);
-  for (let i = 0; i < 3; i++) { const h = w.half.getComponent(i); let dist = _d.dot(w.axes[i]); dist = dist > h ? h : dist < -h ? -h : dist; out.addScaledVector(w.axes[i], dist); }
-  return out;
-}
-function sphereBox(c, r, w) {
-  closestOnBox(c, w, _q); const diff = V().subVectors(c, _q); const dist = diff.length();
-  if (dist > r) return null;
-  if (dist > 1e-6) return { n: diff.multiplyScalar(1 / dist), d: r - dist };
-  // Center inside the box: push out through the nearest face.
-  _d.subVectors(c, w.center); let best = Infinity, n = null;
-  for (let i = 0; i < 3; i++) { const p = _d.dot(w.axes[i]); const pen = w.half.getComponent(i) - Math.abs(p); if (pen < best) { best = pen; n = w.axes[i].clone().multiplyScalar(p < 0 ? -1 : 1); } }
-  return { n, d: best + r };
-}
-function sphereSphere(c1, r1, c2, r2) {
-  const diff = V().subVectors(c1, c2); const dist = diff.length(); if (dist >= r1 + r2) return null;
-  return { n: dist > 1e-6 ? diff.multiplyScalar(1 / dist) : new THREE.Vector3(0, 1, 0), d: r1 + r2 - dist };
-}
-function closestOnSegment(a, b, p, out) { const ab = _t.subVectors(b, a); const L = ab.lengthSq(); const t = L < 1e-12 ? 0 : Math.max(0, Math.min(1, _p.subVectors(p, a).dot(ab) / L)); return out.copy(a).addScaledVector(ab, t); }
-function capsulePointNear(w, target, out) { return closestOnSegment(w.a, w.b, target, out); }
-function capsuleBox(wc, wb) {
-  const pt = V().addVectors(wc.a, wc.b).multiplyScalar(0.5); const q = V();
-  for (let k = 0; k < 4; k++) { closestOnBox(pt, wb, q); capsulePointNear(wc, q, pt); }
-  return sphereBox(pt, wc.r, wb);
-}
-function segSeg(p1, q1, p2, q2) {
-  const d1 = V().subVectors(q1, p1), d2 = V().subVectors(q2, p2), r = V().subVectors(p1, p2);
-  const a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r); let s = 0, t = 0;
-  if (a <= 1e-9 && e <= 1e-9) return [p1.clone(), p2.clone()];
-  if (a <= 1e-9) t = Math.max(0, Math.min(1, f / e));
-  else { const c = d1.dot(r); if (e <= 1e-9) s = Math.max(0, Math.min(1, -c / a)); else { const bb = d1.dot(d2), den = a * e - bb * bb; s = den !== 0 ? Math.max(0, Math.min(1, (bb * f - c * e) / den)) : 0; t = (bb * s + f) / e; if (t < 0) { t = 0; s = Math.max(0, Math.min(1, -c / a)); } else if (t > 1) { t = 1; s = Math.max(0, Math.min(1, (bb - c) / a)); } } }
-  return [p1.clone().addScaledVector(d1, s), p2.clone().addScaledVector(d2, t)];
-}
-function boxBox(A, B) {
-  const T = V().subVectors(A.center, B.center); let best = Infinity, bestAxis = null;
-  const test = (L, bias) => {
-    const len = L.length(); if (len < 1e-6) return true; L.multiplyScalar(1 / len);
-    const ra = A.half.x * Math.abs(A.axes[0].dot(L)) + A.half.y * Math.abs(A.axes[1].dot(L)) + A.half.z * Math.abs(A.axes[2].dot(L));
-    const rb = B.half.x * Math.abs(B.axes[0].dot(L)) + B.half.y * Math.abs(B.axes[1].dot(L)) + B.half.z * Math.abs(B.axes[2].dot(L));
-    const dist = T.dot(L); const overlap = ra + rb - Math.abs(dist); if (overlap < 0) return false;
-    if (overlap * bias < best) { best = overlap * bias; bestAxis = L.clone().multiplyScalar(dist < 0 ? -1 : 1); bestAxis.overlap = overlap; }
-    return true;
+/* ---------------- Measuring shapes ---------------- */
+/** Meshes that belong to this object (not to other objects parented under it), with their transform relative to it. */
+function ownMeshes(obj) {
+  obj.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(obj.matrixWorld).invert(); const out = []; const id = obj.userData.id;
+  const walk = (o) => {
+    if (o !== obj && o.userData.rec && o.userData.id !== id) return;
+    if (o.isMesh && o.geometry?.attributes?.position && !o.userData.helper) out.push({ mesh: o, rel: new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld) });
+    for (const c of o.children) walk(c);
   };
-  for (let i = 0; i < 3; i++) if (!test(A.axes[i].clone(), 1)) return null;
-  for (let i = 0; i < 3; i++) if (!test(B.axes[i].clone(), 1)) return null;
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) if (!test(V().crossVectors(A.axes[i], B.axes[j]), 1.15)) return null;
-  return bestAxis ? { n: bestAxis, d: bestAxis.overlap } : null;
+  walk(obj); return out;
 }
-// Height of a terrain body under a world point (x, z), with a normal. Returns null outside the terrain.
-function terrainAt(tb, x, z) {
-  const w = tb.w; const hf = tb.local.hf; const p = V().set(x, 0, z).applyMatrix4(w.inv);
-  const gx = (p.x / hf.size + 0.5) * hf.seg, gz = (p.z / hf.size + 0.5) * hf.seg; if (gx < 0 || gz < 0 || gx > hf.seg || gz > hf.seg) return null;
-  const N = hf.seg + 1; const H = (i, j) => hf.data[Math.min(hf.seg, Math.max(0, j)) * N + Math.min(hf.seg, Math.max(0, i))];
-  const i = Math.floor(gx), j = Math.floor(gz), fx = gx - i, fz = gz - j;
-  const h = (H(i, j) * (1 - fx) + H(i + 1, j) * fx) * (1 - fz) + (H(i, j + 1) * (1 - fx) + H(i + 1, j + 1) * fx) * fz;
-  const cell = hf.size / hf.seg; const dhdx = (H(i + 1, j) - H(i - 1, j)) / (2 * cell), dhdz = (H(i, j + 1) - H(i, j - 1)) / (2 * cell);
-  const world = V().set(p.x, h, p.z).applyMatrix4(tb.obj.matrixWorld); const n = new THREE.Vector3(-dhdx * w.sy, 1, -dhdz * w.sy).normalize();
-  return { y: world.y, n };
+function boundsOf(parts) {
+  const box = new THREE.Box3(), tb = new THREE.Box3();
+  for (const { mesh, rel } of parts) { const g = mesh.geometry; if (!g.boundingBox) g.computeBoundingBox(); tb.copy(g.boundingBox).applyMatrix4(rel); box.union(tb); }
+  if (box.isEmpty()) box.set(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5));
+  return box;
 }
-function vsTerrain(A, T) {
-  const w = A.w; let bottom, cx = w.center.x, cz = w.center.z;
-  if (A.shape === 'sphere') bottom = w.center.y - w.r;
-  else if (A.shape === 'capsule') { const low = w.a.y < w.b.y ? w.a : w.b; bottom = low.y - w.r; cx = low.x; cz = low.z; }
-  else bottom = w.min.y;
-  const g = terrainAt(T, cx, cz); if (!g || bottom >= g.y) return null;
-  return { n: g.n, d: (g.y - bottom) * g.n.y };
+/** Every vertex (scaled into body space), at most `limit` of them (evenly sampled), and the triangles when asked. */
+function pointsOf(parts, s, { limit = Infinity, tris = false } = {}) {
+  let total = 0; for (const p of parts) total += p.mesh.geometry.attributes.position.count;
+  const step = tris ? 1 : Math.max(1, Math.ceil(total / limit));
+  const pts = []; const idx = []; let base = 0;
+  for (const { mesh, rel } of parts) {
+    const g = mesh.geometry, pos = g.attributes.position;
+    for (let i = 0; i < pos.count; i += step) { _v.fromBufferAttribute(pos, i).applyMatrix4(rel).multiply(s); pts.push(_v.x, _v.y, _v.z); }
+    if (tris) { if (g.index) { const a = g.index.array; for (let i = 0; i < a.length; i++) idx.push(a[i] + base); } else for (let i = 0; i < pos.count; i++) idx.push(base + i); base += pos.count; }
+  }
+  return { pts: new Float32Array(pts), idx: new Uint32Array(idx) };
 }
-function collide(A, B) {
-  const a = A.w, b = B.w, sa = A.shape, sb = B.shape;
-  if (sb === 'terrain') return sa === 'terrain' ? null : vsTerrain(A, B);
-  if (sa === 'terrain') { const c = vsTerrain(B, A); if (c) c.n.negate(); return c; }
-  if (sa === 'sphere' && sb === 'sphere') return sphereSphere(a.center, a.r, b.center, b.r);
-  if (sa === 'sphere' && sb === 'box') return sphereBox(a.center, a.r, b);
-  if (sa === 'box' && sb === 'sphere') { const c = sphereBox(b.center, b.r, a); if (c) c.n.negate(); return c; }
-  if (sa === 'capsule' && sb === 'box') return capsuleBox(a, b);
-  if (sa === 'box' && sb === 'capsule') { const c = capsuleBox(b, a); if (c) c.n.negate(); return c; }
-  if (sa === 'capsule' && sb === 'sphere') { const p = capsulePointNear(a, b.center, V()); return sphereSphere(p, a.r, b.center, b.r); }
-  if (sa === 'sphere' && sb === 'capsule') { const p = capsulePointNear(b, a.center, V()); return sphereSphere(a.center, a.r, p, b.r); }
-  if (sa === 'capsule' && sb === 'capsule') { const [p, q] = segSeg(a.a, a.b, b.a, b.b); return sphereSphere(p, a.r, q, b.r); }
-  return boxBox(a, b);
+function autoKind(b, parts) {
+  const g = b.obj.isMesh ? b.obj.geometry : null; const t = g?.type, p = g?.parameters || {};
+  if (g?.userData?.heightfield) return 'terrain';
+  if (t === 'SphereGeometry') return 'sphere';
+  if (t === 'CapsuleGeometry') return 'capsule';
+  if (t === 'IcosahedronGeometry') return (p.detail ?? 0) >= 2 ? 'sphere' : b.trigger ? 'sphere' : 'hull';
+  if (t === 'ConeGeometry') return 'cone';
+  if (t === 'CylinderGeometry') return Math.abs(p.radiusTop - p.radiusBottom) < 1e-3 ? 'cylinder' : p.radiusTop < 1e-3 ? 'cone' : 'hull';
+  if (t === 'BoxGeometry' || t === 'RoundedBoxGeometry' || t === 'PlaneGeometry') return 'box';
+  if (b.trigger || !parts.length) return 'box'; // trigger areas are the space around the object (you pass through a ring's hole)
+  return b.type === 'dynamic' ? 'hull' : 'mesh';
 }
 
-/* ---------------- World ---------------- */
+/* ---------------- The physics world ---------------- */
 export class Physics {
   constructor({ gravity = -9.81 } = {}) {
-    this.bodies = []; this.gravity = new THREE.Vector3(0, gravity, 0);
-    this.pairs = new Map(); // key -> {a, b, trigger} from the last step
+    if (!R) throw new Error('Call loadPhysics() before making a physics world.');
+    this.gravity = new THREE.Vector3(0, gravity, 0);
+    this.world = new R.World({ x: 0, y: gravity, z: 0 });
+    this.world.numSolverIterations = 8; // steadier stacks
+    this.queue = new R.EventQueue(false);
+    this.bodies = []; this.byCollider = new Map(); this.joints = []; this.vehicles = [];
+    this.frame = 0; this._forced = new Set(); this._movers = []; this._stopped = []; this._evs = []; this._anchors = [];
     this.onCollision = null; this.onTrigger = null; this.onTriggerExit = null;
+    this.stats = { bodies: 0, awake: 0, ms: 0 };
   }
-  add(obj, opts) { const b = measureShape(new Body(obj, opts)); updateWorld(b); b.lastPos.copy(obj.position); this.bodies.push(b); obj.userData.body = b; return b; }
-  remove(b) { const i = this.bodies.indexOf(b); if (i >= 0) this.bodies.splice(i, 1); if (b.obj.userData.body === b) delete b.obj.userData.body; for (const [k, p] of this.pairs) if (p.a === b || p.b === b) this.pairs.delete(k); }
+
+  add(obj, opts = {}) {
+    const b = new Body(this, obj, opts);
+    // Moving bodies are simulated in world space: take them out of a parent object, keeping where they are.
+    if (b.type === 'dynamic' && obj.parent && !obj.parent.isScene) { let root = obj; while (root.parent) root = root.parent; if (root.isScene) root.attach(obj); }
+    obj.updateMatrixWorld(true); obj.matrixWorld.decompose(_v, _q, _s);
+    const desc = b.type === 'dynamic' ? R.RigidBodyDesc.dynamic() : b.type === 'kinematic' ? R.RigidBodyDesc.kinematicPositionBased() : R.RigidBodyDesc.fixed();
+    desc.setTranslation(_v.x, _v.y, _v.z).setRotation({ x: _q.x, y: _q.y, z: _q.z, w: _q.w });
+    if (b.type === 'dynamic') { desc.setLinearDamping(b.damping).setAngularDamping(0.25).setGravityScale(b.gravityScale); if (b.upright) desc.lockRotations(); }
+    b.rb = this.world.createRigidBody(desc);
+    b._p.copy(_v); b._q.copy(_q); b._p0.copy(_v); b._q0.copy(_q); b._m0.copy(obj.matrixWorld); b._m1.copy(obj.matrixWorld);
+    b._lp.copy(obj.position); b._lq.copy(obj.quaternion); b._ls.copy(obj.scale);
+    this._colliders(b);
+    if (b.type === 'dynamic') b.rb.enableCcd(b.ccd ?? Math.max(b.size.x, b.size.y, b.size.z) < SMALL);
+    this.bodies.push(b); obj.userData.body = b; return b;
+  }
+
+  /** (Re)build a body's collision shape from its object as it is now. */
+  _colliders(b) {
+    for (const c of b.colliders) { this.byCollider.delete(c.handle); this.world.removeCollider(c, false); }
+    b.colliders = [];
+    const o = b.obj; o.updateMatrixWorld(true); o.matrixWorld.decompose(_v, _q, _s);
+    const s = new THREE.Vector3(Math.max(1e-4, Math.abs(_s.x)), Math.max(1e-4, Math.abs(_s.y)), Math.max(1e-4, Math.abs(_s.z)));
+    b._scale.copy(s);
+    const parts = ownMeshes(o); const box = boundsOf(parts);
+    const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+    let kind = b.shape && b.shape !== 'auto' ? b.shape : autoKind(b, parts);
+    if (kind === 'terrain' && !o.geometry?.userData?.heightfield) kind = 'box';
+    if (kind === 'mesh' && b.type === 'dynamic') kind = 'hull'; // exact shapes cannot fall and spin; a wrapped shape can
+    const ws = size.clone().multiply(s); b.size.copy(ws);
+    let d = null; let centered = true;
+    if (kind === 'sphere') d = R.ColliderDesc.ball(Math.max(0.01, Math.max(ws.x, ws.y, ws.z) / 2));
+    else if (kind === 'capsule') { const r = Math.max(0.01, Math.max(ws.x, ws.z) / 2); d = R.ColliderDesc.capsule(Math.max(0.005, ws.y / 2 - r), r); }
+    else if (kind === 'cylinder') d = R.ColliderDesc.cylinder(Math.max(0.005, ws.y / 2), Math.max(0.01, Math.max(ws.x, ws.z) / 2));
+    else if (kind === 'cone') d = R.ColliderDesc.cone(Math.max(0.005, ws.y / 2), Math.max(0.01, Math.max(ws.x, ws.z) / 2));
+    else if (kind === 'terrain') {
+      const hf = o.geometry.userData.heightfield; const n = hf.seg + 1; const h = new Float32Array(n * n);
+      for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) h[z + x * n] = hf.data[z * n + x]; // Rapier wants columns along x, rows along z
+      d = R.ColliderDesc.heightfield(hf.seg, hf.seg, h, { x: hf.size * s.x, y: s.y, z: hf.size * s.z }, R.HeightFieldFlags?.FIX_INTERNAL_EDGES);
+      centered = false;
+    } else if (kind === 'mesh') {
+      const { pts, idx } = pointsOf(parts, s, { tris: true });
+      if (idx.length / 3 <= 400000 && idx.length >= 3) { d = R.ColliderDesc.trimesh(pts, idx, R.TriMeshFlags.FIX_INTERNAL_EDGES); centered = false; }
+      else kind = 'box';
+    } else if (kind === 'hull') {
+      const { pts } = pointsOf(parts, s, { limit: 3000 });
+      d = pts.length >= 12 ? R.ColliderDesc.convexHull(pts) : null;
+      if (d) centered = false; else kind = 'box';
+    }
+    if (!d) {
+      kind = 'box'; const half = ws.clone().multiplyScalar(0.5);
+      // Flat things (a floor made from a plane) get some thickness below their surface, so nothing falls through.
+      const thin = ['x', 'y', 'z'].find((k) => ws[k] < 0.05);
+      if (thin && !b.trigger) {
+        const n = this._flatNormal(parts, thin); const extra = 0.25; half[thin] = (ws[thin] + extra) / 2;
+        c[thin] -= (n * extra) / 2 / s[thin];
+      }
+      d = R.ColliderDesc.cuboid(Math.max(0.005, half.x), Math.max(0.005, half.y), Math.max(0.005, half.z));
+    }
+    if (centered) d.setTranslation(c.x * s.x, c.y * s.y, c.z * s.z);
+    b.kind = kind;
+    d.setFriction(b.friction).setRestitution(b.restitution).setRestitutionCombineRule(R.CoefficientCombineRule.Max);
+    if (b.type === 'dynamic') d.setMass(b.mass);
+    if (b.trigger) d.setSensor(true).setActiveCollisionTypes(R.ActiveCollisionTypes.DEFAULT | R.ActiveCollisionTypes.KINEMATIC_FIXED);
+    d.setActiveEvents(R.ActiveEvents.COLLISION_EVENTS);
+    const col = this.world.createCollider(d, b.rb); b.colliders.push(col); this.byCollider.set(col.handle, b);
+    b._gripSent = null;
+  }
+  // Which way a flat part faces (+1 or -1 along the thin local axis), from its first vertex normal.
+  _flatNormal(parts, axis) {
+    for (const { mesh, rel } of parts) { const nrm = mesh.geometry.attributes.normal; if (!nrm) continue; _v.fromBufferAttribute(nrm, 0).transformDirection(rel); const k = _v[axis]; if (Math.abs(k) > 0.5) return Math.sign(k); }
+    return 1;
+  }
+
+  remove(b) {
+    if (!b?.rb) return;
+    for (const c of b.colliders) this.byCollider.delete(c.handle);
+    this.vehicles = this.vehicles.filter((v) => { if (v.body !== b) return true; this.world.removeVehicleController(v.ctrl); return false; });
+    this.joints = this.joints.filter((j) => { if (j.a !== b && j.b !== b) return true; if (j.anchor) { this.world.removeRigidBody(j.anchor); this._anchors = this._anchors.filter((x) => x !== j.anchor); } return false; }); // Rapier removes a body's joints with it
+    this.world.removeRigidBody(b.rb); b.rb = null; b.colliders = [];
+    const i = this.bodies.indexOf(b); if (i >= 0) this.bodies.splice(i, 1);
+    this._forced.delete(b);
+    if (b.obj.userData.body === b) delete b.obj.userData.body;
+  }
+
+  /** Change how a body behaves while the game runs: 'dynamic' (falls), 'kinematic' (moved by scripts) or 'static'. */
+  setType(b, type) {
+    if (!b?.rb || b.type === type) return;
+    if (type === 'dynamic' && b.obj.parent && !b.obj.parent.isScene) { let root = b.obj; while (root.parent) root = root.parent; if (root.isScene) { root.attach(b.obj); b._lp.copy(b.obj.position); b._lq.copy(b.obj.quaternion); } }
+    b.type = type;
+    b.rb.setBodyType(type === 'dynamic' ? R.RigidBodyType.Dynamic : type === 'kinematic' ? R.RigidBodyType.KinematicPositionBased : R.RigidBodyType.Fixed, true);
+    if (type === 'dynamic') {
+      for (const c of b.colliders) c.setMass(b.mass);
+      b.rb.lockRotations(b.upright, true); b.rb.setGravityScale(b.gravityScale, true); b.rb.setLinearDamping(b.damping); b.rb.setAngularDamping(0.25);
+      b._p.copy(b.obj.position); b._q.copy(b.obj.quaternion); b.velocity.set(0, 0, 0); b._v.set(0, 0, 0); b.angularVelocity.set(0, 0, 0); b._w.set(0, 0, 0);
+      b.rb.enableCcd(b.ccd ?? Math.max(b.size.x, b.size.y, b.size.z) < SMALL); b.rb.wakeUp();
+    }
+  }
+
   step(dt) {
     dt = Math.min(dt, 1 / 20); if (dt <= 0) return;
-    const subs = Math.max(1, Math.ceil(dt / (1 / 120))); const h = dt / subs; this._frac = 1 / subs;
-    const live = this.bodies.filter((b) => b.enabled);
-    for (const b of live) {
-      if (b.type === 'kinematic') { b.kVel.subVectors(b.obj.position, b.lastPos).multiplyScalar(1 / dt); b.delta = V().subVectors(b.obj.position, b.lastPos); }
-      if (b.type !== 'dynamic') updateWorld(b);
-      else { b.onGround = false; b.ground = null; }
+    const t0 = performance.now(); this.frame++;
+    const g = this.world.gravity; if (g.x !== this.gravity.x || g.y !== this.gravity.y || g.z !== this.gravity.z) this.world.gravity = xyz(this.gravity);
+    // 1) What scripts and animations changed this frame goes into the simulation.
+    this._movers.length = 0; this._stopped.length = 0;
+    for (const b of this.bodies) this._push(b, dt);
+    // 2) Simulate in small steps (moving platforms glide through each step).
+    const n = Math.max(1, Math.ceil(dt * 60 - 1e-6)), h = dt / n; this.world.timestep = h;
+    for (let k = 1; k <= n; k++) {
+      for (const b of this._movers) this._kinematicTarget(b, k / n);
+      for (const v of this.vehicles) v._update(h);
+      this.world.step(this.queue);
     }
-    const touching = new Map();
-    for (let s = 0; s < subs; s++) {
-      for (const b of live) if (b.type === 'dynamic') {
-        b.velocity.addScaledVector(this.gravity, b.gravityScale * h); b.velocity.multiplyScalar(Math.max(0, 1 - b.damping * h));
-        b.obj.position.addScaledVector(b.velocity, h); updateWorld(b);
-      }
-      // Broad phase: sweep and prune along x.
-      const order = live.slice().sort((p, q) => p.w.min.x - q.w.min.x);
-      for (let i = 0; i < order.length; i++) {
-        const A = order[i];
-        for (let j = i + 1; j < order.length; j++) {
-          const B = order[j]; if (B.w.min.x > A.w.max.x) break;
-          if (A.type !== 'dynamic' && B.type !== 'dynamic' && !(A.trigger && B.type === 'kinematic') && !(B.trigger && A.type === 'kinematic')) continue;
-          if (A.w.min.y > B.w.max.y || B.w.min.y > A.w.max.y || A.w.min.z > B.w.max.z || B.w.min.z > A.w.max.z) continue;
-          // Keep the dynamic body as A so normals point toward it.
-          const [P, Q] = A.type === 'dynamic' ? [A, B] : [B, A];
-          const c = collide(P, Q); if (!c || c.d <= 0) continue;
-          const key = P.id < Q.id ? P.id + ':' + Q.id : Q.id + ':' + P.id;
-          if (P.trigger || Q.trigger) { touching.set(key, { a: P, b: Q, trigger: true }); continue; }
-          touching.set(key, { a: P, b: Q, n: c.n.clone() });
-          this.resolve(P, Q, c, h);
-        }
-      }
-    }
-    // Events: enter (new pairs) and trigger exit.
-    for (const [k, p] of touching) if (!this.pairs.has(k)) { if (p.trigger) this.onTrigger?.(p.a.trigger ? p.a : p.b, p.a.trigger ? p.b : p.a); else this.onCollision?.(p.a, p.b, p.n); }
-    for (const [k, p] of this.pairs) if (!touching.has(k) && p.trigger) this.onTriggerExit?.(p.a.trigger ? p.a : p.b, p.a.trigger ? p.b : p.a);
-    this.pairs = touching;
-    for (const b of live) b.lastPos.copy(b.obj.position);
+    for (const b of this._forced) if (b.rb) { b.rb.resetForces(false); b.rb.resetTorques(false); } this._forced.clear();
+    if (this._movers.length || this._stopped.length) this._carryRiders(); // after the step: its contacts say who stands on what
+    // 3) Read where everything ended up.
+    let awake = 0;
+    for (const b of this.bodies) if (b.type === 'dynamic' && this._pull(b)) awake++;
+    for (const v of this.vehicles) v._afterStep();
+    // 4) Tell scripts what touched.
+    this._events();
+    this.stats.bodies = this.bodies.length; this.stats.awake = awake; this.stats.ms = performance.now() - t0;
   }
-  resolve(A, B, c, h) {
-    const ia = A.invMass, ib = B.invMass, sum = ia + ib; if (sum === 0) return;
-    const n = c.n; const corr = (Math.max(c.d - SLOP, 0) * PERCENT) / sum;
-    A.obj.position.addScaledVector(n, corr * ia); if (ib) B.obj.position.addScaledVector(n, -corr * ib);
-    if (n.y > 0.55) {
-      A.onGround = true; A.ground = B; A.groundNormal.copy(n);
-      // Ride moving platforms: carry the body sideways by the platform's motion (vertical motion comes from the contact).
-      if (B.type === 'kinematic' && B.delta) { A.obj.position.x += B.delta.x * this._frac; A.obj.position.z += B.delta.z * this._frac; }
+
+  _push(b, dt) {
+    const rb = b.rb; if (!rb) return;
+    if (b.enabled !== b._enabledSent) { rb.setEnabled(b.enabled); b._enabledSent = b.enabled; }
+    if (!b.enabled) return;
+    const o = b.obj;
+    if (b.type === 'dynamic') {
+      if (!near(o.scale, b._ls, 1e-5)) { b._ls.copy(o.scale); this._colliders(b); rb.wakeUp(); }
+      if (!near(o.position, b._p)) { rb.setTranslation(xyz(o.position), true); b._p.copy(o.position); }
+      if (!nearQ(o.quaternion, b._q)) { rb.setRotation({ x: o.quaternion.x, y: o.quaternion.y, z: o.quaternion.z, w: o.quaternion.w }, true); b._q.copy(o.quaternion); }
+      if (!near(b.velocity, b._v)) { rb.setLinvel(xyz(b.velocity), true); b._v.copy(b.velocity); }
+      if (!near(b.angularVelocity, b._w)) { rb.setAngvel(xyz(b.angularVelocity), true); b._w.copy(b.angularVelocity); }
+      if (b.gravityScale !== b._gs) { rb.setGravityScale(b.gravityScale, true); b._gs = b.gravityScale; }
+      if (b.grip !== b._gripSent && b.grip != null) {
+        for (const c of b.colliders) { c.setFriction(b.grip ? Math.max(1, b.friction) : 0); c.setFrictionCombineRule(b.grip ? R.CoefficientCombineRule.Max : R.CoefficientCombineRule.Min); }
+        b._gripSent = b.grip;
+      }
+      return;
     }
-    if (-n.y > 0.55 && B.type === 'dynamic') { B.onGround = true; B.ground = A; B.groundNormal.copy(n).negate(); }
-    const vbN = B.type === 'kinematic' ? B.kVel : B.velocity;
-    const vn = V().subVectors(A.velocity, vbN).dot(n);
-    let jn = 0;
-    if (vn < 0) { const e = -vn < 1.2 ? 0 : Math.max(A.restitution, B.restitution); jn = (-(1 + e) * vn) / sum; A.velocity.addScaledVector(n, jn * ia); if (ib) B.velocity.addScaledVector(n, -jn * ib); }
-    // Friction (Coulomb), including the resting weight so things stay put on slopes. Platforms carry explicitly, so friction uses their frame.
-    const rest = Math.max(0, -this.gravity.dot(n)) * h / sum; const mu = Math.sqrt(A.friction * B.friction);
-    const rv = B.type === 'dynamic' ? V().subVectors(A.velocity, B.velocity) : A.velocity.clone();
-    const tang = rv.addScaledVector(n, -rv.dot(n)); const tl = tang.length();
-    if (tl > 1e-6) { let jt = tl / sum; const maxF = mu * (jn + rest); if (jt > maxF) jt = maxF; tang.multiplyScalar(1 / tl); A.velocity.addScaledVector(tang, -jt * ia); if (ib) B.velocity.addScaledVector(tang, jt * ib); }
-    updateWorld(A); if (ib) updateWorld(B);
+    // Static and kinematic bodies follow their objects (scripts, behaviors and keyframes move them).
+    const parentMoved = o.parent && !o.parent.isScene; // its world transform may change with its parent
+    if (!parentMoved && near(o.position, b._lp) && nearQ(o.quaternion, b._lq) && near(o.scale, b._ls, 1e-5)) { if (b._moving) this._stopMoving(b); return; }
+    o.updateWorldMatrix(true, false);
+    if (parentMoved && b._m1.equals(o.matrixWorld)) { if (b._moving) this._stopMoving(b); return; }
+    const scaled = !near(o.scale, b._ls, 1e-5);
+    b._lp.copy(o.position); b._lq.copy(o.quaternion); b._ls.copy(o.scale);
+    b._m0.copy(b._m1); b._m1.copy(o.matrixWorld);
+    if (scaled) this._colliders(b);
+    // Something moved a solid object: from now on it pushes things out of its way.
+    if (rb.isFixed()) rb.setBodyType(R.RigidBodyType.KinematicPositionBased, true);
+    b._p0.copy(b._p); b._q0.copy(b._q); b._m1.decompose(b._p, b._q, _s);
+    b._vPrev.copy(b.velocity); b._wPrev.copy(b.angularVelocity);
+    b.velocity.subVectors(b._p, b._p0).multiplyScalar(1 / dt);
+    // Turning speed from the change in rotation (axis × angle per second).
+    _q.copy(b._q).multiply(_q2.copy(b._q0).invert()); if (_q.w < 0) { _q.x = -_q.x; _q.y = -_q.y; _q.z = -_q.z; _q.w = -_q.w; }
+    const half = Math.acos(Math.min(1, _q.w)), sin = Math.sin(half);
+    if (sin > 1e-8) b.angularVelocity.set(_q.x, _q.y, _q.z).multiplyScalar((2 * half) / sin / dt); else b.angularVelocity.set(0, 0, 0);
+    b._moving = true; this._movers.push(b);
   }
-  /** Nearest hit along a ray. Returns { body, point, normal, distance } or null. */
+  _stopMoving(b) { b._moving = false; b._vPrev.copy(b.velocity); b._wPrev.copy(b.angularVelocity); b.velocity.set(0, 0, 0); b.angularVelocity.set(0, 0, 0); b._m0.copy(b._m1); b._p0.copy(b._p); b._q0.copy(b._q); this._stopped.push(b); }
+  /** Velocity of a point that moves with a body (world space). */
+  pointVelocity(b, p, out = new THREE.Vector3()) {
+    if (!b?.rb) return out.set(0, 0, 0);
+    if (b.type === 'dynamic') { b.rb.linvel(T); out.set(T.x, T.y, T.z); b.rb.angvel(T); const c = b.rb.worldCom(); _v3.set(T.x, T.y, T.z).cross(_v2.set(p.x - c.x, p.y - c.y, p.z - c.z)); return out.add(_v3); }
+    return out.copy(b.velocity).add(_v3.crossVectors(b.angularVelocity, _v2.subVectors(p, b._p)));
+  }
+  _kinematicTarget(b, t) {
+    _v.lerpVectors(b._p0, b._p, t); _q.slerpQuaternions(b._q0, b._q, t);
+    b.rb.setNextKinematicTranslation(xyz(_v)); b.rb.setNextKinematicRotation({ x: _q.x, y: _q.y, z: _q.z, w: _q.w });
+  }
+  // Things standing on a moving platform keep up with it: they take on every change in its speed (friction
+  // alone lets them slide off when it turns around), and walkers turn with it. Their own speed stays theirs.
+  _carryRiders() {
+    for (const list of [this._movers, this._stopped]) for (const p of list) {
+      if (p.trigger) continue;
+      let yaw = 0;
+      if (p.angularVelocity.lengthSq() || p._wPrev.lengthSq()) { _q.copy(p._q).multiply(_q2.copy(p._q0).invert()); yaw = _e.setFromQuaternion(_q, 'YXZ').y; }
+      for (const c of p.colliders) this.world.contactPairsWith(c, (other) => {
+        const r = this.byCollider.get(other.handle); if (!r || r.type !== 'dynamic' || r.trigger || !r.rb || r._carried === this.frame) return;
+        let on = false;
+        this.world.contactPair(c, other, (m, flipped) => { if (m.numContacts() < 1) return; const n = m.normal(N); const ny = flipped ? -n.y : n.y; if (ny > 0.55) on = true; }); // normal from the platform toward the rider
+        if (!on) return;
+        r._carried = this.frame;
+        const rp = r.obj.position; // change in the platform's velocity where the rider stands
+        _v.subVectors(p.velocity, p._vPrev).add(_v3.crossVectors(p.angularVelocity, _v2.subVectors(rp, p._p))).sub(_v3.crossVectors(p._wPrev, _v2.subVectors(rp, p._p0)));
+        if (_v.x || _v.z) { r.velocity.x += _v.x; r.velocity.z += _v.z; r.rb.setLinvel(xyz(r.velocity), true); r._v.copy(r.velocity); }
+        if (yaw && r.upright) r.obj.rotation.y += yaw;
+      });
+    }
+  }
+  _pull(b) {
+    const rb = b.rb; if (!rb || !b.enabled) return false;
+    if (rb.isSleeping()) { if (b._v.lengthSq() || b._w.lengthSq()) { b.velocity.set(0, 0, 0); b._v.set(0, 0, 0); b.angularVelocity.set(0, 0, 0); b._w.set(0, 0, 0); } return false; }
+    const o = b.obj; rb.translation(T); rb.rotation(Q);
+    o.position.set(T.x, T.y, T.z); if (!b.upright) o.quaternion.set(Q.x, Q.y, Q.z, Q.w);
+    b._p.copy(o.position); b._q.copy(o.quaternion);
+    rb.linvel(T); b.velocity.set(T.x, T.y, T.z); b._v.copy(b.velocity);
+    if (!b.upright) { rb.angvel(T); b.angularVelocity.set(T.x, T.y, T.z); b._w.copy(b.angularVelocity); }
+    return true;
+  }
+  _groundOf(b) {
+    if (b._groundFrame === this.frame) return; b._groundFrame = this.frame; b._ground = null;
+    if (!b.rb || b.type !== 'dynamic' || !b.enabled) return;
+    let best = 0.55;
+    for (const c of b.colliders) this.world.contactPairsWith(c, (other) => {
+      const g = this.byCollider.get(other.handle); if (!g || g.trigger) return;
+      this.world.contactPair(c, other, (m, flipped) => {
+        if (m.numContacts() < 1) return; let close = false;
+        for (let i = 0; i < m.numContacts(); i++) if (m.contactDist(i) < 0.06) { close = true; break; }
+        if (!close) return;
+        const n = m.normal(N); const k = flipped ? 1 : -1; // normal from the other thing toward this body
+        if (n.y * k > best) { best = n.y * k; b._ground = g; b._groundNormal.set(n.x * k, n.y * k, n.z * k); }
+      });
+    });
+  }
+  _events() {
+    const evs = this._evs; evs.length = 0;
+    this.queue.drainCollisionEvents((h1, h2, started) => { evs.push(h1, h2, started); });
+    for (let i = 0; i < evs.length; i += 3) {
+      const A = this.byCollider.get(evs[i]), B = this.byCollider.get(evs[i + 1]), started = evs[i + 2];
+      if (!A || !B || A === B || !A.rb || !B.rb) continue;
+      if (A.trigger || B.trigger) { const t = A.trigger ? A : B, o = t === A ? B : A; if (started) this.onTrigger?.(t, o); else this.onTriggerExit?.(t, o); continue; }
+      if (!started || !this.onCollision) continue;
+      const swap = A.type !== 'dynamic' && B.type === 'dynamic'; const P = swap ? B : A, Q2 = swap ? A : B;
+      const cp = this.world.getCollider(swap ? evs[i + 1] : evs[i]), cq = this.world.getCollider(swap ? evs[i] : evs[i + 1]);
+      const n = new THREE.Vector3(); let found = false;
+      if (cp && cq) this.world.contactPair(cp, cq, (m, flipped) => { if (found) return; const k = m.normal(N); const s = flipped ? 1 : -1; n.set(k.x * s, k.y * s, k.z * s); found = true; }); // from Q toward P
+      if (!found || !n.lengthSq()) n.subVectors(P.obj.position, Q2.obj.position).normalize();
+      this.onCollision(P, Q2, n);
+    }
+  }
+
+  /** Nearest hit along a ray: { body, point, normal, distance } or null. */
   raycast(origin, dir, maxDist = 100, { ignore, triggers = false } = {}) {
-    const d = dir.clone().normalize(); let best = null; const ray = new THREE.Ray(origin, d); const hit = V();
-    for (const b of this.bodies) {
-      if (!b.enabled || b === ignore || (b.trigger && !triggers)) continue; updateWorld(b); const w = b.w;
-      if (b.shape === 'terrain') {
-        let t = 0, prevAbove = true; const step = 0.25;
-        for (; t <= maxDist; t += step) { const p = ray.at(t, V()); const g = terrainAt(b, p.x, p.z); if (!g) continue; if (p.y < g.y) { prevAbove = false; break; } }
-        if (!prevAbove) { let lo = Math.max(0, t - step), hi = t; for (let k = 0; k < 12; k++) { const mid = (lo + hi) / 2; const p = ray.at(mid, V()); const g = terrainAt(b, p.x, p.z); if (g && p.y < g.y) hi = mid; else lo = mid; } const p = ray.at(hi, V()); const g = terrainAt(b, p.x, p.z); if (!best || hi < best.distance) best = { body: b, point: p, normal: g ? g.n : new THREE.Vector3(0, 1, 0), distance: hi }; }
-        continue;
-      }
-      let t = null, normal = null;
-      if (b.shape === 'sphere') { if (ray.intersectSphere(new THREE.Sphere(w.center, w.r), hit)) { t = hit.distanceTo(origin); normal = hit.clone().sub(w.center).normalize(); } }
-      else {
-        // OBB (capsules approximated by their box): intersect in the box's local frame.
-        const half = b.shape === 'capsule' ? new THREE.Vector3(w.r, w.a.distanceTo(w.b) / 2 + w.r, w.r) : w.half;
-        const rot = new THREE.Matrix4().makeBasis(w.axes[0], w.axes[1], w.axes[2]); const inv = rot.clone().transpose();
-        const lo = origin.clone().sub(w.center).applyMatrix4(inv), ld = d.clone().applyMatrix4(inv);
-        const lray = new THREE.Ray(lo, ld); const box = new THREE.Box3(half.clone().negate(), half.clone());
-        if (lray.intersectBox(box, hit)) { t = hit.distanceTo(lo); const ax = ['x', 'y', 'z'].map((k) => Math.abs(Math.abs(hit[k]) - half[k])); const k = ax.indexOf(Math.min(...ax)); const ln = new THREE.Vector3(); ln.setComponent(k, Math.sign(hit.getComponent(k)) || 1); normal = ln.applyMatrix4(rot); }
-      }
-      if (t != null && t <= maxDist && (!best || t < best.distance)) best = { body: b, point: ray.at(t, V()), normal, distance: t };
-    }
-    return best;
+    const d = _v.copy(dir); if (d.lengthSq() < 1e-12) return null; d.normalize();
+    const ray = new R.Ray(xyz(origin), xyz(d));
+    const hit = this.world.castRayAndGetNormal(ray, maxDist, true, triggers ? undefined : R.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, ignore?.rb || undefined);
+    if (!hit) return null; const b = this.byCollider.get(hit.collider.handle); if (!b) return null;
+    return { body: b, point: new THREE.Vector3(origin.x + d.x * hit.timeOfImpact, origin.y + d.y * hit.timeOfImpact, origin.z + d.z * hit.timeOfImpact), normal: new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z), distance: hit.timeOfImpact };
   }
+  /** Everything within `radius` of a point (solid things and trigger areas). */
+  overlapSphere(center, radius) {
+    const out = new Set(); const shape = new R.Ball(radius);
+    this.world.intersectionsWithShape(xyz(center), { x: 0, y: 0, z: 0, w: 1 }, shape, (c) => { const b = this.byCollider.get(c.handle); if (b) out.add(b); return true; });
+    return [...out];
+  }
+  /** Blast things away from a point. Returns the bodies it pushed. */
+  explode(center, radius = 5, force = 12) {
+    const hit = [];
+    for (const b of this.bodies) {
+      if (b.type !== 'dynamic' || !b.rb || !b.enabled || b.trigger) continue;
+      const d = _v.subVectors(b.obj.position, center); const dist = d.length(); if (dist > radius) continue;
+      const k = (1 - dist / radius) * force * b.mass; if (dist < 1e-3) d.set(0, 1, 0); else d.multiplyScalar(1 / dist);
+      d.y += 0.35; d.normalize();
+      const point = b.obj.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.3).multiply(b.size));
+      b.applyImpulse(d.multiplyScalar(k), point); hit.push(b);
+    }
+    return hit;
+  }
+
+  /**
+   * Connect two bodies (or a body and the world, b = null) with a joint at a world point.
+   * spec: { type: 'hinge' | 'ball' | 'fixed' | 'spring' | 'rope' | 'slider', point (world Vector3), axis (world Vector3),
+   *         limits: [min, max] (degrees for hinges, units for sliders), length, stiffness, damping, motor (speed) }
+   */
+  addJoint(a, b, spec = {}) {
+    if (!a?.rb) return null;
+    const type = spec.type || 'ball', stretchy = type === 'spring' || type === 'rope';
+    const pA = spec.point ? spec.point.clone() : a.obj.position.clone(); // where it holds on to body a
+    const pB = stretchy && spec.point2 ? spec.point2.clone() : pA.clone(); // where it holds on to the other body (or the world)
+    let other = b;
+    if (!other) { // a fixed anchor in the world, turned like body a so hinge axes line up
+      const rb = this.world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(pB.x, pB.y, pB.z).setRotation(a.rb.rotation()));
+      other = { rb, anchor: true }; this._anchors.push(rb);
+    }
+    const local = (body, p) => { const t = body.rb.translation(), r = body.rb.rotation(); return _v2.set(p.x - t.x, p.y - t.y, p.z - t.z).applyQuaternion(_q.set(r.x, r.y, r.z, r.w).invert()).clone(); };
+    const a1 = local(a, pA), a2 = local(other, pB);
+    const ra = a.rb.rotation(); const axis = (spec.axis || new THREE.Vector3(0, 1, 0)).clone().normalize().applyQuaternion(_q.set(ra.x, ra.y, ra.z, ra.w).invert());
+    let data;
+    if (type === 'hinge') data = R.JointData.revolute(xyz(a1), xyz(a2), xyz(axis));
+    else if (type === 'slider') data = R.JointData.prismatic(xyz(a1), xyz(a2), xyz(axis));
+    else if (type === 'fixed') { const r2 = other.rb.rotation(); const f2 = new THREE.Quaternion(r2.x, r2.y, r2.z, r2.w).invert().multiply(new THREE.Quaternion(ra.x, ra.y, ra.z, ra.w)); data = R.JointData.fixed(xyz(a1), { x: 0, y: 0, z: 0, w: 1 }, xyz(a2), { x: f2.x, y: f2.y, z: f2.z, w: f2.w }); }
+    else if (stretchy) {
+      const len = spec.length ?? Math.max(0.05, pA.distanceTo(pB));
+      data = type === 'rope' ? R.JointData.rope(len, xyz(a1), xyz(a2)) : R.JointData.spring(len, spec.stiffness ?? 40, spec.damping ?? 2, xyz(a1), xyz(a2));
+    } else data = R.JointData.spherical(xyz(a1), xyz(a2));
+    const j = this.world.createImpulseJoint(data, a.rb, other.rb, true);
+    if ((type === 'hinge' || type === 'slider') && spec.limits && j.setLimits) { const k = type === 'hinge' ? Math.PI / 180 : 1; j.setLimits(spec.limits[0] * k, spec.limits[1] * k); }
+    if ((type === 'hinge' || type === 'slider') && spec.motor && j.configureMotorVelocity) j.configureMotorVelocity(type === 'hinge' ? spec.motor * Math.PI / 180 : spec.motor, 0.8);
+    const rec = { joint: j, a, b: b || null, type, anchor: other.anchor ? other.rb : null };
+    this.joints.push(rec); return rec;
+  }
+  removeJoint(rec) {
+    if (!rec) return; const i = this.joints.indexOf(rec); if (i >= 0) this.joints.splice(i, 1);
+    try { if (rec.joint.isValid?.() !== false) this.world.removeImpulseJoint(rec.joint, true); } catch { /* already gone with its body */ }
+    if (rec.anchor) { try { this.world.removeRigidBody(rec.anchor); } catch { /* ignore */ } this._anchors = this._anchors.filter((x) => x !== rec.anchor); }
+  }
+
+  /** Turn a body into a car: four wheels with suspension. Returns a Vehicle. */
+  addVehicle(body, opts) { if (!body?.rb || body.type !== 'dynamic') return null; const v = new Vehicle(this, body, opts); this.vehicles.push(v); return v; }
+
+  /** Lines that outline every collision shape (for the debug view). */
+  debugLines() { return this.world.debugRender(); }
+
+  dispose() { try { this.queue.free(); } catch { /* ignore */ } try { this.world.free(); } catch { /* ignore */ } this.bodies = []; this.byCollider.clear(); this.vehicles = []; this.joints = []; }
+}
+
+/* ---------------- Cars ---------------- */
+export class Vehicle {
+  constructor(phys, body, o = {}) {
+    this.phys = phys; this.body = body; this.throttle = 0; this.steer = 0; this.brake = 0;
+    this.maxSteer = (o.steer ?? 32) * Math.PI / 180; this.accel = o.accel ?? 14; this.topSpeed = o.topSpeed ?? 28; this.grip = o.grip ?? 2.2;
+    const ctrl = phys.world.createVehicleController(body.rb); this.ctrl = ctrl;
+    ctrl.indexUpAxis = 1; ctrl.setIndexForwardAxis = 2; // the car's front is its +z side
+    // Wheels at the corners of its lower half.
+    const sz = body.size, parts = ownMeshes(body.obj), box = boundsOf(parts), c = box.getCenter(new THREE.Vector3()).multiply(body._scale);
+    const r = o.wheelRadius ?? Math.min(0.6, Math.max(0.18, sz.y * 0.42));
+    const rest = o.suspension ?? Math.max(0.12, sz.y * 0.3);
+    const hx = sz.x / 2 * 0.92, hz = sz.z / 2 * 0.68, y = c.y - sz.y * 0.2;
+    this.wheels = [[-hx, hz, true], [hx, hz, true], [-hx, -hz, false], [hx, -hz, false]].map(([x, z, front], i) => {
+      ctrl.addWheel({ x: c.x + x, y, z: c.z + z }, { x: 0, y: -1, z: 0 }, { x: -1, y: 0, z: 0 }, rest, r);
+      ctrl.setWheelSuspensionStiffness(i, 30); ctrl.setWheelSuspensionCompression(i, 2.4); ctrl.setWheelSuspensionRelaxation(i, 3.2);
+      ctrl.setWheelMaxSuspensionTravel(i, rest * 1.5); ctrl.setWheelFrictionSlip(i, this.grip); ctrl.setWheelSideFrictionStiffness(i, 1);
+      ctrl.setWheelMaxSuspensionForce(i, body.mass * 200);
+      return { front, radius: r, x: c.x + x, y, z: c.z + z, rest, spin: 0 };
+    });
+    body.rb.setAngularDamping(1.2); body.rb.setLinearDamping(0.12);
+  }
+  /** Forward speed in meters per second (negative when reversing). */
+  get speed() {
+    const rb = this.body.rb; if (!rb || rb.isSleeping()) return 0;
+    rb.linvel(T); rb.rotation(Q); _v.set(0, 0, 1).applyQuaternion(_q.set(Q.x, Q.y, Q.z, Q.w));
+    return T.x * _v.x + T.y * _v.y + T.z * _v.z;
+  }
+  /** throttle and steer from -1 to 1; brake 0 to 1 */
+  control(throttle = 0, steer = 0, brake = 0) { this.throttle = Math.max(-1, Math.min(1, throttle)); this.steer = Math.max(-1, Math.min(1, steer)); this.brake = Math.max(0, Math.min(1, brake)); if (throttle || steer) this.body.rb.wakeUp(); }
+  _update(h) {
+    const m = this.body.mass, ctrl = this.ctrl, sp = this.speed;
+    const limit = Math.abs(sp) > this.topSpeed && Math.sign(sp) === Math.sign(this.throttle) ? 0 : 1;
+    const reversing = this.throttle < 0 && sp > 1; // pressing back while rolling forward brakes first
+    const force = reversing ? 0 : this.throttle * m * this.accel * 0.5 * limit;
+    const steer = this.steer * this.maxSteer * (1 / (1 + Math.abs(sp) * 0.04));
+    const brake = (this.brake + (reversing ? 1 : 0) + (!this.throttle && !this.brake ? 0.04 : 0)) * m * 0.12;
+    this.wheels.forEach((w, i) => {
+      ctrl.setWheelEngineForce(i, w.front ? 0 : force);
+      ctrl.setWheelSteering(i, w.front ? steer : 0);
+      ctrl.setWheelBrake(i, brake);
+    });
+    ctrl.updateVehicle(h);
+  }
+  _afterStep() { this.wheels.forEach((w, i) => { w.spin = this.ctrl.wheelRotation(i) || 0; w.steer = this.ctrl.wheelSteering(i) || 0; w.len = this.ctrl.wheelSuspensionLength(i) ?? w.rest; w.contact = this.ctrl.wheelIsInContact(i); }); }
+  /** Where wheel i is in the car's own space, and how it is turned (for drawing it). */
+  wheelLocal(i, pos, quat) {
+    const w = this.wheels[i]; pos.set(w.x, w.y - (w.len ?? w.rest), w.z);
+    quat.setFromEuler(new THREE.Euler(w.spin, w.steer || 0, 0, 'YXZ')); return w;
+  }
+  get onGround() { return this.wheels.some((w) => w.contact); }
 }
