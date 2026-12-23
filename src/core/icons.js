@@ -22,6 +22,16 @@ const CUSTOM = {
   'sticky-note': '<path d="M5 3h14a2 2 0 0 1 2 2v9.5L14.5 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 21v-5a1.5 1.5 0 0 1 1.5-1.5H21"/>',
   printer: '<path d="M6.5 9V3.5h11V9"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v6.5H7z"/><path d="M17.5 12h.01"/>',
   redact: '<rect x="3" y="5" width="18" height="5.5" rx="1"/><path d="M6 7.75h12" stroke-width="3.2"/><path d="M3 15h8M3 19h13M14.5 15H21"/>',
+  // chart types for Enterprise Data
+  'chart-bar': '<path d="M3 3v18h18"/><path d="M7 7.5h10"/><path d="M7 12h6.5"/><path d="M7 16.5h12"/>',
+  'chart-bubble': '<path d="M3 3v18h18"/><circle cx="9" cy="14.5" r="2.5"/><circle cx="16" cy="9" r="3.5"/><circle cx="17.5" cy="16.5" r="1.5"/>',
+  'chart-segmented': '<rect x="2.5" y="8" width="8.5" height="8" rx="1.5"/><rect x="12.5" y="8" width="5" height="8" rx="1.5"/><rect x="19" y="8" width="2.5" height="8" rx="1"/>',
+  'chart-donut': '<path d="M12 3a9 9 0 1 1-9 9"/><path d="M12 3a9 9 0 0 0-9 9h4.5A4.5 4.5 0 0 1 12 7.5z"/><circle cx="12" cy="12" r="4.5"/>',
+  'chart-treemap': '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/><path d="M12 12.5h9"/><path d="M16.5 12.5V21"/>',
+  'chart-histogram': '<path d="M3 3v18h18"/><path d="M6.5 21v-4h3v4"/><path d="M9.5 21V9h3v12"/><path d="M12.5 21v-8h3v8"/><path d="M15.5 21v-3h3v3"/>',
+  'chart-box': '<path d="M8 3v4M8 17v4M16 5v3M16 16v4"/><rect x="5" y="7" width="6" height="10" rx="1"/><rect x="13" y="8" width="6" height="8" rx="1"/><path d="M5 12.5h6M13 11h6"/>',
+  'trending-up': '<path d="M3 17.5 9.5 11l4 4L21 7.5"/><path d="M15.5 7.5H21V13"/>',
+  'trending-down': '<path d="M3 6.5 9.5 13l4-4L21 16.5"/><path d="M15.5 16.5H21V11"/>',
 };
 
 export function iconSvg(name, size = 16) {

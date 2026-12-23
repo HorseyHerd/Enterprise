@@ -111,7 +111,9 @@ export function groupBy(t, spec, ctx = {}) {
     const agg = m.agg || (m.col ? 'sum' : 'count');
     if (!m.col) return { name: m.as || 'Count', agg: 'count', v: null, col: null, show: m.show || 'value', spec: m };
     const i = colIndex(t, m.col); if (i < 0) throw new Error(`There is no column called “${m.col}”.`);
-    const col = t.cols[i]; const a = col.type !== 'number' && !['count', 'countd', 'min', 'max', 'first', 'last'].includes(agg) ? 'count' : agg;
+    const col = t.cols[i];
+    if (col.type === 'bool' && (agg === 'avg' || agg === 'sum')) return { name: m.as || col.name, agg, v: col.v.map((x) => (x == null ? null : x ? 1 : 0)), col, show: m.show || 'value', spec: m }; // share or number of Yes
+    const a = col.type !== 'number' && !['count', 'countd', 'min', 'max', 'first', 'last'].includes(agg) ? 'count' : agg;
     return { name: m.as || col.name, agg: a, v: col.v, col, show: m.show || 'value', spec: m };
   });
   const map = new Map(); const groups = [];
@@ -200,6 +202,7 @@ export function measureTitle(m) {
   if (!m.col) return m.name || 'Count';
   const show = m.show && m.show !== 'value' ? ` (${SHOW_AS[m.show].toLowerCase()})` : '';
   if (m.agg === 'sum' || (m.spec && m.spec.as)) return m.name + show;
+  if (m.col.type === 'bool' && m.agg === 'avg') return `Share of ${m.name}${show}`;
   return `${AGGS[m.agg] || m.agg} of ${m.name}${show}`;
 }
 /** How to show values of a measure (percent for shares, the column's format for totals…). */
@@ -208,9 +211,10 @@ export function measureFormat(m) {
   if (m.show === 'rank' || m.agg === 'count' || m.agg === 'countd') return { type: 'number', fmt: { kind: 'number', dec: 0 } };
   if (!m.col) return { type: 'number', fmt: { kind: 'number', dec: 0 } };
   if (m.col.type === 'date' && ['min', 'max', 'first', 'last'].includes(m.agg)) return m.col;
+  if (m.col.type === 'bool') return { type: 'number', fmt: m.agg === 'avg' ? { kind: 'percent', dec: 1 } : { kind: 'number', dec: 0 } };
   if (m.col.type !== 'number') return { type: 'number', fmt: { kind: 'number', dec: 0 } };
   const f = { ...(m.col.fmt || { kind: 'number' }) };
-  if (m.agg === 'avg' || m.agg === 'median' || m.agg === 'stdev') f.dec = Math.max(f.kind === 'percent' ? 1 : 1, f.dec || 0);
+  if ((m.agg === 'avg' || m.agg === 'median' || m.agg === 'stdev') && f.kind !== 'currency') f.dec = Math.max(1, f.dec || 0); // money keeps its own decimals
   return { type: 'number', fmt: f };
 }
 export const fmtMeasure = (m, v, short = false) => fmt(v, m.fmtv || { type: 'number' }, { short });

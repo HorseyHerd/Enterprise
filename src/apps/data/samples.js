@@ -181,7 +181,7 @@ export const SAMPLES = [
   {
     id: 'students', name: 'Student results', icon: 'notebook-pen', desc: 'Grades in six classes over two terms, with study hours and attendance.', make: students,
     charts: [
-      { name: 'Study hours and exam score', type: 'scatter', x: { col: 'Study hours per week', bin: false }, y: [{ col: 'Exam', agg: 'none' }], color: { col: 'Class' }, trend: 'linear' },
+      { name: 'Study hours and exam score', type: 'scatter', x: { col: 'Study hours per week', bin: false }, y: [{ col: 'Exam', agg: 'none' }], color: { col: 'Term' }, trend: 'linear' },
       { name: 'Average exam by class', type: 'column', x: { col: 'Class' }, y: [{ col: 'Exam', agg: 'avg' }], sort: 'value-desc', ref: 'average' },
       { name: 'Grades', type: 'column', x: { col: 'Grade' }, y: [{ agg: 'count', as: 'Students' }] },
       { name: 'Exam scores', type: 'histogram', x: { col: 'Exam' } },
@@ -204,7 +204,7 @@ export const SAMPLES = [
     id: 'budget', name: 'Personal budget', icon: 'briefcase', desc: 'Two years of income, bills and spending, by category and account.', make: budget,
     charts: [
       { name: 'Spending by category', type: 'treemap', x: { col: 'Category' }, y: [{ col: 'Amount', agg: 'sum' }], filters: [{ col: 'Type', op: 'is', values: ['Expense'] }] },
-      { name: 'Income and spending', type: 'column', x: { col: 'Date', part: 'month' }, y: [{ col: 'Amount', agg: 'sum' }], color: { col: 'Type' }, stack: 'grouped' },
+      { name: 'Income and spending', type: 'line', x: { col: 'Date', part: 'month' }, y: [{ col: 'Amount', agg: 'sum' }], color: { col: 'Type' } },
       { name: 'Eating out per month', type: 'line', x: { col: 'Date', part: 'month' }, y: [{ col: 'Amount', agg: 'sum' }], filters: [{ col: 'Category', op: 'is', values: ['Eating out'] }], ref: 'average' },
       { name: 'Spent', type: 'kpi', y: [{ col: 'Amount', agg: 'sum' }], filters: [{ col: 'Type', op: 'is', values: ['Expense'] }], x: { col: 'Date', part: 'month' } },
       { name: 'Saved', type: 'kpi', y: [{ col: 'Amount', agg: 'sum' }], filters: [{ col: 'Type', op: 'is', values: ['Savings'] }], x: { col: 'Date', part: 'month' } },
