@@ -5,9 +5,10 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, dropdown, modal, ask, confirmDialog, toast, slider, toggle, textInput, field, sep, tabs, num } from '../../core/ui.js';
 import { bus } from '../../core/bus.js';
 import { createSceneEditor } from './scene-editor.js';
-import { newRecord, PRIMITIVES } from './build.js';
+import { newRecord, PRIMITIVES, geometryCacheKey } from './build.js';
 import { BEHAVIORS } from './runtime.js';
 import { QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
+import { PARTICLE_PRESETS } from './fx.js';
 const fmtCount = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n || 0));
 import { compileGraph } from './nodes-core.js';
 import { createNodeEditor } from './node-editor.js';
@@ -111,6 +112,7 @@ const CSS = `
 .en-playbar { position: absolute; top: 8px; right: 8px; z-index: 6; display: flex; gap: 4px; }
 .en-playbar .btn { background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
 .en-playbar .btn.active { background: var(--accent); border-color: var(--accent); color: #0b0c0f; }
+.en-perf { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--bg-2); font-size: 13px; line-height: 1.45; } .en-perf > .ico { color: var(--ok, #3ecf8e); flex: none; } .en-perf.warn > .ico { color: var(--warn, #f5a524); }
 .en-playbar .en-quality { height: 28px; font-size: 12px; background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
 .en-stats { position: absolute; top: 10px; left: 12px; z-index: 6; font: 600 11px var(--mono); color: rgba(255,255,255,.7); background: rgba(0,0,0,.4); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
 .en-ref { font: 12px/1.55 var(--mono); white-space: pre; overflow: auto; max-height: 60vh; background: var(--bg-3); padding: 12px; border-radius: 8px; }
@@ -122,7 +124,7 @@ const CSS = `
 export default async function create(ctx) {
   injectCSS('engine', CSS);
   const { project, shell, platform, settings } = ctx;
-  let bottomTab = 'console', activeScript = null, playing = null, logs = [];
+  let bottomTab = 'console', activeScript = null, playing = null, logs = [], lastRun = null;
 
   /* ---------- Bottom panel: console, script, blocks ---------- */
   const bottom = h('div.se-bottom');
@@ -194,6 +196,54 @@ export default async function create(ctx) {
     bus.emit('ai:panel-ask', `My Enterprise Engine game shows this error:\n${l.text}${l.stack ? '\n' + l.stack : ''}${s ? `\n\nThe script "${s.name}" on "${obj.name}":\n\`\`\`js\n${s.code}\n\`\`\`` : ''}\n\nExplain the problem simply and fix it (use set_script).`);
   }
   function log(level, text, stack) { const d = new Date(); logs.push({ level, text, stack, time: d.toTimeString().slice(0, 8) }); if (logs.length > 1000) logs.splice(0, 200); if (bottomTab === 'console') renderConsole(); else if (level === 'error') { bottomTab = 'console'; renderBottom(); } }
+  /** Remembers how the last test run went (for Check performance). */
+  function trackRun(m) {
+    if (!lastRun || lastRun.scene !== E.doc?.id) lastRun = { scene: E.doc?.id, n: 0, sum: 0, min: Infinity };
+    if (m.fps > 0 && m.fps < 1000) { lastRun.n++; lastRun.sum += m.fps; if (lastRun.n > 2) lastRun.min = Math.min(lastRun.min, m.fps); }
+    Object.assign(lastRun, { calls: m.calls, triangles: m.triangles, quality: m.quality, instanced: m.instanced, physics: m.physics });
+  }
+  /** What could slow a game down, in plain words, with quick fixes where there is one. */
+  function perfFindings() {
+    const doc = E.doc; const objs = doc.objects; const out = []; const vpObjs = E.vp.objects;
+    const own = (r) => { const o = vpObjs.get(r.id); let n = 0; o?.traverse((m) => { if (!m.isMesh || !m.geometry || m.userData.helper) return; let p = m; while (p && !p.userData.id) p = p.parent; if (p !== o) return; const g = m.geometry; n += (g.index ? g.index.count : g.attributes.position?.count || 0) / 3; }); return Math.round(n); };
+    const tris = objs.map((r) => ({ r, n: own(r) })); const total = tris.reduce((a, x) => a + x.n, 0);
+    const meshes = objs.filter((r) => r.type === 'mesh' || r.type === 'model' || r.type === 'character');
+    // What the game draws together (the same rule as the game: repeated static scenery with no scripts).
+    const groups = new Map();
+    for (const r of objs) {
+      if (r.type !== 'mesh' || r.geometry?.kind === 'text' || r.behaviors?.length || r.graphCode || r.keys || r.anim?.length || r.material?.preset === 'water' || (r.scripts || []).some((x) => x.code?.trim() && x.enabled !== false)) continue;
+      const b = r.physics?.body || 'auto'; if (b === 'dynamic' || b === 'kinematic' || b === 'trigger' || (r.material?.opacity ?? 1) < 1) continue;
+      const k = geometryCacheKey(r) + '|' + JSON.stringify(r.material || {}) + (r.castShadow !== false) + (r.receiveShadow !== false); groups.set(k, (groups.get(k) || 0) + 1);
+    }
+    let together = 0, groupCount = 0; for (const n of groups.values()) if (n >= 3) { together += n; groupCount++; }
+    const calls = meshes.length - together + groupCount;
+    const shadowLights = objs.filter((r) => r.type === 'light' && r.light?.castShadow !== false && !['hemisphere', 'ambient'].includes(r.light?.kind));
+    const bulbs = shadowLights.filter((r) => r.light?.kind === 'point');
+    const lights = objs.filter((r) => r.type === 'light' && ['point', 'spot'].includes(r.light?.kind));
+    const particles = objs.filter((r) => r.type === 'particles').reduce((a, r) => { const p = { ...PARTICLE_PRESETS[r.particles?.preset], ...r.particles }; return a + (p.rate || 0) * (p.life || 1); }, 0);
+    const movers = objs.filter((r) => r.physics?.body === 'dynamic' || (r.behaviors || []).some((b) => ['player', 'topdown', 'chase', 'car'].includes(b.type))).length;
+    const seeThrough = objs.filter((r) => (r.material?.opacity ?? 1) < 1 || ['glass', 'ice'].includes(r.material?.preset)).length;
+    const fmt = fmtCount;
+    out.push({ ok: true, text: `${objs.length} objects: about ${fmt(total)} triangles, drawn in about ${calls} step${calls === 1 ? '' : 's'} (draw calls)${together ? `; ${together} repeated pieces of scenery are drawn together in ${groupCount} step${groupCount === 1 ? '' : 's'}` : ''}.` });
+    for (const x of tris.filter((x) => x.n > 250000).sort((a, b) => b.n - a.n).slice(0, 4)) out.push({ warn: true, text: `“${x.r.name}” has ${fmt(x.n)} triangles. ${x.r.type === 'model' ? 'A lighter version of the model (fewer polygons) will play much faster.' : 'Fewer segments or a lower Smooth level will play much faster.'}`, fix: { label: 'Select it', run: () => E.select(x.r.id) } });
+    if (total > 2e6) out.push({ warn: true, text: `About ${fmt(total)} triangles in all. Slower computers and laptops may struggle above 1–2 million.` });
+    if (bulbs.length > 2) out.push({ warn: true, text: `${bulbs.length} light bulbs cast shadows. Each one draws the scene six more times. Keep shadows on one or two that matter.`, fix: { label: 'Turn off light bulb shadows', run: () => E.edit('Light bulb shadows off', () => { for (const r of bulbs) r.light = { ...r.light, castShadow: false }; }) } });
+    else if (shadowLights.length > 4) out.push({ warn: true, text: `${shadowLights.length} lights cast shadows. Each one draws the scene again; two or three is plenty.` });
+    if (lights.length > 12) out.push({ warn: true, text: `${lights.length} light bulbs and spotlights. Every shape works out each light, so dozens of lights slow everything down. Glowing materials (Neon glow) look similar and cost nothing.` });
+    if (particles > 6000) out.push({ warn: true, text: `Effects keep about ${fmt(particles)} particles alive at once. Lower the Amount (or how long each one lasts) on the biggest ones.` });
+    if (movers > 300) out.push({ warn: true, text: `${movers} objects fall and tumble. Physics stays smooth on most computers up to about 300.` });
+    if (seeThrough > 60) out.push({ warn: true, text: `${seeThrough} see-through objects. They are drawn one by one, back to front; make the ones you can't see through solid.` });
+    if (meshes.length - together > 800) out.push({ warn: true, text: `${meshes.length - together} objects are drawn one by one. Copies of the same shape with the same material (Duplicate) are drawn together automatically, as long as they don't have scripts.` });
+    if (lastRun?.n) out.push({ ok: lastRun.min >= 45, warn: lastRun.min < 45, text: `Last test: ${Math.round(lastRun.sum / lastRun.n)} frames a second on average${isFinite(lastRun.min) ? `, ${lastRun.min} at the slowest` : ''}${lastRun.calls ? `, ${lastRun.calls} draw calls in all (with shadows and effects)` : ''}${lastRun.quality ? `, ${QUALITY[lastRun.quality]?.label.replace(/ \(.*\)/, '')} quality` : ''}.` });
+    if (!out.some((x) => x.warn)) out.push({ ok: true, text: 'Nothing here should slow the game down.' });
+    return out;
+  }
+  function showPerformance() {
+    const list = h('div.stack');
+    const fill = () => { clear(list); for (const f of perfFindings()) list.append(h('div.en-perf' + (f.warn ? '.warn' : ''), icon(f.warn ? 'triangle-alert' : 'circle-check', 16), h('div.grow', f.text), f.fix ? button({ label: f.fix.label, size: 'sm', onClick: () => { f.fix.run(); fill(); } }) : null)); };
+    fill();
+    modal({ title: 'Performance', width: 620, icon: 'gauge', body: h('div.stack', list, h('div.small.muted', 'Automatic graphics quality also keeps games smooth while they play: it draws a little less sharply, then turns effects down, on computers that need it.')), actions: [{ label: 'Close', primary: true }] });
+  }
   function showReference() { modal({ title: 'Scripting reference', width: 820, body: h('div.stack', h('div.small.muted', 'Scripts are JavaScript. Each object’s scripts can use these names. Press Ctrl+Space in the editor for suggestions.'), h('div.en-ref', SCRIPT_API)), actions: [{ label: 'Close', primary: true }] }); }
 
   /* ---------- Inspector additions ---------- */
@@ -252,6 +302,7 @@ export default async function create(ctx) {
       slider({ label: 'Dark edges', min: 0, max: 1, step: 0.05, value: s.vignette ?? LOOKS[s.look || 'natural']?.vignette ?? 0, onChange: (v) => set({ vignette: v }, 'Dark edges') }).el,
       h('label.row.small', toggle({ value: s.ao !== false, onChange: (v) => set({ ao: v ? undefined : false }, 'Contact shadows') }), 'Soft contact shadows (High and Ultra quality)'),
       timed ? field('A day lasts', num({ value: s.dayMinutes || 0, min: 0, max: 600, step: 1, width: 64, onChange: (v) => set({ dayMinutes: v || undefined }, 'Day length') }), { hint: 'minutes while playing (0: the sun stays put)' }) : null,
+      h('div.row', button({ icon: 'gauge', label: 'Check performance', size: 'sm', onClick: () => showPerformance() })),
       h('div.small.muted', 'Press Play to see the finished look. On slower computers, Automatic quality turns effects down to keep the game smooth.'));
     return [graphics, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
       field('Player name', textInput({ value: s.playerName || settings.get('net.name') || 'Player', onChange: (v) => set({ playerName: v.trim() || 'Player' }) })),
@@ -295,7 +346,7 @@ export default async function create(ctx) {
     const onMsg = async (e) => {
       const f = frames.find((x) => x.contentWindow === e.source); if (!f || !e.data?.__enterprise) return; const m = e.data;
       if (m.type === 'log') log(m.level === 'error' ? 'error' : 'info', String(m.text).slice(0, 4000), m.stack ? String(m.stack).slice(0, 2000) : '');
-      else if (m.type === 'stats' && f === frames[0]) stats.textContent = `${m.fps} fps · ${m.entities} objects` + (m.calls ? ` · ${m.calls} draw calls, ${fmtCount(m.triangles)} triangles` : '') + (m.physics?.bodies ? ` · physics ${m.physics.awake}/${m.physics.bodies} moving, ${(+m.physics.ms || 0).toFixed(1)} ms` : '') + (m.quality ? ` · ${QUALITY[m.quality]?.label.replace(/ \(.*\)/, '') || m.quality} quality` : '');
+      else if (m.type === 'stats' && f === frames[0] && (trackRun(m), true)) stats.textContent = `${m.fps} fps · ${m.entities} objects` + (m.calls ? ` · ${m.calls} draw calls, ${fmtCount(m.triangles)} triangles` : '') + (m.physics?.bodies ? ` · physics ${m.physics.awake}/${m.physics.bodies} moving, ${(+m.physics.ms || 0).toFixed(1)} ms` : '') + (m.quality ? ` · ${QUALITY[m.quality]?.label.replace(/ \(.*\)/, '') || m.quality} quality` + (m.scale && m.scale < 1 ? ` at ${Math.round(m.scale * 100)}% sharpness` : '') : '');
       else if (m.type === 'ready') f.focus();
       else if (m.type === 'net' && m.op === 'join' && !nets.has(f)) {
         try {

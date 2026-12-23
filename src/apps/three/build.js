@@ -94,6 +94,8 @@ export const activeModifiers = (rec) => (rec.modifiers || []).filter((x) => x &&
 export function finalMesh(rec, ctx = {}) { const mods = activeModifiers(rec); const base = baseMesh(rec.geometry || {}, ctx); return mods.length ? applyModifiers(base, mods) : base; }
 const recGeoCache = new Map();
 /** three.js geometry for a shape record, with its modifiers (cached: changing a color does not redo a smoothed mesh). */
+/** Two records with the same key have exactly the same shape (games share or instance them). */
+export function geometryCacheKey(rec) { return geometryKey(rec.geometry || {}) + '|' + JSON.stringify(activeModifiers(rec)); }
 export function recordGeometry(rec, ctx = {}) {
   const g = rec.geometry || {}; const mods = activeModifiers(rec);
   if (g.kind !== 'mesh' && !mods.length) return makeGeometry(g, ctx);

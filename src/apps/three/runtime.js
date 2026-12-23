@@ -1,7 +1,7 @@
 // Enterprise Engine game runtime. Runs a scene as a game inside an isolated frame (Play button)
 // or as an exported game. Scripts get a small, friendly API (self, scene, input, time, ui, audio, camera, game, net).
 import * as THREE from 'three';
-import { buildObject, setupEnvironment, applyTimeOfDay, loadFont, newRecord, PRIMITIVES, DEG } from './build.js';
+import { buildObject, setupEnvironment, applyTimeOfDay, loadFont, newRecord, geometryCacheKey, PRIMITIVES, DEG } from './build.js';
 import { Physics, loadPhysics } from './physics.js';
 import { createPipeline, applyQuality, pickQuality, ShadowFollower, QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
 import { Emitter, PARTICLE_PRESETS, isWaterRecord, setWaterTime } from './fx.js';
@@ -190,6 +190,11 @@ function createNet(game, sendToHost) {
 
 /* ============================== Entities ============================== */
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
+/** Grouped scenery lives on this layer: the camera and shadows skip it, clicks still find it. */
+const INSTANCED_LAYER = 5;
+const lookOf = (m) => [m.color?.r, m.color?.g, m.color?.b, m.emissive?.r, m.emissive?.g, m.emissive?.b, m.emissiveIntensity, m.opacity, m.map, m.visible, m.wireframe, m.transparent];
+const sameLook = (m, l) => (!m.color || (m.color.r === l[0] && m.color.g === l[1] && m.color.b === l[2])) && (!m.emissive || (m.emissive.r === l[3] && m.emissive.g === l[4] && m.emissive.b === l[5])) && m.emissiveIntensity === l[6] && m.opacity === l[7] && m.map === l[8] && m.visible === l[9] && m.wireframe === l[10] && m.transparent === l[11];
+
 class Entity {
   constructor(game, obj, rec) { this._g = game; this.object = obj; this.rec = rec; this.name = rec.name || ''; this.id = rec.id; this.tags = new Set(rec.tags || []); this.data = {}; this.alive = true; this.scripts = []; this._timers = []; obj.userData.entity = this; }
   get position() { return this.object.position; } set position(v) { setVec(this.object.position, v); }
@@ -238,7 +243,7 @@ class Entity {
   distanceTo(o) { return this.position.distanceTo(o?.object ? o.position : o); }
   directionTo(o) { return _v2.subVectors(o?.object ? o.position : o, this.position).normalize().clone(); }
   setColor(c) { this.object.traverse((m) => { if (m.isMesh && m.material?.color) { if (!m.userData.ownMat) { m.material = m.material.clone(); m.userData.ownMat = true; } m.material.color.set(c); if (m.material.map && !m.userData.keepMap) m.material.map = null; m.material.needsUpdate = true; } }); }
-  setEmissive(c, intensity = 1) { this.object.traverse((m) => { if (m.isMesh && m.material?.emissive) { m.material.emissive.set(c); m.material.emissiveIntensity = intensity; } }); }
+  setEmissive(c, intensity = 1) { this.object.traverse((m) => { if (m.isMesh && m.material?.emissive) { if (!m.userData.ownMat) { m.material = m.material.clone(); m.userData.ownMat = true; } m.material.emissive.set(c); m.material.emissiveIntensity = intensity; } }); }
   playAnimation(which = 0, { loop = true, speed = 1 } = {}) {
     if (this.rec.type === 'character') return this._playMotion(which, { loop: arguments[1]?.loop ?? false, speed });
     const clips = this.object.userData.animations || []; const clip = typeof which === 'number' ? clips[which] : clips.find((c) => c.name.toLowerCase().includes(String(which).toLowerCase()));
@@ -291,6 +296,7 @@ export class Game {
     if (!document.getElementById('eg-style')) { const st = document.createElement('style'); st.id = 'eg-style'; st.textContent = STYLE; document.head.append(st); }
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
     this.renderer.setPixelRatio(Math.min(2, devicePixelRatio)); this.renderer.outputColorSpace = THREE.SRGBColorSpace; this.renderer.shadowMap.enabled = true;
+    this.renderer.info.autoReset = false; // counted per frame (all passes: shadows, the scene and post effects)
     root.append(this.renderer.domElement); this.canvas = this.renderer.domElement; this.canvas.tabIndex = 0; this.canvas.style.outline = 'none';
     this.input = createInput(this.canvas); this.audio = createAudio(data.assets || {}); this.ui = createUI(root);
     this.net = createNet(this, host ? (m) => host.send(m) : null);
@@ -327,6 +333,8 @@ export class Game {
   build(doc) {
     this.doc = doc; this.scene = new THREE.Scene(); this.entities = []; this.byId = new Map(); this.pending = []; this.mixers.clear(); this.extraUpdates = [];
     for (const em of this.emitters || []) em.dispose(); this.emitters = []; this.waters = [];
+    for (const gr of this.instGroups || []) { gr.im.geometry.dispose(); gr.im.material.dispose(); gr.im.dispose(); } this.instGroups = [];
+    for (const g of this.spawnGeo?.values() || []) g.dispose(); for (const m of this.spawnMat?.values() || []) m.dispose(); this.spawnGeo = new Map(); this.spawnMat = new Map();
     this.physics?.dispose(); this.physics = new Physics({ gravity: doc.settings?.gravity ?? -9.81 });
     this.physics.onCollision = (a, b, n) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate() }); } };
     this.physics.onTrigger = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTrigger', eo); this.call(eo, 'onTrigger', et); } };
@@ -352,6 +360,7 @@ export class Game {
     this.scene.updateMatrixWorld(true);
     for (const rec of recs) { const o = made.get(rec.id); if (!o || rec.tags?.includes('template')) { if (o) o.visible = false; continue; } this.addEntity(o, rec); }
     for (const e of this.entities) if (e.rec.physics?.joint && e.body) this.jointFromRecord(e, e.rec.physics.joint);
+    this.instanceScenery();
     applyTimeOfDay(this.scene, this.env); this.timeOfDay = this.env.sun.hours; this.dayMinutes = Math.max(0, +doc.settings?.dayMinutes || 0);
     this.applyGraphics();
     this.started = false;
@@ -489,7 +498,8 @@ export class Game {
   addUpdate(fn) { this.extraUpdates.push(fn); }
   spawn(what, opts = {}) {
     if (typeof what !== 'string' && what?.object) return this.spawnCopy(what, opts);
-    const tmpl = this.entities.find((e) => e.name === what || e.name.toLowerCase() === String(what).toLowerCase()) || (this.doc.objects.find((r) => r.name === what) && { rec: this.doc.objects.find((r) => r.name === what) });
+    const lower = String(what).toLowerCase(); // a shape name ("sphere") makes that shape unless an object is called exactly that
+    const tmpl = this.entities.find((e) => e.name === what) || (!PRIMITIVES[what] && this.entities.find((e) => e.name.toLowerCase() === lower)) || (this.doc.objects.find((r) => r.name === what) && { rec: this.doc.objects.find((r) => r.name === what) });
     if (tmpl) return this.spawnCopy(tmpl, opts);
     if (!PRIMITIVES[what]) { this.reportError(new Error(`Nothing called "${what}" to spawn. Use a shape (box, sphere, …) or the name of an object.`), 'spawn'); return null; }
     const rec = newRecord(what, { color: opts.color, params: opts.params, physics: { body: opts.physics || 'dynamic' } });
@@ -508,6 +518,11 @@ export class Game {
   }
   instantiate(rec, opts) {
     const o = buildObject(rec, { getAssetURL: (id) => this.data.assets?.[id]?.url }); this.scene.add(o); o.updateMatrixWorld(true);
+    if (o.isMesh && rec.type === 'mesh' && rec.geometry?.kind !== 'text') { // copies share their shape and look (no new upload per bullet)
+      const gk = geometryCacheKey(rec), mk = JSON.stringify(rec.material || {});
+      const g = this.spawnGeo.get(gk); if (g) { o.geometry.dispose(); o.geometry = g; } else this.spawnGeo.set(gk, o.geometry); o.userData.sharedGeo = true;
+      const m = this.spawnMat.get(mk); if (m && !Array.isArray(o.material)) { o.material.dispose(); o.material = m; } else this.spawnMat.set(mk, o.material);
+    }
     const e = this.addEntity(o, rec, { scripts: opts.scripts !== false });
     if (opts.velocity && e.body) setVec(e.body.velocity, opts.velocity);
     return e;
@@ -517,14 +532,14 @@ export class Game {
     if (e.body) this.physics.remove(e.body); e.object.parent?.remove(e.object);
     const drop = (list, x) => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); };
     e.object.traverse((m) => { if (m.isEmitter) { m.dispose(); drop(this.emitters, m); } }); drop(this.waters, e);
-    e.object.traverse((m) => { if (m.isMesh) { m.geometry?.dispose?.(); if (m.userData.ownMat) m.material?.dispose?.(); } });
+    e.object.traverse((m) => { if (m.isMesh) { if (!m.userData.sharedGeo) m.geometry?.dispose?.(); if (m.userData.ownMat) m.material?.dispose?.(); } });
     const i = this.entities.indexOf(e); if (i >= 0) this.entities.splice(i, 1); this.byId.delete(e.id);
   }
   handleClick(e) {
     this.canvas.focus();
     if (this.input.mouse.locked) return;
     const r = this.canvas.getBoundingClientRect(); const p = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-    const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera);
+    const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera); ray.layers.enable(INSTANCED_LAYER);
     const hit = ray.intersectObjects(this.scene.children, true).find((h) => h.object.visible);
     let o = hit?.object; while (o && !o.userData.entity) o = o.parent;
     if (o) this.call(o.userData.entity, 'onClick', hit.point);
@@ -546,14 +561,15 @@ export class Game {
     const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight;
     const want = this.wantQuality || this.settings.quality || 'auto'; this.autoQuality = !QUALITY[want];
     if (!this.qualityName || !this.autoQuality || !recompile) this.qualityName = pickQuality(this.renderer, want);
-    const q = applyQuality(this.renderer, this.qualityName, this.scene);
+    const q = applyQuality(this.renderer, this.qualityName, this.scene); this.basePixelRatio = this.renderer.getPixelRatio(); this.renderScale ??= 1;
+    if (this.renderScale < 1) this.renderer.setPixelRatio(this.basePixelRatio * this.renderScale);
     this.shadowFollow = new ShadowFollower(this.scene, { area: q.shadowArea });
     this.pipeline?.dispose();
     this.pipeline = createPipeline(this.renderer, this.scene, this.camera, { ...this.doc.settings, look: this.look ?? this.doc.settings?.look }, { quality: this.qualityName, width: w, height: h });
     if (recompile) this.scene.traverse((m) => { if (m.material) for (const mt of [].concat(m.material)) mt.needsUpdate = true; }); // shadow filtering changed
     this.resize(); this._perf = null;
   }
-  setQuality(name) { this.wantQuality = QUALITY[name] ? name : 'auto'; this.qualityName = null; this.applyGraphics(true); }
+  setQuality(name) { this.wantQuality = QUALITY[name] ? name : 'auto'; this.qualityName = null; this.renderScale = 1; this.applyGraphics(true); }
   /** Moves the sun (scenes with a time of day): sky, sunlight, shadows and stars follow. */
   setTimeOfDay(hours) {
     this.timeOfDay = ((hours % 24) + 24) % 24;
@@ -567,6 +583,62 @@ export class Game {
     if (this._focusEnt?.alive) return this._focusEnt.object.getWorldPosition(f);
     const d = this._fwd ||= new THREE.Vector3();
     return this.camera.getWorldPosition(f).addScaledVector(this.camera.getWorldDirection(d), Math.min(12, (this.shadowFollow?.items[0]?.area || 24) * 0.4));
+  }
+  /**
+   * Scenery that repeats (the same shape and look, never moved by its own scripts) is drawn in one go: a forest of the
+   * same tree costs one draw call instead of hundreds. The objects stay real: physics, clicks, scene.find, moving,
+   * hiding, recoloring and removing them still work (one that gets its own look leaves the group and is drawn alone).
+   */
+  instanceScenery() {
+    this._instCount = 0; if (this.settings.instancing === false) return;
+    const groups = new Map();
+    for (const e of this.entities) {
+      const r = e.rec, o = e.object;
+      if (r.type !== 'mesh' || !o.isMesh || r.geometry?.kind === 'text' || r.behaviors?.length || r.graphCode || r.keys || r.anim?.length || isWaterRecord(r)) continue;
+      if ((r.scripts || []).some((x) => x.code?.trim() && x.enabled !== false)) continue;
+      if (e.body && (e.body.type !== 'static' || e.body.trigger)) continue;
+      const mat = o.material; if (!mat || Array.isArray(mat) || mat.transparent || mat.transmission > 0) continue;
+      const key = geometryCacheKey(r) + '|' + JSON.stringify(r.material || {}) + '|' + (o.castShadow ? 1 : 0) + (o.receiveShadow ? 1 : 0);
+      let list = groups.get(key); if (!list) groups.set(key, (list = [])); list.push(e);
+    }
+    for (const list of groups.values()) {
+      if (list.length < 3) continue;
+      const first = list[0].object; const mat = first.material.clone(); // its own copy: a script changing one object's material never repaints the group
+      const im = new THREE.InstancedMesh(first.geometry.clone(), mat, list.length);
+      im.castShadow = first.castShadow; im.receiveShadow = first.receiveShadow; im.name = (list[0].name || 'Scenery') + ' (drawn together)'; im.raycast = () => {}; // clicks reach the objects themselves
+      const grp = { im, members: [] };
+      list.forEach((e, i) => {
+        const o = e.object; o.updateWorldMatrix(true, false); im.setMatrixAt(i, o.matrixWorld);
+        grp.members.push({ e, mesh: o, mask: o.layers.mask, last: o.matrixWorld.clone(), p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone(), out: false, hidden: false, geo: o.geometry, mat: o.material, look: lookOf(o.material) });
+        o.layers.set(INSTANCED_LAYER); // not drawn by itself (or in shadows) while the group draws it; clicks still find it
+      });
+      im.computeBoundingSphere(); this.scene.add(im); this.instGroups.push(grp); this._instCount += list.length;
+    }
+  }
+  /** Keeps grouped scenery in step with its objects (moved, hidden, removed or given their own look by scripts). */
+  syncInstances() {
+    const Z = (this._zeroM ||= new THREE.Matrix4().makeScale(0, 0, 0));
+    for (const grp of this.instGroups) {
+      let dirty = false;
+      grp.members.forEach((m, i) => {
+        if (m.out) return;
+        const o = m.mesh;
+        if (m.e.alive && (o.material !== m.mat || o.geometry !== m.geo || !sameLook(o.material, m.look))) { o.layers.mask = m.mask; m.out = true; grp.im.setMatrixAt(i, Z); dirty = true; this._instCount--; return; } // drawn by itself again
+        let shown = m.e.alive; for (let p = o; shown && p; p = p.parent) if (!p.visible) shown = false;
+        if (!shown) { if (!m.hidden) { grp.im.setMatrixAt(i, Z); m.hidden = true; dirty = true; } return; }
+        if (o.parent === this.scene) { // the usual case: a quick look at where it is before any matrix math
+          if (!m.hidden && o.position.equals(m.p) && o.quaternion.equals(m.q) && o.scale.equals(m.s)) return;
+          m.p.copy(o.position); m.q.copy(o.quaternion); m.s.copy(o.scale); o.updateWorldMatrix(false, false);
+        } else o.updateWorldMatrix(true, false); // inside something that may move
+        if (m.hidden || !o.matrixWorld.equals(m.last)) { m.last.copy(o.matrixWorld); grp.im.setMatrixAt(i, m.last); m.hidden = false; dirty = true; }
+      });
+      if (dirty) { grp.im.instanceMatrix.needsUpdate = true; grp.im.computeBoundingSphere(); }
+    }
+  }
+  /** Draws at a fraction of the screen's sharpness (automatic quality lowers it while a game runs slowly). */
+  setRenderScale(scale) {
+    this.renderScale = Math.min(1, Math.max(0.5, Math.round(scale * 10) / 10));
+    this.renderer.setPixelRatio((this.basePixelRatio || this.renderer.getPixelRatio()) * this.renderScale); this.resize();
   }
   /** Particles move on; finished one-off effects go away; weather stays over the camera. */
   updateEffects(dt) {
@@ -607,17 +679,24 @@ export class Game {
       }
     }
   }
-  /** Auto quality: steps down a level when the game keeps running slowly. */
+  /**
+   * Automatic quality keeps games smooth: when frames come too slowly it first draws a little less sharply, then turns
+   * effects down a level; when there is room again it sharpens back up.
+   */
   watchSpeed(dtReal) {
-    if (!this.autoQuality || this.paused || dtReal > 0.25) return;
-    const a = (this._perf ||= { t: 0, n: 0, slow: 0 }); a.t += dtReal; a.n++;
-    if (a.t < 2) return;
+    if (!this.autoQuality || this.paused || this.ended || dtReal > 0.25 || document.hidden) { this._perf = null; return; }
+    const a = (this._perf ||= { t: 0, n: 0, slow: 0, fast: 0 }); a.t += dtReal; a.n++;
+    if (a.t < 1) return;
     const fps = a.n / a.t; a.t = 0; a.n = 0;
-    if (fps >= 40 || this.time.elapsed < 1.5) { a.slow = 0; return; }
-    if (++a.slow < 2) return;
-    const i = QUALITY_ORDER.indexOf(this.qualityName); if (i <= 0) return;
-    this.qualityName = QUALITY_ORDER[i - 1]; this.applyGraphics(true);
-    this.host?.send({ type: 'log', level: 'info', text: `Graphics quality lowered to ${QUALITY[this.qualityName].label} to keep the game smooth.` });
+    if (this.time.elapsed < 1.5) return;
+    if (fps < 48) {
+      a.fast = 0;
+      if (this.renderScale > 0.65) { this.setRenderScale(this.renderScale - 0.1); return; }
+      if (++a.slow < 2) return; a.slow = 0;
+      const i = QUALITY_ORDER.indexOf(this.qualityName); if (i <= 0) return;
+      this.qualityName = QUALITY_ORDER[i - 1]; this.renderScale = 1; this.applyGraphics(true);
+      this.host?.send({ type: 'log', level: 'info', text: `Graphics quality lowered to ${QUALITY[this.qualityName].label} to keep the game smooth.` });
+    } else { a.slow = 0; if (fps >= 57 && this.renderScale < 1 && ++a.fast >= 3) { a.fast = 0; this.setRenderScale(this.renderScale + 0.1); } }
   }
   restart() {
     this.endPanel?.remove(); this.endPanel = null; this.ended = false; this.paused = false; this._score = 0; this._lives = null; for (const k of Object.keys(this.state)) delete this.state[k];
@@ -657,9 +736,10 @@ export class Game {
     this.updateCamera(dtReal);
     this.input._endFrame();
     if (this.shadowFollow?.items.length) this.shadowFollow.update(this.shadowFocus());
-    this.pipeline.render(dtReal);
+    if (this.instGroups.length) this.syncInstances();
+    this.renderer.info.reset(); this.pipeline.render(dtReal);
     this.watchSpeed(dtReal);
-    if (this.time.frame % 30 === 0) this.host?.send({ type: 'stats', fps: Math.round(1 / Math.max(1e-3, dtReal)), entities: this.entities.length, physics: { ...this.physics.stats }, quality: this.qualityName, calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles });
+    if (this.time.frame % 30 === 0) this.host?.send({ type: 'stats', fps: Math.round(1 / Math.max(1e-3, dtReal)), entities: this.entities.length, physics: { ...this.physics.stats }, quality: this.qualityName, scale: this.renderScale, calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles, instanced: this._instCount || 0 });
   }
   /** Outline every collision shape (Play window: "Show collision shapes"). */
   setDebug(on) {

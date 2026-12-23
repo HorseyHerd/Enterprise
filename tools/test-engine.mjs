@@ -1,7 +1,7 @@
 // Tests Enterprise Engine games: real physics (stacking, tumbling, rolling, players, moving platforms, triggers, joints,
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
 // looks, time of day, shadows that follow the player, water, particle effects).
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor]
+// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -406,6 +406,90 @@ if (want('effects-editor')) {
   await shot(page, `editor-fire.png`);
 }
 
+
+/* ---------------- Performance: instancing, shared spawns, dynamic resolution, Check performance ---------------- */
+if (want('instancing')) {
+  const make = (inst) => run('instancing', new Function('B', 'R', 's', `
+    s.settings.instancing = ${inst};
+    for (let i = 0; i < 15; i++) for (let j = 0; j < 14; j++) s.objects.push(R('box', { name: 'Brick ' + i + '-' + j, color: '#c0573e', params: { width: 0.9, height: 0.5, depth: 0.9 }, position: [i - 7, 0.25 + (j % 2) * 0.5, j - 7] }));
+    s.objects.push(R('sphere', { name: 'Ball', position: [0, 4, 0], extra: { physics: { body: 'dynamic' } } }));
+  `));
+  const off = await make(false); await off.until(0.6);
+  const a = await off.G(() => ({ calls: window.game.renderer.info.render.calls, groups: window.game.instGroups.length }));
+  await off.close();
+  const p = await make(true); await p.until(0.6);
+  const b = await p.G(() => ({ calls: window.game.renderer.info.render.calls, groups: window.game.instGroups.length, count: window.game._instCount, bodies: window.game.physics.bodies.length }));
+  check(b.groups === 1 && b.count === 210, '210 identical bricks are drawn together', b);
+  check(b.calls < a.calls / 5, `far fewer draw calls (${a.calls} → ${b.calls})`, { a, b });
+  check(b.bodies >= 212, 'every brick is still solid', b);
+  const c = await p.G(async () => {
+    const s = window.game.sceneApi(); const one = s.find('Brick 0-0'), two = s.find('Brick 1-0'), three = s.find('Brick 2-0'), four = s.find('Brick 3-0');
+    one.position.y += 3; two.visible = false; three.destroy(); four.setColor('#00ff00');
+    await new Promise((r) => setTimeout(r, 200));
+    const g = window.game.instGroups[0]; const m = new window.__T.Matrix4(); const at = (e) => { const i = g.members.findIndex((x) => x.e === e); g.im.getMatrixAt(i, m); return new window.__T.Vector3().setFromMatrixPosition(m).y; };
+    const sc = (e) => { const i = g.members.findIndex((x) => x.e === e); g.im.getMatrixAt(i, m); return new window.__T.Vector3().setFromMatrixScale(m).x; };
+    return { moved: at(one), hidden: sc(two), gone: sc(three), recolored: sc(four), ownDraw: four.object.layers.mask, count: window.game._instCount };
+  });
+  check(c.moved > 3, 'moving a grouped brick moves its drawing', c);
+  check(c.hidden === 0 && c.gone === 0, 'hiding or removing one hides its drawing', c);
+  check(c.recolored === 0 && c.ownDraw === 1, 'recoloring one takes it out of the group and draws it on its own', c);
+  await shot(p, 'instancing.png');
+  check(!p.logs.length, 'instancing: no errors', p.logs); await p.close();
+}
+
+if (want('spawn')) {
+  const p = await run('spawn', (B, R, s) => { s.objects.push(R('box', { name: 'Floor', params: { width: 30, height: 1, depth: 30 }, position: [0, -0.5, 0] })); });
+  const r = await p.G(async () => {
+    const s = window.game.sceneApi(); const made = [];
+    for (let i = 0; i < 40; i++) made.push(s.spawn('sphere', { position: [(i % 8) - 4, 2 + Math.floor(i / 8), 0], color: '#3388ff' }));
+    const geos = new Set(made.map((e) => e.object.geometry)), mats = new Set(made.map((e) => e.object.material));
+    made[0].destroy(); made[1].setEmissive('#ff0000', 2);
+    await new Promise((res) => setTimeout(res, 300));
+    return { geos: geos.size, mats: mats.size, alive: made.filter((e) => e.alive).length, attrs: !!made[5].object.geometry.attributes.position, sameEmissive: made[5].object.material.emissive.getHexString(), own: made[1].object.material.emissive.getHexString() };
+  });
+  check(r.geos === 1 && r.mats === 1, '40 spawned balls share one shape and one material', r);
+  check(r.attrs && r.alive === 39, 'removing one leaves the others drawn', r);
+  check(r.own === 'ff0000' && r.sameEmissive === '000000', 'making one glow does not change the others', r);
+  check(!p.logs.length, 'spawn: no errors', p.logs); await p.close();
+}
+
+if (want('resolution')) {
+  const p = await run('resolution', (B, R, s) => { s.objects.push(R('box', { name: 'Crate', position: [0, 0.5, 0] })); });
+  await p.until(1.6);
+  const r = await p.G(() => {
+    const g = window.game; const base = g.renderer.getPixelRatio(); const seen = [];
+    for (let k = 0; k < 8 * 30; k++) { g.watchSpeed(1 / 30); if (k % 30 === 29) seen.push(g.renderScale); } // 8 seconds at 30 frames a second
+    const low = g.renderScale; const lowPR = g.renderer.getPixelRatio();
+    for (let k = 0; k < 20 * 60; k++) g.watchSpeed(1 / 60); // then 20 smooth seconds
+    return { base, low, lowPR, back: g.renderScale, seen, q: g.qualityName };
+  });
+  check(r.low <= 0.65 && Math.abs(r.lowPR - r.base * r.low) < 0.01, 'a slow game draws less sharply to keep up', r);
+  check(r.back === 1, 'and sharpens back up when there is room', r);
+  check(!p.logs.length, 'resolution: no errors', p.logs); await p.close();
+}
+
+if (want('perf-check')) {
+  const r = await page.evaluate(async () => {
+    const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('engine'); const E = inst.editor; const B = window.__B;
+    E.addScene();
+    for (let i = 0; i < 4; i++) E.addObject(B.newRecord('point', { name: 'Bulb ' + i, position: [i * 2, 3, 0] }), { select: false });
+    await new Promise((res) => setTimeout(res, 400));
+    const btn = [...document.querySelectorAll('.se button')].find((b) => /Check performance/.test(b.textContent));
+    if (!btn) { E.select(null); await new Promise((res) => setTimeout(res, 300)); }
+    const b2 = [...document.querySelectorAll('.se button')].find((b) => /Check performance/.test(b.textContent));
+    if (!b2) return { err: 'no button' };
+    b2.click(); await new Promise((res) => setTimeout(res, 300));
+    const rows = [...document.querySelectorAll('.modal .en-perf')].map((x) => x.textContent.trim());
+    const fix = [...document.querySelectorAll('.modal .en-perf button')].find((x) => /light bulb shadows/i.test(x.textContent)); fix?.click();
+    await new Promise((res) => setTimeout(res, 300));
+    const after = [...document.querySelectorAll('.modal .en-perf')].map((x) => x.textContent.trim());
+    const bulbs = E.doc.objects.filter((o) => o.light?.kind === 'point').map((o) => o.light.castShadow);
+    document.querySelector('.modal .modal-foot button')?.click();
+    return { rows, after, bulbs };
+  });
+  check(r.rows?.[0]?.includes('triangles') && r.rows.some((x) => /light bulbs cast shadows/.test(x)), 'Check performance counts triangles and flags shadow-casting light bulbs', r);
+  check(r.bulbs?.length >= 4 && r.bulbs.every((x) => x === false) && !r.after.some((x) => /light bulbs cast shadows/.test(x)), 'its quick fix turns their shadows off', r);
+}
 
 check(!errors.length, 'the editor page had no errors', errors.slice(0, 5));
 console.log(fail.length ? `\n${fail.length} FAILED` : '\nALL PASSED');
