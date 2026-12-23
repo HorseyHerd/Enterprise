@@ -329,7 +329,7 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = (s.exposure ?? 1) * (look ? look.exposure : pre.exposure ?? 1);
   renderer.shadowMap.enabled = s.shadows !== false; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   return {
-    settings: s, sun, timed,
+    settings: s, sun, timed, canTime: !!pre.sky && !s.background,
     /** Move the sun (timed skies only). Returns true when the sky changed enough to be redrawn. */
     setTime(hours) {
       if (!timed || !sky) return false;

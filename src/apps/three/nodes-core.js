@@ -8,7 +8,11 @@ const t = (id, label, def = '') => ({ id, kind: 'text', label, default: def });
 const SFX = ['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'];
 const KEYS = ['space', 'w', 'a', 's', 'd', 'up', 'down', 'left', 'right', 'shift', 'enter', 'e', 'q', 'f', 'r', '1', '2', '3', 'mouse0'];
 
-export const CATEGORIES = { Events: '#e5484d', Actions: '#3e7bfa', Physics: '#8e4ec6', Logic: '#f5a524', Values: '#30a46c', Math: '#12a594' };
+export const CATEGORIES = { Events: '#e5484d', Actions: '#3e7bfa', Physics: '#8e4ec6', Game: '#d6409f', Logic: '#f5a524', Values: '#30a46c', Math: '#12a594' };
+/** Things that happen in a game, as a block offers them, and the game event each one listens for. */
+const GAME_EVENTS = { 'an enemy is beaten': 'defeated', 'something breaks': 'broken', 'an item is picked up': 'item', 'a power-up is picked up': 'powerup', 'a checkpoint is reached': 'checkpoint', 'a switch is used': 'switch', 'a door opens': 'doorOpened', 'everything is collected': 'allCollected' };
+const EFFECTS = ['stars', 'sparks', 'confetti', 'magic', 'explosion', 'puff', 'splash', 'hit'];
+const who = { id: 'target', kind: 'object', label: 'who (this one if empty)' };
 
 export const NODE_TYPES = {
   // ---- Events (start a chain) ----
@@ -20,6 +24,11 @@ export const NODE_TYPES = {
   'event.touch': { cat: 'Events', label: 'When it touches something', fields: [{ id: 'tag', type: 'text', default: '', placeholder: 'name or tag (any)' }], outs: [ex(), { id: 'other', kind: 'object', label: 'other object' }] },
   'event.timer': { cat: 'Events', label: 'Every few seconds', fields: [{ id: 'seconds', type: 'number', default: 1 }], outs: [ex()] },
   'event.message': { cat: 'Events', label: 'When a message arrives', fields: [{ id: 'name', type: 'text', default: 'hello' }], outs: [ex(), { id: 'data', kind: 'any', label: 'data' }] },
+  'event.damaged': { cat: 'Events', label: 'When it gets hurt', outs: [ex(), n('amount', 'amount'), { id: 'from', kind: 'object', label: 'hurt by' }] },
+  'event.defeated': { cat: 'Events', label: 'When its health runs out', outs: [ex()] },
+  'event.switched': { cat: 'Events', label: 'When a switch turns it on or off', outs: [ex('on', 'on'), ex('off', 'off')] },
+  'event.respawn': { cat: 'Events', label: 'When I respawn (player)', outs: [ex()] },
+  'event.game': { cat: 'Events', label: 'When something happens in the game', fields: [{ id: 'event', type: 'select', options: Object.keys(GAME_EVENTS), default: 'an enemy is beaten' }], outs: [ex(), { id: 'thing', kind: 'any', label: 'what' }] },
   // ---- Actions ----
   'act.moveSpeed': { cat: 'Actions', label: 'Move at speed', ins: [ex('in'), n('x', 'x / sec'), n('y', 'y / sec'), n('z', 'z / sec')], outs: [ex()] },
   'act.moveBy': { cat: 'Actions', label: 'Move by', ins: [ex('in'), n('x', 'x'), n('y', 'y'), n('z', 'z')], outs: [ex()] },
@@ -45,13 +54,27 @@ export const NODE_TYPES = {
   'act.camera': { cat: 'Actions', label: 'Camera follows this', ins: [ex('in')], outs: [ex()] },
   'act.shake': { cat: 'Actions', label: 'Shake the camera', ins: [ex('in'), n('amount', 'amount', 0.3)], outs: [ex()] },
   'act.send': { cat: 'Actions', label: 'Send message (multiplayer)', fields: [{ id: 'name', type: 'text', default: 'hello' }], ins: [ex('in'), { id: 'data', kind: 'any', label: 'data', default: '' }], outs: [ex()] },
-  'phys.explode': { cat: 'Physics', label: 'Explode here', ins: [ex('in'), n('radius', 'radius', 5), n('force', 'force', 12)], outs: [ex()] },
+  'phys.explode': { cat: 'Physics', label: 'Explode here', ins: [ex('in'), n('radius', 'radius', 5), n('force', 'force', 12), n('damage', 'damage', 1)], outs: [ex()] },
   'phys.spin': { cat: 'Physics', label: 'Give it a spin', ins: [ex('in'), n('x', '° x / sec'), n('y', '° y / sec', 360), n('z', '° z / sec')], outs: [ex()] },
   'phys.force': { cat: 'Physics', label: 'Push steadily (use every frame)', ins: [ex('in'), n('x', 'x'), n('y', 'y', 12), n('z', 'z')], outs: [ex()] },
   'phys.velocity': { cat: 'Physics', label: 'Set speed', ins: [ex('in'), n('x', 'x / sec'), n('y', 'y / sec'), n('z', 'z / sec')], outs: [ex()] },
   'phys.mode': { cat: 'Physics', label: 'Physics: make it…', fields: [{ id: 'mode', type: 'select', options: ['fall', 'stay still', 'move only by scripts', 'pass through things'], default: 'fall' }], ins: [ex('in')], outs: [ex()] },
   'phys.gravity': { cat: 'Physics', label: 'Set gravity', ins: [ex('in'), n('value', 'strength', 9.81)], outs: [ex()] },
   'act.log': { cat: 'Actions', label: 'Print to console', ins: [ex('in'), { id: 'value', kind: 'any', label: 'value', default: 'hi' }], outs: [ex()] },
+  // ---- Game pieces: health, items, switches ----
+  'game.damage': { cat: 'Game', label: 'Hurt', ins: [ex('in'), n('amount', 'amount', 1), who], outs: [ex()] },
+  'game.heal': { cat: 'Game', label: 'Heal', ins: [ex('in'), n('amount', 'amount', 1), who], outs: [ex()] },
+  'game.setHealth': { cat: 'Game', label: 'Set health', ins: [ex('in'), n('value', 'health', 3)], outs: [ex()] },
+  'game.invincible': { cat: 'Game', label: 'Can’t be hurt for a while', ins: [ex('in'), n('seconds', 'seconds', 3)], outs: [ex()] },
+  'game.give': { cat: 'Game', label: 'Give an item', fields: [{ id: 'item', type: 'text', default: 'gold', placeholder: 'item name' }], ins: [ex('in')], outs: [ex()] },
+  'game.take': { cat: 'Game', label: 'Use up an item', fields: [{ id: 'item', type: 'text', default: 'gold', placeholder: 'item name' }], ins: [ex('in')], outs: [ex()] },
+  'game.activate': { cat: 'Game', label: 'Switch something', fields: [{ id: 'name', type: 'text', default: 'Door', placeholder: 'object name' }, { id: 'mode', type: 'select', options: ['on', 'off', 'on or off (flip)'], default: 'on' }], ins: [ex('in')], outs: [ex()] },
+  'game.teleport': { cat: 'Game', label: 'Teleport to', fields: [{ id: 'target', type: 'text', default: 'Home pad', placeholder: 'object name' }], ins: [ex('in')], outs: [ex()] },
+  'game.respawn': { cat: 'Game', label: 'Player back to the checkpoint', ins: [ex('in')], outs: [ex()] },
+  'game.lives': { cat: 'Game', label: 'Change lives by', ins: [ex('in'), n('amount', 'amount', 1)], outs: [ex()] },
+  'game.time': { cat: 'Game', label: 'Add time (time limit)', ins: [ex('in'), n('seconds', 'seconds', 10)], outs: [ex()] },
+  'game.burst': { cat: 'Game', label: 'Effect burst', fields: [{ id: 'effect', type: 'select', options: EFFECTS, default: 'stars' }], ins: [ex('in')], outs: [ex()] },
+  'game.timeOfDay': { cat: 'Game', label: 'Set time of day', ins: [ex('in'), n('hour', 'hour (0-24)', 18)], outs: [ex()] },
   // ---- Logic ----
   'logic.if': { cat: 'Logic', label: 'If', ins: [ex('in'), { id: 'cond', kind: 'boolean', label: 'condition' }], outs: [ex('then', 'yes'), ex('else', 'no')] },
   'logic.chance': { cat: 'Logic', label: 'Random chance', fields: [{ id: 'percent', type: 'number', default: 50 }], ins: [ex('in')], outs: [ex('then', 'yes'), ex('else', 'no')] },
@@ -71,6 +94,12 @@ export const NODE_TYPES = {
   'val.keyHeld': { cat: 'Values', label: 'Is key held?', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'space' }], outs: [{ id: 'value', kind: 'boolean', label: '' }] },
   'val.onGround': { cat: 'Values', label: 'Is on the ground?', outs: [{ id: 'value', kind: 'boolean', label: '' }] },
   'val.speed': { cat: 'Values', label: 'My speed', outs: [{ id: 'value', kind: 'number', label: 'meters / sec' }] },
+  'val.player': { cat: 'Values', label: 'The player', outs: [{ id: 'value', kind: 'object', label: '' }] },
+  'val.find': { cat: 'Values', label: 'Object named', fields: [{ id: 'name', type: 'text', default: 'Player', placeholder: 'object name' }], outs: [{ id: 'value', kind: 'object', label: '' }] },
+  'val.health': { cat: 'Values', label: 'My health', outs: [{ id: 'value', kind: 'number', label: '' }] },
+  'val.hasItem': { cat: 'Values', label: 'Has the item?', fields: [{ id: 'item', type: 'text', default: 'gold', placeholder: 'item name' }], outs: [{ id: 'value', kind: 'boolean', label: '' }] },
+  'val.lives': { cat: 'Values', label: 'Lives left', outs: [{ id: 'value', kind: 'number', label: '' }] },
+  'val.timeLeft': { cat: 'Values', label: 'Time left', outs: [{ id: 'value', kind: 'number', label: 'seconds' }] },
   'val.join': { cat: 'Values', label: 'Join text', ins: [t('a', 'a', 'Score: '), { id: 'b', kind: 'any', label: 'b', default: '' }], outs: [{ id: 'value', kind: 'text', label: '' }] },
   // ---- Math ----
   'math.add': { cat: 'Math', label: 'Add', ins: [n('a', 'a'), n('b', 'b', 1)], outs: [n('value', '')] },
@@ -104,6 +133,14 @@ export function compileGraph(graph) {
       case 'event.update': return p === 'dt' ? 'time.dt' : '0';
       case 'event.touch': return p === 'other' ? '__other' : 'null';
       case 'event.message': return p === 'data' ? '__data' : 'null';
+      case 'event.damaged': return p === 'amount' ? '__amount' : p === 'from' ? '__from' : 'null';
+      case 'event.game': return p === 'thing' ? '__ev' : 'null';
+      case 'val.player': return 'scene.player';
+      case 'val.find': return `scene.find(${lit(String(v.name || ''))})`;
+      case 'val.health': return '(self.health ?? 0)';
+      case 'val.hasItem': return `game.has(${lit(String(v.item || 'gold'))})`;
+      case 'val.lives': return '(game.lives ?? 0)';
+      case 'val.timeLeft': return '(game.timeLeft ?? 0)';
       case 'val.number': return numLit(v.value);
       case 'val.text': return lit(String(v.value ?? ''));
       case 'val.random': return `random(${E('min')}, ${E('max')})`;
@@ -159,7 +196,20 @@ export function compileGraph(graph) {
       case 'act.shake': code = `camera.shake(${E('amount')}, 0.3);`; break;
       case 'act.send': code = `net.send(${lit(v.name || 'hello')}, ${E('data')});`; break;
       case 'act.log': code = `log(${E('value')});`; break;
-      case 'phys.explode': code = `scene.explode(self, { radius: ${E('radius')}, force: ${E('force')} }); audio.sfx('explosion');`; break;
+      case 'phys.explode': code = `scene.explode(self, { radius: ${E('radius')}, force: ${E('force')}, damage: ${E('damage')} }); audio.sfx('explosion', { at: self });`; break;
+      case 'game.damage': { const tg = into(node.id, 'target') ? E('target') : 'null'; code = `{ const __t = ${tg} || self; __t.damage(${E('amount')}, __t === self ? null : self); }`; break; }
+      case 'game.heal': { const tg = into(node.id, 'target') ? E('target') : 'null'; code = `(${tg} || self).heal(${E('amount')});`; break; }
+      case 'game.setHealth': code = `self.health = ${E('value')};`; break;
+      case 'game.invincible': code = `self.makeInvincible(${E('seconds')});`; break;
+      case 'game.give': code = `game.give(${lit(String(v.item || 'gold'))});`; break;
+      case 'game.take': code = `game.take(${lit(String(v.item || 'gold'))});`; break;
+      case 'game.activate': code = `if (!scene.activate(${lit(String(v.name || ''))}${v.mode === 'off' ? ', false' : v.mode === 'on' || v.mode == null ? ', true' : ''})) __once(${lit(`Nothing called “${v.name || ''}” to switch`)});`; break;
+      case 'game.teleport': code = `self.teleport(${lit(String(v.target || ''))});`; break;
+      case 'game.respawn': code = 'game.respawn();'; break;
+      case 'game.lives': code = `game.lives = (game.lives ?? 0) + ${E('amount')};`; break;
+      case 'game.time': code = `if (game.timeLeft != null) game.timeLeft = game.timeLeft + ${E('seconds')};`; break;
+      case 'game.burst': code = `scene.burst(${lit(EFFECTS.includes(v.effect) ? v.effect : 'stars')}, self);`; break;
+      case 'game.timeOfDay': code = `scene.timeOfDay = ${E('hour')}; if (scene.timeOfDay == null) __once('“Set time of day” needs a sky: select nothing and pick Daylight, Sunset or Night under Environment');`; break;
       case 'phys.spin': code = `self.spin(${E('x')}, ${E('y')}, ${E('z')});`; break;
       case 'phys.force': code = `self.applyForce(${E('x')}, ${E('y')}, ${E('z')});`; break;
       case 'phys.velocity': code = `self.velocity.set(${E('x')}, ${E('y')}, ${E('z')});`; break;
@@ -171,7 +221,7 @@ export function compileGraph(graph) {
     }
     return `${pad}${code}\n${chain(node, 'next', s2, ind)}`;
   };
-  const hooks = { start: '', update: '', click: '', touch: '', top: '' }; let timers = 0;
+  const hooks = { start: '', update: '', click: '', touch: '', top: '', damage: '', death: '', respawn: '', on: '', off: '' }; let timers = 0;
   for (const node of nodes.values()) {
     const v = node.values || {};
     switch (node.type) {
@@ -183,15 +233,24 @@ export function compileGraph(graph) {
       case 'event.click': hooks.click += chain(node, 'next', new Set([node.id]), 2); break;
       case 'event.touch': { const tag = String(v.tag || '').trim(); hooks.touch += `    if (${tag ? `__other && (__other.has(${lit(tag)}) || __other.name === ${lit(tag)})` : '__other'}) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break; }
       case 'event.message': hooks.top += `net.on(${lit(v.name || 'hello')}, (__data) => {\n${chain(node, 'next', new Set([node.id]), 1)}});\n`; break;
+      case 'event.game': hooks.top += `game.on(${lit(GAME_EVENTS[v.event] || 'defeated')}, (__ev) => {\n${chain(node, 'next', new Set([node.id]), 1)}});\n`; break;
+      case 'event.damaged': hooks.damage += chain(node, 'next', new Set([node.id]), 1); break;
+      case 'event.defeated': hooks.death += chain(node, 'next', new Set([node.id]), 1); break;
+      case 'event.respawn': hooks.respawn += chain(node, 'next', new Set([node.id]), 1); break;
+      case 'event.switched': hooks.on += chain(node, 'on', new Set([node.id]), 2); hooks.off += chain(node, 'off', new Set([node.id]), 2); break;
     }
   }
   let src = '// Generated from the visual script. Edit the blocks, not this code.\n';
-  src += `const __timers = [${Array(timers).fill(0).join(', ')}];\nconst __other = null; void __other;\n`;
+  src += `const __timers = [${Array(timers).fill(0).join(', ')}];\nconst __other = null, __amount = 0, __from = null, __ev = null; void [__other, __amount, __from, __ev];\nconst __said = new Set(); function __once(text) { if (!__said.has(text)) { __said.add(text); log(text); } }\n`;
   src += 'function __moveSpeed(x, y, z) { if (self.body && self.body.type === "dynamic") { self.move(x === 0 && z === 0 ? 0 : x / Math.max(1e-6, Math.hypot(x, z)), x === 0 && z === 0 ? 0 : z / Math.max(1e-6, Math.hypot(x, z)), Math.hypot(x, z)); if (y) self.body.velocity.y = y; } else self.position.add(vec3(x, y, z).multiplyScalar(time.dt)); }\n';
   src += hooks.top;
   if (hooks.start) src += `function start() {\n${hooks.start}}\n`;
   if (hooks.update) src += `function update(dt) {\n${hooks.update}}\n`;
   if (hooks.click) src += `function onClick() {\n${hooks.click}}\n`;
   if (hooks.touch) { const body = hooks.touch.replace(/__other/g, 'other'); src += `function onCollision(other) {\n${body}}\nfunction onTrigger(other) {\n${body}}\n`; }
-  return { code: src, warnings: [...new Set(warnings)], empty: !(hooks.start || hooks.update || hooks.click || hooks.touch || hooks.top) };
+  if (hooks.damage) src += `function onDamage(__amount, __from) {\n${hooks.damage}}\n`;
+  if (hooks.death) src += `function onDeath() {\n${hooks.death}}\n`;
+  if (hooks.respawn) src += `function onRespawn() {\n${hooks.respawn}}\n`;
+  if (hooks.on || hooks.off) src += `let __switchedOn = false;\nfunction onActivate(on) {\n  __switchedOn = on ?? !__switchedOn;\n  if (__switchedOn) {\n${hooks.on}  } else {\n${hooks.off}  }\n}\n`;
+  return { code: src, warnings: [...new Set(warnings)], empty: !(hooks.start || hooks.update || hooks.click || hooks.touch || hooks.top || hooks.damage || hooks.death || hooks.respawn || hooks.on || hooks.off) };
 }

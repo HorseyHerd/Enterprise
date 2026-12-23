@@ -1,7 +1,7 @@
 // Tests Enterprise Engine games: real physics (stacking, tumbling, rolling, players, moving platforms, triggers, joints,
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
 // looks, time of day, shadows that follow the player, water, particle effects).
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,controls,camera,save]
+// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,camera,save]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -235,6 +235,70 @@ check(!b.bomb && Math.min(...b.crates) > 2.5, '"Explode here" blows the crates a
 check(b.gravity === 0, '"Set gravity" changes gravity', b.gravity);
 check(!logs.length && !b.errs.length, 'no errors', { logs, errs: b.errs });
   await p.close();
+}
+
+if (want('gameblocks')) {
+const { html, warnings, empties } = await page.evaluate(async () => {
+  const B = await import('/src/apps/three/build.js'); const G = await import('/src/apps/three/bundle.js'); const N = await import('/src/apps/three/nodes-core.js');
+  // A graph from blocks [key, type, values] and links 'a.port>b.port' (a plain 'a>b' links next to in).
+  const graph = (blocks, links) => {
+    const by = {}; const nodes = blocks.map(([k, type, values], i) => { const nd = N.newNode(type, i * 200, 0); Object.assign(nd.values, values || {}); by[k] = nd; return nd; });
+    return { nodes, links: links.map((l) => { const [a, b] = l.split('>'); const [an, ap = 'next'] = a.split('.'); const [bn, bp = 'in'] = b.split('.'); return { from: [by[an].id, ap], to: [by[bn].id, bp] }; }) };
+  };
+  const s = B.newScene('T'); const warnings = []; const empties = [];
+  const add = (kind, o, g) => { const r = B.newRecord(kind, o); r.physics = o.physics || { body: 'static' }; if (o.behaviors) r.behaviors = o.behaviors; if (g) { const c = N.compileGraph(g); warnings.push(...c.warnings); if (c.empty) empties.push(o.name); r.graphCode = c.code; } s.objects.push(r); return r; };
+  add('capsule', { name: 'Hero', position: [0, 1, 0], physics: { body: 'dynamic' }, behaviors: [{ type: 'player' }, { type: 'health', health: 3, whenOut: 'respawn' }] }, graph(
+    [['d', 'event.damaged'], ['c', 'act.changeVar', { name: 'hurt' }], ['r', 'event.respawn'], ['v', 'act.setVar', { name: 'respawned', value: 1 }]],
+    ['d>c', 'd.amount>c.amount', 'r>v']));
+  add('box', { name: 'Lamp', position: [6, 0.5, 0] }, graph([['w', 'event.switched'], ['on', 'act.color', { color: '#00ff00' }], ['off', 'act.color', { color: '#ff0000' }]], ['w.on>on', 'w.off>off']));
+  add('box', { name: 'Pad', position: [-6, 0.1, -4], params: { width: 1.5, height: 0.2, depth: 1.5 } });
+  add('sphere', { name: 'Ball', position: [6, 0.5, -6], params: { radius: 0.3 }, physics: { body: 'dynamic' } }, graph([['s', 'event.start'], ['t', 'game.teleport', { target: 'Pad' }]], ['s>t']));
+  add('box', { name: 'Rules', position: [0, -5, 8], physics: { body: 'none' } }, graph([
+    ['st', 'event.start'], ['gv', 'game.give', { item: 'gold' }], ['ac', 'game.activate', { name: 'Lamp', mode: 'on' }], ['td', 'game.timeOfDay', { hour: 20 }], ['fx', 'game.burst', { effect: 'confetti' }],
+    ['k1', 'event.key', { key: '1' }], ['hurt', 'game.damage', { amount: 2 }], ['pl', 'val.player'],
+    ['k2', 'event.key', { key: '2' }], ['heal', 'game.heal', { amount: 1 }], ['pl2', 'val.find', { name: 'Hero' }],
+    ['k3', 'event.key', { key: '3' }], ['tk', 'game.take', { item: 'gold' }], ['if', 'logic.if'], ['has', 'val.hasItem', { item: 'gold' }], ['yes', 'act.setVar', { name: 'still', value: 'yes' }], ['no', 'act.setVar', { name: 'still', value: 'no' }],
+    ['k4', 'event.key', { key: '4' }], ['off', 'game.activate', { name: 'Lamp', mode: 'on or off (flip)' }], ['lv', 'game.lives', { amount: 2 }], ['tm', 'game.time', { seconds: 5 }],
+    ['ev', 'event.game', { event: 'an item is picked up' }], ['cnt', 'act.changeVar', { name: 'items' }],
+    ['k5', 'event.key', { key: '5' }], ['out', 'game.damage', { amount: 5 }], ['pl3', 'val.player'],
+  ], ['st>gv', 'gv>ac', 'ac>td', 'td>fx', 'k1>hurt', 'pl.value>hurt.target', 'k2>heal', 'pl2.value>heal.target', 'k3>tk', 'tk>if', 'has.value>if.cond', 'if.then>yes', 'if.else>no', 'k4>off', 'off>lv', 'lv>tm', 'ev>cnt', 'k5>out', 'pl3.value>out.target']));
+  add('box', { name: 'Floor', params: { width: 30, height: 1, depth: 30 }, position: [0, -0.5, 0] });
+  s.objects = s.objects.filter((o) => o.name !== 'Ground');
+  s.settings = { ...s.settings, env: 'daylight', lives: 3, timeLimit: 100 };
+  return { html: await G.gameHTML(s, { assets: [], getBlob: async () => null }), warnings, empties };
+});
+check(!warnings.length && !empties.length, 'the game-piece blocks compile without warnings', { warnings, empties });
+const p = await browser.newPage(); const logs = []; p.on('pageerror', (e) => logs.push(e.message)); p.on('console', (m) => { if (m.type() === 'error') logs.push(m.text()); });
+const G2 = (fn) => p.evaluate(fn);
+await p.setContent(html); await p.waitForFunction(() => window.game?.time.elapsed > 0.6, null, { timeout: 30000, polling: 50 });
+const a = await G2(() => { const g = window.game, f = (n) => g.sceneApi().find(n); const pad = f('Pad'); return { lamp: '#' + f('Lamp').object.material.color.getHexString(), items: g.state.items, gold: g.gameApi().has('gold'), hour: g.sceneApi().timeOfDay, ball: f('Ball').position.distanceTo(pad.position), ballAbove: f('Ball').position.y > pad.position.y }; });
+check(a.gold && a.items === 1, '"Give an item" gives it, and "When something happens: an item is picked up" hears it', a);
+check(a.lamp === '#00ff00', '"Switch something" on reaches "When a switch turns it on"', a.lamp);
+check(Math.abs(a.hour - 20) < 0.2, '"Set time of day" changes the time of day', a.hour);
+check(a.ball < 1.2 && a.ballAbove, '"Teleport to" moves it onto the pad', a);
+await p.bringToFront(); await p.click('canvas');
+const tick = async (s = 0.15) => { const t0 = await G2(() => window.game.time.elapsed); await p.waitForFunction((t) => window.game.time.elapsed > t, t0 + s, { timeout: 30000, polling: 30 }); };
+await p.keyboard.press('1'); await tick();
+const b = await G2(() => ({ hp: window.game.sceneApi().find('Hero').health, hurt: window.game.state.hurt }));
+check(b.hp === 1 && b.hurt === 2, '"Hurt" (the player) takes health, and "When it gets hurt" knows how much', b);
+await G2(() => { window.game.sceneApi().find('Hero').makeInvincible(0); });
+await p.keyboard.press('2'); await tick();
+const c = await G2(() => window.game.sceneApi().find('Hero').health);
+check(c === 2, '"Heal" (an object by name) gives health back', c);
+await p.keyboard.press('3'); await tick();
+const d = await G2(() => ({ still: window.game.state.still, gold: window.game.gameApi().has('gold') }));
+check(d.still === 'no' && !d.gold, '"Use up an item" takes it, and "Has the item?" sees it is gone', d);
+await p.keyboard.press('4'); await tick();
+const e = await G2(() => ({ lamp: '#' + window.game.sceneApi().find('Lamp').object.material.color.getHexString(), lives: window.game.gameApi().lives, left: window.game.gameApi().timeLeft }));
+check(e.lamp === '#ff0000', 'flipping a switch reaches "When a switch turns it off"', e.lamp);
+check(e.lives === 5 && e.left > 100, '"Change lives by" and "Add time" change the lives and the clock', e);
+await G2(() => { window.game.sceneApi().find('Hero').makeInvincible(0); });
+await p.keyboard.press('5'); await tick(0.4);
+const f = await G2(() => ({ respawned: window.game.state.respawned, lives: window.game.gameApi().lives, hp: window.game.sceneApi().find('Hero').health }));
+check(f.respawned === 1 && f.lives === 4 && f.hp === 3, 'running out of health respawns the player: "When I respawn" runs and a life is used', f);
+const errs = await G2(() => window.game.errors || []);
+check(!logs.length && !errs.length, 'game blocks: no errors', { logs, errs });
+await p.close();
 }
 
 /* ---------------- Graphics: quality levels, looks, time of day, shadows, water, particles ---------------- */

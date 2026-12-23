@@ -360,7 +360,7 @@ class Entity {
 }
 function setVec(v, x) { if (Array.isArray(x)) v.fromArray(x); else if (x?.isVector3) v.copy(x); else if (x && typeof x === 'object') v.set(x.x ?? v.x, x.y ?? v.y, x.z ?? v.z); }
 
-const HOOKS = ['start', 'update', 'onCollision', 'onTrigger', 'onTriggerExit', 'onClick', 'onKey', 'onMessage', 'onDestroy'];
+const HOOKS = ['start', 'update', 'onCollision', 'onTrigger', 'onTriggerExit', 'onClick', 'onKey', 'onMessage', 'onDestroy', 'onDamage', 'onDeath', 'onRespawn', 'onActivate'];
 const API_NAMES = ['self', 'scene', 'input', 'time', 'ui', 'audio', 'camera', 'game', 'net', 'THREE', 'vec3', 'random', 'log', 'wait', 'every', 'after'];
 export function compileScript(code, label = 'script') {
   const body = `"use strict";\n${code}\n;return {${HOOKS.map((k) => `${k}: typeof ${k} === 'function' ? ${k} : null`).join(', ')}};\n//# sourceURL=${String(label).replace(/[^\w.\- ]/g, '_')}.js`;
@@ -684,7 +684,13 @@ export class Game {
   /** Moves the sun (scenes with a time of day): sky, sunlight, shadows and stars follow. */
   setTimeOfDay(hours) {
     this.timeOfDay = ((hours % 24) + 24) % 24;
-    if (this.env?.setTime(this.timeOfDay)) { applyTimeOfDay(this.scene, this.env); for (const it of this.shadowFollow?.items || []) if (it.light.userData.sunDir) it.dir.copy(it.light.userData.sunDir); }
+    let moved = false;
+    if (this.env && !this.env.timed && this.env.canTime) { // a sky without a set time gets one, so scripts can change it
+      const sm = this.renderer.shadowMap, keep = [sm.enabled, sm.type];
+      this.env = setupEnvironment(this.scene, this.renderer, { ...this.env.settings, timeOfDay: this.timeOfDay }, this.env);
+      [sm.enabled, sm.type] = keep; moved = true;
+    } else moved = this.env?.setTime(this.timeOfDay);
+    if (moved) { applyTimeOfDay(this.scene, this.env); for (const it of this.shadowFollow?.items || []) if (it.light.userData.sunDir) it.dir.copy(it.light.userData.sunDir); }
   }
   /** Where sun shadows are sharpest: what the camera follows, else the player, else what the camera looks at. */
   shadowFocus() {
