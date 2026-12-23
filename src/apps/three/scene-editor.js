@@ -19,6 +19,8 @@ import { STYLES as CHAR_STYLES, BODIES as CHAR_BODIES, POSES, OUTFIT, JOINTS, ne
 import * as A from './anim.js';
 import { createTimeline } from './timeline.js';
 import { BEHAVIORS } from './runtime.js';
+import { PARTICLE_PRESETS, LOOPING_EFFECTS } from './fx.js';
+import { LOOKS } from './gfx.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
 const CSS = `
@@ -108,6 +110,9 @@ export function guessMaterial(text) {
   if (/transparent|see.through|clear/.test(t)) { m.opacity = 0.5; }
   delete m.label; return Object.keys(m).length ? m : null;
 }
+
+/** 16.5 → "4:30 pm". */
+export function clockText(v) { const hh = Math.floor(v) % 24, mm = Math.round((v - Math.floor(v)) * 60) % 60; return `${hh % 12 || 12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}`; }
 
 export function createSceneEditor(ctx, opts = {}) {
   injectCSS('scene-editor', CSS);
@@ -397,6 +402,8 @@ export function createSceneEditor(ctx, opts = {}) {
     return [{ header: 'Shapes' }, ...['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'roundedBox', 'icosahedron', 'torusKnot', 'teapot', 'plane'].map(prim),
       { label: 'Text & landscape', icon: 'type', submenu: [prim('text'), prim('terrain')] },
       { label: 'Lights', icon: 'lightbulb', submenu: [{ label: 'Sun', icon: 'sun', onClick: () => addObject(newRecord('sun')) }, { label: 'Light bulb', icon: 'lightbulb', onClick: () => addObject(newRecord('point')) }, { label: 'Spotlight', icon: 'flashlight', onClick: () => addObject(newRecord('spot')) }, { label: 'Sky light', icon: 'cloud-sun', onClick: () => addObject(newRecord('hemisphere')) }] },
+      { label: 'Effects & water', icon: 'sparkles', submenu: [...LOOPING_EFFECTS.map((k) => ({ label: PARTICLE_PRESETS[k].label, icon: PARTICLE_PRESETS[k].icon, onClick: () => addObject(newRecord(k), { ground: false }) })), '-',
+        { label: 'Water', icon: 'waves', onClick: () => addObject(newRecord('water', { position: [0, 0.05, 0] }), { ground: false }) }] },
       { label: 'Character', icon: 'person-standing', submenu: [...Object.entries(CHAR_STYLES).map(([k, st]) => ({ label: st.label, icon: st.icon, onClick: () => addCharacter(k) })), '-',
         ...['child', 'cartoon', 'tall', 'strong'].map((b) => ({ label: CHAR_BODIES[b].label, icon: b === 'child' ? 'baby' : 'user-round', onClick: () => addCharacter('person', b) }))] },
       { label: 'Camera', icon: 'camera', onClick: () => { const c = newRecord('camera'); const cs = vp.cameraState(); c.position = cs.position; const lk = new THREE.Object3D(); lk.position.fromArray(cs.position); lk.lookAt(new THREE.Vector3().fromArray(cs.target)); c.rotation = [lk.rotation.x, lk.rotation.y, lk.rotation.z].map((v) => round(v / DEG)); addObject(c, { ground: false }); } },
@@ -431,7 +438,7 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Outliner ---------- */
-  const typeIcon = (r) => r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'model' ? 'package' : r.type === 'group' ? 'boxes' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
+  const typeIcon = (r) => r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'group' ? 'boxes' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
   function renderTree() {
     clear(tree); if (!doc) return;
     const kids = new Map(); for (const o of doc.objects) { const p = o.parent && rec(o.parent) ? o.parent : null; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(o); }
@@ -523,6 +530,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'mesh') out.push(modifierSection(r));
     if (r.type === 'mesh' || (r.type === 'model' && r.material)) out.push(materialSection(r));
     if (r.type === 'light') out.push(lightSection(r));
+    if (r.type === 'particles') out.push(particlesSection(r));
     if (r.type === 'camera') out.push(sec('Camera', field([keyBtn(r, 'fov'), 'Field of view'], num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera = { ...r.camera, fov: v }; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), h('div.row.wrap', button({ label: 'Match the editor view', icon: 'camera', size: 'sm', title: 'Move this camera to the view you see (saves a key at the playhead)', onClick: () => { tl.pause(); cameraToView(r); } }), button({ label: vp.lookThrough === r.id ? 'Stop looking through' : 'Look through', icon: 'scan-eye', size: 'sm', variant: 'ghost', onClick: () => { if (vp.lookThrough === r.id) toggleLookThrough(false); else { if (activeCamera() !== r.id) setActiveCamera(r.id); toggleLookThrough(true); } renderRight(); } }))));
     if (r.type === 'model') out.push(sec('Model', h('div.small.muted', project.assets.get(r.model?.assetId)?.name || 'Missing file'), mode === 'engine' ? h('label.row.small', toggle({ value: r.model?.autoplay !== false, onChange: (v) => edit('Autoplay', () => { r.model.autoplay = v; }) }), 'Play its animation in the game') : null, h('label.row.small', toggle({ value: !!r.material?.override, onChange: (v) => edit('Material override', () => { r.material = { ...(r.material || { color: '#cccccc' }), override: v }; }) }), 'Replace its materials')));
     out.push(animSection(r));
@@ -628,6 +636,30 @@ export function createSceneEditor(ctx, opts = {}) {
       l.kind === 'directional' || l.kind === 'spot' ? h('div.se-xyz', h('span', 'Aim at'), ...[0, 1, 2].map((i) => num({ value: tgt[i], step: 0.5, onChange: (v) => { const t = [...tgt]; t[i] = v; set({ target: t }, false); } }))) : null,
       l.kind !== 'hemisphere' && l.kind !== 'ambient' ? h('label.row.small', toggle({ value: l.castShadow !== false, onChange: (v) => set({ castShadow: v }, false) }), 'Casts shadows') : null);
   }
+  /** Particle effect settings: a kind (fire, smoke, rain…) and everything about how it looks and moves. */
+  function particlesSection(r) {
+    const p = r.particles || {}; const pr = PARTICLE_PRESETS[p.preset] || PARTICLE_PRESETS.fire; const v = (k) => p[k] ?? pr[k];
+    const set = (patch, soft = true) => edit('Effect', () => { r.particles = { ...r.particles, ...patch }; }, { merge: true, soft });
+    const area = v('area') || [0, 0, 0];
+    return sec('Effect',
+      field('Kind', select({ options: LOOPING_EFFECTS.map((k) => ({ value: k, label: PARTICLE_PRESETS[k].label })), value: p.preset || 'fire', onChange: (k) => edit('Effect: ' + PARTICLE_PRESETS[k].label, () => {
+        const oldLabel = pr.label; r.particles = { preset: k }; if (!r.name || r.name === oldLabel || r.name.startsWith(oldLabel + ' ')) r.name = uniqueName(PARTICLE_PRESETS[k].label);
+        if (PARTICLE_PRESETS[k].follow && r.position[1] < 5) r.position = [r.position[0], 12, r.position[2]];
+      }) })),
+      slider({ label: 'Amount', min: 0, max: Math.max(200, Math.round(pr.rate * 3)), step: 1, value: v('rate'), unit: ' a second', onInput: (x) => set({ rate: x }) }).el,
+      slider({ label: 'Each one lasts', min: 0.1, max: 12, step: 0.1, value: v('life'), unit: ' s', onInput: (x) => set({ life: x }) }).el,
+      slider({ label: 'Speed', min: 0, max: 25, step: 0.1, value: v('speed'), onInput: (x) => set({ speed: x }) }).el,
+      slider({ label: 'Spread', min: 0, max: 1, step: 0.01, value: v('spread'), format: (x) => Math.round(x * 180) + '°', onInput: (x) => set({ spread: x }) }).el,
+      slider({ label: 'Size', min: 0.02, max: 6, step: 0.01, value: v('size'), onInput: (x) => set({ size: x }) }).el,
+      slider({ label: 'Size at the end', min: 0, max: 10, step: 0.01, value: v('sizeEnd') ?? v('size'), onInput: (x) => set({ sizeEnd: x }) }).el,
+      h('div.row', field('Color', colorInput({ value: v('color'), onInput: (x) => set({ color: x }) })), field('Fades to', colorInput({ value: v('color2') || v('color'), onInput: (x) => set({ color2: x }) }))),
+      slider({ label: 'Rises (+) or falls (−)', min: -15, max: 10, step: 0.1, value: v('gravity') || 0, onInput: (x) => set({ gravity: x }) }).el,
+      slider({ label: 'Strength', min: 0.05, max: 1, step: 0.01, value: v('alpha') ?? 1, onInput: (x) => set({ alpha: x }) }).el,
+      h('div.se-xyz', h('span', 'Starts in'), ...[0, 1, 2].map((i) => num({ value: area[i] || 0, min: 0, max: 200, step: 0.1, title: ['Width', 'Height', 'Depth'][i] + ' of the area new particles appear in', onChange: (x) => { const a = [...area]; a[i] = x; set({ area: a }, false); } }))),
+      h('label.row.small', toggle({ value: v('blend') === 'add', onChange: (x) => set({ blend: x ? 'add' : 'normal' }, false) }), 'Glows'),
+      mode === 'engine' ? h('label.row.small', toggle({ value: v('follow') === 'camera', onChange: (x) => set({ follow: x ? 'camera' : 'none' }, false) }), 'Stays over the camera (weather)') : null,
+      h('div.small.muted', mode === 'engine' ? 'Select it to see it move. Scripts can switch it with self.particles.stop() and .start(), or puff out a few with .burst(20).' : 'Select it, or play the timeline, to see it move.'));
+  }
   function animSection(r) {
     const loops = r.anim || []; const times = A.keyTimes(r); const chans = Object.keys(r.keys || {}).filter((c) => r.keys[c]?.length && A.CHANNELS[c]);
     const canLoop = r.type !== 'camera' && r.type !== 'light';
@@ -655,6 +687,13 @@ export function createSceneEditor(ctx, opts = {}) {
       return field(label, textInput({ value: v, onChange: (x) => onSet(k, x) }));
     }));
   }
+  /** Sky scenes can follow a time of day: the sun, the sky's color, sunlight and stars move with it. */
+  function timeOfDayFields(s, set) {
+    if (!ENV_PRESETS[s.env || 'studio'].sky || s.background) return [];
+    const on = typeof s.timeOfDay === 'number';
+    return [h('label.row.small', toggle({ value: on, onChange: (v) => set({ timeOfDay: v ? 16 : undefined }, 'Time of day') }), 'Set the time of day'),
+      on ? slider({ label: 'Time of day', min: 0, max: 24, step: 0.25, value: s.timeOfDay, format: clockText, onChange: (v) => set({ timeOfDay: v }, 'Time of day') }).el : null];
+  }
   function sceneSections() {
     const s = doc.settings; const set = (patch, label = 'Scene settings', soft = false) => edit(label, () => { doc.settings = { ...doc.settings, ...patch }; for (const k of Object.keys(patch)) if (patch[k] === undefined) delete doc.settings[k]; }, { merge: true, soft });
     const swatch = (k) => { const p = ENV_PRESETS[k]; if (p.sky) return `linear-gradient(180deg, ${p.sky.elevation < 10 ? '#3b4a7a, #e8946a' : '#3a78c7, #bcd7f2'})`; return `radial-gradient(circle at 50% 30%, ${p.background}, #000 140%)`; };
@@ -663,6 +702,7 @@ export function createSceneEditor(ctx, opts = {}) {
       slider({ label: 'Brightness', min: 0.2, max: 2.5, step: 0.05, value: s.exposure ?? 1, onChange: (v) => set({ exposure: v }) }).el,
       slider({ label: 'Glow (bloom)', min: 0, max: 2, step: 0.05, value: s.bloom ?? 0, onChange: (v) => set({ bloom: v }) }).el,
       slider({ label: 'Fog', min: 0, max: 0.08, step: 0.002, value: s.fog ?? ENV_PRESETS[s.env || 'studio'].fog ?? 0, onChange: (v) => set({ fog: v || undefined }) }).el,
+      ...timeOfDayFields(s, set),
       h('label.row.small', toggle({ value: s.shadows !== false, onChange: (v) => set({ shadows: v }) }), 'Shadows'))];
     out.push(...(opts.sceneSections?.(doc, { edit, sec, set }) || []));
     out.push(sec('Tips', h('div.small.muted', 'Click an object to edit it. W, E and R switch between move, rotate and scale. Drop images onto a shape to paint it, or drop 3D models (GLB, OBJ, STL) to import them.')));
@@ -772,14 +812,14 @@ export function createSceneEditor(ctx, opts = {}) {
   function baseTools() {
     return [
       { name: 'list_objects', title: 'Look at the scene', description: 'List objects in the current 3D scene with positions, sizes and materials.', parameters: { type: 'object', properties: {} }, run: async () => ({ scene: doc.name, environment: doc.settings.env, objects: doc.objects.map((o) => ({ name: o.name, type: o.type, shape: o.geometry?.kind, position: o.position, rotation: o.rotation, scale: o.scale, color: o.material?.color, preset: o.material?.preset, parent: o.parent ? rec(o.parent)?.name : undefined, behaviors: o.behaviors?.map((b) => b.type), scripts: o.scripts?.map((s) => s.name), character: o.type === 'character' ? { style: o.character?.style, body: o.character?.body, height: o.character?.height, pose: o.posePreset } : undefined, keys: A.hasKeys(o) ? Object.fromEntries(Object.entries(o.keys).map(([ch, l]) => [ch, l.map((k) => k.t)])) : undefined, loops: o.anim?.length ? o.anim.map((b) => b.type) : undefined })), animation: { ...A.animSettings(doc), playhead: tl?.time || 0 } }) },
-      T('add_object', 'Add an object', `Add a shape, light or camera. kind: ${Object.keys(PRIMITIVES).join(', ')}, sun, point, spot, camera, empty. Units are meters, y is up, the ground is y=0 (shapes are placed resting on the ground unless position[1] is given). preset: ${Object.keys(MATERIAL_PRESETS).join(', ')}.`,
+      T('add_object', 'Add an object', `Add a shape, light, camera, water or particle effect. kind: ${Object.keys(PRIMITIVES).join(', ')}, sun, point, spot, camera, empty, water (a moving water surface, params width/depth), or an effect: ${LOOPING_EFFECTS.join(', ')} (rain and snow are placed high up). Units are meters, y is up, the ground is y=0 (shapes are placed resting on the ground unless position[1] is given). preset: ${Object.keys(MATERIAL_PRESETS).join(', ')}.`,
         { kind: { type: 'string' }, name: { type: 'string' }, position: vec, rotation: { ...vec, description: 'degrees [x, y, z]' }, scale: vec, color: { type: 'string' }, preset: { type: 'string' }, params: { type: 'object', description: 'shape parameters, e.g. {"width":2,"height":1,"depth":1} or {"radius":0.5} or {"text":"Hi"}' }, parent: { type: 'string', description: 'name of a group to put it in' } },
         async (a) => {
-          const kind = PRIMITIVES[a.kind] || ['sun', 'point', 'spot', 'hemisphere', 'camera', 'empty'].includes(a.kind) ? a.kind : 'box';
+          const kind = PRIMITIVES[a.kind] || ['sun', 'point', 'spot', 'hemisphere', 'camera', 'empty', 'water'].includes(a.kind) || LOOPING_EFFECTS.includes(a.kind) ? a.kind : 'box';
           const r = newRecord(kind, { name: a.name, params: a.params, color: a.color, position: a.position && a.position.length === 3 ? a.position.map(Number) : undefined, rotation: a.rotation?.length === 3 ? a.rotation.map(Number) : undefined, scale: a.scale?.length === 3 ? a.scale.map(Number) : undefined, physics: mode === 'engine' ? { body: 'auto' } : undefined });
           if (a.preset && MATERIAL_PRESETS[a.preset] && r.material) { r.material = { ...MATERIAL_PRESETS[a.preset], preset: a.preset, ...(a.color ? { color: a.color } : {}) }; delete r.material.label; }
           if (a.parent) { const p = findRec(a.parent); if (p) r.parent = p.id; }
-          const ground = !(a.position && a.position.length === 3); if (!ground) r.position = a.position.map(Number);
+          const ground = !(a.position && a.position.length === 3) && r.type === 'mesh' && kind !== 'water'; if (a.position?.length === 3) r.position = a.position.map(Number); else if (kind === 'water') r.position = [0, 0.05, 0];
           addObject(r, { ground: ground && !r.parent }); return { ok: true, name: r.name, position: r.position };
         }, ['kind']),
       T('update_object', 'Change an object', 'Change an existing object by name: position, rotation (degrees), scale, color, preset, metalness, roughness, emissive (glow color), visible, newName, params.',
@@ -890,8 +930,11 @@ export function createSceneEditor(ctx, opts = {}) {
         }, ['object', 'time']),
       T('set_animation', 'Animation length and speed', 'Set the animation length in seconds, frames per second (24, 25, 30 or 60) and whether it loops.', { length: { type: 'number' }, fps: { type: 'number' }, loop: { type: 'boolean' } },
         async (a) => { edit('AI: animation settings', () => { const s0 = A.animSettings(doc); doc.anim = { ...s0, ...(a.length > 0 ? { length: clamp(+a.length, 0.5, 600) } : {}), ...([24, 25, 30, 60].includes(+a.fps) ? { fps: +a.fps } : {}), ...(a.loop != null ? { loop: !!a.loop } : {}) }; }, { soft: true }); tl.refresh(); return { ok: true, ...A.animSettings(doc) }; }),
-      T('set_environment', 'Change the environment', `Set lighting/background. env: ${Object.keys(ENV_PRESETS).join(', ')}. Optional background (hex), bloom (0-2), exposure (0.2-2.5), fog (0-0.08).`, { env: { type: 'string' }, background: { type: 'string' }, bloom: { type: 'number' }, exposure: { type: 'number' }, fog: { type: 'number' } },
-        async (a) => { edit('AI: environment', () => { const s = { ...doc.settings }; if (ENV_PRESETS[a.env]) { s.env = a.env; delete s.background; } if (a.background) s.background = a.background; if (a.bloom != null) s.bloom = clamp(+a.bloom, 0, 2); if (a.exposure != null) s.exposure = clamp(+a.exposure, 0.2, 2.5); if (a.fog != null) s.fog = clamp(+a.fog, 0, 0.08); doc.settings = s; }); return { ok: true }; }),
+      T('set_environment', 'Change the environment', `Set lighting/background. env: ${Object.keys(ENV_PRESETS).join(', ')}. Optional background (hex), bloom (0-2), exposure (0.2-2.5), fog (0-0.08), timeOfDay (0-24 hours, sky environments daylight and sunset only: moves the sun, 6 sunrise, 12 noon, 18 sunset, 22 night with stars; -1 turns it off)${mode === 'engine' ? ', dayMinutes (how many minutes a whole day takes while playing, 0 = the sun stays put), look (' + Object.keys(LOOKS).join(', ') + '), quality (auto, low, medium, high, ultra)' : ''}.`, { env: { type: 'string' }, background: { type: 'string' }, bloom: { type: 'number' }, exposure: { type: 'number' }, fog: { type: 'number' }, timeOfDay: { type: 'number' }, ...(mode === 'engine' ? { dayMinutes: { type: 'number' }, look: { type: 'string' }, quality: { type: 'string' } } : {}) },
+        async (a) => { edit('AI: environment', () => { const s = { ...doc.settings }; if (ENV_PRESETS[a.env]) { s.env = a.env; delete s.background; } if (a.background) s.background = a.background; if (a.bloom != null) s.bloom = clamp(+a.bloom, 0, 2); if (a.exposure != null) s.exposure = clamp(+a.exposure, 0.2, 2.5); if (a.fog != null) s.fog = clamp(+a.fog, 0, 0.08);
+          if (a.timeOfDay != null) { if (+a.timeOfDay < 0) delete s.timeOfDay; else { s.timeOfDay = clamp(+a.timeOfDay, 0, 24); if (!ENV_PRESETS[s.env]?.sky) s.env = 'daylight'; delete s.background; } }
+          if (a.dayMinutes != null) s.dayMinutes = clamp(+a.dayMinutes, 0, 600) || undefined; if (LOOKS[a.look]) s.look = a.look === 'natural' ? undefined : a.look; if (a.quality) s.quality = ['low', 'medium', 'high', 'ultra'].includes(a.quality) ? a.quality : undefined;
+          for (const k of Object.keys(s)) if (s[k] === undefined) delete s[k]; doc.settings = s; }); return { ok: true }; }),
     ];
   }
   function animNote() {

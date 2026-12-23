@@ -1,8 +1,9 @@
 // Editor viewport shared by Enterprise 3D and Enterprise Engine.
 import * as THREE from 'three';
 import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass, GTAOPass, BokehPass } from 'three/addons';
-import { buildObject, applyTransform, setupEnvironment, poseAt, DEG, loadFont, geometryKey } from './build.js';
+import { buildObject, applyTransform, setupEnvironment, applyTimeOfDay, poseAt, DEG, loadFont, geometryKey } from './build.js';
 import { animSettings } from './anim.js';
+import { setWaterTime } from './fx.js';
 
 const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'camera', 'character', 'castShadow', 'receiveShadow'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
@@ -69,6 +70,7 @@ export class Viewport {
     const hideG = !!this.lookThrough && (this.gizmo.object?.userData.proxyFor || this.gizmo.object?.userData.id) === this.lookThrough; // no gizmo on the camera you look through
     if (this.gizmo.enabled === hideG) { this.gizmo.enabled = !hideG; this.gizmoHelper.visible = !hideG && !!this.gizmo.object; }
     if (this.tool?.tick?.()) this.needs = Math.max(this.needs, 1);
+    if (this.emitters?.length) this.tickEffects();
     if (!this.needs && !changed) return; this.needs = Math.max(0, this.needs - 1);
     if (!this.container.isConnected || !this.container.clientWidth) return;
     for (const b of this.extraBoxes.values()) b.update();
@@ -76,11 +78,19 @@ export class Viewport {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /** Particle effects move while the timeline plays, and while one of them is selected (to see how it looks). */
+  tickEffects() {
+    const live = this.emitters.filter((em) => this.playing || em.userData.id === this.selected || this.extraIds?.includes(em.userData.id));
+    if (!live.length) { this._fxT = 0; return; }
+    const now = performance.now(); const dt = this._fxT ? Math.min(0.05, (now - this._fxT) / 1000) : 1 / 60; this._fxT = now;
+    for (const em of live) { em.update(dt); em._stillAt = null; }
+    this.needs = Math.max(this.needs, 1);
+  }
   /** Bring the three.js scene in line with the scene document. Cheap when little changed. */
   async sync(doc) {
     this.doc = doc;
     const envSig = JSON.stringify(doc.settings || {});
-    if (envSig !== this.envSig) { this.envSig = envSig; this.env = setupEnvironment(this.scene, this.renderer, doc.settings, this.env); }
+    if (envSig !== this.envSig) { this.envSig = envSig; this.env = setupEnvironment(this.scene, this.renderer, doc.settings, this.env); for (const [id, o] of this.objects) if (o.isLight) this.sigs.delete(id); } // lights start again from their own settings
     if (doc.objects.some((o) => o.geometry?.kind === 'text')) { const had = !!this.fontReady; this.fontReady = await loadFont(new URL('../../../vendor/three/helvetiker_bold.typeface.json', import.meta.url).href); if (!had && this.fontReady) for (const r of doc.objects) if (r.geometry?.kind === 'text') this.sigs.delete(r.id); }
     const ids = new Set(doc.objects.map((r) => r.id));
     for (const [id, o] of this.objects) if (!ids.has(id)) { this.removeObject(id, o); }
@@ -103,6 +113,8 @@ export class Viewport {
     }
     // Parenting
     for (const rec of doc.objects) { const o = this.objects.get(rec.id); const parent = rec.parent ? this.objects.get(rec.parent) : this.content; if (o && parent && o.parent !== parent) parent.add(o); }
+    applyTimeOfDay(this.content, this.env);
+    this.emitters = [...this.objects.values()].filter((o) => o.isEmitter); for (const em of this.emitters) em.showStill(); // particles: a still picture until selected or played
     if (reselect) this.select(this.selected);
     if (this.extraIds.length) this.setExtra(this.extraIds); // rebuilt objects need new outlines
     this.grid.visible = this.showGrid; this.selBox?.update(); if (this.lookThrough) this.applyLookThrough(); this.request();
@@ -119,7 +131,7 @@ export class Viewport {
   }
   /** Show the scene at time t (seconds). */
   setTime(t, playing = false) {
-    this.time = Math.max(0, t); this.playing = playing; this.poseAll(this.time, playing);
+    this.time = Math.max(0, t); this.playing = playing; this.poseAll(this.time, playing); setWaterTime(this.time);
     this.selBox?.update(); for (const b of this.extraBoxes.values()) b.update();
     if (this.lookThrough) this.applyLookThrough(); this.request();
   }
@@ -154,14 +166,14 @@ export class Viewport {
     this.request();
   }
   removeObject(id, o) { if (this.gizmo.object === o || this.gizmo.object?.userData.proxyFor === id) this.gizmo.detach(); o.parent?.remove(o); if (o.target) this.helpers.remove(o.target); this.disposeObject(o); this.objects.delete(id); this.sigs.delete(id); const p = this.proxies.get(id); if (p) { this.helpers.remove(p); this.proxies.delete(id); } if (this.selected === id) this.select(null); }
-  disposeObject(o) { o.traverse((m) => { if (m.isMesh && !m.userData.shared) { m.geometry?.dispose?.(); const mats = Array.isArray(m.material) ? m.material : [m.material]; mats.forEach((x) => x?.dispose?.()); } }); }
+  disposeObject(o) { if (o.isEmitter) o.dispose(); o.traverse((m) => { if (m.isMesh && !m.userData.shared) { m.geometry?.dispose?.(); const mats = Array.isArray(m.material) ? m.material : [m.material]; mats.forEach((x) => x?.dispose?.()); } }); }
   // Lights and cameras get a small clickable handle in the editor (never in renders or games).
   makeProxy(rec, o) {
     const old = this.proxies.get(rec.id); if (old) { this.helpers.remove(old); this.proxies.delete(rec.id); }
-    if (rec.type !== 'light' && rec.type !== 'camera') return;
-    const kind = rec.type === 'camera' ? 'camera' : rec.light?.kind || 'directional'; const color = rec.type === 'camera' ? 0x8ab4ff : new THREE.Color(rec.light?.color || '#ffffff').getHex();
-    const mat = new THREE.MeshBasicMaterial({ color, wireframe: kind === 'camera', toneMapped: false, depthTest: true });
-    let geo; if (kind === 'camera') geo = new THREE.ConeGeometry(0.35, 0.6, 4).rotateX(Math.PI / 2).rotateZ(Math.PI / 4); else if (kind === 'spot') geo = new THREE.ConeGeometry(0.2, 0.35, 12).rotateX(Math.PI / 2); else if (kind === 'directional') geo = new THREE.SphereGeometry(0.28, 16, 8); else geo = new THREE.SphereGeometry(0.16, 12, 8);
+    if (rec.type !== 'light' && rec.type !== 'camera' && rec.type !== 'particles') return;
+    const kind = rec.type === 'camera' ? 'camera' : rec.type === 'particles' ? 'particles' : rec.light?.kind || 'directional'; const color = rec.type === 'camera' ? 0x8ab4ff : rec.type === 'particles' ? 0xff9a3c : new THREE.Color(rec.light?.color || '#ffffff').getHex();
+    const mat = new THREE.MeshBasicMaterial({ color, wireframe: kind === 'camera' || kind === 'particles', toneMapped: false, depthTest: true });
+    let geo; if (kind === 'particles') geo = new THREE.OctahedronGeometry(0.28); else if (kind === 'camera') geo = new THREE.ConeGeometry(0.35, 0.6, 4).rotateX(Math.PI / 2).rotateZ(Math.PI / 4); else if (kind === 'spot') geo = new THREE.ConeGeometry(0.2, 0.35, 12).rotateX(Math.PI / 2); else if (kind === 'directional') geo = new THREE.SphereGeometry(0.28, 16, 8); else geo = new THREE.SphereGeometry(0.16, 12, 8);
     const p = new THREE.Mesh(geo, mat); p.userData = { proxyFor: rec.id, id: rec.id, kind, helper: true }; p.visible = rec.id !== this.lookThrough;
     if (kind === 'directional' || kind === 'spot') { const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color, dashSize: 0.2, gapSize: 0.12, transparent: true, opacity: 0.6 })); p.add(line); p.userData.line = line; }
     this.helpers.add(p); this.proxies.set(rec.id, p);

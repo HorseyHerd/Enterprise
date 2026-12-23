@@ -1,9 +1,10 @@
 // Enterprise Engine game runtime. Runs a scene as a game inside an isolated frame (Play button)
 // or as an exported game. Scripts get a small, friendly API (self, scene, input, time, ui, audio, camera, game, net).
 import * as THREE from 'three';
-import { EffectComposer, RenderPass, UnrealBloomPass, OutputPass } from 'three/addons';
-import { buildObject, setupEnvironment, loadFont, newRecord, PRIMITIVES, DEG } from './build.js';
+import { buildObject, setupEnvironment, applyTimeOfDay, loadFont, newRecord, PRIMITIVES, DEG } from './build.js';
 import { Physics, loadPhysics } from './physics.js';
+import { createPipeline, applyQuality, pickQuality, ShadowFollower, QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
+import { Emitter, PARTICLE_PRESETS, isWaterRecord, setWaterTime } from './fx.js';
 import { applyAnimated, animSettings, evalChannel } from './anim.js';
 import { applyPose, readPose, presetPose, poseName, CharacterAnimator, CHAR_MOTIONS, motionKeys } from './character.js';
 
@@ -192,6 +193,10 @@ const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
 class Entity {
   constructor(game, obj, rec) { this._g = game; this.object = obj; this.rec = rec; this.name = rec.name || ''; this.id = rec.id; this.tags = new Set(rec.tags || []); this.data = {}; this.alive = true; this.scripts = []; this._timers = []; obj.userData.entity = this; }
   get position() { return this.object.position; } set position(v) { setVec(this.object.position, v); }
+  /** Particle effects only: start(), stop(), burst(count), configure({ rate, color, … }). */
+  get particles() { return this.object.isEmitter ? this.object : null; }
+  /** How deep it is in water (0 = dry, 1 = under). */
+  get inWater() { return this.body?._wet || 0; }
   get rotation() { return this.object.rotation; } set rotation(v) { if (Array.isArray(v)) this.object.rotation.set(v[0] * DEG, v[1] * DEG, v[2] * DEG); else this.object.rotation.copy(v); }
   get scale() { return this.object.scale; } set scale(v) { typeof v === 'number' ? this.object.scale.setScalar(v) : setVec(this.object.scale, v); }
   get visible() { return this.object.visible; } set visible(v) { this.object.visible = !!v; }
@@ -298,7 +303,7 @@ export class Game {
   }
   log(...a) { this.host?.send({ type: 'log', level: 'info', text: a.map(fmt).join(' ') }); console.log(...a); }
   reportError(e, where) { const msg = `${where ? where + ': ' : ''}${e?.message || e}`; this.host?.send({ type: 'log', level: 'error', text: msg, stack: String(e?.stack || '').split('\n').slice(0, 4).join('\n') }); console.error(msg, e); }
-  resize() { const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px'; if (this.camera) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); } this.composer?.setSize(w, h); }
+  resize() { const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px'; if (this.camera) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); } this.pipeline?.setSize(w, h); }
 
   async start() {
     const doc = this.data.scene;
@@ -321,6 +326,7 @@ export class Game {
 
   build(doc) {
     this.doc = doc; this.scene = new THREE.Scene(); this.entities = []; this.byId = new Map(); this.pending = []; this.mixers.clear(); this.extraUpdates = [];
+    for (const em of this.emitters || []) em.dispose(); this.emitters = []; this.waters = [];
     this.physics?.dispose(); this.physics = new Physics({ gravity: doc.settings?.gravity ?? -9.81 });
     this.physics.onCollision = (a, b, n) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate() }); } };
     this.physics.onTrigger = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTrigger', eo); this.call(eo, 'onTrigger', et); } };
@@ -346,13 +352,13 @@ export class Game {
     this.scene.updateMatrixWorld(true);
     for (const rec of recs) { const o = made.get(rec.id); if (!o || rec.tags?.includes('template')) { if (o) o.visible = false; continue; } this.addEntity(o, rec); }
     for (const e of this.entities) if (e.rec.physics?.joint && e.body) this.jointFromRecord(e, e.rec.physics.joint);
-    // Composer (bloom) only when asked for.
-    this.composer = null;
-    if ((doc.settings?.bloom || 0) > 0) { const c = new EffectComposer(this.renderer); c.addPass(new RenderPass(this.scene, this.camera)); c.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), doc.settings.bloom, 0.4, 0.82)); c.addPass(new OutputPass()); this.composer = c; }
+    applyTimeOfDay(this.scene, this.env); this.timeOfDay = this.env.sun.hours; this.dayMinutes = Math.max(0, +doc.settings?.dayMinutes || 0);
+    this.applyGraphics();
     this.started = false;
   }
   addEntity(o, rec, { scripts = true } = {}) {
     const e = new Entity(this, o, rec); this.entities.push(e); this.byId.set(rec.id, e);
+    if (o.isEmitter) this.emitters.push(o); if (isWaterRecord(rec)) this.waters.push(e);
     if (rec.keys) applyAnimated(o, rec, 0); // start where the animation starts (the record holds the editor's playhead pose)
     this.addBody(e, rec);
     if (rec.type === 'character' && rec.autoAnimate === false) e.autoAnimate = false; // its scripts pose it
@@ -369,6 +375,7 @@ export class Game {
     let body = rec.physics?.body || 'auto';
     const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'chase');
     const isCar = (rec.behaviors || []).some((b) => b.type === 'car');
+    if (body === 'auto' && isWaterRecord(rec)) body = 'trigger'; // things go into water (it holds them up instead)
     if (body === 'auto') body = hasPlayer || isCar ? 'dynamic' : (rec.behaviors || []).some((b) => b.type === 'collectible' || b.type === 'goal') ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') || keyedMove(rec) ? 'kinematic' : rec.visible === false ? 'none' : 'static';
     if (body === 'none') return;
     const p = rec.physics || {};
@@ -438,7 +445,11 @@ export class Game {
       spawn: (what, opts = {}) => g.spawn(what, opts),
       raycast: (from, dir, dist = 100) => { const h = g.physics.raycast(from?.object ? from.position.clone().add(new THREE.Vector3(0, 0.1, 0)) : from, dir, dist, { ignore: from?.body }); return h ? { entity: h.body.obj.userData.entity, point: h.point, normal: h.normal, distance: h.distance } : null; },
       get gravity() { return g.physics.gravity.y; }, set gravity(v) { g.physics.gravity.y = v; },
-      explode: (at, o = {}) => { const p = at?.object ? at.position.clone() : at?.isVector3 ? at : new THREE.Vector3().fromArray(toArr(at)); const hit = g.physics.explode(p, o.radius ?? 5, o.force ?? 12); if (o.shake !== false) g.cameraApi().shake(0.35, 0.35); return hit.map((b) => b.obj.userData.entity).filter(Boolean); },
+      get timeOfDay() { return g.env?.timed ? g.timeOfDay : null; }, set timeOfDay(h) { g.setTimeOfDay(+h || 0); },
+      get dayLength() { return g.dayMinutes || 0; }, set dayLength(minutes) { g.dayMinutes = Math.max(0, +minutes || 0); },
+      get look() { return g.look ?? g.doc.settings?.look ?? 'natural'; }, set look(v) { g.look = LOOKS[v] ? v : 'natural'; g.applyGraphics(); },
+      explode: (at, o = {}) => { const p = at?.object ? at.position.clone() : at?.isVector3 ? at : new THREE.Vector3().fromArray(toArr(at)); const hit = g.physics.explode(p, o.radius ?? 5, o.force ?? 12); if (o.shake !== false) g.cameraApi().shake(0.35, 0.35); if (o.effect !== false) { const k = Math.max(0.4, (o.radius ?? 5) / 5); g.burst('explosion', p, { size: 1.1 * k, speed: 7 * k }); g.burst('puff', p, { size: 1.3 * k }); g.burst('sparks', p, { count: 30 }); } return hit.map((b) => b.obj.userData.entity).filter(Boolean); },
+      burst: (preset, at, o = {}) => g.burst(preset, at, o),
       overlap: (at, radius = 1) => { const p = at?.object ? at.position : at; return g.physics.overlapSphere(p, radius).map((b) => b.obj.userData.entity).filter((x) => x && x !== at); },
       get three() { return g.scene; },
     });
@@ -455,6 +466,7 @@ export class Game {
       emit: (evt, data) => { for (const fn of g.listeners.get(evt) || []) try { fn(data); } catch (e) { g.reportError(e, evt); } },
       on: (evt, fn) => { if (!g.listeners.has(evt)) g.listeners.set(evt, new Set()); g.listeners.get(evt).add(fn); },
       get time() { return g.time.elapsed; },
+      get quality() { return g.qualityName; }, set quality(v) { g.setQuality(v); },
     });
   }
   cameraApi() {
@@ -503,6 +515,8 @@ export class Game {
   destroyEntity(e) {
     if (!e.alive) return; this.call(e, 'onDestroy'); e.alive = false;
     if (e.body) this.physics.remove(e.body); e.object.parent?.remove(e.object);
+    const drop = (list, x) => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); };
+    e.object.traverse((m) => { if (m.isEmitter) { m.dispose(); drop(this.emitters, m); } }); drop(this.waters, e);
     e.object.traverse((m) => { if (m.isMesh) { m.geometry?.dispose?.(); if (m.userData.ownMat) m.material?.dispose?.(); } });
     const i = this.entities.indexOf(e); if (i >= 0) this.entities.splice(i, 1); this.byId.delete(e.id);
   }
@@ -524,11 +538,92 @@ export class Game {
     this.root.append(panel); this.endPanel = panel; this.input.unlockPointer();
     this.host?.send({ type: 'log', level: 'info', text: (won ? 'Win: ' : 'Game over: ') + msg });
   }
+  /**
+   * Quality level, the finished look (glow, contact shadows, color grading, smooth edges) and sun shadows that
+   * follow the action. Runs again when a script or the player changes the quality or the look.
+   */
+  applyGraphics(recompile = false) {
+    const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight;
+    const want = this.wantQuality || this.settings.quality || 'auto'; this.autoQuality = !QUALITY[want];
+    if (!this.qualityName || !this.autoQuality || !recompile) this.qualityName = pickQuality(this.renderer, want);
+    const q = applyQuality(this.renderer, this.qualityName, this.scene);
+    this.shadowFollow = new ShadowFollower(this.scene, { area: q.shadowArea });
+    this.pipeline?.dispose();
+    this.pipeline = createPipeline(this.renderer, this.scene, this.camera, { ...this.doc.settings, look: this.look ?? this.doc.settings?.look }, { quality: this.qualityName, width: w, height: h });
+    if (recompile) this.scene.traverse((m) => { if (m.material) for (const mt of [].concat(m.material)) mt.needsUpdate = true; }); // shadow filtering changed
+    this.resize(); this._perf = null;
+  }
+  setQuality(name) { this.wantQuality = QUALITY[name] ? name : 'auto'; this.qualityName = null; this.applyGraphics(true); }
+  /** Moves the sun (scenes with a time of day): sky, sunlight, shadows and stars follow. */
+  setTimeOfDay(hours) {
+    this.timeOfDay = ((hours % 24) + 24) % 24;
+    if (this.env?.setTime(this.timeOfDay)) { applyTimeOfDay(this.scene, this.env); for (const it of this.shadowFollow?.items || []) if (it.light.userData.sunDir) it.dir.copy(it.light.userData.sunDir); }
+  }
+  /** Where sun shadows are sharpest: what the camera follows, else the player, else what the camera looks at. */
+  shadowFocus() {
+    const f = (this._focus ||= new THREE.Vector3()); const t = this.camCtl?.target;
+    if (t?.object && t.alive !== false) return t.object.getWorldPosition(f);
+    if (this.time.frame % 60 === 1 || this._focusEnt === undefined) this._focusEnt = this.sceneApi().player;
+    if (this._focusEnt?.alive) return this._focusEnt.object.getWorldPosition(f);
+    const d = this._fwd ||= new THREE.Vector3();
+    return this.camera.getWorldPosition(f).addScaledVector(this.camera.getWorldDirection(d), Math.min(12, (this.shadowFollow?.items[0]?.area || 24) * 0.4));
+  }
+  /** Particles move on; finished one-off effects go away; weather stays over the camera. */
+  updateEffects(dt) {
+    for (let i = this.emitters.length - 1; i >= 0; i--) {
+      const em = this.emitters[i];
+      if (em.settings.follow === 'camera' && (!em.parent || em.parent.isScene)) { const c = this.camera.position; em.position.set(c.x, c.y + 10, c.z); }
+      em.update(dt);
+      if (em.done && em.temporary) { em.removeFromParent(); em.dispose(); this.emitters.splice(i, 1); }
+    }
+  }
+  /** A one-off effect at a place or an object: 'explosion', 'sparks', 'splash', 'stars', 'confetti', … */
+  burst(preset, at, o = {}) {
+    const base = PARTICLE_PRESETS[preset] ? preset : 'stars'; const pr = PARTICLE_PRESETS[base];
+    const p = at?.object ? at.object.getWorldPosition(new THREE.Vector3()) : at?.isVector3 ? at.clone() : new THREE.Vector3().fromArray(toArr(at || [0, 0, 0]));
+    const em = new Emitter({ ...o, preset: base, burst: Math.max(1, Math.round(o.count ?? pr.burst ?? Math.max(10, (pr.rate || 40) * 0.6))) });
+    em.temporary = true; em.position.copy(p); if (o.size) { em.settings.size = o.size; em.configure(em.settings); }
+    this.scene.add(em); em.burst(); this.emitters.push(em); return em;
+  }
+  /** Water holds things up (they float and slow down) and splashes when something falls in. */
+  applyWater(dt) {
+    const gy = Math.abs(this.physics.gravity.y) || 9.81; const f3 = (this._wf ||= new THREE.Vector3());
+    for (const w of this.waters) {
+      if (!w.alive) continue;
+      const box = (w._box ||= new THREE.Box3()); if (!w._boxed || w.body?.type === 'kinematic' || w.rec.keys) { box.setFromObject(w.object); w._boxed = true; }
+      const top = box.max.y, bottom = box.max.y - box.min.y < 0.3 ? top - 500 : box.min.y; // a flat water surface is deep
+      for (const b of this.physics.bodies) {
+        if (b.type !== 'dynamic' || !b.enabled || b.trigger || !b.rb) continue;
+        const p = b.obj.position;
+        if (p.x < box.min.x || p.x > box.max.x || p.z < box.min.z || p.z > box.max.z || p.y < bottom) { if (b._wetBy === w) b._wet = 0; continue; }
+        const half = Math.max(0.05, b.upright ? b.size.y / 2 : (b.size.x + b.size.y + b.size.z) / 6);
+        const depth = top - (p.y - half); if (depth <= 0) { if (b._wetBy === w) b._wet = 0; continue; }
+        const f = Math.min(1, depth / (2 * half)); const e = b.obj.userData.entity;
+        const floats = e?.rec.physics?.floats ?? (b.upright ? 1.1 : 1.5); // over 1 floats, under 1 sinks slowly
+        b.applyForce(f3.set(0, b.mass * gy * f * floats, 0));
+        b.velocity.multiplyScalar(1 - Math.min(1, dt * 2.2 * f)); if (!b.upright) b.angularVelocity.multiplyScalar(1 - Math.min(1, dt * 3 * f));
+        if (!b._wet && b.velocity.y < -2.5) this.burst('splash', new THREE.Vector3(p.x, top + 0.02, p.z), { count: Math.min(90, 20 + Math.round(-b.velocity.y * 6)) });
+        b._wet = f; b._wetBy = w;
+      }
+    }
+  }
+  /** Auto quality: steps down a level when the game keeps running slowly. */
+  watchSpeed(dtReal) {
+    if (!this.autoQuality || this.paused || dtReal > 0.25) return;
+    const a = (this._perf ||= { t: 0, n: 0, slow: 0 }); a.t += dtReal; a.n++;
+    if (a.t < 2) return;
+    const fps = a.n / a.t; a.t = 0; a.n = 0;
+    if (fps >= 40 || this.time.elapsed < 1.5) { a.slow = 0; return; }
+    if (++a.slow < 2) return;
+    const i = QUALITY_ORDER.indexOf(this.qualityName); if (i <= 0) return;
+    this.qualityName = QUALITY_ORDER[i - 1]; this.applyGraphics(true);
+    this.host?.send({ type: 'log', level: 'info', text: `Graphics quality lowered to ${QUALITY[this.qualityName].label} to keep the game smooth.` });
+  }
   restart() {
     this.endPanel?.remove(); this.endPanel = null; this.ended = false; this.paused = false; this._score = 0; this._lives = null; for (const k of Object.keys(this.state)) delete this.state[k];
     this.listeners.clear(); this.audio.stopAll(); this.ui.clear(); this.env?.dispose();
     this.scene.traverse((m) => { if (m.isMesh) { m.geometry?.dispose?.(); } });
-    this._sceneApi = this._gameApi = this._camApi = null; this.time.elapsed = 0; this.time.frame = 0;
+    this._sceneApi = this._gameApi = this._camApi = null; this.time.elapsed = 0; this.time.frame = 0; this.look = undefined; this._focusEnt = undefined;
     const debug = !!this.debugMesh; this.debugMesh = null;
     this.build(JSON.parse(JSON.stringify(this.data.scene)));
     if (debug) this.setDebug(true);
@@ -549,16 +644,22 @@ export class Game {
       }
       if (this.camRec?.keys && !this.camKeysOff && !this.camCtl) applyAnimated(this.camera, this.camRec, kt);
       for (const fn of this.extraUpdates) try { fn(dt); } catch (err) { this.reportError(err, 'update'); }
+      if (this.waters.length) this.applyWater(dt);
       this.physics.step(dt);
       if (this.debugMesh) this.updateDebug();
       for (const e of this.entities) if (e.alive && e.rec.type === 'character') e._animate(dt);
       for (const e of this.entities) if (e.alive && e.position.y < -60 && e.body?.type === 'dynamic') { if (this.sceneApi().player === e) this.end(false, 'You fell!'); else e.destroy(); }
       for (const m of this.mixers) m.update(dt);
+      if (this.dayMinutes > 0 && this.env?.timed) this.setTimeOfDay(this.timeOfDay + (dt * 24) / (this.dayMinutes * 60));
+      setWaterTime(this.time.elapsed);
     }
+    if (this.emitters.length) this.updateEffects(dt);
     this.updateCamera(dtReal);
     this.input._endFrame();
-    if (this.composer) this.composer.render(); else this.renderer.render(this.scene, this.camera);
-    if (this.time.frame % 30 === 0) this.host?.send({ type: 'stats', fps: Math.round(1 / Math.max(1e-3, dtReal)), entities: this.entities.length, physics: { ...this.physics.stats } });
+    if (this.shadowFollow?.items.length) this.shadowFollow.update(this.shadowFocus());
+    this.pipeline.render(dtReal);
+    this.watchSpeed(dtReal);
+    if (this.time.frame % 30 === 0) this.host?.send({ type: 'stats', fps: Math.round(1 / Math.max(1e-3, dtReal)), entities: this.entities.length, physics: { ...this.physics.stats }, quality: this.qualityName, calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles });
   }
   /** Outline every collision shape (Play window: "Show collision shapes"). */
   setDebug(on) {
@@ -695,7 +796,7 @@ export async function boot() {
   let host = null;
   if (data.bridge && window.parent !== window) {
     host = { send: (m) => window.parent.postMessage({ __enterprise: true, ...m }, '*') };
-    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'restart') game.restart(); else if (m.type === 'debug') game.setDebug(!!m.physics); });
+    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'restart') game.restart(); else if (m.type === 'debug') game.setDebug(!!m.physics); else if (m.type === 'quality') game.setQuality(m.value); });
     addEventListener('error', (e) => host.send({ type: 'log', level: 'error', text: e.message }));
     addEventListener('unhandledrejection', (e) => host.send({ type: 'log', level: 'error', text: String(e.reason?.message || e.reason) }));
   }

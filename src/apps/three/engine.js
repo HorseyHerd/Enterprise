@@ -7,6 +7,8 @@ import { bus } from '../../core/bus.js';
 import { createSceneEditor } from './scene-editor.js';
 import { newRecord, PRIMITIVES } from './build.js';
 import { BEHAVIORS } from './runtime.js';
+import { QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
+const fmtCount = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n || 0));
 import { compileGraph } from './nodes-core.js';
 import { createNodeEditor } from './node-editor.js';
 import { gameHTML } from './bundle.js';
@@ -40,7 +42,12 @@ scene
   scene.find(name)  scene.findAll(tagOrName)  scene.player  scene.entities  scene.gravity
   scene.spawn('box' | 'sphere' | 'Name of an object', { position, color, physics, tags, velocity })
   scene.raycast(from, direction, distance)  ->  { entity, point, normal, distance }
-  scene.explode(position or entity, { radius, force })  ->  the things it pushed   scene.overlap(position, radius)  ->  things there
+  scene.explode(position or entity, { radius, force, effect })  ->  the things it pushed   scene.overlap(position, radius)  ->  things there
+  scene.burst('explosion' | 'sparks' | 'stars' | 'splash' | 'hit' | 'puff' | 'confetti' | …, position or entity, { count, color, size })
+  scene.timeOfDay (0-24, sky scenes: 6 sunrise, 12 noon, 18 sunset)  scene.dayLength (minutes a whole day takes)  scene.look ('natural', 'noir', 'pixel', …)
+effects and water
+  self.particles (particle effects only)  .start()  .stop()  .burst(count)  .configure({ rate, color, color2, size, speed, gravity })
+  self.inWater (0 = dry … 1 = under)   things float in water objects; set Physics ▸ Floats below 1 to make them sink
 input
   input.key('w') (held)  input.pressed('space') (this frame)  input.released('e')
   input.axis('horizontal' | 'vertical')  ->  -1..1 from WASD, arrow keys or a gamepad
@@ -53,7 +60,7 @@ ui       ui.text(id, text, { x, y, right, bottom, size, color, center })  ui.mes
 audio    audio.sfx('coin' | 'jump' | 'hit' | 'explosion' | 'laser' | 'powerup' | 'win' | 'lose' | 'click')
          audio.play('sound name', { volume, loop })  audio.beep(frequency, seconds)  audio.stop(name)
 game     game.score  game.lives  game.state (shared variables)  game.win(message)  game.over(message)
-         game.restart()  game.pause()  game.resume()  game.emit(event, data)  game.on(event, fn)
+         game.restart()  game.pause()  game.resume()  game.emit(event, data)  game.on(event, fn)  game.quality ('auto', 'low', 'medium', 'high', 'ultra')
 net      net.syncPlayer(entity)  net.send(type, data)  net.on(type, (data, from) => ...)
          net.players  net.id  net.onJoin(fn)  net.onLeave(fn)
 helpers  vec3(x, y, z)  random(min, max)  random([a, b, c])  log(...)  await wait(seconds)  THREE`;
@@ -104,6 +111,7 @@ const CSS = `
 .en-playbar { position: absolute; top: 8px; right: 8px; z-index: 6; display: flex; gap: 4px; }
 .en-playbar .btn { background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
 .en-playbar .btn.active { background: var(--accent); border-color: var(--accent); color: #0b0c0f; }
+.en-playbar .en-quality { height: 28px; font-size: 12px; background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
 .en-stats { position: absolute; top: 10px; left: 12px; z-index: 6; font: 600 11px var(--mono); color: rgba(255,255,255,.7); background: rgba(0,0,0,.4); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
 .en-ref { font: 12px/1.55 var(--mono); white-space: pre; overflow: auto; max-height: 60vh; background: var(--bg-3); padding: 12px; border-radius: 8px; }
 .en-beh-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
@@ -224,6 +232,7 @@ export default async function create(ctx) {
         field('Collision shape', select({ options: [{ value: 'auto', label: 'Automatic' }, { value: 'box', label: 'Box' }, { value: 'sphere', label: 'Ball' }, { value: 'capsule', label: 'Capsule (characters)' }, { value: 'cylinder', label: 'Cylinder' }, { value: 'hull', label: 'Wrapped around it' }, { value: 'mesh', label: 'Exact (scenery that never moves)' }], value: p.shape || 'auto', onChange: (v) => setP({ shape: v }, false) })),
         p.body === 'dynamic' || p.body === 'auto' ? h('div.se-grid2', field('Gravity', num({ value: p.gravity ?? 1, min: -5, max: 5, step: 0.1, title: '1 = normal, 0 = floats, below 0 = rises', onChange: (v) => setP({ gravity: v }) })),
           h('label.row.small', { title: 'Players, chasers and characters never tip over' }, toggle({ value: p.upright ?? isWalker(r), onChange: (v) => setP({ upright: v }) }), 'Never tips over')) : null,
+        (p.body === 'dynamic' || p.body === 'auto') && E.doc?.objects.some((o) => o.material?.preset === 'water') ? field('Floats', num({ value: p.floats ?? (isWalker(r) ? 1.1 : 1.5), min: 0, max: 5, step: 0.1, title: 'In water: above 1 floats (higher rides higher), below 1 sinks slowly', onChange: (v) => setP({ floats: v }) })) : null,
         ...jointFields(r, p, setP),
         h('div.small.muted', 'Automatic: scenery is solid, players and chasers fall and move, collectibles and goals are trigger areas.')));
     }
@@ -236,8 +245,15 @@ export default async function create(ctx) {
     return out;
   }
   function sceneSections(doc, { sec, set }) {
-    const s = doc.settings;
-    return [sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
+    const s = doc.settings; const timed = typeof s.timeOfDay === 'number' && !s.background && ['daylight', 'sunset'].includes(s.env);
+    const graphics = sec('Graphics',
+      field('Quality', select({ options: [{ value: 'auto', label: 'Automatic (suits each computer)' }, ...QUALITY_ORDER.map((k) => ({ value: k, label: QUALITY[k].label }))], value: s.quality || 'auto', onChange: (v) => set({ quality: v === 'auto' ? undefined : v }, 'Graphics quality') })),
+      field('Look', select({ options: Object.entries(LOOKS).map(([k, l]) => ({ value: k, label: l.label })), value: s.look || 'natural', onChange: (v) => set({ look: v === 'natural' ? undefined : v, vignette: undefined }, 'Look') })),
+      slider({ label: 'Dark edges', min: 0, max: 1, step: 0.05, value: s.vignette ?? LOOKS[s.look || 'natural']?.vignette ?? 0, onChange: (v) => set({ vignette: v }, 'Dark edges') }).el,
+      h('label.row.small', toggle({ value: s.ao !== false, onChange: (v) => set({ ao: v ? undefined : false }, 'Contact shadows') }), 'Soft contact shadows (High and Ultra quality)'),
+      timed ? field('A day lasts', num({ value: s.dayMinutes || 0, min: 0, max: 600, step: 1, width: 64, onChange: (v) => set({ dayMinutes: v || undefined }, 'Day length') }), { hint: 'minutes while playing (0: the sun stays put)' }) : null,
+      h('div.small.muted', 'Press Play to see the finished look. On slower computers, Automatic quality turns effects down to keep the game smooth.'));
+    return [graphics, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
       field('Player name', textInput({ value: s.playerName || settings.get('net.name') || 'Player', onChange: (v) => set({ playerName: v.trim() || 'Player' }) })),
       field('Multiplayer server', textInput({ value: s.relayUrl || '', placeholder: 'ws://192.168.1.20:7777/ws (for exported games)', onChange: (v) => set({ relayUrl: v.trim() }) })),
       h('div.small.muted', 'Inside Enterprise, multiplayer uses Settings → Multiplayer. Exported games connect to the server above. Start one on your network in Enterprise Server → Multiplayer.'))];
@@ -272,13 +288,14 @@ export default async function create(ctx) {
     const wrap = h('div.en-play'); const stats = h('div.en-stats');
     const frames = Array.from({ length: players }, (_, i) => { const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); f.setAttribute('allow', 'fullscreen; gamepad; autoplay'); f.title = 'Game' + (players > 1 ? ' player ' + (i + 1) : ''); f.srcdoc = html; wrap.append(f); return f; });
     let shapes = false; const shapesBtn = button({ icon: 'scan', title: 'Show collision shapes (what the physics sees)', size: 'sm', onClick: () => { shapes = !shapes; shapesBtn.classList.toggle('active', shapes); frames.forEach((f) => post(f, { type: 'debug', physics: shapes })); } });
-    const bar = h('div.en-playbar', button({ icon: 'rotate-ccw', label: 'Restart', size: 'sm', onClick: () => frames.forEach((f) => post(f, { type: 'restart' })) }), shapesBtn, button({ icon: 'maximize', title: 'Full screen', size: 'sm', onClick: () => wrap.requestFullscreen?.() }), button({ icon: 'square', label: 'Stop', size: 'sm', onClick: () => stop() }));
+    const qualityPick = select({ title: 'Graphics quality for this test', cls: 'en-quality', options: [{ value: 'auto', label: 'Graphics: Automatic' }, ...QUALITY_ORDER.map((k) => ({ value: k, label: 'Graphics: ' + QUALITY[k].label }))], value: E.doc.settings?.quality || 'auto', onChange: (v) => frames.forEach((f) => post(f, { type: 'quality', value: v })) });
+    const bar = h('div.en-playbar', button({ icon: 'rotate-ccw', label: 'Restart', size: 'sm', onClick: () => frames.forEach((f) => post(f, { type: 'restart' })) }), shapesBtn, qualityPick, button({ icon: 'maximize', title: 'Full screen', size: 'sm', onClick: () => wrap.requestFullscreen?.() }), button({ icon: 'square', label: 'Stop', size: 'sm', onClick: () => stop() }));
     view.append(wrap, bar, stats);
     const nets = new Map(); // frame -> hub
     const onMsg = async (e) => {
       const f = frames.find((x) => x.contentWindow === e.source); if (!f || !e.data?.__enterprise) return; const m = e.data;
       if (m.type === 'log') log(m.level === 'error' ? 'error' : 'info', String(m.text).slice(0, 4000), m.stack ? String(m.stack).slice(0, 2000) : '');
-      else if (m.type === 'stats' && f === frames[0]) stats.textContent = `${m.fps} fps · ${m.entities} objects` + (m.physics?.bodies ? ` · physics ${m.physics.awake}/${m.physics.bodies} moving, ${(+m.physics.ms || 0).toFixed(1)} ms` : '');
+      else if (m.type === 'stats' && f === frames[0]) stats.textContent = `${m.fps} fps · ${m.entities} objects` + (m.calls ? ` · ${m.calls} draw calls, ${fmtCount(m.triangles)} triangles` : '') + (m.physics?.bodies ? ` · physics ${m.physics.awake}/${m.physics.bodies} moving, ${(+m.physics.ms || 0).toFixed(1)} ms` : '') + (m.quality ? ` · ${QUALITY[m.quality]?.label.replace(/ \(.*\)/, '') || m.quality} quality` : '');
       else if (m.type === 'ready') f.focus();
       else if (m.type === 'net' && m.op === 'join' && !nets.has(f)) {
         try {
@@ -381,7 +398,7 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for game ideas, behaviors or scripts…',
     aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
-    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
+    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art) and graphics quality.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
     getContext: () => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript) || r?.scripts?.[0]; const errs = logs.filter((l) => l.level === 'error').slice(-5).map((l) => l.text); return `${E.sceneSummary()}${s ? `\n\nOpen script "${s.name}" on ${r.name}:\n\`\`\`js\n${s.code.slice(0, 4000)}\n\`\`\`` : ''}${errs.length ? '\n\nRecent errors:\n' + errs.join('\n') : ''}`; },
     aiTools: () => [...E.baseTools(), ...engineTools()],
   };

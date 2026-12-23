@@ -48,6 +48,7 @@ export { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 export { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 export { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 export { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
+export { RenderPixelatedPass } from 'three/examples/jsm/postprocessing/RenderPixelatedPass.js';
 export { SimplifyModifier } from 'three/examples/jsm/modifiers/SimplifyModifier.js';
 `;
 const tmpEntry = path.join(root, 'tools', '.addons-entry.mjs');
@@ -151,6 +152,10 @@ export { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 export { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 export { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 export { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+export { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+export { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
+export { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+export { RenderPixelatedPass } from 'three/examples/jsm/postprocessing/RenderPixelatedPass.js';
 export { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 export { TeapotGeometry } from 'three/examples/jsm/geometries/TeapotGeometry.js';
 export { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js';

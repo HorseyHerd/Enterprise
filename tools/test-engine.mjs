@@ -1,6 +1,7 @@
 // Tests Enterprise Engine games: real physics (stacking, tumbling, rolling, players, moving platforms, triggers, joints,
-// cars, terrain and exact shapes, explosions), the physics blocks, and that every template plays without errors.
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates]
+// cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
+// looks, time of day, shadows that follow the player, water, particle effects).
+// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -234,6 +235,177 @@ check(b.gravity === 0, '"Set gravity" changes gravity', b.gravity);
 check(!logs.length && !b.errs.length, 'no errors', { logs, errs: b.errs });
   await p.close();
 }
+
+/* ---------------- Graphics: quality levels, looks, time of day, shadows, water, particles ---------------- */
+// Average brightness and saturation of the game's canvas.
+const measure = (p) => p.G(() => { const g = window.game; g.pipeline.render(0); const c = g.canvas; const o = document.createElement('canvas'); o.width = 64; o.height = 40; const x = o.getContext('2d'); x.drawImage(c, 0, 0, 64, 40); const d = x.getImageData(0, 0, 64, 40).data; let L = 0, S = 0, edge = 0, mid = 0; for (let i = 0; i < d.length; i += 4) { const r = d[i], gg = d[i + 1], b = d[i + 2]; const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b); L += (r + gg + b) / 3; S += mx - mn; const px = (i / 4) % 64, py = Math.floor(i / 4 / 64); const e = (px < 6 || px > 57) && (py < 4 || py > 35); if (e) edge += (r + gg + b) / 3; if (px > 24 && px < 40 && py > 14 && py < 26) mid += (r + gg + b) / 3; } const n = d.length / 4; return { L: L / n, S: S / n, edge: edge / (4 * 6 * 4), mid: mid / (15 * 11) }; });
+
+if (want('quality')) {
+  const p = await run('quality', (B, R, s) => {
+    s.settings.env = 'daylight';
+    s.objects.push(R('box', { name: 'Crate', position: [0, 0.5, 0] }));
+    s.objects.push(R('sphere', { name: 'Ball', position: [2, 0.6, 1] }));
+  });
+  const a = await p.G(() => ({ q: window.game.qualityName, auto: window.game.autoQuality, passes: window.game.pipeline.passes, pr: window.game.renderer.getPixelRatio() }));
+  check(a.q === 'low' && a.auto, 'automatic quality picks Low on a software renderer', a);
+  check(a.passes.length === 0, 'Low quality draws straight to the screen (no extra passes)', a);
+  for (const q of ['medium', 'high', 'ultra']) {
+    await p.G((q) => window.game.setQuality(q), q); await p.waitForTimeout(400);
+    const r = await p.G(() => ({ q: window.game.qualityName, passes: window.game.pipeline.passes, map: window.game.scene.getObjectByProperty('isDirectionalLight', true)?.shadow.mapSize.x, soft: window.game.renderer.shadowMap.type }));
+    const okPasses = q === 'medium' ? r.passes.join() === 'smaa' : r.passes.join() === 'ao,smaa';
+    check(r.q === q && okPasses, `${q} quality: ${r.passes.join(', ')}`, r);
+    if (q === 'ultra') check(r.map === 4096 && r.soft === 2, 'Ultra uses bigger, soft shadow maps', r);
+    await shot(p, `q-${q}.png`);
+  }
+  await p.G(() => window.game.setQuality('auto'));
+  check(await p.G(() => window.game.qualityName === 'low' && window.game.autoQuality), 'back to Automatic');
+  check(!p.logs.length, 'quality: no errors', p.logs); await p.close();
+}
+
+if (want('looks')) {
+  const p = await run('looks', (B, R, s) => {
+    s.settings.env = 'daylight';
+    s.objects.push(R('box', { name: 'Red', position: [-1, 0.5, 0], color: '#e04040' }));
+    s.objects.push(R('box', { name: 'Green', position: [0.4, 0.5, 0], color: '#40c050' }));
+    s.objects.push(R('box', { name: 'Blue', position: [1.8, 0.5, 0], color: '#4060e0' }));
+  });
+  await p.until(0.3);
+  const base = await measure(p);
+  const res = {};
+  for (const look of ['vivid', 'noir', 'moody', 'warm', 'film', 'pixel', 'dreamy']) {
+    await p.G((l) => { window.game.sceneApi().look = l; }, look); await p.waitForTimeout(250);
+    res[look] = { ...(await measure(p)), passes: await p.G(() => window.game.pipeline.passes) };
+    await shot(p, `look-${look}.png`);
+  }
+  check(res.vivid.S > base.S * 1.1, 'Vivid is more colorful', { base, vivid: res.vivid });
+  check(res.noir.S < 3, 'Black and white has no color', res.noir);
+  check(res.moody.edge < base.edge * 0.85 && res.moody.passes.includes('grade'), 'Moody darkens the edges', { base, moody: res.moody });
+  check(res.pixel.passes.includes('pixel'), 'Pixel art look', res.pixel);
+  check(res.dreamy.passes.includes('bloom'), 'Dreamy adds a glow', res.dreamy);
+  await p.G(() => { window.game.sceneApi().look = 'natural'; });
+  const back = await measure(p); check(Math.abs(back.S - base.S) < 2 && (await p.G(() => window.game.pipeline.passes.length)) === 0, 'back to Natural', { base, back });
+  check(!p.logs.length, 'looks: no errors', p.logs); await p.close();
+}
+
+if (want('time')) {
+  const p = await run('time', (B, R, s) => {
+    s.settings.env = 'daylight'; s.settings.timeOfDay = 12;
+    s.objects.push(R('box', { name: 'Crate', position: [0, 0.5, 0] }));
+  });
+  const a = await p.G(() => { const g = window.game; const sun = g.scene.getObjectByProperty('isDirectionalLight', true); return { t: g.timeOfDay, timed: g.env.timed, el: g.env.sun.elevation, I: sun.intensity, api: g.sceneApi().timeOfDay }; });
+  check(a.timed && Math.abs(a.el - 62) < 1 && a.I > 1, 'noon: the sun is high and bright', a);
+  const noon = await measure(p);
+  await p.G(() => { window.game.sceneApi().timeOfDay = 23; });
+  await p.waitForTimeout(300);
+  const b = await p.G(() => { const g = window.game; const sun = g.scene.getObjectByProperty('isDirectionalLight', true); const stars = g.scene.children.find((c) => c.isPoints && c.userData.envHelper); return { el: g.env.sun.elevation, I: sun.intensity, color: sun.color.getHexString(), stars: stars?.visible && stars.material.opacity, sunY: sun.userData.sunDir?.y }; });
+  const night = await measure(p);
+  await shot(p, `night.png`);
+  check(b.el < -30 && b.I < 0.5 && b.stars > 0.9 && b.sunY > 0, 'night: dim moonlight from above and stars', b);
+  check(night.L < noon.L * 0.6, 'night is darker than noon', { noon, night });
+  await p.G(() => { window.game.sceneApi().timeOfDay = 17.8; }); await p.waitForTimeout(300);
+  const c = await p.G(() => { const sun = window.game.scene.getObjectByProperty('isDirectionalLight', true); return { el: window.game.env.sun.elevation, color: sun.color.getHSL({}), I: sun.intensity }; });
+  await shot(p, `sunset.png`);
+  check(c.el > 0 && c.el < 8 && c.color.h < 0.15 && c.I > 0.05, 'sunset: the sun is low and orange', c);
+  // A day passing by itself
+  await p.G(() => { window.game.sceneApi().timeOfDay = 6; window.game.sceneApi().dayLength = 0.05; });
+  const t0 = await p.G(() => window.game.timeOfDay); await p.waitForTimeout(800); const t1 = await p.G(() => window.game.timeOfDay);
+  check(t1 > t0 + 1, 'time passes when a day has a length', { t0, t1 });
+  check(!p.logs.length, 'time: no errors', p.logs); await p.close();
+}
+
+if (want('shadows')) {
+  const p = await run('shadows', (B, R, s) => {
+    s.objects = s.objects.filter((o) => o.name !== 'Ground');
+    s.objects.push(R('box', { name: 'Ground', params: { width: 400, height: 1, depth: 400 }, position: [0, -0.5, 0] }));
+    s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', speed: 6, jump: 7, camera: 'follow' }] } }));
+    for (let i = 0; i < 8; i++) s.objects.push(R('box', { name: 'Post' + i, params: { width: 0.5, height: 3, depth: 0.5 }, position: [60 + i * 3, 1.5, 0] }));
+  });
+  await p.until(0.5);
+  const a = await p.G(() => { const g = window.game; const sun = g.scene.getObjectByProperty('isDirectionalLight', true); return { items: g.shadowFollow.items.length, target: sun.target.position.toArray() }; });
+  check(a.items === 1 && Math.hypot(a.target[0], a.target[2]) < 1, 'the sun\'s shadows center on the player', a);
+  await p.G(() => { const h = window.game.sceneApi().find('Hero'); h.position.set(66, 1, 0); });
+  await p.waitForTimeout(500);
+  const b = await p.G(() => { const g = window.game; const sun = g.scene.getObjectByProperty('isDirectionalLight', true); const h = g.sceneApi().find('Hero'); return { target: sun.target.position.toArray(), hero: h.position.toArray() }; });
+  check(Math.abs(b.target[0] - b.hero[0]) < 1.5, 'and follow the player far from the start', b);
+  await shot(p, `far-shadows.png`);
+  check(!p.logs.length, 'shadows: no errors', p.logs); await p.close();
+}
+
+
+if (want('water')) {
+  const p = await run('water', (B, R, s) => {
+    s.settings.env = 'daylight';
+    s.objects = s.objects.filter((o) => o.name !== 'Ground');
+    s.objects.push(R('box', { name: 'Floor', params: { width: 40, height: 1, depth: 40 }, position: [0, -4.5, 0] }));
+    s.objects.push(B.newRecord('water', { name: 'Lake', position: [0, 0, 0], params: { width: 30, depth: 30 } }));
+    s.objects.push(R('box', { name: 'Crate', position: [0, 3, 0], extra: { physics: { body: 'dynamic', mass: 2 } } }));
+    s.objects.push(R('box', { name: 'Anchor', position: [3, 3, 0], extra: { physics: { body: 'dynamic', mass: 2, floats: 0.3 } } }));
+    s.objects.push(R('sphere', { name: 'Ball', params: { radius: 0.4 }, position: [-3, 6, 0], extra: { physics: { body: 'dynamic' } } }));
+  });
+  const k = await p.G(() => ({ lake: window.game.sceneApi().find('Lake').physics, waters: window.game.waters.length }));
+  check(k.lake === 'trigger' && k.waters === 1, 'water is a trigger area (not solid) that the game knows about', k);
+  await p.until(1.0);
+  const splash = await p.G(() => window.game.emitters.filter((e) => e.temporary).length);
+  await p.until(6);
+  const r = await p.G(() => { const f = (n) => window.game.sceneApi().find(n); return { crate: f('Crate').position.y, wet: f('Crate').inWater, anchor: f('Anchor').position.y, ball: f('Ball').position.y, vy: f('Crate').velocity.y }; });
+  check(r.crate > -0.6 && r.crate < 0.4 && Math.abs(r.vy) < 0.6 && r.wet > 0, 'a crate falls in and floats at the surface', r);
+  check(r.anchor < -2.5, 'something set to sink goes to the bottom', r);
+  check(r.ball > -0.6 && r.ball < 0.5, 'a ball floats too', r);
+  check(splash >= 1, 'falling in makes a splash', splash);
+  const mat = await p.G(() => { const m = window.game.sceneApi().find('Lake').object.material; return { water: !!m.userData.water, transparent: m.transparent, physical: !!m.isMeshPhysicalMaterial }; });
+  check(mat.water && mat.transparent && !mat.physical, 'the water material is the moving kind (not glass)', mat);
+  await p.G(() => window.game.setQuality('high'));
+  await p.waitForTimeout(400); await shot(p, `water.png`);
+  check(!p.logs.length, 'water: no errors', p.logs); await p.close();
+}
+
+if (want('particles')) {
+  const p = await run('particles', (B, R, s) => {
+    s.settings.env = 'night';
+    s.objects.push(B.newRecord('fire', { name: 'Campfire', position: [0, 0.1, 0] }));
+    s.objects.push(B.newRecord('smoke', { name: 'Smoke', position: [0, 1.2, 0] }));
+    s.objects.push(B.newRecord('snow', { name: 'Snow' }));
+    s.objects.push(B.newRecord('sparks', { name: 'Sparks', position: [3, 0.5, 0] }));
+    s.objects.push(R('box', { name: 'Kart', position: [-4, 0.5, 0], extra: { behaviors: [{ type: 'patrol', axis: 'x', distance: 3, speed: 3 }] } }));
+  });
+  await p.until(1.2);
+  const a = await p.G(() => { const g = window.game; const live = (em) => { const b = em.points.geometry.attributes.aBirth.array; const L = em.settings.life; let n = 0; for (const x of b) if (em.clock - x >= 0 && em.clock - x <= L) n++; return n; }; const f = (n) => g.sceneApi().find(n); return { n: g.emitters.length, fire: live(f('Campfire').particles), smoke: live(f('Smoke').particles), snow: live(f('Snow').particles), snowY: f('Snow').position.y, camY: g.camera.position.y, kinds: g.emitters.map((e) => e.settings.preset) }; });
+  check(a.n === 4, 'four effects run', a);
+  check(a.fire > 40 && a.smoke > 25 && a.snow > 500, 'they are full from the start (warmed up) and keep going', a);
+  check(Math.abs(a.snowY - (a.camY + 10)) < 0.5, 'snow stays over the camera', a);
+  await p.G(() => { const s = window.game.sceneApi(); s.find('Campfire').particles.stop(); s.burst('confetti', [0, 2, 0], { count: 60 }); s.explode([5, 0.5, 4], { radius: 4 }); });
+  const b = await p.G(() => window.game.emitters.filter((e) => e.temporary).map((e) => e.settings.preset));
+  check(b.includes('confetti') && b.includes('explosion') && b.includes('puff') && b.includes('sparks'), 'bursts and explosions show effects', b);
+  await p.waitForTimeout(250); await shot(p, `particles.png`);
+  await p.until((await p.G(() => window.game.time.elapsed)) + 4);
+  const c = await p.G(() => { const g = window.game; const em = g.sceneApi().find('Campfire').particles; const b = em.points.geometry.attributes.aBirth.array; let n = 0; for (const x of b) if (em.clock - x >= 0 && em.clock - x <= em.settings.life) n++; return { temp: g.emitters.filter((e) => e.temporary).length, fire: n }; });
+  check(c.temp === 0, 'finished one-off effects are cleaned up', c);
+  check(c.fire === 0, 'a stopped effect empties out', c);
+  check(!p.logs.length, 'particles: no errors', p.logs); await p.close();
+}
+
+if (want('effects-editor')) {
+  // The Add menu and the Effect panel in the engine editor.
+  await page.evaluate(() => { const E = window.shell?.instance?.('engine'); window.__E = E; });
+  const items = await page.evaluate(async () => {
+    const btn = [...document.querySelectorAll('.se button, .se .btn')].find((b) => /^add$/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
+    if (!btn) return { err: 'no add button' };
+    btn.click(); await new Promise((r) => setTimeout(r, 300));
+    const fx = [...document.querySelectorAll('.menu-item, .dropdown .item, [role=menuitem]')].find((x) => /Effects & water/.test(x.textContent));
+    if (!fx) return { err: 'no Effects item', menu: [...document.querySelectorAll('.menu-item, [role=menuitem]')].map((x) => x.textContent.trim()).slice(0, 30) };
+    fx.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); fx.click(); await new Promise((r) => setTimeout(r, 300));
+    const sub = [...document.querySelectorAll('.menu-item, [role=menuitem]')].map((x) => x.textContent.trim());
+    const fire = [...document.querySelectorAll('.menu-item, [role=menuitem]')].find((x) => x.textContent.trim() === 'Fire');
+    fire?.click(); await new Promise((r) => setTimeout(r, 500));
+    return { sub: sub.filter((t) => /Fire|Smoke|Rain|Snow|Water/.test(t)), sec: [...document.querySelectorAll('.se-sec-h')].map((x) => x.textContent.trim()) };
+  });
+  check(items.sub?.includes('Fire') && items.sub?.includes('Water'), 'the Add menu has Effects & water', items);
+  check(items.sec?.some((t) => t === 'Effect'), 'adding fire selects it and shows its Effect settings', items);
+  const anim = await page.evaluate(async () => { const vp = document.querySelector('.se canvas'); await new Promise((r) => setTimeout(r, 600)); const st = [...document.querySelectorAll('.se-sec')].find((x) => x.querySelector('.se-sec-h')?.textContent.trim() === 'Effect'); return { sliders: st ? st.querySelectorAll('input[type=range]').length : 0 }; });
+  check(anim.sliders >= 7, 'the Effect panel has its sliders', anim);
+  await shot(page, `editor-fire.png`);
+}
+
 
 check(!errors.length, 'the editor page had no errors', errors.slice(0, 5));
 console.log(fail.length ? `\n${fail.length} FAILED` : '\nALL PASSED');

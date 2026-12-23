@@ -7,6 +7,7 @@ import { csg } from './csg.js';
 import { meshFromPrimitive, meshFromGeometry, decodeMesh, encodeMesh, applyModifiers, toGeometry, MODIFIERS } from './mesh.js';
 import { applyAnimated } from './anim.js';
 import { buildCharacter, applyPose, newCharacter, STYLES, BODIES } from './character.js';
+import { makeWater, Emitter, PARTICLE_PRESETS } from './fx.js';
 
 export const DEG = Math.PI / 180;
 const rid = () => 'obj_' + Math.random().toString(36).slice(2, 10);
@@ -156,7 +157,7 @@ export const MATERIAL_PRESETS = {
   grass: { label: 'Grass', color: '#4f9a35', metalness: 0, roughness: 0.95, pattern: 'noise' },
   neon: { label: 'Neon glow', color: '#ff3cac', emissive: '#ff3cac', emissiveIntensity: 2.5, metalness: 0, roughness: 0.4 },
   carpaint: { label: 'Car paint', color: '#1f5fbf', metalness: 0.55, roughness: 0.25, clearcoat: 1 },
-  water: { label: 'Water', color: '#3a8fd1', metalness: 0, roughness: 0.06, transmission: 0.7, thickness: 1, opacity: 0.9 },
+  water: { label: 'Water', color: '#2f8fc9', metalness: 0, roughness: 0.05, opacity: 0.86 },
   ice: { label: 'Ice', color: '#cfe8ff', metalness: 0, roughness: 0.15, transmission: 0.5, thickness: 0.8 },
 };
 const PATTERN_CACHE = new Map();
@@ -181,7 +182,8 @@ function assetTexture(assetId, ctx, onLoad) {
 }
 export function makeMaterial(m = {}, ctx = {}, opts = {}) {
   const preset = MATERIAL_PRESETS[m.preset] || {}; const s = { ...preset, ...m };
-  const physical = s.transmission > 0 || s.clearcoat > 0;
+  const water = m.preset === 'water'; // moving water (waves, sky reflections) instead of see-through glass
+  const physical = !water && (s.transmission > 0 || s.clearcoat > 0);
   const mat = new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({
     color: new THREE.Color(s.color || '#cccccc'), metalness: s.metalness ?? 0, roughness: s.roughness ?? 0.5,
     emissive: new THREE.Color(s.emissive || '#000000'), emissiveIntensity: s.emissiveIntensity ?? (s.emissive ? 1 : 0),
@@ -192,7 +194,8 @@ export function makeMaterial(m = {}, ctx = {}, opts = {}) {
   const opacity = s.opacity ?? 1; if (opacity < 1) { mat.transparent = true; mat.opacity = opacity; mat.depthWrite = opacity > 0.6; }
   const rep = +s.repeat || 1;
   if (s.map) { mat.map = assetTexture(s.map, ctx, () => { mat.needsUpdate = true; ctx.onAsync?.(); }); mat.map.repeat.set(rep, rep); mat.color.set(s.tintMap ? s.color : '#ffffff'); }
-  else if (s.pattern) { const t = patternTexture(s.pattern, s.color || '#cccccc').clone(); t.repeat.set(rep, rep); t.needsUpdate = true; mat.map = t; mat.color.set('#ffffff'); }
+  else if (s.pattern && !water) { const t = patternTexture(s.pattern, s.color || '#cccccc').clone(); t.repeat.set(rep, rep); t.needsUpdate = true; mat.map = t; mat.color.set('#ffffff'); }
+  if (water) makeWater(mat, s);
   return mat;
 }
 
@@ -231,6 +234,7 @@ export function buildObject(rec, ctx = {}) {
   } else if (rec.type === 'light') o = makeLight(rec.light);
   else if (rec.type === 'camera') o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000);
   else if (rec.type === 'character') o = buildCharacter(rec);
+  else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
   else if (rec.type === 'model') {
     o = new THREE.Group();
     loadModel(rec.model || {}, ctx).then((m) => {
@@ -271,36 +275,95 @@ export const ENV_PRESETS = {
 };
 export const DEFAULT_SETTINGS = { env: 'studio', background: null, exposure: 1, bloom: 0, shadows: true, fog: null, gravity: -9.81, relayUrl: '', playerName: 'Player' };
 
-/** Applies environment settings to a scene. Returns { dispose(), sunDir }. */
+/** Where the sun is at a time of day (hours, 0–24): it rises in the east at 6, is highest at noon and sets at 18. */
+export function sunAt(hours) {
+  const t = ((hours % 24) + 24) % 24; const a = ((t - 6) / 24) * Math.PI * 2;
+  return { elevation: 62 * Math.sin(a), azimuth: 90 + ((t - 6) / 12) * 180 };
+}
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+/** Sky look for a sun elevation: hazy and orange near the horizon, clear and blue high up. */
+function skyFor(elevation) {
+  const k = smooth(2, 25, elevation);
+  return { turbidity: 8 + (2 - 8) * k, rayleigh: 2.5 + (1.2 - 2.5) * k, exposure: elevation < -2 ? 1.1 : 0.75 + 0.1 * k, envIntensity: 0.12 + 0.78 * smooth(-6, 10, elevation),
+    fogColor: new THREE.Color('#0b1020').lerp(new THREE.Color('#e8a37a'), smooth(-8, 0, elevation)).lerp(new THREE.Color('#bcd7f2'), k), stars: 1 - smooth(-10, -1, elevation) };
+}
+
+/**
+ * Applies environment settings to a scene. Returns { settings, sun: { dir, elevation }, setTime(hours), dispose() }.
+ * A sky environment with settings.timeOfDay (hours) puts the sun where it is at that time; setTime moves it later.
+ */
 export function setupEnvironment(scene, renderer, settings = {}, prev) {
   prev?.dispose?.();
   const s = { ...DEFAULT_SETTINGS, ...settings }; const pre = ENV_PRESETS[s.env] || ENV_PRESETS.studio;
   const pmrem = new THREE.PMREMGenerator(renderer); const disposables = [pmrem]; const added = [];
   scene.background = null; scene.environment = null; scene.fog = null;
-  let envTex = null;
+  const timed = !!pre.sky && typeof s.timeOfDay === 'number' && isFinite(s.timeOfDay) && !s.background;
+  const sun = { dir: new THREE.Vector3(0, 1, 0), elevation: 45, hours: timed ? s.timeOfDay : null };
+  let envTex = null, sky = null, envScene = null, stars = null, look = null;
+  const fogD = s.fog ?? pre.fog;
   if (pre.sky) {
-    const sky = new Sky(); sky.scale.setScalar(4500); const u = sky.material.uniforms;
-    u.turbidity.value = pre.sky.turbidity; u.rayleigh.value = pre.sky.rayleigh; u.mieCoefficient.value = 0.005; u.mieDirectionalG.value = 0.8;
-    const sun = new THREE.Vector3().setFromSphericalCoords(1, (90 - pre.sky.elevation) * DEG, pre.sky.azimuth * DEG); u.sunPosition.value.copy(sun);
-    const envScene = new THREE.Scene(); envScene.add(sky);
-    envTex = pmrem.fromScene(envScene).texture; disposables.push(envTex, sky.geometry, sky.material);
+    sky = new Sky(); sky.scale.setScalar(4500); const u = sky.material.uniforms; u.mieCoefficient.value = 0.005; u.mieDirectionalG.value = 0.8;
+    envScene = new THREE.Scene(); envScene.add(sky);
+    let el = pre.sky.elevation, az = pre.sky.azimuth;
+    if (timed) { ({ elevation: el, azimuth: az } = sunAt(s.timeOfDay)); look = skyFor(el); u.turbidity.value = look.turbidity; u.rayleigh.value = look.rayleigh; }
+    else { u.turbidity.value = pre.sky.turbidity; u.rayleigh.value = pre.sky.rayleigh; }
+    sun.dir.setFromSphericalCoords(1, (90 - el) * DEG, az * DEG); sun.elevation = el; u.sunPosition.value.copy(sun.dir);
+    envTex = pmrem.fromScene(envScene).texture;
     scene.background = envTex; scene.backgroundBlurriness = 0; // the prefiltered sky doubles as the background (no giant sky mesh to clip)
   } else {
     scene.background = new THREE.Color(s.background || pre.background || '#222');
     if (pre.env === 'room') { const room = new RoomEnvironment(); envTex = pmrem.fromScene(room, 0.04).texture; disposables.push(envTex); room.dispose?.(); }
   }
   if (s.background && pre.sky) scene.background = new THREE.Color(s.background); // a custom color replaces the sky
-  scene.environment = envTex; scene.environmentIntensity = pre.envIntensity ?? 1;
-  const fogD = s.fog ?? pre.fog; if (fogD) scene.fog = new THREE.FogExp2(new THREE.Color(pre.fogColor || s.background || '#888'), fogD);
-  if (pre.stars) {
+  scene.environment = envTex; scene.environmentIntensity = look ? look.envIntensity : pre.envIntensity ?? 1;
+  if (fogD) scene.fog = new THREE.FogExp2(look && !pre.fogColor ? look.fogColor : new THREE.Color(pre.fogColor || s.background || '#888'), fogD);
+  if (pre.stars || timed) {
     const N = 2500, pos = new Float32Array(N * 3); const rnd = mulberry32(5);
-    for (let i = 0; i < N; i++) { const v = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1).normalize().multiplyScalar(900); pos.set([v.x, s.env === 'night' ? Math.abs(v.y) : v.y, v.z], i * 3); }
+    for (let i = 0; i < N; i++) { const v = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1).normalize().multiplyScalar(900); pos.set([v.x, s.env === 'night' || timed ? Math.abs(v.y) : v.y, v.z], i * 3); }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const pts = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, fog: false })); pts.userData.envHelper = true; scene.add(pts); added.push(pts); disposables.push(g, pts.material);
+    stars = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, fog: false, transparent: timed, opacity: timed ? look.stars : 1, depthWrite: false }));
+    stars.userData.envHelper = true; stars.visible = !timed || look.stars > 0.01; scene.add(stars); added.push(stars); disposables.push(g, stars.material);
   }
-  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = (s.exposure ?? 1) * (pre.exposure ?? 1);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = (s.exposure ?? 1) * (look ? look.exposure : pre.exposure ?? 1);
   renderer.shadowMap.enabled = s.shadows !== false; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  return { settings: s, dispose() { added.forEach((a) => scene.remove(a)); disposables.forEach((d) => d.dispose?.()); } };
+  return {
+    settings: s, sun, timed,
+    /** Move the sun (timed skies only). Returns true when the sky changed enough to be redrawn. */
+    setTime(hours) {
+      if (!timed || !sky) return false;
+      const { elevation, azimuth } = sunAt(hours); sun.hours = hours;
+      if (Math.abs(elevation - sun.elevation) < 0.35 && Math.abs(azimuth - (this._az ?? azimuth)) < 0.7) return false;
+      this._az = azimuth; look = skyFor(elevation); const u = sky.material.uniforms;
+      u.turbidity.value = look.turbidity; u.rayleigh.value = look.rayleigh;
+      sun.dir.setFromSphericalCoords(1, (90 - elevation) * DEG, azimuth * DEG); sun.elevation = elevation; u.sunPosition.value.copy(sun.dir);
+      const old = envTex; envTex = pmrem.fromScene(envScene).texture; scene.background = envTex; scene.environment = envTex; old?.dispose();
+      scene.environmentIntensity = look.envIntensity; renderer.toneMappingExposure = (s.exposure ?? 1) * look.exposure;
+      if (scene.fog && !pre.fogColor) scene.fog.color.copy(look.fogColor);
+      if (stars) { stars.material.opacity = look.stars; stars.visible = look.stars > 0.01; }
+      return true;
+    },
+    dispose() { added.forEach((a) => scene.remove(a)); disposables.forEach((d) => d.dispose?.()); envTex?.dispose?.(); if (sky) { sky.geometry.dispose(); sky.material.dispose(); } },
+  };
+}
+
+const WARM = new THREE.Color('#ffb36b'), MOON = new THREE.Color('#9db6ff');
+/**
+ * Lights a scene for its sky's time of day: suns point where the sun is (or the moon, at night), warm and low at
+ * sunrise and sunset; sky lights dim at night. Their designed strength and color come from their records.
+ */
+export function applyTimeOfDay(root, env) {
+  if (!env?.timed) return;
+  const { sun } = env; const e = sun.elevation; const day = smooth(-2, 10, e), moon = smooth(-4, -12, e);
+  root.traverse((o) => {
+    if (!o.isLight || o.userData.rec?.keys) return; // animated lights keep their keys
+    const l = o.userData.rec?.light || {}; const base = (l.intensity ?? 1) * (o.userData.intensityScale ?? 1); const color = new THREE.Color(l.color || '#ffffff');
+    if (o.isDirectionalLight) {
+      const night = e < -4; const dir = night ? new THREE.Vector3(-sun.dir.x, Math.abs(sun.dir.y) + 0.35, -sun.dir.z).normalize() : sun.dir.clone();
+      if (!o.parent || o.parent.isScene) { const t = o.target.position; const dist = Math.max(20, o.position.distanceTo(t)); o.position.copy(t).addScaledVector(dir, dist); }
+      o.intensity = base * (night ? 0.14 * moon : day); o.color.copy(night ? MOON : WARM.clone().lerp(color, smooth(3, 28, e)));
+      o.userData.sunDir = dir;
+    } else if (o.isHemisphereLight) o.intensity = base * (0.18 + 0.82 * smooth(-6, 10, e));
+  });
 }
 
 /* ============================== Visual behaviors (3D animation presets) ============================== */
@@ -352,6 +415,11 @@ export function newRecord(kind, o = {}) {
   }
   if (kind === 'camera') return Object.assign(base, { type: 'camera', name: base.name || 'Camera', camera: { fov: 60, main: true }, position: o.position || [0, 3, 8], castShadow: false });
   if (kind === 'character') { const c = newCharacter(o.style, o.body, o.character || {}); return Object.assign(base, { type: 'character', name: base.name || (c.body !== 'adult' ? BODIES[c.body].label : STYLES[c.style].label), character: c, pose: o.pose || {}, ...(o.posePreset ? { posePreset: o.posePreset } : {}) }); }
+  if (kind === 'particles' || PARTICLE_PRESETS[kind]) {
+    const preset = PARTICLE_PRESETS[kind] ? kind : o.preset || 'fire'; const pr = PARTICLE_PRESETS[preset];
+    return Object.assign(base, { type: 'particles', name: base.name || pr.label, particles: { preset, ...(o.particles || {}) }, castShadow: false, receiveShadow: false, position: o.position || (pr.follow ? [0, 12, 0] : [0, 0.3, 0]) });
+  }
+  if (kind === 'water') return Object.assign(newRecord('plane', { ...o, name: base.name || 'Water', params: { width: 20, depth: 20, ...(o.params || {}) } }), { material: { preset: 'water', color: MATERIAL_PRESETS.water.color, roughness: 0.05, metalness: 0 }, castShadow: false });
   if (kind === 'model') return Object.assign(base, { type: 'model', name: base.name || 'Model', model: { assetId: o.assetId, format: o.format || 'glb' }, material: o.material || { override: false, color: '#cccccc' } });
   return Object.assign(base, { type: 'group', name: base.name || 'Group' });
 }
