@@ -1,12 +1,14 @@
 // Tests Enterprise Learn:
 //  1. answer checking for every kind of question, the course model, the question makers (word lists, notes, math and
 //     reading AI replies), the sample courses, progress (XP, streaks, stars, spaced review) and the sharing formats
-//     (GIFT, CSV, QTI, the course file, results files and the web page's code),
+//     (GIFT, CSV, QTI, the course file, results files and the web page's code), the live class server and QR codes,
 //  2. the app in the real suite window (needs Playwright): sample courses, playing lessons and earning XP, the editor
 //     with undo, the makers, every export (the web page is played in a browser and its results file read back),
-//     results, the AI tools, and reopening after a restart.
+//     results, live classes (learners join in other browser windows, at their own pace or together), the AI tools,
+//     and reopening after a restart.
 // Run: npm run test:learn            (add --no-ui to skip the browser part, --shots to save screenshots)
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -203,7 +205,70 @@ for (const s of SAMPLES) {
   ok(outG.kind === 'course' && M.courseStats(outG.course).questions === total, 'a .gift file opens as a course');
 }
 
-/* ---------- 6. The app ---------- */
+/* ---------- 6. Live classes: the class server and QR codes ---------- */
+{
+  const { qrMatrix } = await import('../src/core/qr.js');
+  const sizes = [1, 20, 40, 60, 80, 100, 120, 150, 180, 213].map((n) => qrMatrix('x'.repeat(n)).length);
+  const finder = (m, x0, y0) => [0, 1, 2, 3, 4, 5, 6].every((y) => [0, 1, 2, 3, 4, 5, 6].every((x) => m[y0 + y][x0 + x] === (Math.max(Math.abs(x - 3), Math.abs(y - 3)) !== 2)));
+  const m = qrMatrix('http://192.168.1.20:7300/ABC234/'); const n = m.length;
+  let threw = false; try { qrMatrix('x'.repeat(214)); } catch { threw = true; }
+  ok(sizes.every((v, i) => i === 0 || v >= sizes[i - 1]) && sizes[0] === 21 && sizes[sizes.length - 1] === 57 && finder(m, 0, 0) && finder(m, n - 7, 0) && finder(m, 0, n - 7) && threw,
+    'QR codes: the right size for the text, with the three corner patterns (checked against a decoder when written)', sizes);
+
+  const { createClassroom } = await import('../server/classroom.js');
+  const course = SAMPLES.find((x) => x.id === 'solar').build(); const lesson = M.allLessons(course).find((x) => x.lesson.questions.length >= 5).lesson;
+  const room = createClassroom({});
+  const info = await room.start({ course, lesson, mode: 'self', port: 0 }); const base = info.local;
+  const post = async (op, body, headers = {}) => { const r = await fetch(base + 'api/' + op, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }); return { status: r.status, j: await r.json().catch(() => null) }; };
+  try {
+    const page = await fetch(base); const csp = page.headers.get('content-security-policy') || '';
+    const files = await Promise.all(['app.js', 'player.js', 'quiz.js', 'style.css'].map((f) => fetch(base + f).then((r) => r.status)));
+    ok(/^[A-Z2-9]{6}$/.test(info.code) && page.status === 200 && /script-src 'self'/.test(csp) && /connect-src 'self'/.test(csp) && files.every((x) => x === 200), 'a class serves its page under a random code, with a strict content policy');
+    const other = await Promise.all([base + 'server.js', base + '..%2f..%2fpackage.json', base.replace(info.code, 'WRONG1')].map((u) => fetch(u).then((r) => r.status)));
+    ok(other.every((x) => x === 404), 'nothing else is served: no other files, no way out of the folder, no other codes', other);
+    const rebound = await new Promise((resolve) => { const r = http.get({ host: '127.0.0.1', port: info.port, path: `/${info.code}/`, headers: { host: 'attacker.example:' + info.port } }, (res) => { res.resume(); resolve(res.statusCode); }); r.on('error', () => resolve(0)); });
+    ok(rebound === 421, 'a web page that points its own name at this computer cannot reach the class', rebound);
+    const a = await post('join', { name: '  Ana <b>Learner</b>\u0007 ' }); const b = await post('join', { name: 'ana <b>learner</b>' });
+    ok(a.j?.name === 'Ana <b>Learner</b>' && b.j?.name === 'ana <b>learner</b> 2' && (await post('join', { name: '' })).status === 400 && (await post('join', { name: 'x'.repeat(100) })).j.name.length === 40,
+      'learners join with a name (kept as plain text, made unique, 40 letters at most)', [a.j?.name, b.j?.name]);
+    const big = await post('join', { name: 'x'.repeat(20000) }); const txt = await fetch(base + 'api/join', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' });
+    const evil = await post('join', { name: 'Eve' }, { origin: 'http://evil.example' }); const badKey = await post('lesson', { sid: a.j.sid, key: 'nope' });
+    ok(big.status === 413 && txt.status === 415 && evil.status === 403 && badKey.status === 401, 'oversized requests, other web pages and wrong keys are refused', [big.status, txt.status, evil.status, badKey.status]);
+    ok((await post('lesson', { sid: a.j.sid, key: a.j.key })).status === 409, 'the lesson waits until the teacher starts the class');
+    room.control({ id: info.id, action: 'start' });
+    const L = await post('lesson', { sid: a.j.sid, key: a.j.key }); const ids = info.ids;
+    const leak = ids.map((id) => lesson.questions.find((q) => q.id === id)).filter((q) => q.type !== 'speak').some((q) => { const pq = L.j.lesson.questions.find((x) => x.id === q.id); return pq && ('answer' in pq || 'answers' in pq || 'targets' in pq || 'accept' in pq || (q.type === 'blanks' && JSON.stringify(pq).includes(Q.blanksOf(q.text)[0].answers[0]))); });
+    ok(L.status === 200 && L.j.lesson.questions.length === ids.length && !leak, 'learners get the questions without the answers', ids.length);
+    let right = 0; const qs = ids.map((id) => lesson.questions.find((q) => q.id === id));
+    for (const [i, q] of qs.entries()) { const r = await post('answer', { sid: a.j.sid, key: a.j.key, qid: q.id, response: i === 0 ? '__wrong__' : rightResponse(q) }); if (r.j?.correct) right++; }
+    const again = await post('answer', { sid: a.j.sid, key: a.j.key, qid: qs[0].id, response: rightResponse(qs[0]) });
+    ok(right === qs.length - 1 && again.j.correct === false, 'every answer is checked on the teacher’s computer, and the first answer counts', { right, of: qs.length });
+    await post('finish', { sid: a.j.sid, key: a.j.key });
+    const p = room.poll({ id: info.id }); const ana = p.students.find((x) => x.id === a.j.sid);
+    ok(ana.finished && ana.answered === qs.length && ana.right === right && p.questions[0].answered === 1 && p.questions[0].right === 0, 'the teacher sees each learner’s progress and how each question went');
+    room.control({ id: info.id, action: 'remove', sid: b.j.sid }); room.control({ id: info.id, action: 'lock' });
+    ok((await post('state', { sid: b.j.sid, key: b.j.key })).j.removed === true && (await post('join', { name: 'Late' })).status === 403, 'the teacher can remove a learner and close the class to newcomers');
+    const out = room.stop({ id: info.id });
+    const closed = await fetch(base, { signal: AbortSignal.timeout(1500) }).then(() => false).catch(() => true);
+    ok(out.students.length === 1 && out.students[0].answers.length === qs.length && out.students[0].answers[0].given === '' && closed, 'ending the class hands over everyone’s answers and stops its web server');
+
+    const info2 = await room.start({ course, lesson, mode: 'together', port: 0 }); const base2 = info2.local;
+    const post2 = async (op, body) => { const r = await fetch(base2 + 'api/' + op, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, j: await r.json().catch(() => null) }; };
+    const s1 = (await post2('join', { name: 'One' })).j, s2 = (await post2('join', { name: 'Two' })).j;
+    room.control({ id: info2.id, action: 'start' });
+    let st1 = (await post2('state', { sid: s1.sid, key: s1.key })).j; const q0 = lesson.questions.find((x) => x.id === st1.question?.id);
+    const r1 = (await post2('answer', { sid: s1.sid, key: s1.key, qid: q0.id, response: rightResponse(q0) })).j;
+    room.control({ id: info2.id, action: 'reveal' });
+    const late = await post2('answer', { sid: s2.sid, key: s2.key, qid: q0.id, response: rightResponse(q0) });
+    st1 = (await post2('state', { sid: s1.sid, key: s1.key })).j;
+    ok(r1.correct === true && r1.points > 100 && late.status === 409 && st1.reveal?.right === true, 'playing together: quick right answers earn more points, and answers close when the teacher shows the answer', { points: r1.points, late: late.status });
+    room.control({ id: info2.id, action: 'next' }); room.control({ id: info2.id, action: 'end' });
+    st1 = (await post2('state', { sid: s1.sid, key: s1.key })).j;
+    ok(st1.phase === 'end' && st1.rank === 1 && st1.of === 2 && st1.top[0].name === 'One', 'at the end each learner sees their place and the top scores');
+  } finally { room.stop(); }
+}
+
+/* ---------- 7. The app ---------- */
 if (args.includes('--no-ui')) skip('the app window (--no-ui)');
 else {
   const req = createRequire(import.meta.url); let chromium = null;
@@ -248,6 +313,14 @@ async function uiTests(chromium) {
   const dlCount = () => E(() => window.__dl.length + window.__pdf.length);
   const waitDl = (n0) => page.waitForFunction((n) => window.__dl.length + window.__pdf.length > n, n0, { timeout: 30000 }).then(() => true).catch(() => false);
   const lastDl = () => E(() => { const d = window.__dl[window.__dl.length - 1]; return d ? { ...d, text: d.text.slice(0, 3e6) } : null; });
+  /** Answers the question on screen (right, or wrong when bad is set). */
+  const answerQ = async (pg, q, bad = false) => {
+    if (q.type === 'choice') { const pick = q.choices.find((c) => (bad ? !q.answer.includes(c.id) : q.answer.includes(c.id))); await pg.locator('.lp-opt', { has: pg.locator('.lp-opt-t', { hasText: new RegExp(`^${pick.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) }).first().click(); }
+    else if (q.type === 'truefalse') await pg.click(`.lp-tf-b[data-v="${bad ? !q.answer : q.answer}"]`);
+    else if (q.type === 'type') await pg.fill('.lp-input', bad ? 'zzzz' : q.answers[0]);
+    else if (q.type === 'number') await pg.fill('.lp-input', bad ? '99999' : (q.text || String(q.answer)));
+    await pg.click('.lp-check');
+  };
   /** Answers every question of the lesson on screen (right, or wrong where asked) until the end screen. */
   const playLesson = async (pg, qs, { wrong = new Set() } = {}) => {
     for (let guard = 0; guard < 80; guard++) {
@@ -256,11 +329,7 @@ async function uiTests(chromium) {
       const q = qs.find((x) => x.prompt && t.includes(x.prompt));
       if (!q) { await pg.waitForTimeout(120); continue; }
       const bad = wrong.has(q.id) && !(await pg.$('.lp-again')); // asked again later: answer right then
-      if (q.type === 'choice') { const pick = q.choices.find((c) => (bad ? !q.answer.includes(c.id) : q.answer.includes(c.id))); await pg.locator('.lp-opt', { has: pg.locator('.lp-opt-t', { hasText: new RegExp(`^${pick.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) }).first().click(); }
-      else if (q.type === 'truefalse') await pg.click(`.lp-tf-b[data-v="${bad ? !q.answer : q.answer}"]`);
-      else if (q.type === 'type') await pg.fill('.lp-input', bad ? 'zzzz' : q.answers[0]);
-      else if (q.type === 'number') await pg.fill('.lp-input', bad ? '99999' : (q.text || String(q.answer)));
-      await pg.click('.lp-check');
+      await answerQ(pg, q, bad);
       await pg.waitForSelector('.lp-cont, .lp-end', { timeout: 8000 });
       if (await pg.$('.lp-end')) return true;
       await pg.click('.lp-cont'); await pg.waitForTimeout(150);
@@ -408,6 +477,79 @@ async function uiTests(chromium) {
     const prog = await tool('learn_progress'); const read = await tool('learn_read', { lessonId: L1.id });
     ok(/80 XP/.test(prog) && /First steps/.test(read) && /Which gas do plants take in/.test(read) && /Question ids: 1=q/.test(read), 'the AI tools read progress and lessons (with ids to change them by)', read.slice(0, 300));
 
+    /* a live class: learners join from their own devices on the network */
+    await page.click(`${V} button[aria-label="All courses"]`).catch(() => { }); await wait(300);
+    await page.locator(`${V} .ln-course`, { hasText: /Test course(?! \(copy\))/ }).first().click(); await page.waitForSelector(`${V} .ln-map`); await wait(300);
+    const LQ = (await courseData(test.id)).units[0].lessons[0].questions; const resultsBefore = (await st()).results.length;
+    await page.click(`${V} .ln-top button:has-text("Live class")`); await page.waitForSelector(`${V} .ln-class .ln-class-go`); await wait(200);
+    ok(/Run a live class/.test(await page.textContent(`${V} .ln-class`)), 'the live class opens on its set-up page');
+    await shot('13-class-setup');
+    await page.click(`${V} .ln-class-go`); await page.waitForSelector(`${V} .ln-class .ln-join`, { timeout: 15000 }); await wait(300);
+    const lanUrl = (await page.$(`${V} .ln-join-url`)) ? 'http://' + (await page.textContent(`${V} .ln-join-url`)).trim() + '/' : null;
+    if (lanUrl) {
+      const r = await fetch(lanUrl).catch((e) => ({ status: e.message })); const qr = await page.$(`${V} .ln-qr svg path`);
+      ok(r.status === 200 && qr, 'the class shows its network address, which answers, and a QR code to scan', { lanUrl, status: r.status });
+    } else skip('the network address (this machine has no network)');
+    const [stu1] = await Promise.all([ctx.waitForEvent('page'), page.click(`${V} .ln-join button:has-text("Try it")`)]);
+    watch(stu1, 'learner 1'); await stu1.waitForSelector('.lc-in', { timeout: 15000 }); const classUrl = stu1.url();
+    await shot('14-learner-join', stu1);
+    await stu1.fill('.lc-in', 'Sam'); await stu1.click('.lc-go'); await stu1.waitForSelector('text=You’re in, Sam!', { timeout: 8000 });
+    const stu2 = await ctx.newPage(); watch(stu2, 'learner 2'); await stu2.goto(classUrl); await stu2.waitForSelector('.lc-in');
+    await stu2.fill('.lc-in', 'Kim'); await stu2.press('.lc-in', 'Enter'); await stu2.waitForSelector('text=You’re in, Kim!', { timeout: 8000 });
+    ok(await page.waitForFunction((v) => document.querySelectorAll(`${v} .ln-student`).length === 2, V, { timeout: 8000 }).then(() => true).catch(() => false), 'two learners join from their own browsers and the teacher sees them');
+    await page.bringToFront(); await wait(400); await shot('15-class-lobby');
+    await page.click(`${V} .ln-class-start`);
+    await stu1.waitForSelector('.lp-q', { timeout: 10000 }); await stu2.waitForSelector('.lp-q', { timeout: 10000 });
+    const leaked = await stu1.evaluate(() => [...document.scripts].some((x) => x.textContent.length > 0));
+    ok(!leaked, 'the learners’ page has no inline scripts (strict content security)');
+    ok(await playLesson(stu1, LQ), 'a learner plays the lesson on their own device; the teacher’s computer checks each answer');
+    ok(await playLesson(stu2, LQ, { wrong: new Set([LQ[0].id]) }), 'a second learner plays too, with a mistake (no second try in a class)');
+    await page.waitForFunction((v) => document.querySelectorAll(`${v} .ln-class-table .ln-pill.ok`).length === 2, V, { timeout: 8000 }).catch(() => { });
+    const tableText = await page.textContent(`${V} .ln-class-body`);
+    ok(/Sam/.test(tableText) && /Kim/.test(tableText) && /100%/.test(tableText) && (await page.locator(`${V} .ln-class-table .ln-pill.ok`).count()) === 2, 'the teacher sees each learner’s progress and score as they go', tableText.slice(0, 300));
+    await page.bringToFront(); await wait(400); await shot('16-class-progress');
+    await page.click(`${V} .ln-class-end`); await page.waitForSelector('.modal'); await page.click('.modal button:has-text("End the class")');
+    await page.waitForSelector(`${V} .ln-class-done`, { timeout: 15000 });
+    ok(/2 learners answered/.test(await page.textContent(`${V} .ln-class-done`)), 'ending the class keeps everyone’s answers');
+    await stu1.waitForSelector('text=The class has finished', { timeout: 8000 }).catch(() => { });
+    ok(/The class has finished/.test(await stu1.textContent('body')) && /100%/.test(await stu1.textContent('body')), 'the learner sees the class finish, with their score');
+    ok(await fetch(classUrl, { signal: AbortSignal.timeout(2000) }).then(() => false).catch(() => true), 'the class’s web server stops when the class ends');
+    await page.click(`${V} .ln-class-done button:has-text("See the results")`); await page.waitForSelector(`${V} .ln-run`); await wait(400);
+    const resText = await page.textContent(`${V} .ln-runs`);
+    ok(!(await page.$(`${V} .ln-class`)) && /Sam/.test(resText) && /Kim/.test(resText) && (await st()).results.length === resultsBefore + 1, 'the class’s answers open in Results', resText.slice(0, 200));
+    await shot('17-class-results');
+
+    /* a live class played together, led by the teacher */
+    await page.click(`${V} .ln-top button:has-text("Live class")`); await page.waitForSelector(`${V} .ln-class-go`);
+    await page.click(`${V} .ln-class .segmented button:has-text("Together")`); await page.click(`${V} .ln-class-go`); await page.waitForSelector(`${V} .ln-join`, { timeout: 15000 });
+    const [stu3] = await Promise.all([ctx.waitForEvent('page'), page.click(`${V} .ln-join button:has-text("Try it")`)]);
+    watch(stu3, 'learner 3'); await stu3.setViewportSize({ width: 400, height: 760 }); await stu3.waitForSelector('.lc-in', { timeout: 15000 });
+    await stu3.fill('.lc-in', 'Lee'); await stu3.click('.lc-go'); await stu3.waitForSelector('text=You’re in, Lee!', { timeout: 8000 });
+    await page.waitForSelector(`${V} .ln-student`); await page.click(`${V} .ln-class-start`);
+    let together = true;
+    for (let i = 0; i < LQ.length; i++) {
+      await stu3.waitForSelector('.lp-q', { timeout: 10000 }); const qt = await stu3.textContent('.lp-q'); const q = LQ.find((x) => x.prompt && qt.includes(x.prompt));
+      if (!q) { together = false; break; }
+      if (i === 0) await shot('18-learner-question', stu3);
+      await answerQ(stu3, q); await stu3.waitForSelector('.lp-cont', { timeout: 8000 }); await stu3.click('.lp-cont'); await stu3.waitForSelector('.lc-res', { timeout: 8000 });
+      if (!/Right!/.test(await stu3.textContent('.lc-res'))) together = false;
+      await page.waitForFunction((v) => document.querySelector(`${v} .ln-class-big`)?.textContent === '1', V, { timeout: 8000 });
+      if (i === 0) { await page.bringToFront(); await wait(300); await shot('19-class-question'); }
+      await page.click(`${V} .ln-class-reveal`); await page.waitForSelector(`${V} .ln-class-ans`);
+      if (i === 0) { await stu3.waitForSelector('.lc-ans', { timeout: 8000 }).catch(() => { }); ok(/Answer:/.test(await page.textContent(`${V} .ln-class-ans`)) && (await stu3.$('.lc-ans')), 'the teacher reveals the answer on every screen'); }
+      await page.click(`${V} .ln-class-next`); await wait(250);
+    }
+    ok(together, 'everyone answers the same question at once, and the teacher moves the class on');
+    await page.waitForSelector(`${V} .ln-podium .ln-pod`, { timeout: 8000 });
+    ok(/Lee/.test(await page.textContent(`${V} .ln-podium`)), 'the final scores show who did best');
+    await stu3.waitForSelector('text=The class has finished', { timeout: 8000 }).catch(() => { });
+    ok(/1st of 1/.test(await stu3.textContent('body')), 'the learner sees their points and place', (await stu3.textContent('body')).slice(0, 200));
+    await page.bringToFront(); await wait(400); await shot('20-class-podium'); await shot('21-learner-end', stu3);
+    await page.click(`${V} .ln-class-end`); await page.waitForSelector(`${V} .ln-class-done`, { timeout: 15000 });
+    await page.click(`${V} .ln-class-done button:has-text("Close")`); await wait(300);
+    ok(!(await page.$(`${V} .ln-class`)) && (await st()).results.length === resultsBefore + 2, 'closing the class returns to the course, with its results kept');
+    for (const pg of [stu1, stu2, stu3]) await pg.close();
+
     /* the window is narrow */
     await page.setViewportSize({ width: 900, height: 800 }); await page.click(`${V} button[aria-label="All courses"]`).catch(() => { }); await wait(400);
     const over = await E((v) => { const b = document.querySelector(`${v} .ln-body`); return b ? b.scrollWidth - b.clientWidth : 0; }, V);
@@ -419,7 +561,7 @@ async function uiTests(chromium) {
     await E(async () => { await window.__P.save?.(); }); await wait(500);
     await page.reload(); await page.waitForSelector(`${V}.active .ln-wrap`, { timeout: 30000 }); await wait(800); await hooks();
     s = await st();
-    ok(s.courses.length === before && s.xp === 80 && s.results.length === 1, 'after a restart the courses, XP and results are all still there', { courses: s.courses.length, xp: s.xp });
+    ok(s.courses.length === before && s.xp === 80 && s.results.length === 3, 'after a restart the courses, XP and results are all still there', { courses: s.courses.length, xp: s.xp });
 
     ok(!errors.length, 'no errors in the console', errors.slice(0, 8).join('\n'));
   } catch (e) {

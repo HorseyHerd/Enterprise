@@ -67,7 +67,7 @@ const OOPS = ['Not quite', 'Not this time', 'Close, but no'];
  * listen(lang) → {stop(), done: Promise<text>} to check speaking; explain({q, response, result}) → Promise<text> (AI);
  * remote {check(q, response) → Promise<result>} when questions come without answers (live class);
  * onAnswer({q, response, result, firstTry}); onFinish(summary) → Promise<extra?> ({xp, stars, streak, todayXP, goal, goalMet});
- * onExit(); next {label, run} for the end screen; sounds (true); labels {done}; closable (true).
+ * onExit(); next {label, run} for the end screen; sounds (true); labels {done}; closable (true); endScreen (true).
  */
 export function createPlayer(host, opts = {}) {
   const o = { sounds: true, closable: true, ...opts };
@@ -212,7 +212,7 @@ export function createPlayer(host, opts = {}) {
       const summary = { lessonId: lesson.id, title: lesson.title || '', mode, total, right, counted: counted.length, percent: mode === 'test' ? pct : counted.length ? Math.round((right / counted.length) * 100) : 100, passMark: st.passMark, ms: Date.now() - started, bestCombo, answers, pending: answers.filter((a) => a.type === 'open' && a.answered && a.correct === null).length };
       summary.passed = summary.percent >= (st.passMark || 0);
       let extra = null; try { extra = await o.onFinish?.(summary); } catch (e) { console.warn(e); }
-      if (destroyed) return;
+      if (destroyed || o.endScreen === false) return; // a live class shows its own screen between questions
       if (o.sounds) SOUNDS.done();
       endScreen(summary, extra || {});
     }

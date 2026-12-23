@@ -649,7 +649,8 @@ export default async function create(ctx) {
   async function liveClass(c, lesson) {
     if (!c) return; const withQ = M.allLessons(c).filter((x) => x.lesson.questions.length); if (!withQ.length) { toast('Add some questions first.'); return; }
     try { const mod = await import('./classroom.js'); await warm(c); mod.openClass({ host: el, course: c, lesson: lesson || null, project, platform, media,
-      onResults: (run) => { (st.results ||= []).push(run); touch(); if (view === 'results' && course === c) renderResults(); } }); }
+      onResults: (run) => { (st.results ||= []).push(run); touch(); if (view === 'results' && course === c) renderResults(); },
+      showResults: () => openCourse(c.id, 'results') }); }
     catch (e) { toast('Could not start the class: ' + (e.message || e), { kind: 'error', ms: 6000 }); }
   }
   async function importFile(list) {

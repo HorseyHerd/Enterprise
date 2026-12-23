@@ -14,6 +14,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { LANGS, runCommand } from '../src/core/runners.js';
 import { createBuilder } from './builder.js';
+import { createClassroom } from './classroom.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
@@ -246,6 +247,7 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
   let llm = null;
   const getLLM = async () => { if (!llm) { const mod = await import('./llm.js'); llm = mod.createLLM({ modelsDir: modelsDir || path.join(os.homedir(), '.enterprise', 'models'), log }); } return llm; };
   const previews = new Map();
+  const classroom = relayOnly ? null : createClassroom({ log });
   let actualPort = port;
 
   const authed = (req, url) => {
@@ -315,6 +317,10 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
           case '/api/host/list': return send(res, 200, [...hosts.values()].map((x) => ({ id: x.id, name: x.name, port: x.port, lan: x.lan, started: x.started, files: x.files, url: `http://127.0.0.1:${x.port}/`, lanUrls: x.lan ? lanAddresses().map((a) => `http://${a}:${x.port}/`) : [] })));
           case '/api/relay/start': return send(res, 200, await startLanRelay(body.port || 7777));
           case '/api/relay/stop': { if (lanRelay) { lanRelay.srv.close(); lanRelay = null; } return send(res, 200, { ok: true }); }
+          case '/api/class/start': return send(res, 200, await classroom.start(body || {}));
+          case '/api/class/poll': return send(res, 200, classroom.poll(body || {}));
+          case '/api/class/control': return send(res, 200, classroom.control(body || {}));
+          case '/api/class/stop': return send(res, 200, classroom.stop(body || {}));
           case '/api/relay/status': return send(res, 200, { ...lanRelayInfo(), rooms: [...rooms].map(([name, m]) => ({ name, players: m.size })) });
           case '/api/proxy': {
             const b = await readBody(req);
@@ -366,6 +372,7 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
     builder?.close();
     for (const x of hosts.values()) x.srv.close();
     if (lanRelay) lanRelay.srv.close();
+    classroom?.stop();
     if (llm) await llm.dispose().catch(() => { });
     server.close();
   };
