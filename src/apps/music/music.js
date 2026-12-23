@@ -1,5 +1,6 @@
-// Enterprise Music: record and arrange sound, play 22 built-in instruments in a piano roll, write chords from the
-// song's key, make beats with five drum kits, tune vocals, mix with effects and export. Everything runs on this
+// Enterprise Music: record and arrange sound, play more than 80 built-in instruments in a piano roll, write chords
+// from the song's key, make beats with seven drum kits, tune vocals, mix with effects, export audio and print each
+// part as sheet music or tabs. Everything runs on this
 // computer: the instruments are synthesized here, and pitch tracking and tuning run in a background worker.
 import { h, clear, injectCSS, uid, clamp, fmtTime, isTyping, mod } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
@@ -7,10 +8,11 @@ import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDial
 import { JsonHistory, restoreInto } from '../../core/history.js';
 import { ai } from '../../ai/ai.js';
 import { learn } from '../../core/learn.js';
-import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById, playNote, prepareNotes, needsRender, noteTail, KITS, kitById, playDrum, click, loadLimiter, masterLimit } from './instruments.js';
+import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById, homeNote, playNote, prepareNotes, needsRender, noteTail, KITS, kitById, playDrum, click, loadLimiter, masterLimit } from './instruments.js';
 import { NOTE_NAMES, SCALES, DEFAULT_KEY, keyName, scaleSteps, progressionChords, voiceChord, bassNote, parseChord, PROGRESSIONS, midiName, pc, identifyChord, parseKey, detectKey } from './theory.js';
 import { createPianoRoll, chordPattern, RHYTHMS } from './pianoroll.js';
 import { openAutotune, autotuneDirect, pitchJob } from './autotune.js';
+import { openPrintPart } from './printpart.js';
 
 const CSS = `
 .au { display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -51,6 +53,7 @@ const CSS = `
 .au-presets button { padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg-2); color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer; }
 .au-presets button.on { border-color: var(--accent); color: var(--text); background: rgba(var(--accent-rgb), .12); }
 .au-inst-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.au-inst-group { width: 100%; margin-bottom: 7px; }
 .au-inst-grid button { display: flex; align-items: center; gap: 6px; padding: 6px 7px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg-2); color: var(--text-2); font: inherit; font-size: 11.5px; cursor: pointer; text-align: left; min-width: 0; }
 .au-inst-grid button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .au-inst-grid button.on { border-color: var(--accent); color: var(--text); background: rgba(var(--accent-rgb), .12); }
@@ -161,17 +164,26 @@ export function parseMidi(buf) {
   }
   return { bpm: tempo ? 60000000 / tempo : null, tracks };
 }
-/** General MIDI program → the closest built-in instrument. */
-function gmInstrument(g) {
-  if (g == null || g <= 3 || (g >= 6 && g <= 7)) return 'piano';
-  if (g <= 5) return 'epiano';
-  if (g <= 15) return ({ 8: 'musicbox', 9: 'bells', 10: 'musicbox', 11: 'vibes', 12: 'marimba', 13: 'marimba', 14: 'bells', 15: 'pluck' })[g];
-  if (g <= 23) return 'organ'; if (g <= 25) return 'guitar'; if (g <= 28) return 'eguitar'; if (g <= 31) return 'rockguitar';
-  if (g <= 37) return 'bass'; if (g <= 39) return 'synthbass';
-  if (g === 46) return 'harp'; if (g >= 52 && g <= 54) return 'choir'; if (g <= 55) return 'strings';
-  if (g <= 71) return 'brass'; if (g <= 79) return 'flute'; if (g <= 87) return 'lead'; if (g <= 103) return 'pad';
-  if (g <= 111) return 'pluck'; if (g <= 119) return 'marimba'; return 'pad';
-}
+/** General MIDI program (0-127) → the closest built-in instrument. */
+const GM = [
+  'piano', 'piano', 'honkytonk', 'honkytonk', 'epiano', 'epiano', 'harpsichord', 'clavinet', // pianos
+  'celesta', 'glockenspiel', 'musicbox', 'vibes', 'marimba', 'xylophone', 'tubularbells', 'koto', // chromatic percussion
+  'organ', 'organ', 'organ', 'churchorgan', 'accordion', 'accordion', 'harmonica', 'accordion', // organs
+  'nylonguitar', 'guitar', 'jazzguitar', 'eguitar', 'mutedguitar', 'crunchguitar', 'rockguitar', 'eguitar', // guitars
+  'uprightbass', 'bass', 'bass', 'fretlessbass', 'slapbass', 'slapbass', 'synthbass', 'acidbass', // basses
+  'violin', 'viola', 'cello', 'contrabass', 'strings', 'pizzicato', 'harp', 'timpani', // strings
+  'strings', 'strings', 'strings', 'strings', 'choir', 'oohchoir', 'voice', 'brass', // ensembles
+  'trumpet', 'trombone', 'tuba', 'mutedtrumpet', 'horn', 'brass', 'brass', 'brass', // brass
+  'sopranosax', 'altosax', 'tenorsax', 'barisax', 'oboe', 'englishhorn', 'bassoon', 'clarinet', // reeds
+  'piccolo', 'flute', 'recorder', 'panflute', 'panflute', 'bambooflute', 'tinwhistle', 'ocarina', // pipes
+  'squarelead', 'lead', 'ocarina', 'flute', 'rockguitar', 'voice', 'supersaw', 'lead', // synth leads
+  'pad', 'pad', 'supersaw', 'choir', 'strings', 'bells', 'pad', 'pad', // synth pads
+  'pad', 'pad', 'bells', 'pad', 'pad', 'pad', 'choir', 'pad', // synth effects
+  'sitar', 'banjo', 'koto', 'koto', 'kalimba', 'accordion', 'violin', 'oboe', // world
+  'bells', 'marimba', 'steeldrum', 'marimba', 'timpani', 'timpani', 'timpani', 'pad', // percussive
+  'guitar', 'pad', 'pad', 'pad', 'pad', 'pad', 'pad', 'pad', // sound effects
+];
+const gmInstrument = (g) => (g == null ? 'piano' : GM[g] || 'piano');
 /** "C4", "F#3", "Bb5" or a MIDI number → MIDI number. */
 function parsePitch(v) {
   if (typeof v === 'number' && Number.isFinite(v)) return clamp(Math.round(v), 21, 108);
@@ -192,6 +204,7 @@ export default async function create(ctx) {
   injectCSS('music-app', CSS);
   const { project, shell, platform } = ctx;
   let st = project.data('audio', () => ({ sessions: [], active: null }));
+  let instGroup = { track: null, group: null };
   let S = null, pps = 60, playhead = 0, playing = null, starting = false, ticking = false, selClip = null, selTrack = null, recording = null, dock = null, beatPlay = null, live = null, playToken = 0;
   let dockH = clamp(+localStorage.getItem('music.dockH') || 300, 160, 900);
   const buffers = new Map(), decoded = new Map(), peaks = new Map(); let actx = null;
@@ -303,7 +316,7 @@ export default async function create(ctx) {
   function warmStep() { warmTimer = 0; const t0 = performance.now(); while (warmQueue.length && performance.now() - t0 < 12) { const [id, m] = warmQueue.shift(); if (needsRender(id, m)) prepareNotes([[id, m]]); } if (warmQueue.length) warmTimer = setTimeout(warmStep, 30); }
   const idleRender = (list) => { warmQueue.push(...list); if (!warmTimer) warmTimer = setTimeout(warmStep, 60); };
   const warmSoon = () => { clearTimeout(warmSoonTimer); warmSoonTimer = setTimeout(() => idleRender(neededNotes()), 500); };
-  function warmInstrument(id, center) { const inst = instrumentById(id); center ??= inst.bass ? 40 : 64; const list = []; for (let m = center - 12; m <= center + 12; m++) if (m >= inst.range[0] - 12 && needsRender(inst.id, m)) list.push([inst.id, m]); idleRender(list); }
+  function warmInstrument(id, center) { const inst = instrumentById(id); center ??= homeNote(inst) + 4; const list = []; for (let m = center - 12; m <= center + 12; m++) if (m >= inst.range[0] - 12 && needsRender(inst.id, m)) list.push([inst.id, m]); idleRender(list); }
 
   /* ---------- Rendering ---------- */
   const dur = () => Math.max(30, ...((S?.clips || []).map((c) => c.start + c.duration + 5)));
@@ -335,6 +348,7 @@ export default async function create(ctx) {
     const items = [{ label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename track', value: t.name }); if (n?.trim()) edit('Rename track', () => { t.name = n.trim(); }); } }];
     if (t.kind === 'instrument') items.push({ label: 'Change instrument', icon: instrumentById(t.instrument).icon, subWidth: 230, submenu: () => instrumentMenu(t) }, { label: 'New melody clip', icon: 'plus', onClick: () => newClipOn(t) });
     else items.push({ label: 'Record into this track', icon: 'mic', onClick: () => { selTrack = t.id; startRecording(); } });
+    if (t.kind === 'instrument' || S.clips.some((c) => c.track === t.id && c.pattern)) items.push({ label: 'Print sheet music or tabs…', icon: 'file-music', onClick: () => printPart(t.id) });
     items.push('-', { label: 'Delete track', icon: 'trash-2', danger: true, onClick: () => edit('Delete track', () => { S.tracks = S.tracks.filter((x) => x.id !== t.id); S.clips = S.clips.filter((c) => c.track !== t.id); }) });
     return items;
   }
@@ -472,9 +486,16 @@ export default async function create(ctx) {
       slider({ label: 'Clip volume', min: 0, max: 3, step: 0.01, value: c.gain ?? 1, format: (v) => Math.round(v * 100) + '%', onInput: (v) => { history.checkpoint('Clip volume'); c.gain = v; project.touch('audio'); }, onChange: () => { renderLanes(); restart(); } }).el,
       h('div.row.wrap', button({ icon: 'audio-lines', label: 'Autotune', size: 'sm', variant: 'primary', onClick: () => autotuneClip(c) }), button({ label: 'Change pitch', size: 'sm', onClick: () => autotuneClip(c, 'shift') }), button({ label: 'Key and tempo', size: 'sm', onClick: () => findKeyTempo(c) })),
       h('div.row.wrap', button({ label: 'Normalize', size: 'sm', onClick: () => normalizeClips([c]) }), button({ label: 'Remove silences', size: 'sm', onClick: () => removeSilences(c) }), button({ label: 'Clean noise', size: 'sm', onClick: () => denoise(c) }), button({ label: 'Transcribe', size: 'sm', onClick: () => transcribe(c) }))));
-    if (t?.kind === 'instrument') side.append(h('div.au-sec', h('div.au-sec-h', `Instrument — ${t.name}`),
-      h('div.au-inst-grid', INSTRUMENTS.map((i) => h('button', { type: 'button', class: t.instrument === i.id ? 'on' : '', dataset: { tip: i.group }, onclick: () => { setInstrument(t, i.id); demo(t.id, i); } }, icon(i.icon, 14), h('span', i.name)))),
-      button({ icon: 'plus', label: 'New melody clip', size: 'sm', onClick: () => newClipOn(t) })));
+    if (t?.kind === 'instrument') {
+      if (instGroup.track !== t.id) instGroup = { track: t.id, group: instrumentById(t.instrument).group };
+      const grid = h('div.au-inst-grid');
+      const fill = () => { clear(grid); for (const i of INSTRUMENTS.filter((x) => x.group === instGroup.group)) grid.append(h('button', { type: 'button', class: t.instrument === i.id ? 'on' : '', onclick: () => { setInstrument(t, i.id); demo(t.id, i); } }, icon(i.icon, 14), h('span', { title: i.name }, i.name))); };
+      fill();
+      side.append(h('div.au-sec', h('div.au-sec-h', `Instrument — ${t.name}`),
+      select({ title: 'Kind of instrument', value: instGroup.group, cls: 'au-inst-group', options: INSTRUMENT_GROUPS.map((g) => ({ value: g, label: `${g} (${INSTRUMENTS.filter((i) => i.group === g).length})` })), onChange: (v) => { instGroup.group = v; fill(); } }),
+      grid,
+      h('div.row.wrap', button({ icon: 'plus', label: 'New melody clip', size: 'sm', onClick: () => newClipOn(t) }), button({ icon: 'file-music', label: 'Sheet music / tabs', size: 'sm', variant: 'ghost', title: 'Print this part as sheet music, tabs or fingering charts (PDF)', onClick: () => printPart(t.id) }))));
+    }
     if (t) {
       const fx = t.fx ||= { preset: 'none' };
       const setFx = (patch) => { history.checkpoint('Effect', { merge: true }); Object.assign(fx, patch); project.touch('audio'); applyLive(); };
@@ -495,10 +516,11 @@ export default async function create(ctx) {
   function setInstrument(t, id) {
     const inst = instrumentById(id); const tid = t.id; const cur = S.tracks.find((x) => x.id === tid); if (!cur || cur.instrument === inst.id) return;
     const old = instrumentById(cur.instrument);
+    instGroup = { track: tid, group: inst.group };
     edit('Change instrument', () => { const tt = S.tracks.find((x) => x.id === tid); tt.instrument = inst.id; if (!tt.name || tt.name === old.name) tt.name = inst.name; for (const c of S.clips) if (c.track === tid && isNotes(c) && c.name === old.name) c.name = inst.name; });
     warmInstrument(inst.id);
   }
-  function demo(trackId, inst) { const ac = AC(); if (ac.state === 'suspended') ac.resume(); const base = inst.bass ? 36 : 60; [0, 4, 7, 12].forEach((d, k) => { const hd = preview(trackId, base + d, 0.72, ac.currentTime + 0.03 + k * 0.13); setTimeout(() => hd?.stop(AC().currentTime), 450 + k * 130); }); }
+  function demo(trackId, inst) { const ac = AC(); if (ac.state === 'suspended') ac.resume(); const base = homeNote(inst); [0, 4, 7, 12].forEach((d, k) => { const hd = preview(trackId, base + d, 0.72, ac.currentTime + 0.03 + k * 0.13); setTimeout(() => hd?.stop(AC().currentTime), 450 + k * 130); }); }
 
   /* ---------- The mix: one Web Audio graph per playback (shared with export) ---------- */
   function buildGraph(ac, dest, { preview = false } = {}) {
@@ -949,7 +971,7 @@ export default async function create(ctx) {
     prepareNotes(rows.map((m) => [b.inst, m])); await loadLimiter(off); const out = masterLimit(off, off.destination);
     for (let bar = 0; bar < bars; bar++) for (let s = 0; s < 16; s++) { const t = bar * 16 * stepDur + stepTime(b, s) + 0.001; b.steps.forEach((r, i) => r[s] && playDrum(off, out, b.kit, i, t)); b.notes.forEach((r, i) => r[s] && playNote(off, out, b.inst, rows[i], t, beatNoteDur(b), 0.8)); }
     const rendered = await off.startRendering(); const a = await project.assets.add(encodeWav(rendered), { name: `Beat ${S.bpm} BPM.wav`, type: 'audio' }); await bufferFor(a.id);
-    let made = null; const fn = () => { let t = S.tracks.find((x) => x.name === 'Beat' && x.kind !== 'instrument'); if (!t) { t = makeTrack('Beat'); S.tracks.push(t); } made = { id: uid('clp'), track: t.id, assetId: a.id, name: `Beat (${bars} bar${bars > 1 ? 's' : ''})`, start: at ?? Math.max(0, playhead), offset: 0, duration: bars * 16 * stepDur, gain: 0.9 }; S.clips.push(made); };
+    let made = null; const fn = () => { let t = S.tracks.find((x) => x.name === 'Beat' && x.kind !== 'instrument'); if (!t) { t = makeTrack('Beat'); S.tracks.push(t); } made = { id: uid('clp'), track: t.id, assetId: a.id, name: `Beat (${bars} bar${bars > 1 ? 's' : ''})`, start: at ?? Math.max(0, playhead), offset: 0, duration: bars * 16 * stepDur, gain: 0.9, pattern: { kit: b.kit, bars, swing: b.swing || 0, steps: b.steps.map((r) => r.slice()) } }; S.clips.push(made); };
     if (quiet) { fn(); project.touch('audio'); render(); } else { edit('Add beat', fn); toast('Beat added to the song', { kind: 'ok' }); }
     return made;
   }
@@ -1004,11 +1026,48 @@ export default async function create(ctx) {
     return [{ label: 'Export mix as WAV', icon: 'download', disabled: !has, onClick: async () => { const busy = toast('Mixing…', { ms: 0 }); try { const buf = await mixdown(); busy(); await platform.download(encodeWav(buf), S.name + '.wav'); } catch (e) { busy(); toast(e.message, { kind: 'error' }); } } },
       { label: 'Send mix to Video', icon: 'clapperboard', disabled: !has, onClick: async () => { const busy = toast('Mixing…', { ms: 0 }); try { const buf = await mixdown(); busy(); shell.send('video', { kind: 'audio', blob: encodeWav(buf), name: S.name + '.wav' }); } catch (e) { busy(); toast(e.message, { kind: 'error' }); } } },
       { label: 'Save mix to media library', icon: 'folder-plus', disabled: !has, onClick: async () => { const buf = await mixdown(); await project.assets.add(encodeWav(buf), { name: S.name + ' mix.wav', type: 'audio' }); toast('Saved to the media library', { kind: 'ok' }); } },
-      { label: 'Use as a game sound in Engine', icon: 'gamepad-2', disabled: !has, onClick: async () => { const buf = await mixdown(); const a = await project.assets.add(encodeWav(buf), { name: S.name.replace(/[^\w ]+/g, '') + '.wav', type: 'audio' }); toast(`Saved. In Engine scripts: audio.play("${a.name.replace(/\.\w+$/, '')}")`, { kind: 'ok', ms: 5000 }); } }];
+      { label: 'Use as a game sound in Engine', icon: 'gamepad-2', disabled: !has, onClick: async () => { const buf = await mixdown(); const a = await project.assets.add(encodeWav(buf), { name: S.name.replace(/[^\w ]+/g, '') + '.wav', type: 'audio' }); toast(`Saved. In Engine scripts: audio.play("${a.name.replace(/\.\w+$/, '')}")`, { kind: 'ok', ms: 5000 }); } },
+      '-', { label: 'Print a part as sheet music or tabs…', icon: 'file-music', disabled: !S || !printableParts().length, onClick: () => printPart() }];
   }
   async function sendClipToVideo(c) {
     if (isNotes(c)) { const buf = await renderNoteClip(c); if (buf) shell.send('video', { kind: 'audio', blob: encodeWav(buf), name: (c.name || 'Melody') + '.wav' }); return; }
     const s = await clipSamples(c); if (!s) return; const b = new AudioBuffer({ length: s.mono.length, numberOfChannels: 1, sampleRate: s.sr }); b.copyToChannel(s.mono.map((v) => v * (c.gain ?? 1)), 0); shell.send('video', { kind: 'audio', blob: encodeWav(b), name: (c.name || 'Clip') + '.wav' });
+  }
+
+  /* ---------- Sheet music and tabs ---------- */
+  /** Tracks that can be printed: instrument tracks with notes, and tracks with beats made in the beat maker. */
+  function printableParts() {
+    const parts = [];
+    for (const t of S?.tracks || []) {
+      const clips = S.clips.filter((c) => c.track === t.id);
+      if (t.kind === 'instrument') { if (clips.some((c) => isNotes(c) && c.notes.length)) parts.push({ id: t.id, name: t.name, inst: instrumentById(t.instrument), events: () => trackEvents(t) }); }
+      else if (clips.some((c) => c.pattern)) parts.push({ id: t.id, name: t.name, drums: true, hits: () => drumHits(t), swing: Math.max(0, ...clips.map((c) => c.pattern?.swing || 0)) });
+    }
+    return parts;
+  }
+  /** Every note a track plays, in beats from the song start (repeats expanded, trims respected). */
+  function trackEvents(t) {
+    const sp = spb(), out = [];
+    for (const c of S.clips) if (c.track === t.id && isNotes(c)) for (const ev of noteEvents(c, c.start, c.start + c.duration)) out.push({ t: ev.time / sp, d: ev.d / sp, p: ev.p, v: ev.v });
+    return out.sort((a, b) => a.t - b.t || a.p - b.p);
+  }
+  /** Drum hits of a track's beat clips, in sixteenth-note steps from the song start. */
+  function drumHits(t) {
+    const step = spb() / 4, hits = [];
+    for (const c of S.clips) {
+      if (c.track !== t.id || !c.pattern) continue;
+      const kit = kitById(c.pattern.kit), n = (c.pattern.bars || 1) * 16, off = c.offset || 0;
+      for (let k = 0; k < n; k++) {
+        const local = k * step; if (local < off - 1e-6 || local >= off + c.duration - 1e-6) continue;
+        const s = Math.round((c.start + local - off) / step);
+        c.pattern.steps.forEach((row, i) => { if (row?.[k % 16] && kit.rows[i]) hits.push({ s, row: kit.rows[i] }); });
+      }
+    }
+    return hits;
+  }
+  function printPart(trackId) {
+    if (!S) { toast('Open or start a song first.'); return; }
+    openPrintPart({ song: { name: S.name, bpm: S.bpm, key: S.key }, parts: printableParts(), selected: trackId ?? selTrack, platform });
   }
 
   /* ---------- MIDI keyboards ---------- */
@@ -1042,7 +1101,8 @@ export default async function create(ctx) {
   /* ---------- AI tools ---------- */
   const findTrack = (name) => S.tracks.find((x) => x.name.toLowerCase() === String(name || '').toLowerCase());
   const findClip = (name) => S.clips.find((x) => (x.name || '').toLowerCase() === String(name || '').toLowerCase()) || S.clips.find((x) => (x.name || '').toLowerCase().includes(String(name || '').toLowerCase()) && name);
-  const instFrom = (v) => { if (!v) return null; const s = String(v).toLowerCase(); return INSTRUMENTS.find((i) => i.id === s) || INSTRUMENTS.find((i) => i.name.toLowerCase() === s) || INSTRUMENTS.find((i) => i.name.toLowerCase().includes(s) || s.includes(i.id)) || null; };
+  const INST_ALIAS = { sax: 'altosax', saxophone: 'altosax', 'electric bass': 'bass', 'double bass': 'uprightbass', 'acoustic bass': 'uprightbass', synth: 'lead', distortion: 'rockguitar', 'distorted guitar': 'rockguitar', 'metal guitar': 'heavyguitar', 'steel guitar': 'guitar', 'classical guitar': 'nylonguitar', 'spanish guitar': 'nylonguitar', fiddle: 'violin', whistle: 'tinwhistle', 'penny whistle': 'tinwhistle', vocals: 'voice', singer: 'voice', drums: null, 'steel pan': 'steeldrum', 'thumb piano': 'kalimba', mbira: 'kalimba', shakuhachi: 'bambooflute', bansuri: 'bambooflute', dizi: 'bambooflute', chimes: 'tubularbells', glock: 'glockenspiel', uke: 'ukulele', keys: 'piano', 'pipe organ': 'churchorgan', 'string section': 'strings', 'horn section': 'brass' };
+  const instFrom = (v) => { if (!v) return null; const s = String(v).toLowerCase().trim(); if (INST_ALIAS[s]) return instrumentById(INST_ALIAS[s]); return INSTRUMENTS.find((i) => i.id === s) || INSTRUMENTS.find((i) => i.name.toLowerCase() === s) || INSTRUMENTS.find((i) => i.name.toLowerCase().includes(s) || s.includes(i.id)) || null; };
   const T = (name, title, description, properties, run, required = [], mutates = true) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates, summarize: (a) => a.preset || a.track || a.style || a.progression || a.instrument || a.key || '' });
   function writeChords(a) {
     const key = a.key ? parseKey(a.key) : null; if (key) setKey(key);
@@ -1097,10 +1157,11 @@ export default async function create(ctx) {
       { id: 'audio.metronome', title: 'Turn the metronome on or off', icon: 'timer', run: () => toggleMetronome() },
       { id: 'audio.keytempo', title: 'Change the song key', icon: 'music-2', run: () => keyPopover(keyBtn) },
       { id: 'audio.export', title: 'Export the mix as WAV', icon: 'download', run: () => exportMenu()[0].onClick() },
+      { id: 'audio.print', title: 'Print a part as sheet music or tabs (PDF)', icon: 'file-music', run: () => printPart() },
     ],
     aiPlaceholder: 'Ask for chords, a beat, or how to make it sound better…',
     aiSuggestions: ['Write a chord progression for a sad song', 'Make a lo-fi beat at 85 BPM', 'Autotune my vocal in A minor', 'Make my voice sound like a podcast'],
-    aiGuide: 'You help people make music and edit audio in Enterprise Music. Use the tools to set the tempo and key, add instruments, write chords, bass lines, melodies and beats, tune vocals and apply effects. Help the person make their own song: make a starting point, then tell them what you added and how to change it themselves (double-click an instrument clip to edit notes in the piano roll; the Chords menu offers chords that fit the key). Explain in plain words.',
+    aiGuide: 'You help people make music and edit audio in Enterprise Music. Use the tools to set the tempo and key, add instruments, write chords, bass lines, melodies and beats, tune vocals and apply effects. Help the person make their own song: make a starting point, then tell them what you added and how to change it themselves (double-click an instrument clip to edit notes in the piano roll; the Chords menu offers chords that fit the key). Each part can be printed as sheet music, guitar or bass tabs, or with fingering charts (ocarina, recorder, flute, tin whistle), valve numbers or harmonica holes: print_part opens that dialog. Explain in plain words.',
     getContext: () => {
       if (!S) return 'No song open.';
       const bar = (t) => Math.floor(t / (4 * spb()) + 1e-6) + 1;
@@ -1124,6 +1185,8 @@ export default async function create(ctx) {
       T('start_song_idea', 'Start a song idea', `Make a new song with chords, bass and drums. style: ${SONG_STYLES.map((s) => s.id).join(', ')}.`, { style: { type: 'string' } }, async (a) => startSong(a.style), ['style']),
       T('set_track_effect', 'Change a track effect', `Apply an effect preset to a track by name. preset: ${Object.keys(FX_PRESETS).join(', ')}. Optional fine tuning: low, mid, high (dB -12..12), reverb (0-1), echo (0-0.8), comp (0-1), drive (0-1), chorus (0-1).`, { track: { type: 'string' }, preset: { type: 'string' }, low: { type: 'number', minimum: -12, maximum: 12 }, mid: { type: 'number', minimum: -12, maximum: 12 }, high: { type: 'number', minimum: -12, maximum: 12 }, reverb: { type: 'number', minimum: 0, maximum: 1 }, echo: { type: 'number', minimum: 0, maximum: 0.8 }, comp: { type: 'number', minimum: 0, maximum: 1 }, drive: { type: 'number', minimum: 0, maximum: 1 }, chorus: { type: 'number', minimum: 0, maximum: 1 } },
         async (a) => { const t = findTrack(a.track) || S.tracks[0]; if (!t) return { error: 'No tracks' }; edit('AI: effect', () => { if (FX_PRESETS[a.preset]) { t.fx = { preset: a.preset, ...FX_PRESETS[a.preset] }; delete t.fx.label; } for (const k of ['low', 'mid', 'high', 'reverb', 'echo', 'comp', 'drive', 'chorus']) if (a[k] != null) t.fx[k] = +a[k]; }); applyLive(); return { ok: true, track: t.name }; }, ['track']),
+      T('print_part', 'Print sheet music or tabs', 'Open the print dialog for one track, where the person can save its part as sheet music, guitar or bass tabs, or with fingering charts (PDF). track: track name; default is the selected track.', { track: { type: 'string' } },
+        async (a) => { const parts = printableParts(); if (!parts.length) return { error: 'No track has notes or a bounced beat to print yet' }; const t = a.track ? findTrack(a.track) : null; printPart(t?.id); return { ok: true, opened: 'print dialog', printable_parts: parts.map((p) => p.name) }; }, [], false),
       T('set_track_volume', 'Change a track volume', 'Set track volume (0-1.5) and/or mute.', { track: { type: 'string' }, volume: { type: 'number', minimum: 0, maximum: 1.5 }, mute: { type: 'boolean' } }, async (a) => { const t = findTrack(a.track); if (!t) return { error: 'No such track' }; edit('AI: volume', () => { if (a.volume != null) t.volume = clamp(+a.volume, 0, 1.5); if (a.mute != null) t.mute = !!a.mute; }); applyLive(); return { ok: true }; }, ['track']),
       T('clean_up_clip', 'Tidy up a clip', 'Run a cleanup tool on a recorded clip by name: action is remove_silences, reduce_noise or normalize.', { clip: { type: 'string' }, action: { type: 'string', enum: ['remove_silences', 'reduce_noise', 'normalize'] } }, async ({ clip, action }) => { const c = (clip && findClip(clip)) || selectedAudio(); if (!c || isNotes(c)) return { error: 'No such recorded clip' }; if (action === 'remove_silences') await removeSilences(c); else if (action === 'reduce_noise') await denoise(c); else await normalizeClips([c]); return { ok: true }; }, ['action']),
     ],

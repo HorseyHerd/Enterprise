@@ -3,7 +3,7 @@
 import { h, clear, clamp, mod, isTyping, injectCSS, drag } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, dropdown, contextMenu, ask } from '../../core/ui.js';
-import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById } from './instruments.js';
+import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById, homeNote } from './instruments.js';
 import { midiName, isBlack, inScale, snapToScale, keyName, diatonicChords, PROGRESSIONS, progressionChords, voiceChord, pc } from './theory.js';
 
 const CSS = `
@@ -329,7 +329,7 @@ export function createPianoRoll(api) {
     if (changing) {
       sel.clear(); st.recording = false; st.sx = 0;
       const ns = c.notes; st.cursor = ns.length ? Math.ceil(Math.max(...ns.map((n) => n.t + n.d)) / 4 - 1e-6) * 4 : 0; if (st.cursor >= c.beats) st.cursor = 0;
-      const t = trackOf(c); st.base = instrumentById(t?.instrument).bass ? 36 : 60;
+      const t = trackOf(c); st.base = homeNote(instrumentById(t?.instrument));
       requestAnimationFrame(() => scrollTo(ns.length ? Math.round(ns.reduce((s, n) => s + n.p, 0) / ns.length) : st.base + 7));
     }
     renderHead(); draw(); setTimeout(() => root.focus({ preventScroll: true }), 0);

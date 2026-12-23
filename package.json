@@ -28,6 +28,7 @@
     "test:data": "node tools/test-data.mjs",
     "test:floorplan": "node tools/test-floorplan.mjs",
     "test:learn": "node tools/test-learn.mjs",
+    "test:music": "node tools/test-music.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac",
@@ -94,7 +95,8 @@
     "lucide": "*",
     "mediabunny": "^1.66.8",
     "pdfjs-dist": "^6.5.438",
-    "three": "0.171.0"
+    "three": "0.171.0",
+    "vexflow": "^4.2.5"
   },
   "dependencies": {
     "node-llama-cpp": "^3.22.4"

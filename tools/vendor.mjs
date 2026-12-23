@@ -202,6 +202,13 @@ fs.writeFileSync(out('pdf-lib.js'), fs.readFileSync(nm('@cantoo/pdf-lib/dist/pdf
 // fontkit (MIT) lets saved PDFs carry text in any language (embeds a font); loaded only when that is needed.
 await build({ entryPoints: [nm('@pdf-lib/fontkit/dist/fontkit.es.js')], bundle: true, format: 'esm', minify: true, platform: 'browser', outfile: out('fontkit.js'), nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning' });
 
+// ---- VexFlow (MIT): engraves sheet music and tablature for Enterprise Music's part export ----
+// The Bravura build draws every music symbol as a path, so the printed PDF needs no music font installed.
+const vfTmp = path.join(root, 'tools', '.vexflow-entry.mjs');
+fs.writeFileSync(vfTmp, `export * from 'vexflow/bravura';\n`);
+await build({ entryPoints: [vfTmp], bundle: true, format: 'esm', minify: true, platform: 'browser', outfile: out('vexflow.js'), nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning' });
+fs.unlinkSync(vfTmp);
+
 // ---- Fonts ----
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'), out('fonts/inter.woff2'));
 fs.copyFileSync(nm('@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2'), out('fonts/inter-ext.woff2'));
@@ -247,7 +254,9 @@ const lic = [
   ['pako (MIT and Zlib), bundled in fontkit', 'pako/LICENSE'],
   ['Blockly (Apache-2.0) - block coding in Enterprise Code. Copyright 2011 Google LLC and Blockly contributors. Source: https://github.com/RaspberryPiFoundation/blockly', 'blockly/LICENSE'],
   ['Rapier (Apache-2.0) - physics in Enterprise Engine games. Copyright 2020 Dimforge EURL. Source: https://github.com/dimforge/rapier', '@dimforge/rapier3d-compat/LICENSE'],
-].map(([title, p]) => `==== ${title} ====\n` + (p.startsWith('text:') ? p.slice(5) : fs.existsSync(nm(p)) ? fs.readFileSync(nm(p), 'utf8') : '(see package)') + '\n').join('\n');
+  ['VexFlow (MIT) - sheet music and tablature in Enterprise Music. Source: https://github.com/0xfe/vexflow', 'vexflow/LICENSE'],
+  ['Bravura music font (OFL-1.1) - the music symbols VexFlow draws, bundled in VexFlow. Source: https://github.com/steinbergmedia/bravura', 'file:tools/licenses/bravura-OFL.txt'],
+].map(([title, p]) => `==== ${title} ====\n` + (p.startsWith('text:') ? p.slice(5) : p.startsWith('file:') ? fs.readFileSync(path.join(root, p.slice(5)), 'utf8') : fs.existsSync(nm(p)) ? fs.readFileSync(nm(p), 'utf8') : '(see package)') + '\n').join('\n');
 fs.writeFileSync(out('LICENSES.txt'), lic);
 
 for (const f of fs.readdirSync(out('.'), { recursive: true })) {
