@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server/enterprise-server.js';
+import { htmlToPDF } from './print.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isMac = process.platform === 'darwin';
@@ -95,14 +96,9 @@ ipcMain.handle('enterprise:pick-file', async (_e, { filters, directory } = {}) =
 ipcMain.handle('enterprise:print-pdf', async (_e, { html, defaultPath, landscape, pageSize }) => {
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), defaultPath || 'Document.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (r.canceled || !r.filePath) return null;
-  const pw = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
-  await pw.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-  // A custom page size (inches, from Enterprise Design) prints edge to edge at exactly that size.
-  const custom = pageSize && pageSize.width > 0 && pageSize.height > 0 ? { width: Math.max(1, Math.min(200, +pageSize.width)), height: Math.max(1, Math.min(200, +pageSize.height)) } : null;
-  const pdf = await pw.webContents.printToPDF(custom
-    ? { printBackground: true, pageSize: custom, margins: { marginType: 'none' }, preferCSSPageSize: true }
-    : { printBackground: true, landscape: !!landscape, pageSize: landscape ? { width: 13.333, height: 7.5 } : 'A4', margins: landscape ? { marginType: 'none' } : { marginType: 'default' } });
-  pw.destroy(); await fs.writeFile(r.filePath, pdf); return r.filePath;
+  // A custom page size (inches: Design, sheet music) prints edge to edge at exactly that size.
+  const pdf = await htmlToPDF(html, { landscape, pageSize });
+  await fs.writeFile(r.filePath, pdf); return r.filePath;
 });
 ipcMain.handle('enterprise:open-external', (_e, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); });
 ipcMain.handle('enterprise:show-item', (_e, p) => shell.showItemInFolder(p));

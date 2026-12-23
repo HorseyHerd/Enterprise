@@ -98,6 +98,7 @@ npm run test:data     # Data: files, column types, clean-up steps, formulas, SQL
 npm run test:floorplan   # Floor Plan: walls, rooms, doors, furniture, the checker, floors, 3D, export, AI tools and saving
 npm run test:learn    # Learn: every question type, the makers, sample courses, progress, sharing formats, the web page and live classes
 npm run test:music    # Music: every instrument plays, keys and spelling, rhythm, tabs and fingering charts, and printing parts
+npm run test:print    # the desktop app's PDF printing, in Electron (on Linux without a display: xvfb-run -a npm run test:print)
 ```
 
 ```bash

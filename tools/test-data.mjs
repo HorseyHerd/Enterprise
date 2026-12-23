@@ -285,7 +285,7 @@ async function uiTests(chromium) {
     ok(dl.length === 1 && dl[0].type === 'image/png' && dl[0].size > 20000 && dl[0].head[1] === 0x50, 'dashboard: save as a picture', dl.map((d) => [d.name, d.type, d.size]));
     await page.locator('.dtw-bar .btn', { hasText: 'Export' }).click(); await page.locator('.menu-item', { hasText: 'PDF' }).first().click(); await wait(1500);
     const pdf = await E(() => window.__pdf);
-    ok(pdf.length === 1 && pdf[0].imgs >= 1 && pdf[0].opts?.landscape, 'dashboard: save as a PDF', pdf);
+    ok(pdf.length === 1 && pdf[0].imgs >= 1 && pdf[0].opts?.pageSize?.width > pdf[0].opts?.pageSize?.height, 'dashboard: save as a PDF (a wide dashboard on one landscape page)', pdf);
 
     /* the table */
     await tab('Coffee shop sales').click(); await page.waitForSelector('.dgr-row', { timeout: 10000 }); await wait(500);

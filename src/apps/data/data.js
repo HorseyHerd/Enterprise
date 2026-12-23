@@ -501,7 +501,7 @@ export default async function create(ctx) {
       const v = cur;
       items.push({ header: 'This dashboard' },
         { label: 'Picture (PNG)', icon: 'file-image', disabled: !v.tiles.length, onClick: async () => platform.download(await dashPNG(v), `${safeName(v.name)}.png`) },
-        { label: 'PDF', icon: 'file-text', disabled: !v.tiles.length, onClick: async () => { const url = await blobToDataURL(await dashPNG(v)); await platform.savePDF(`<!doctype html><html><head><meta charset="utf-8"><style>@page{margin:10mm}body{margin:0}img{width:100%;display:block}</style></head><body><img src="${url}"></body></html>`, `${safeName(v.name)}.pdf`, { landscape: true }); } });
+        { label: 'PDF', icon: 'file-text', disabled: !v.tiles.length, onClick: async () => { const png = await dashPNG(v); const bmp = await createImageBitmap(png); const wide = bmp.width >= bmp.height; bmp.close?.(); const [pw, ph] = wide ? [13.333, 7.5] : [8.27, 11.69]; const url = await blobToDataURL(png); await platform.savePDF(`<!doctype html><html><head><meta charset="utf-8"><style>@page{size:${pw}in ${ph}in;margin:0}html,body{margin:0}.pg{width:${pw}in;height:${ph}in;box-sizing:border-box;padding:10mm;display:flex;align-items:center;justify-content:center;overflow:hidden}img{display:block;max-width:100%;max-height:100%}</style></head><body><div class="pg"><img src="${url}"></div></body></html>`, `${safeName(v.name)}.pdf`, { pageSize: { width: pw, height: ph } }); } });
     }
     if (cur?.kind === 'sql') items.push({ header: 'Query result' }, ...tableExportItems(sqlView?.result(), cur.name));
     items.push('-', { label: 'Every table as one Excel workbook', icon: 'sheet', disabled: !book.tables.length, onClick: exportWorkbook });
