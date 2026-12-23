@@ -107,7 +107,7 @@ export function cleanQuestion(raw) {
   if (raw.say) q.say = s(raw.say, LIM.text); if (raw.listen) q.listen = true;
   const im = imgRef(raw.image); if (im) q.image = im; const au = audioRef(raw.audio); if (au) q.audio = au;
   if (+raw.time > 0) q.time = Math.min(600, Math.round(+raw.time));
-  for (const k of ['exact', 'case', 'accents', 'bank', 'ai']) if (raw[k]) q[k] = true;
+  for (const k of ['exact', 'case', 'accents', 'bank', 'ai', 'made']) if (raw[k]) q[k] = true;
   switch (q.type) {
     case 'choice': case 'multi': {
       q.choices = arr(raw.choices).slice(0, 10).map((c) => (typeof c === 'string' ? choice(s(c)) : { id: idOk(c?.id, 'a'), text: s(c?.text), ...(imgRef(c?.image) ? { image: imgRef(c.image) } : {}) }));
@@ -186,13 +186,14 @@ export function checkLesson(lesson) {
     const n = `Question ${i + 1}`;
     for (const p of problems(q)) out.push({ level: p.level, text: `${n}: ${p.text}`, qid: q.id });
     if (q.ai) out.push({ level: 'warn', text: `${n} was written by AI and nobody has checked it yet. Read it, then click “Looks right”.`, qid: q.id });
+    else if (q.made) out.push({ level: 'warn', text: `${n} was made automatically. Check that it reads well, then click “Looks right”.`, qid: q.id });
     if ((q.type === 'choice' || q.type === 'multi') && q.choices?.length > 2) {
       const right = new Set(q.answer || []); const r = q.choices.filter((c) => right.has(c.id) && c.text), w = q.choices.filter((c) => !right.has(c.id) && c.text);
       if (q.type === 'choice' && r.length === 1 && w.length >= 2) { const avg = w.reduce((a, c) => a + c.text.length, 0) / w.length; if (r[0].text.length >= 24 && r[0].text.length > avg * 1.8) out.push({ level: 'tip', text: `${n}: the right answer is much longer than the others, which gives it away.`, qid: q.id }); }
       if (lesson.settings.shuffleChoices && q.choices.some((c) => /\b(all|none|both) of the (above|answers)\b/i.test(c.text || ''))) out.push({ level: 'tip', text: `${n}: answers are shuffled, so “…of the above” may not come last. Turn off Shuffle answers or reword it.`, qid: q.id });
     }
   });
-  const seen = new Map(); qs.forEach((q, i) => { const k = norm(q.prompt) + '|' + norm(expectedText(q)); if (norm(q.prompt) && seen.has(k)) out.push({ level: 'warn', text: `Questions ${seen.get(k) + 1} and ${i + 1} are the same.`, qid: q.id }); else seen.set(k, i); });
+  const seen = new Map(); qs.forEach((q, i) => { const k = q.type + '|' + norm(q.prompt || q.text) + '|' + norm(expectedText(q)); if (norm(q.prompt || q.text) && seen.has(k)) out.push({ level: 'warn', text: `Questions ${seen.get(k) + 1} and ${i + 1} are the same.`, qid: q.id }); else seen.set(k, i); });
   const ch = qs.filter((q) => q.type === 'choice' && q.answer?.length);
   if (!lesson.settings.shuffleChoices && ch.length >= 4) {
     const pos = ch.map((q) => q.choices.findIndex((c) => c.id === q.answer[0])); const counts = {}; pos.forEach((p) => { counts[p] = (counts[p] || 0) + 1; });
