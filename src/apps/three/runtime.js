@@ -5,6 +5,7 @@ import { buildObject, setupEnvironment, applyTimeOfDay, loadFont, newRecord, geo
 import { Physics, loadPhysics } from './physics.js';
 import { createPipeline, applyQuality, pickQuality, ShadowFollower, QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
 import { Emitter, PARTICLE_PRESETS, isWaterRecord, setWaterTime } from './fx.js';
+import { GAME_BEHAVIORS, TRIGGER_BEHAVIORS, makeGameBehavior, resetSystems, applyGameSettings, updateSystems, setHealth, damage, heal, playerDown, respawn, invincible, hurtPlayer, give, has, take, activate, teleport, explosion, boost, isPlayer } from './systems.js';
 import { applyAnimated, animSettings, evalChannel } from './anim.js';
 import { applyPose, readPose, presetPose, poseName, CharacterAnimator, CHAR_MOTIONS, motionKeys } from './character.js';
 
@@ -14,18 +15,19 @@ export const BEHAVIORS = {
   topdown: { label: 'Player: top-down movement', icon: 'gamepad-2', params: { speed: 6, height: 14 } },
   collectible: { label: 'Collectible (adds points)', icon: 'coins', params: { points: 1, sound: 'coin' } },
   goal: { label: 'Goal (player wins)', icon: 'trophy', params: { message: 'You win!' } },
-  hazard: { label: 'Hazard (player loses)', icon: 'skull', params: { message: 'Ouch! Try again.' } },
+  hazard: { label: 'Hazard (hurts the player)', icon: 'skull', params: { message: 'Ouch! Try again.', damage: 1 }, labels: { message: 'Message (without health)', damage: 'Damage (with health)' } },
   chase: { label: 'Chase the player', icon: 'ghost', params: { speed: 2.5, range: 14 } },
   patrol: { label: 'Move back and forth', icon: 'move-horizontal', params: { axis: 'x', distance: 4, speed: 2 }, options: { axis: ['x', 'y', 'z'] } },
   spin: { label: 'Spin', icon: 'rotate-cw', params: { axis: 'y', speed: 90 }, options: { axis: ['x', 'y', 'z'] } },
   bob: { label: 'Float up and down', icon: 'waves', params: { height: 0.25, speed: 0.5 } },
   bounce: { label: 'Bounce pad', icon: 'arrow-big-up', params: { force: 14 } },
   spawner: { label: 'Spawner', icon: 'boxes', params: { object: '', every: 2, max: 15, spread: 3 } },
-  shooter: { label: 'Shoot when clicking', icon: 'crosshair', params: { speed: 22, size: 0.15, color: '#ffd84d' } },
+  shooter: { label: 'Shoot when clicking', icon: 'crosshair', params: { speed: 22, size: 0.15, color: '#ffd84d', damage: 1 } },
   lifetime: { label: 'Disappear after time', icon: 'timer', params: { seconds: 5 } },
   clickable: { label: 'Show a message when clicked', icon: 'mouse-pointer-click', params: { message: 'Hello!' } },
   music: { label: 'Play music / sound on start', icon: 'music', params: { sound: '', volume: 0.6, loop: true } },
   car: { label: 'Car: drive with WASD', icon: 'car', params: { speed: 28, acceleration: 14, steering: 32, camera: 'chase' }, options: { camera: ['chase', 'fixed'] } },
+  ...GAME_BEHAVIORS,
 };
 
 /* ============================== Sound ============================== */
@@ -131,7 +133,7 @@ const STYLE = `
 .eg-text { position: absolute; text-shadow: 0 2px 6px rgba(0,0,0,.6); white-space: pre; }
 .eg-bar { position: absolute; height: 12px; border-radius: 6px; background: rgba(0,0,0,.45); overflow: hidden; } .eg-bar i { display: block; height: 100%; }
 .eg-btn { position: absolute; pointer-events: auto; font: 600 16px Inter, system-ui, sans-serif; padding: 10px 18px; border-radius: 10px; border: 0; background: #fff; color: #111; cursor: pointer; }
-.eg-msg { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); font-size: 34px; font-weight: 800; text-shadow: 0 3px 12px rgba(0,0,0,.6); transition: opacity .4s; text-align: center; }
+.eg-msg { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); width: max-content; max-width: 92%; font-size: 34px; font-weight: 800; text-shadow: 0 3px 12px rgba(0,0,0,.6); transition: opacity .4s; text-align: center; }
 .eg-msg.out { opacity: 0; }
 .eg-panel { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(5,6,10,.55); pointer-events: auto; backdrop-filter: blur(3px); }
 .eg-panel > div { text-align: center; background: rgba(20,22,28,.9); padding: 28px 40px; border-radius: 18px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
@@ -242,6 +244,20 @@ class Entity {
   face(target, smooth = 1) { const t = target?.object ? target.position : target; const a = Math.atan2(t.x - this.position.x, t.z - this.position.z); let d = a - this.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); this.rotation.y += d * Math.min(1, smooth); }
   distanceTo(o) { return this.position.distanceTo(o?.object ? o.position : o); }
   directionTo(o) { return _v2.subVectors(o?.object ? o.position : o, this.position).normalize().clone(); }
+  /** Health (with the Health behavior, enemies, or after setting it). */
+  get health() { return this._hp ?? null; } set health(v) { setHealth(this._g, this, +v, Math.max(this._maxHp ?? 0, +v)); }
+  get maxHealth() { return this._maxHp ?? null; } set maxHealth(v) { setHealth(this._g, this, Math.min(this._hp ?? +v, +v), +v); }
+  /** Hurts it (returns true when something reacted); heal(n) gives health back. */
+  damage(amount = 1, from = null) { return damage(this._g, this, amount, from); }
+  heal(amount = 1) { return heal(this._g, this, amount); }
+  get invincible() { return (this._invUntil || 0) > this._g.time.elapsed; }
+  makeInvincible(seconds = 2) { invincible(this._g, this, seconds); }
+  /** True while it touches another object (or stands in a trigger area). */
+  isTouching(other) { return !!other?.body && this._g.physics.touching(this.body, other.body); }
+  /** Turn on or off (doors open, lights switch, things appear); nothing = the other way. */
+  activate(on) { activate(this._g, this, on); }
+  /** Moves to another object (on top of it) or to a point. */
+  teleport(to) { return teleport(this._g, this, typeof to === 'string' ? this._g.sceneApi().find(to) : to); }
   setColor(c) { this.object.traverse((m) => { if (m.isMesh && m.material?.color) { if (!m.userData.ownMat) { m.material = m.material.clone(); m.userData.ownMat = true; } m.material.color.set(c); if (m.material.map && !m.userData.keepMap) m.material.map = null; m.material.needsUpdate = true; } }); }
   setEmissive(c, intensity = 1) { this.object.traverse((m) => { if (m.isMesh && m.material?.emissive) { if (!m.userData.ownMat) { m.material = m.material.clone(); m.userData.ownMat = true; } m.material.emissive.set(c); m.material.emissiveIntensity = intensity; } }); }
   playAnimation(which = 0, { loop = true, speed = 1 } = {}) {
@@ -332,11 +348,11 @@ export class Game {
 
   build(doc) {
     this.doc = doc; this.scene = new THREE.Scene(); this.entities = []; this.byId = new Map(); this.pending = []; this.mixers.clear(); this.extraUpdates = [];
-    for (const em of this.emitters || []) em.dispose(); this.emitters = []; this.waters = [];
+    for (const em of this.emitters || []) em.dispose(); this.emitters = []; this.waters = []; resetSystems(this);
     for (const gr of this.instGroups || []) { gr.im.geometry.dispose(); gr.im.material.dispose(); gr.im.dispose(); } this.instGroups = [];
     for (const g of this.spawnGeo?.values() || []) g.dispose(); for (const m of this.spawnMat?.values() || []) m.dispose(); this.spawnGeo = new Map(); this.spawnMat = new Map();
     this.physics?.dispose(); this.physics = new Physics({ gravity: doc.settings?.gravity ?? -9.81 });
-    this.physics.onCollision = (a, b, n) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate() }); } };
+    this.physics.onCollision = (a, b, n, speed = 0) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n, speed }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate(), speed }); if (ea.has('bullet')) this.bulletHit(ea, eb); if (eb.has('bullet')) this.bulletHit(eb, ea); } };
     this.physics.onTrigger = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTrigger', eo); this.call(eo, 'onTrigger', et); } };
     this.physics.onTriggerExit = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTriggerExit', eo); this.call(eo, 'onTriggerExit', et); } };
     this.env = setupEnvironment(this.scene, this.renderer, doc.settings, null);
@@ -361,12 +377,14 @@ export class Game {
     for (const rec of recs) { const o = made.get(rec.id); if (!o || rec.tags?.includes('template')) { if (o) o.visible = false; continue; } this.addEntity(o, rec); }
     for (const e of this.entities) if (e.rec.physics?.joint && e.body) this.jointFromRecord(e, e.rec.physics.joint);
     this.instanceScenery();
+    this.killY = this.lowestPoint() - 25; // falling this far below the world means it fell off
+    applyGameSettings(this, this.settings);
     applyTimeOfDay(this.scene, this.env); this.timeOfDay = this.env.sun.hours; this.dayMinutes = Math.max(0, +doc.settings?.dayMinutes || 0);
     this.applyGraphics();
     this.started = false;
   }
   addEntity(o, rec, { scripts = true } = {}) {
-    const e = new Entity(this, o, rec); this.entities.push(e); this.byId.set(rec.id, e);
+    const e = new Entity(this, o, rec); this.entities.push(e); this.byId.set(rec.id, e); e._home = o.position.clone(); e._homeQ = o.quaternion.clone();
     if (o.isEmitter) this.emitters.push(o); if (isWaterRecord(rec)) this.waters.push(e);
     if (rec.keys) applyAnimated(o, rec, 0); // start where the animation starts (the record holds the editor's playhead pose)
     this.addBody(e, rec);
@@ -382,10 +400,10 @@ export class Game {
   addBody(e, rec) {
     if (rec.type !== 'mesh' && rec.type !== 'model' && rec.type !== 'character') return;
     let body = rec.physics?.body || 'auto';
-    const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'chase');
+    const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'chase' || b.type === 'enemy');
     const isCar = (rec.behaviors || []).some((b) => b.type === 'car');
     if (body === 'auto' && isWaterRecord(rec)) body = 'trigger'; // things go into water (it holds them up instead)
-    if (body === 'auto') body = hasPlayer || isCar ? 'dynamic' : (rec.behaviors || []).some((b) => b.type === 'collectible' || b.type === 'goal') ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') || keyedMove(rec) ? 'kinematic' : rec.visible === false ? 'none' : 'static';
+    if (body === 'auto') body = hasPlayer || isCar || (rec.behaviors || []).some((b) => b.type === 'explosive') ? 'dynamic' : (rec.behaviors || []).some((b) => TRIGGER_BEHAVIORS.has(b.type)) ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') || keyedMove(rec) ? 'kinematic' : rec.visible === false ? 'none' : 'static';
     if (body === 'none') return;
     const p = rec.physics || {};
     const shape = p.shape && p.shape !== 'auto' ? p.shape : rec.type === 'character' || (hasPlayer && rec.geometry?.kind !== 'sphere') ? 'capsule' : isCar ? 'box' : 'auto';
@@ -457,7 +475,8 @@ export class Game {
       get timeOfDay() { return g.env?.timed ? g.timeOfDay : null; }, set timeOfDay(h) { g.setTimeOfDay(+h || 0); },
       get dayLength() { return g.dayMinutes || 0; }, set dayLength(minutes) { g.dayMinutes = Math.max(0, +minutes || 0); },
       get look() { return g.look ?? g.doc.settings?.look ?? 'natural'; }, set look(v) { g.look = LOOKS[v] ? v : 'natural'; g.applyGraphics(); },
-      explode: (at, o = {}) => { const p = at?.object ? at.position.clone() : at?.isVector3 ? at : new THREE.Vector3().fromArray(toArr(at)); const hit = g.physics.explode(p, o.radius ?? 5, o.force ?? 12); if (o.shake !== false) g.cameraApi().shake(0.35, 0.35); if (o.effect !== false) { const k = Math.max(0.4, (o.radius ?? 5) / 5); g.burst('explosion', p, { size: 1.1 * k, speed: 7 * k }); g.burst('puff', p, { size: 1.3 * k }); g.burst('sparks', p, { count: 30 }); } return hit.map((b) => b.obj.userData.entity).filter(Boolean); },
+      explode: (at, o = {}) => { const p = at?.object ? at.position.clone() : at?.isVector3 ? at.clone() : new THREE.Vector3().fromArray(toArr(at)); return explosion(g, p, { ...o, source: o.source || (at?.object ? at : null) }); },
+      activate: (name, on) => { const e = typeof name === 'string' ? g.sceneApi().find(name) : name; if (e) activate(g, e, on); return !!e; },
       burst: (preset, at, o = {}) => g.burst(preset, at, o),
       overlap: (at, radius = 1) => { const p = at?.object ? at.position : at; return g.physics.overlapSphere(p, radius).map((b) => b.obj.userData.entity).filter((x) => x && x !== at); },
       get three() { return g.scene; },
@@ -476,6 +495,11 @@ export class Game {
       on: (evt, fn) => { if (!g.listeners.has(evt)) g.listeners.set(evt, new Set()); g.listeners.get(evt).add(fn); },
       get time() { return g.time.elapsed; },
       get quality() { return g.qualityName; }, set quality(v) { g.setQuality(v); },
+      give: (name, n = 1) => give(g, name, n), has: (name) => has(g, name), take: (name, n = 1) => take(g, name, n),
+      get items() { return Object.fromEntries(g.sys.items); },
+      get checkpoint() { return g.sys.checkpoint?.position.clone() || null; }, set checkpoint(v) { g.sys.checkpoint = v ? { entity: v.object ? v : null, position: v.object ? v.position.clone() : v.isVector3 ? v.clone() : new THREE.Vector3().fromArray(toArr(v)) } : null; },
+      respawn: () => { const pl = g.sceneApi().player; if (pl) respawn(g, pl); },
+      get timeLeft() { return g.sys.timeLeft; }, set timeLeft(v) { g.sys.timeLeft = v > 0 ? +v : null; if (!(v > 0)) g.ui.remove('__timer'); else g.sys.lastTimer = ''; },
     });
   }
   cameraApi() {
@@ -635,6 +659,17 @@ export class Game {
       if (dirty) { grp.im.instanceMatrix.needsUpdate = true; grp.im.computeBoundingSphere(); }
     }
   }
+  /** The lowest point of the world's solid scenery (things below it by far have fallen off). */
+  lowestPoint() {
+    const box = new THREE.Box3(), b = new THREE.Box3(); let any = false;
+    for (const e of this.entities) { if (!e.body || e.body.type === 'dynamic' || e.body.trigger) continue; b.setFromObject(e.object); if (b.isEmpty()) continue; box.union(b); any = true; }
+    return any ? Math.min(box.min.y, 0) : -35;
+  }
+  /** A bullet hit something: it hurts what has health (or breaks or sets off what reacts) and is used up. */
+  bulletHit(bullet, other) {
+    if (!bullet.alive || other === bullet.data.owner || other.has('bullet') || other.has('debris')) return;
+    if (damage(this, other, bullet._damage ?? 1, bullet.data.owner || bullet)) { this.burst('hit', bullet.position, { count: 14 }); bullet.destroy(); }
+  }
   /** Draws at a fraction of the screen's sharpness (automatic quality lowers it while a game runs slowly). */
   setRenderScale(scale) {
     this.renderScale = Math.min(1, Math.max(0.5, Math.round(scale * 10) / 10));
@@ -727,7 +762,9 @@ export class Game {
       this.physics.step(dt);
       if (this.debugMesh) this.updateDebug();
       for (const e of this.entities) if (e.alive && e.rec.type === 'character') e._animate(dt);
-      for (const e of this.entities) if (e.alive && e.position.y < -60 && e.body?.type === 'dynamic') { if (this.sceneApi().player === e) this.end(false, 'You fell!'); else e.destroy(); }
+      const killY = this.killY ?? -60;
+      for (const e of this.entities) if (e.alive && e.position.y < killY && e.body?.type === 'dynamic' && e.body.enabled) { if (isPlayer(e)) playerDown(this, e, 'You fell!', { force: true }); else e.destroy(); }
+      updateSystems(this, dt);
       for (const m of this.mixers) m.update(dt);
       if (this.dayMinutes > 0 && this.env?.timed) this.setTimeOfDay(this.timeOfDay + (dt * 24) / (this.dayMinutes * 60));
       setWaterTime(this.time.elapsed);
@@ -811,26 +848,32 @@ function makeBehavior(g, self, b) {
         if (p.camera === 'fixed') dir = new THREE.Vector3(ax, 0, -az);
         else { const f = cam().forward(), r = cam().right(); dir = f.multiplyScalar(az).add(r.multiplyScalar(ax)); }
         if (dir.lengthSq() > 1) dir.normalize();
-        const sprint = input.key('shift') ? 1.6 : 1; self.move(dir.x, dir.z, p.speed * sprint);
+        const swim = self.inWater > 0.35; // in deep water: slower, and Space swims up
+        const sprint = input.key('shift') ? 1.6 : 1; self.move(dir.x, dir.z, p.speed * sprint * boost(g, self, 'speed') * (swim ? 0.6 : 1));
         if (dir.lengthSq() > 0.01 && p.camera !== 'first-person') { const a = Math.atan2(dir.x, dir.z); let d = a - self.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); self.rotation.y += d * Math.min(1, dt * 12); }
-        if (input.pressed('space') && self.jump(p.jump)) g.audio.sfx('jump');
+        if (swim) { if (input.key('space')) self.velocity.y = Math.min(self.velocity.y + 20 * dt, 3.4); }
+        else if (input.pressed('space') && self.jump(p.jump * boost(g, self, 'jump'))) g.audio.sfx('jump');
       },
     };
     case 'topdown': return {
       _label: 'Top-down behavior',
       start() { self.tags.add('player'); cam().topDown(self, { height: p.height }); },
-      update(dt) { const dir = new THREE.Vector3(input.axis('horizontal'), 0, -input.axis('vertical')); if (dir.lengthSq() > 1) dir.normalize(); self.move(dir.x, dir.z, p.speed); if (dir.lengthSq() > 0.01) { const a = Math.atan2(dir.x, dir.z); let d = a - self.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); self.rotation.y += d * Math.min(1, dt * 12); } },
+      update(dt) { const dir = new THREE.Vector3(input.axis('horizontal'), 0, -input.axis('vertical')); if (dir.lengthSq() > 1) dir.normalize(); self.move(dir.x, dir.z, p.speed * boost(g, self, 'speed')); if (dir.lengthSq() > 0.01) { const a = Math.atan2(dir.x, dir.z); let d = a - self.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); self.rotation.y += d * Math.min(1, dt * 12); } },
     };
     case 'collectible': return { _label: 'Collectible', onTrigger(other) { if (!isPlayer(other) || self._got) return; self._got = true; game().score = game().score + (+p.points || 1); if (p.sound) g.audio.play(p.sound); self.destroy(); if (!g.entities.some((e) => e.alive && (e.rec.behaviors || []).some((x) => x.type === 'collectible'))) g.gameApi().emit('allCollected'); } };
     case 'goal': return { _label: 'Goal', onTrigger(other) { if (isPlayer(other)) game().win(p.message); }, onCollision(other) { if (isPlayer(other)) game().win(p.message); } };
-    case 'hazard': return { _label: 'Hazard', onCollision(other) { if (isPlayer(other)) { cam().shake(0.4, 0.3); if (game().lives != null) { game().lives = game().lives - 1; g.audio.sfx('hit'); } else game().over(p.message); } }, onTrigger(other) { this.onCollision(other); } };
+    case 'hazard': return {
+      _label: 'Hazard',
+      onCollision(other) { if (isPlayer(other)) hurtPlayer(g, other, +p.damage || 1, self, p.message); }, onTrigger(other) { this.onCollision(other); },
+      update() { const pl = g.sceneApi().player; if (pl && pl._hp != null && !pl.invincible && self.body && pl.body && g.physics.touching(self.body, pl.body)) hurtPlayer(g, pl, +p.damage || 1, self, p.message); }, // still in it: hurts again
+    };
     case 'chase': return { _label: 'Chase', update(dt) { const pl = g.sceneApi().player; if (!pl || pl === self) return; const d = self.distanceTo(pl); if (d < p.range && d > 0.6) { const dir = self.directionTo(pl); self.move(dir.x, dir.z, p.speed); self.face(pl, dt * 8); } else self.move(0, 0, 0); } };
-    case 'patrol': { let t = 0; const start = self.position.clone(); return { _label: 'Patrol', update(dt) { t += dt; const off = Math.sin((t * p.speed / Math.max(0.1, p.distance)) * Math.PI) * p.distance; const pos = start.clone(); pos[p.axis || 'x'] += off; self.position.copy(pos); } }; }
+    case 'patrol': { let t = 0, stopped = false; const start = self.position.clone(); return { _label: 'Patrol', onActivate(on) { stopped = !(on ?? stopped); }, update(dt) { if (stopped) return; t += dt; const off = Math.sin((t * p.speed / Math.max(0.1, p.distance)) * Math.PI) * p.distance; const pos = start.clone(); pos[p.axis || 'x'] += off; self.position.copy(pos); } }; }
     case 'spin': return { _label: 'Spin', update(dt) { self.rotation[p.axis || 'y'] += p.speed * DEG * dt; } };
     case 'bob': { let t = 0; return { _label: 'Float', update(dt) { const a = Math.sin(t * p.speed * Math.PI * 2); t += dt; self.position.y += (Math.sin(t * p.speed * Math.PI * 2) - a) * p.height; } }; }
     case 'bounce': return { _label: 'Bounce pad', onCollision(other, info) { if (other.body?.type === 'dynamic' && info.normal.y < -0.5) { other.body.velocity.y = p.force; g.audio.sfx('jump'); } }, onTrigger(other) { if (other.body?.type === 'dynamic') { other.body.velocity.y = p.force; g.audio.sfx('jump'); } } };
     case 'spawner': { let t = 0; const made = []; return { _label: 'Spawner', update(dt) { t += dt; if (t < p.every) return; t = 0; for (let i = made.length - 1; i >= 0; i--) if (!made[i].alive) made.splice(i, 1); if (made.length >= p.max) return; const pos = self.position.clone().add(new THREE.Vector3(rand(-p.spread, p.spread), 0, rand(-p.spread, p.spread))); const e = p.object ? g.spawn(p.object, { position: pos }) : g.spawn('sphere', { position: pos, color: '#' + new THREE.Color().setHSL(Math.random(), 0.7, 0.55).getHexString() }); if (e) made.push(e); } }; }
-    case 'shooter': return { _label: 'Shooter', update() { if (!input.pressed('mouse0') && !input.pressed('f')) return; const dir = new THREE.Vector3(); g.camera.getWorldDirection(dir); const from = self.position.clone().add(new THREE.Vector3(0, 0.5, 0)).addScaledVector(dir, 0.8); const s = g.spawn('sphere', { position: from, color: p.color, params: { radius: p.size, detail: 12 }, physics: 'dynamic', name: 'Bullet', tags: ['bullet'] }); if (!s) return; s.body.gravityScale = 0.15; s.body.velocity.copy(dir.multiplyScalar(p.speed)); s.after(3, () => s.destroy()); g.audio.sfx('laser'); } };
+    case 'shooter': return { _label: 'Shooter', update() { if (!input.pressed('mouse0') && !input.pressed('f')) return; const dir = new THREE.Vector3(); g.camera.getWorldDirection(dir); const from = self.position.clone().add(new THREE.Vector3(0, 0.5, 0)).addScaledVector(dir, 0.8); const s = g.spawn('sphere', { position: from, color: p.color, params: { radius: p.size, detail: 12 }, physics: 'dynamic', name: 'Bullet', tags: ['bullet'] }); if (!s) return; s.data.owner = self; s._damage = +p.damage || 1; s.body.gravityScale = 0.15; s.body.velocity.copy(dir.multiplyScalar(p.speed)); s.after(3, () => s.destroy()); g.audio.sfx('laser'); } };
     case 'lifetime': return { _label: 'Lifetime', start() { self.after(p.seconds, () => self.destroy()); } };
     case 'clickable': return { _label: 'Clickable', onClick() { g.ui.message(p.message, 2); g.audio.sfx('click'); } };
     case 'music': return { _label: 'Music', start() { if (p.sound) g.audio.play(p.sound, { volume: p.volume, loop: p.loop }); } };
@@ -862,7 +905,7 @@ function makeBehavior(g, self, b) {
       };
     }
   }
-  return null;
+  return makeGameBehavior(g, self, b, p);
 }
 
 /* ============================== Boot (inside the game page) ============================== */

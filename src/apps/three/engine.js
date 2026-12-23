@@ -7,6 +7,7 @@ import { bus } from '../../core/bus.js';
 import { createSceneEditor } from './scene-editor.js';
 import { newRecord, PRIMITIVES, geometryCacheKey } from './build.js';
 import { BEHAVIORS } from './runtime.js';
+import { BEHAVIOR_GROUPS } from './systems.js';
 import { QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
 import { PARTICLE_PRESETS } from './fx.js';
 const fmtCount = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n || 0));
@@ -22,6 +23,8 @@ export const SCRIPT_API = `Scripts belong to an object. Write any of these funct
   onTriggerExit(other)  when it leaves the area
   onClick()             when the player clicks this object
   onDestroy()           right before it is removed
+  onDamage(amount, from)  when it is hurt     onDeath()  when its health runs out
+  onActivate(on)        when a switch turns it on (true) or off (false)     onRespawn()  after the player starts again
 
 self (this object)
   self.position  self.rotation (radians)  self.scale     three.js vectors you can change
@@ -46,6 +49,13 @@ scene
   scene.explode(position or entity, { radius, force, effect })  ->  the things it pushed   scene.overlap(position, radius)  ->  things there
   scene.burst('explosion' | 'sparks' | 'stars' | 'splash' | 'hit' | 'puff' | 'confetti' | …, position or entity, { count, color, size })
   scene.timeOfDay (0-24, sky scenes: 6 sunrise, 12 noon, 18 sunset)  scene.dayLength (minutes a whole day takes)  scene.look ('natural', 'noir', 'pixel', …)
+health and game pieces
+  self.health  self.maxHealth (set them, or add the Health behavior)  self.damage(amount, from)  self.heal(amount)
+  self.invincible  self.makeInvincible(seconds)  self.isTouching(other)  self.activate(on)  self.teleport(target or position)
+  scene.activate(name, on)  (open a door, switch a light or effect, start or stop a moving platform, show or hide something)
+  scene.explode(..., { radius, force, damage })  hurts what is near and sets off other explosives
+  game.give('gold')  game.has('gold')  game.take('gold')  game.items  game.checkpoint  game.respawn()  game.timeLeft (seconds)
+  game.on('defeated' | 'broken' | 'checkpoint' | 'item' | 'powerup' | 'switch' | 'doorOpened' | 'allCollected', fn)
 effects and water
   self.particles (particle effects only)  .start()  .stop()  .burst(count)  .configure({ rate, color, color2, size, speed, gravity })
   self.inWater (0 = dry … 1 = under)   things float in water objects; set Physics ▸ Floats below 1 to make them sink
@@ -116,9 +126,6 @@ const CSS = `
 .en-playbar .en-quality { height: 28px; font-size: 12px; background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
 .en-stats { position: absolute; top: 10px; left: 12px; z-index: 6; font: 600 11px var(--mono); color: rgba(255,255,255,.7); background: rgba(0,0,0,.4); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
 .en-ref { font: 12px/1.55 var(--mono); white-space: pre; overflow: auto; max-height: 60vh; background: var(--bg-3); padding: 12px; border-radius: 8px; }
-.en-beh-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.en-beh-btn { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg-2); font-size: 12px; cursor: pointer; text-align: left; color: var(--text-2); }
-.en-beh-btn:hover { border-color: var(--accent); color: var(--text); }
 `;
 
 export default async function create(ctx) {
@@ -288,11 +295,23 @@ export default async function create(ctx) {
     }
     const list = r.behaviors ||= [];
     out.push(sec(h('span.grow', 'Behaviors (no code)'),
-      ...list.map((b, i) => { const def = BEHAVIORS[b.type]; return h('div.se-item', h('div.se-item-h', icon(def?.icon || 'zap', 14), h('span.grow', def?.label || b.type), iconBtn('x', 'Remove', () => edit('Remove behavior', () => { r.behaviors = list.filter((_, j) => j !== i); }), { size: 'sm' })), E.paramFields(def?.params || {}, b, (k, v) => edit('Behavior', () => { r.behaviors = list.map((x, j) => (j === i ? { ...x, [k]: v } : x)); }, { merge: true, soft: true }), def?.options || {})); }),
-      h('div.en-beh-add', Object.entries(BEHAVIORS).filter(([k]) => !list.some((b) => b.type === k)).slice(0, 40).map(([k, d]) => h('button', { type: 'button', class: 'en-beh-btn', onclick: () => edit('Add behavior', () => { r.behaviors = [...list, { type: k, ...d.params }]; }) }, icon(d.icon, 14), h('span', d.label))))));
+      ...list.map((b, i) => { const def = BEHAVIORS[b.type]; return h('div.se-item', h('div.se-item-h', icon(def?.icon || 'zap', 14), h('span.grow', def?.label || b.type), iconBtn('x', 'Remove', () => edit('Remove behavior', () => { r.behaviors = list.filter((_, j) => j !== i); }), { size: 'sm' })), E.paramFields(def?.params || {}, b, (k, v) => edit('Behavior', () => { r.behaviors = list.map((x, j) => (j === i ? { ...x, [k]: v } : x)); }, { merge: true, soft: true }), def?.options || {}, def?.labels || {})); }),
+      h('div.row', (() => { const btn = button({ icon: 'plus', label: 'Add a behavior', size: 'sm', onClick: () => dropdown(btn, behaviorMenu(r, list, edit), { minWidth: 260 }) }); return btn; })())));
     out.push(sec('Code & blocks', h('div.row.wrap', button({ icon: 'code', label: r.scripts?.length ? `Edit script (${r.scripts.length})` : 'Add a script', size: 'sm', onClick: () => { if (!r.scripts?.length) addScript(r); else { bottomTab = 'script'; renderBottom(); } } }), button({ icon: 'blocks', label: r.graph?.nodes?.length ? 'Edit blocks' : 'Use blocks', size: 'sm', onClick: () => { bottomTab = 'blocks'; renderBottom(); } })),
       field('Tags', textInput({ value: (r.tags || []).join(', '), placeholder: 'enemy, coin, …', onChange: (v) => edit('Tags', () => { r.tags = v.split(',').map((x) => x.trim()).filter(Boolean); }, { soft: true }) }))));
     return out;
+  }
+  /** Every behavior, grouped (the ones it already has are left out). */
+  function behaviorMenu(r, list, edit) {
+    const add = (k) => edit('Add behavior', () => { r.behaviors = [...list, { type: k, ...BEHAVIORS[k].params }]; });
+    const items = []; const placed = new Set();
+    for (const grp of BEHAVIOR_GROUPS) {
+      const types = grp.types.filter((k) => BEHAVIORS[k] && !list.some((b) => b.type === k)); types.forEach((k) => placed.add(k));
+      if (!types.length) continue; items.push({ header: grp.label }, ...types.map((k) => ({ label: BEHAVIORS[k].label, icon: BEHAVIORS[k].icon, onClick: () => add(k) })));
+    }
+    const rest = Object.keys(BEHAVIORS).filter((k) => !placed.has(k) && !list.some((b) => b.type === k));
+    if (rest.length) items.push({ header: 'More' }, ...rest.map((k) => ({ label: BEHAVIORS[k].label, icon: BEHAVIORS[k].icon, onClick: () => add(k) })));
+    return items;
   }
   function sceneSections(doc, { sec, set }) {
     const s = doc.settings; const timed = typeof s.timeOfDay === 'number' && !s.background && ['daylight', 'sunset'].includes(s.env);
@@ -305,6 +324,9 @@ export default async function create(ctx) {
       h('div.row', button({ icon: 'gauge', label: 'Check performance', size: 'sm', onClick: () => showPerformance() })),
       h('div.small.muted', 'Press Play to see the finished look. On slower computers, Automatic quality turns effects down to keep the game smooth.'));
     return [graphics, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
+      h('div.se-grid2', field('Lives', num({ value: s.lives || 0, min: 0, max: 99, step: 1, title: '0 = no lives: the first catch ends the game (or goes back to a checkpoint)', onChange: (v) => set({ lives: v > 0 ? Math.round(v) : undefined }, 'Lives') })),
+        field('Time limit (s)', num({ value: s.timeLimit || 0, min: 0, max: 3600, step: 5, title: '0 = no time limit', onChange: (v) => set({ timeLimit: v > 0 ? v : undefined }, 'Time limit') }))),
+      h('label.row.small', toggle({ value: !!s.winWhenCollected, onChange: (v) => set({ winWhenCollected: v || undefined }, 'Win when collected') }), 'Win when everything is collected'),
       field('Player name', textInput({ value: s.playerName || settings.get('net.name') || 'Player', onChange: (v) => set({ playerName: v.trim() || 'Player' }) })),
       field('Multiplayer server', textInput({ value: s.relayUrl || '', placeholder: 'ws://192.168.1.20:7777/ws (for exported games)', onChange: (v) => set({ relayUrl: v.trim() }) })),
       h('div.small.muted', 'Inside Enterprise, multiplayer uses Settings → Multiplayer. Exported games connect to the server above. Start one on your network in Enterprise Server → Multiplayer.'))];
@@ -393,7 +415,7 @@ export default async function create(ctx) {
   const T = (name, title, description, properties, run, required = []) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates: true, summarize: (a) => [a.object, a.behavior || a.name || a.body].filter(Boolean).join(' · '), preview: name === 'set_script' ? (a) => h('div.stack', h('div.small.muted', `Script “${a.name || 'Script'}” on ${a.object}`), h('pre', { style: 'max-height:260px;overflow:auto;font:12px/1.5 var(--mono);background:var(--bg-3);padding:8px;border-radius:6px;white-space:pre-wrap' }, a.code || '')) : undefined });
   function engineTools() {
     return [
-      T('add_behavior', 'Add a behavior', `Give an object a ready-made behavior (no code). behavior: ${Object.keys(BEHAVIORS).join(', ')}. params override defaults, e.g. {"speed": 8}.`, { object: { type: 'string' }, behavior: { type: 'string' }, params: { type: 'object' } },
+      T('add_behavior', 'Add a behavior', `Give an object a ready-made behavior (no code). behavior: ${Object.keys(BEHAVIORS).join(', ')}. params override defaults, e.g. {"speed": 8}. Linking: switch {target: object name(s), press: step|touch|click, action: toggle|on|off|hold} and teleporter {target: object name}; a key {name} opens a door {key} with the same name (door.key empty = only switches open it). health {health, whenOut: auto|respawn|over|destroy}; enemy {speed, range, damage, health, points, stomp}; powerup {kind: heal|life|speed|jump|shield|points}; breakable {strength}; explosive {radius, force, damage}; crumble {delay, comesBack}.`, { object: { type: 'string' }, behavior: { type: 'string' }, params: { type: 'object' } },
         async ({ object, behavior, params }) => { const r = E.findRec(object); if (!r) return { error: 'No object named ' + object }; if (!BEHAVIORS[behavior]) return { error: 'Unknown behavior. Options: ' + Object.keys(BEHAVIORS).join(', ') }; E.edit('AI: add behavior', () => { r.behaviors = [...(r.behaviors || []).filter((b) => b.type !== behavior), { type: behavior, ...BEHAVIORS[behavior].params, ...(params || {}) }]; }); return { ok: true }; }, ['object', 'behavior']),
       T('remove_behavior', 'Remove a behavior', 'Remove a behavior from an object.', { object: { type: 'string' }, behavior: { type: 'string' } }, async ({ object, behavior }) => { const r = E.findRec(object); if (!r) return { error: 'Not found' }; E.edit('AI: remove behavior', () => { r.behaviors = (r.behaviors || []).filter((b) => b.type !== behavior); }); return { ok: true }; }, ['object', 'behavior']),
       T('set_script', 'Write a script', 'Create or replace a JavaScript script on an object. Use only the Enterprise Engine scripting API from your instructions (start, update(dt), onCollision(other), …). name defaults to "Script".', { object: { type: 'string' }, name: { type: 'string' }, code: { type: 'string' } },
@@ -403,6 +425,11 @@ export default async function create(ctx) {
           let s; E.edit('AI: script', () => { r.scripts ||= []; s = r.scripts.find((x) => x.name === name); if (s) s.code = code; else { s = { id: 'scr_' + Math.random().toString(36).slice(2, 8), name, code }; r.scripts.push(s); } });
           E.select(r.id); activeScript = s.id; bottomTab = 'script'; renderBottom(); return { ok: true };
         }, ['object', 'code']),
+      T('set_game_rules', 'Game rules', 'Rules for the whole game: lives (0 = none: the first catch ends the game or goes back to a checkpoint), time_limit in seconds (0 = none), win_when_collected (win once every collectible is picked up), gravity in m/s² (9.81 is normal).', { lives: { type: 'number' }, time_limit: { type: 'number' }, win_when_collected: { type: 'boolean' }, gravity: { type: 'number' } },
+        async (a) => {
+          E.edit('AI: game rules', () => { const st = (E.doc.settings ||= {}); if (a.lives != null) st.lives = a.lives > 0 ? Math.round(a.lives) : undefined; if (a.time_limit != null) st.timeLimit = a.time_limit > 0 ? +a.time_limit : undefined; if (a.win_when_collected != null) st.winWhenCollected = a.win_when_collected ? true : undefined; if (a.gravity != null && isFinite(+a.gravity)) st.gravity = -Math.abs(+a.gravity); });
+          const st = E.doc.settings; return { ok: true, lives: st.lives || 0, time_limit: st.timeLimit || 0, win_when_collected: !!st.winWhenCollected, gravity: -(st.gravity ?? -9.81) };
+        }),
       T('set_physics', 'Change physics', 'Set how an object collides. body: auto, static (solid scenery), dynamic (falls, tumbles, can be pushed), kinematic (moved by scripts, pushes others), trigger (area, not solid), none. Optional mass, bounciness (0-1), friction (0-1), gravity (scale: 1 normal, 0 floats), shape (auto, box, sphere, capsule, cylinder, hull = wrapped around it, mesh = exact, for scenery), upright (true: never tips over).', { object: { type: 'string' }, body: { type: 'string' }, mass: { type: 'number' }, bounciness: { type: 'number' }, friction: { type: 'number' }, gravity: { type: 'number' }, shape: { type: 'string' }, upright: { type: 'boolean' } },
         async (a) => { const r = E.findRec(a.object); if (!r) return { error: 'Not found' }; E.edit('AI: physics', () => { const p = { ...(r.physics || {}) }; for (const k of ['body', 'mass', 'bounciness', 'friction', 'gravity', 'shape', 'upright']) if (a[k] != null) p[k] = a[k]; r.physics = p; }); return { ok: true }; }, ['object']),
       T('connect_objects', 'Connect with a joint', 'Tie an object to another object or to the world with a physics joint. type: hinge (doors, wheels, flaps; axis x|y|z, optional limits [min, max] in degrees and motor in degrees per second), ball (swings any way), rope (length), spring (length, stiffness, damping), fixed (glued on), slider (axis, limits in meters, motor), or none to remove it. to: the other object name; leave it out to hold it in place in the world. point: center, top, bottom, left, right, front or back of the object. The object is made to fall with physics.', { object: { type: 'string' }, type: { type: 'string' }, to: { type: 'string' }, point: { type: 'string' }, axis: { type: 'string' }, limits: { type: 'array', items: { type: 'number' } }, motor: { type: 'number' }, length: { type: 'number' }, stiffness: { type: 'number' }, damping: { type: 'number' } },
@@ -449,7 +476,7 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for game ideas, behaviors or scripts…',
     aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
-    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art) and graphics quality.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
+    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art) and graphics quality. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
     getContext: () => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript) || r?.scripts?.[0]; const errs = logs.filter((l) => l.level === 'error').slice(-5).map((l) => l.text); return `${E.sceneSummary()}${s ? `\n\nOpen script "${s.name}" on ${r.name}:\n\`\`\`js\n${s.code.slice(0, 4000)}\n\`\`\`` : ''}${errs.length ? '\n\nRecent errors:\n' + errs.join('\n') : ''}`; },
     aiTools: () => [...E.baseTools(), ...engineTools()],
   };

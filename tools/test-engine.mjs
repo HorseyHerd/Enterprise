@@ -1,7 +1,7 @@
 // Tests Enterprise Engine games: real physics (stacking, tumbling, rolling, players, moving platforms, triggers, joints,
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
 // looks, time of day, shadows that follow the player, water, particle effects).
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check]
+// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -406,6 +406,168 @@ if (want('effects-editor')) {
   await shot(page, `editor-fire.png`);
 }
 
+
+/* ---------------- Game systems: health, checkpoints, lives, keys, doors, switches, teleporters, crumbling, breaking, explosives, enemies, power-ups, rules, swimming ---------------- */
+if (want('health')) {
+  const p = await run('health', (B, R, s) => {
+    s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', speed: 6, jump: 7, camera: 'fixed' }, { type: 'health', health: 3, whenOut: 'auto' }] } }));
+    s.objects.push(R('box', { name: 'Lava', color: '#ff5500', params: { width: 2, height: 0.2, depth: 2 }, position: [5, 0.1, 0], extra: { behaviors: [{ type: 'hazard', damage: 1, message: 'Burnt' }] } }));
+    s.objects.push(R('box', { name: 'Flag', params: { width: 1, height: 1, depth: 1 }, position: [-5, 0.5, 0], extra: { behaviors: [{ type: 'checkpoint', message: 'Checkpoint!' }] } }));
+  });
+  const H = (fn) => p.G(new Function(`const s = window.game.sceneApi(), g = window.game, hero = s.find('Hero'); ${fn}`));
+  await p.until(0.5);
+  const a = await H(`return { hp: hero.health, max: hero.maxHealth, hud: document.querySelector('.eg-hud')?.textContent || '' }`);
+  check(a.hp === 3 && a.max === 3 && a.hud.includes('♥♥♥'), 'the Health behavior gives the player 3 hearts on screen', a);
+  await H(`hero.position.set(5, 1, 0)`); let t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + 0.4);
+  const b = await H(`return { hp: hero.health, inv: hero.invincible }`);
+  check(b.hp === 2 && b.inv, 'touching a hazard takes one heart, then the player is safe for a moment', b);
+  t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + 1.5);
+  const c = await H(`return { hp: hero.health }`);
+  check(c.hp === 1, 'still standing in it hurts again once the safe moment is over', c);
+  await H(`hero.position.set(-5, 1, 0)`); t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + 1.4);
+  const d = await H(`return { cp: g.gameApi().checkpoint?.toArray(), glow: s.find('Flag').object.material.emissive.getHexString() }`);
+  check(d.cp && Math.abs(d.cp[0] + 5) < 0.8 && d.glow === '3ddc84', 'touching a checkpoint saves it (and it lights up green)', d);
+  await H(`hero.position.set(5, 1, 0)`); t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + 0.5);
+  const e = await H(`return { hp: hero.health, x: hero.position.x, ended: g.ended }`);
+  check(!e.ended && e.hp === 3 && Math.abs(e.x + 5) < 1, 'out of health: back at the checkpoint with full health (not game over)', e);
+  await H(`hero.position.set(0, -40, 0)`); t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + 0.3);
+  const f = await H(`return { x: hero.position.x, y: hero.position.y, ended: g.ended }`);
+  check(!f.ended && Math.abs(f.x + 5) < 1 && f.y > 0, 'falling off the world also goes back to the checkpoint', f);
+  check(!p.logs.length, 'health: no errors', p.logs); await shot(p, 'health.png'); await p.close();
+
+  const q = await run('lives', (B, R, s) => { s.settings.lives = 2; s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', camera: 'fixed' }] } })); });
+  await q.until(0.4);
+  const l1 = await q.G(() => ({ lives: window.game.gameApi().lives, hud: document.querySelector('.eg-hud')?.textContent || '' }));
+  await q.G(() => { window.game.sceneApi().find('Hero').position.set(0, -40, 0); }); let tq = await q.G(() => window.game.time.elapsed); await q.until(tq + 0.3);
+  const l2 = await q.G(() => { const h = window.game.sceneApi().find('Hero'); return { lives: window.game.gameApi().lives, x: h.position.x, y: h.position.y, z: h.position.z, ended: window.game.ended }; });
+  await q.G(() => { window.game.sceneApi().find('Hero').position.set(0, -40, 0); }); await q.waitForFunction(() => window.game.ended, null, { timeout: 10000 }).catch(() => {});
+  const l3 = await q.G(() => ({ lives: window.game.gameApi().lives, ended: window.game.ended, panel: document.querySelector('.eg-panel h1')?.textContent }));
+  check(l1.lives === 2 && l1.hud.includes('♥ 2'), 'Lives in the Game settings start the game with 2 lives', l1);
+  check(l2.lives === 1 && !l2.ended && Math.abs(l2.x) < 0.5 && l2.y > 0 && Math.abs(l2.z) < 0.5, 'a fall costs a life and starts again where the player began', l2);
+  check(l3.lives === 0 && l3.ended && /lives/i.test(l3.panel || ''), 'out of lives: game over', l3);
+  check(!q.logs.length, 'lives: no errors', q.logs); await q.close();
+}
+
+if (want('doors')) {
+  const p = await run('doors', (B, R, s) => {
+    s.objects = s.objects.filter((o) => o.name !== 'Ground'); s.objects.push(R('box', { name: 'Ground', params: { width: 40, height: 1, depth: 40 }, position: [0, -0.5, 0] }));
+    s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, -2], extra: { behaviors: [{ type: 'player', speed: 5, camera: 'fixed' }] } }));
+    s.objects.push(R('box', { name: 'Gold key', color: '#ffcc00', params: { width: 0.4, height: 0.4, depth: 0.4 }, position: [3, 0.5, 4], extra: { behaviors: [{ type: 'key', name: 'gold' }] } }));
+    s.objects.push(R('box', { name: 'Door', params: { width: 2, height: 3, depth: 0.3 }, position: [0, 1.5, -5], extra: { behaviors: [{ type: 'door', key: 'gold', opens: 'up', message: 'Locked' }] } }));
+    s.objects.push(R('box', { name: 'Gate', params: { width: 2, height: 3, depth: 0.3 }, position: [8, 1.5, -5], extra: { behaviors: [{ type: 'door', key: '', opens: 'up' }] } }));
+    s.objects.push(R('box', { name: 'Plate', color: '#888888', params: { width: 1.6, height: 0.2, depth: 1.6 }, position: [8, 0.1, 0], extra: { behaviors: [{ type: 'switch', target: 'Gate', press: 'step', action: 'hold' }] } }));
+    s.objects.push(R('box', { name: 'Crate', params: { width: 0.8, height: 0.8, depth: 0.8 }, position: [8, 0.5, 5], extra: { physics: { body: 'dynamic' } } }));
+    s.objects.push(R('box', { name: 'Pad', color: '#8a5cff', params: { width: 1.6, height: 0.2, depth: 1.6 }, position: [-6, 0.1, 0], extra: { behaviors: [{ type: 'teleporter', target: 'Exit' }] } }));
+    s.objects.push(R('box', { name: 'Exit', params: { width: 1, height: 0.2, depth: 1 }, position: [-6, 0.1, 10] }));
+    s.objects.push(R('box', { name: 'Bridge', color: '#8b5a2b', params: { width: 2, height: 0.3, depth: 2 }, position: [14, 3, 0], extra: { behaviors: [{ type: 'crumble', delay: 0.4, comesBack: 2 }] } }));
+  });
+  const G = (fn) => p.G(new Function(`const s = window.game.sceneApi(), g = window.game; ${fn}`));
+  const wait = async (sec) => { const t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + sec); };
+  await p.until(0.4); await p.bringToFront();
+  await p.keyboard.down('w'); await wait(1.0); await p.keyboard.up('w');
+  const a = await G(`return { door: s.find('Door').position.y, hero: s.find('Hero').position.z, msg: [...document.querySelectorAll('.eg-msg')].map((x) => x.textContent) }`);
+  check(Math.abs(a.door - 1.5) < 0.01 && a.hero > -4.8 && a.msg.includes('Locked'), 'a locked door stops the player and says why', a);
+  await G(`s.find('Hero').position.set(3, 1, 4)`); await wait(0.4);
+  const b = await G(`return { has: g.gameApi().has('gold'), key: !!s.find('Gold key'), hud: document.querySelector('.eg-hud')?.textContent || '' }`);
+  check(b.has && !b.key && /Keys: gold/.test(b.hud), 'picking up the key puts it in the inventory (and on screen)', b);
+  await G(`s.find('Hero').position.set(0, 1, -3)`); await wait(0.3); await p.keyboard.down('w'); await wait(0.6); await p.keyboard.up('w'); await wait(1.0);
+  const c = await G(`return { door: s.find('Door').position.y, has: g.gameApi().has('gold') }`);
+  check(c.door > 4 && !c.has, 'with the key the door slides up out of the way (and uses the key)', c);
+  await G(`s.find('Crate').position.set(8, 1, 0)`); await wait(1.4);
+  const d = await G(`return { gate: s.find('Gate').position.y, plate: s.find('Plate').object.material.emissive.getHexString() }`);
+  check(d.gate > 4 && d.plate === '3ddc84', 'a crate on the pressure plate holds the gate open', d);
+  await G(`s.find('Crate').position.set(8, 1, 5)`); await wait(1.4);
+  const e = await G(`return { gate: s.find('Gate').position.y }`);
+  check(Math.abs(e.gate - 1.5) < 0.05, 'taking the crate off closes the gate again', e);
+  await G(`s.find('Hero').position.set(-6, 1, 0)`); await wait(0.5);
+  const f = await G(`const h = s.find('Hero'); return { x: h.position.x, z: h.position.z }`);
+  check(Math.abs(f.x + 6) < 0.6 && Math.abs(f.z - 10) < 0.6, 'the teleporter sends the player to its target', f);
+  await G(`s.find('Hero').position.set(14, 4.5, 0)`); await wait(1.3);
+  const g1 = await G(`return { y: s.find('Bridge').position.y, kind: s.find('Bridge').body.type }`);
+  await wait(2.4);
+  const g2 = await G(`return { y: s.find('Bridge').position.y, kind: s.find('Bridge').body.type }`);
+  check(g1.y < 2.6 && g1.kind === 'dynamic', 'a crumbling bridge shakes, then falls when stepped on', g1);
+  check(Math.abs(g2.y - 3) < 0.01 && g2.kind === 'static', 'and comes back after a while', g2);
+  check(!p.logs.length, 'doors: no errors', p.logs); await shot(p, 'doors.png'); await p.close();
+}
+
+if (want('combat')) {
+  const p = await run('combat', (B, R, s) => {
+    s.objects = s.objects.filter((o) => o.name !== 'Ground'); s.objects.push(R('box', { name: 'Ground', params: { width: 40, height: 1, depth: 40 }, position: [0, -0.5, 0] }));
+    s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 12], extra: { behaviors: [{ type: 'player', camera: 'fixed' }, { type: 'health', health: 3 }] } }));
+    s.objects.push(R('box', { name: 'Crate', color: '#a8743f', position: [-4, 0.5, 0], extra: { behaviors: [{ type: 'breakable', strength: 6, pieces: 8, points: 2 }] } }));
+    s.objects.push(R('sphere', { name: 'Ball', params: { radius: 0.35 }, position: [-4, 0.5, 5], extra: { physics: { body: 'dynamic' } } }));
+    s.objects.push(R('cylinder', { name: 'Barrel 1', color: '#d33', params: { radiusTop: 0.4, radiusBottom: 0.4, height: 1.1 }, position: [4, 0.55, 0], extra: { behaviors: [{ type: 'explosive', radius: 5, force: 10, damage: 2 }] } }));
+    s.objects.push(R('cylinder', { name: 'Barrel 2', color: '#d33', params: { radiusTop: 0.4, radiusBottom: 0.4, height: 1.1 }, position: [6.5, 0.55, 0], extra: { behaviors: [{ type: 'explosive', radius: 5, force: 10, damage: 2 }] } }));
+    s.objects.push(R('capsule', { name: 'Grunt', position: [4, 1, -3], extra: { behaviors: [{ type: 'enemy', range: 0, health: 5, points: 5 }] } }));
+    s.objects.push(R('capsule', { name: 'Stompy', position: [-10, 1, -8], extra: { behaviors: [{ type: 'enemy', range: 0, health: 1, points: 7 }] } }));
+    s.objects.push(R('capsule', { name: 'Target', position: [10, 1, -8], extra: { behaviors: [{ type: 'enemy', range: 0, health: 3 }] } }));
+    s.objects.push(R('box', { name: 'Medkit', color: '#ff4466', params: { width: 0.5, height: 0.5, depth: 0.5 }, position: [-12, 0.4, 12], extra: { behaviors: [{ type: 'powerup', kind: 'heal', amount: 1 }] } }));
+    s.objects.push(R('box', { name: 'Boots', color: '#44ddff', params: { width: 0.5, height: 0.5, depth: 0.5 }, position: [-14, 0.4, 12], extra: { behaviors: [{ type: 'powerup', kind: 'speed', seconds: 8 }] } }));
+  });
+  const G = (fn) => p.G(new Function(`const s = window.game.sceneApi(), g = window.game; ${fn}`));
+  const wait = async (sec) => { const t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + sec); };
+  await p.until(0.5);
+  await G(`s.find('Ball').body.velocity.set(0, 0, -14)`); await wait(0.8);
+  const a = await G(`return { crate: !!s.find('Crate'), pieces: g.entities.filter((e) => e.alive && e.name === 'Crate piece').length, score: g.gameApi().score }`);
+  check(!a.crate && a.pieces === 8 && a.score === 2, 'a fast ball breaks the crate into pieces (and scores)', a);
+  await wait(3.8);
+  const a2 = await G(`return { pieces: g.entities.filter((e) => e.alive && e.name === 'Crate piece').length }`);
+  check(a2.pieces === 0, 'the pieces fade away after a few seconds', a2);
+  await G(`s.find('Barrel 1').damage(1)`); await wait(0.6);
+  const b = await G(`return { b1: !!s.find('Barrel 1'), b2: !!s.find('Barrel 2'), grunt: s.find('Grunt')?.health ?? 0 }`);
+  check(!b.b1 && !b.b2, 'a hit barrel explodes and sets off the barrel next to it', b);
+  check(b.grunt < 5, 'the blast hurts the enemy nearby', b);
+  await G(`s.find('Hero').position.set(-10, 3.4, -8)`); await wait(1.0);
+  const c = await G(`return { stompy: !!s.find('Stompy'), score: g.gameApi().score, hp: s.find('Hero').health }`);
+  check(!c.stompy && c.score >= 9 && c.hp === 3, 'jumping on an enemy defeats it (and scores) without getting hurt', c);
+  await G(`const t = s.find('Target'); const b = s.spawn('sphere', { position: [10, 1, -6], params: { radius: 0.15 }, physics: 'dynamic', tags: ['bullet'], name: 'Bullet' }); b.body.gravityScale = 0; b.body.velocity.set(0, 0, -20);`); await wait(0.5);
+  const d = await G(`return { hp: s.find('Target')?.health, bullets: g.entities.filter((e) => e.alive && e.has('bullet')).length }`);
+  check(d.hp === 2 && d.bullets === 0, 'a bullet hurts an enemy and is used up', d);
+  await G(`s.find('Hero').position.set(-6, 1, 16); s.spawn('Grunt', { position: [-4.5, 1, 12] })`); await wait(0.3);
+  await G(`s.find('Hero').position.set(-5.1, 1, 12)`); await wait(1.0);
+  const e1 = await G(`return { hp: s.find('Hero').health }`);
+  check(e1.hp < 3, 'touching an enemy hurts the player', e1);
+  await G(`s.find('Hero').position.set(-12, 1, 12)`); await wait(0.4);
+  const f = await G(`const h = s.find('Hero'); return { hp: h.health, medkit: !!s.find('Medkit') }`);
+  check(!f.medkit && f.hp === e1.hp + 1, 'a health power-up gives a heart back', { e1, f });
+  await G(`s.find('Hero').position.set(-14, 1, 12)`); await wait(0.4);
+  const g2 = await G(`const h = s.find('Hero'); return { boost: h._boosts?.speed?.k, boots: !!s.find('Boots') }`);
+  check(!g2.boots && g2.boost === 1.6, 'a speed power-up makes the player faster for a while', g2);
+  check(!p.logs.length, 'combat: no errors', p.logs); await shot(p, 'combat.png'); await p.close();
+}
+
+if (want('rules')) {
+  const p = await run('rules', (B, R, s) => { s.settings.timeLimit = 2; s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', camera: 'fixed' }] } })); });
+  await p.until(0.3);
+  const a = await p.G(() => document.querySelector('.eg-hud')?.textContent || '');
+  await p.waitForFunction(() => window.game.ended, null, { timeout: 15000 }).catch(() => {});
+  const b = await p.G(() => ({ ended: window.game.ended, elapsed: window.game.time.elapsed, panel: document.querySelector('.eg-panel h1')?.textContent }));
+  check(/0:0[12]/.test(a) && b.ended && b.elapsed > 1.9 && b.elapsed < 2.3 && /time/i.test(b.panel || ''), 'a time limit counts down on screen and ends the game', { a, b });
+  await p.close();
+  const q = await run('collect', (B, R, s) => {
+    s.settings.winWhenCollected = true;
+    s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', camera: 'fixed' }] } }));
+    s.objects.push(R('sphere', { name: 'Coin', params: { radius: 0.3 }, position: [4, 0.5, 0], extra: { behaviors: [{ type: 'collectible', points: 1 }] } }));
+  });
+  await q.until(0.3); await q.G(() => { window.game.sceneApi().find('Hero').position.set(4, 1, 0); }); await q.waitForFunction(() => window.game.ended, null, { timeout: 10000 }).catch(() => {});
+  const c = await q.G(() => ({ ended: window.game.ended, panel: document.querySelector('.eg-panel h1')?.textContent }));
+  check(c.ended && /all/i.test(c.panel || ''), '“Win when everything is collected” wins after the last coin', c);
+  check(!p.logs.length && !q.logs.length, 'rules: no errors', [...p.logs, ...q.logs]); await q.close();
+}
+
+if (want('swim')) {
+  const p = await run('swim', (B, R, s) => {
+    s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', camera: 'fixed' }], physics: { floats: 0.85 } } }));
+    s.objects.push(R('water', { name: 'Lake', params: { width: 20, depth: 20 }, position: [0, 3, 0] }));
+  });
+  await p.until(1.5);
+  const a = await p.G(() => window.game.sceneApi().find('Hero').position.y);
+  await p.bringToFront(); await p.keyboard.down('Space'); const t0 = await p.G(() => window.game.time.elapsed); await p.until(t0 + 1.2); await p.keyboard.up('Space');
+  const b = await p.G(() => ({ y: window.game.sceneApi().find('Hero').position.y, wet: window.game.sceneApi().find('Hero').inWater }));
+  check(a < 1.4 && b.y > a + 0.8, 'in deep water the player sinks slowly, and holding Space swims up', { a, b });
+  check(!p.logs.length, 'swim: no errors', p.logs); await p.close();
+}
 
 /* ---------------- Performance: instancing, shared spawns, dynamic resolution, Check performance ---------------- */
 if (want('instancing')) {

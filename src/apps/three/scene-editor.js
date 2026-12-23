@@ -675,16 +675,18 @@ export function createSceneEditor(ctx, opts = {}) {
         loops.length ? button({ label: 'Preview', icon: 'play', size: 'sm', variant: 'ghost', title: 'Play the animation (Space)', onClick: () => tl.toggle() }) : null) : null);
   }
   /** Generic param editor for behaviors and animations. */
-  function paramFields(defs, values, onSet, options = {}) {
+  function paramFields(defs, values, onSet, options = {}, labels = {}) {
+    const wide = (el) => { el.style.gridColumn = '1 / -1'; return el; }; // lists and words get the whole row; numbers and switches sit two to a row
     return h('div.se-grid2', Object.keys(defs).map((k) => {
-      const v = values[k] ?? defs[k]; const label = k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
-      if (options[k]) return field(label, selectInput({ options: options[k], value: v, onChange: (x) => onSet(k, x) }));
+      const v = values[k] ?? defs[k]; const label = labels[k] || k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
+      if (options[k]) return wide(field(label, selectInput({ options: options[k], value: v, onChange: (x) => onSet(k, x) })));
       if (typeof defs[k] === 'boolean') return h('label.row.small', toggle({ value: !!v, onChange: (x) => onSet(k, x) }), label);
       if (typeof defs[k] === 'number') return field(label, num({ value: v, step: Math.abs(defs[k]) >= 10 ? 1 : 0.1, onChange: (x) => onSet(k, x) }));
       if (/color/i.test(k)) return field(label, colorInput({ value: v, onInput: (x) => onSet(k, x) }));
-      if (k === 'object') return field(label, selectInput({ options: [{ value: '', label: '(a random ball)' }, ...doc.objects.filter((o) => o.type === 'mesh' || o.type === 'model').map((o) => ({ value: o.name, label: o.name }))], value: v, onChange: (x) => onSet(k, x) }));
-      if (k === 'sound') return field(label, selectInput({ options: [{ value: '', label: '(none)' }, ...['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'].map((s) => ({ value: s, label: 'Effect: ' + s })), ...project.assets.list('audio').map((a) => ({ value: a.name.replace(/\.\w+$/, ''), label: a.name }))], value: v, onChange: (x) => onSet(k, x) }));
-      return field(label, textInput({ value: v, onChange: (x) => onSet(k, x) }));
+      if (k === 'target') return wide(field(label, selectInput({ options: [{ value: '', label: '(choose an object)' }, ...doc.objects.filter((o) => o.name && o.id !== values.__self).map((o) => ({ value: o.name, label: o.name }))], value: v, onChange: (x) => onSet(k, x) })));
+      if (k === 'object') return wide(field(label, selectInput({ options: [{ value: '', label: '(a random ball)' }, ...doc.objects.filter((o) => o.type === 'mesh' || o.type === 'model').map((o) => ({ value: o.name, label: o.name }))], value: v, onChange: (x) => onSet(k, x) })));
+      if (k === 'sound') return wide(field(label, selectInput({ options: [{ value: '', label: '(none)' }, ...['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'].map((s) => ({ value: s, label: 'Effect: ' + s })), ...project.assets.list('audio').map((a) => ({ value: a.name.replace(/\.\w+$/, ''), label: a.name }))], value: v, onChange: (x) => onSet(k, x) })));
+      return wide(field(label, textInput({ value: v, onChange: (x) => onSet(k, x) })));
     }));
   }
   /** Sky scenes can follow a time of day: the sun, the sky's color, sunlight and stars move with it. */

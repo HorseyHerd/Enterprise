@@ -220,6 +220,11 @@ export class Physics {
       b.rb.lockRotations(b.upright, true); b.rb.setGravityScale(b.gravityScale, true); b.rb.setLinearDamping(b.damping); b.rb.setAngularDamping(0.25);
       b._p.copy(b.obj.position); b._q.copy(b.obj.quaternion); b.velocity.set(0, 0, 0); b._v.set(0, 0, 0); b.angularVelocity.set(0, 0, 0); b._w.set(0, 0, 0);
       b.rb.enableCcd(b.ccd ?? Math.max(b.size.x, b.size.y, b.size.z) < SMALL); b.rb.wakeUp();
+    } else { // it stays exactly where its object is now (and moves with it from here on)
+      b.obj.updateWorldMatrix(true, false); b._m1.copy(b.obj.matrixWorld); b._m0.copy(b._m1); b._m1.decompose(b._p, b._q, _s);
+      b.rb.setTranslation(xyz(b._p), true); b.rb.setRotation({ x: b._q.x, y: b._q.y, z: b._q.z, w: b._q.w }, true);
+      b._p0.copy(b._p); b._q0.copy(b._q); b._lp.copy(b.obj.position); b._lq.copy(b.obj.quaternion); b._ls.copy(b.obj.scale);
+      b.velocity.set(0, 0, 0); b.angularVelocity.set(0, 0, 0); b._vPrev?.set(0, 0, 0); b._wPrev?.set(0, 0, 0); b._moving = false;
     }
   }
 
@@ -230,6 +235,7 @@ export class Physics {
     // 1) What scripts and animations changed this frame goes into the simulation.
     this._movers.length = 0; this._stopped.length = 0;
     for (const b of this.bodies) this._push(b, dt);
+    for (const b of this.bodies) (b._vPre ||= new THREE.Vector3()).copy(b.velocity); // how fast things went into a hit
     // 2) Simulate in small steps (moving platforms glide through each step).
     const n = Math.max(1, Math.ceil(dt * 60 - 1e-6)), h = dt / n; this.world.timestep = h;
     for (let k = 1; k <= n; k++) {
@@ -355,10 +361,29 @@ export class Physics {
       const n = new THREE.Vector3(); let found = false;
       if (cp && cq) this.world.contactPair(cp, cq, (m, flipped) => { if (found) return; const k = m.normal(N); const s = flipped ? 1 : -1; n.set(k.x * s, k.y * s, k.z * s); found = true; }); // from Q toward P
       if (!found || !n.lengthSq()) n.subVectors(P.obj.position, Q2.obj.position).normalize();
-      this.onCollision(P, Q2, n);
+      const speed = P._vPre && Q2._vPre ? Math.abs(_v.subVectors(P._vPre, Q2._vPre).dot(n)) : 0; // closing speed along the hit
+      this.onCollision(P, Q2, n, speed);
     }
   }
 
+  /** True while two bodies touch (solid contact, or overlapping when one is a trigger area). */
+  touching(a, b) {
+    if (!a?.rb || !b?.rb || !a.enabled || !b.enabled) return false;
+    for (const c1 of a.colliders) for (const c2 of b.colliders) {
+      if (a.trigger || b.trigger) { if (this.world.intersectionPair(c1, c2)) return true; continue; }
+      let hit = false; this.world.contactPair(c1, c2, (m) => { if (m.numContacts() > 0) hit = true; }); if (hit) return true;
+    }
+    return false;
+  }
+  /** The bodies touching this one right now (for a trigger area: what is inside it). */
+  touchingBodies(b) {
+    const out = new Set(); if (!b?.rb || !b.enabled) return [];
+    for (const c of b.colliders) {
+      if (b.trigger) this.world.intersectionPairsWith(c, (other) => { const o = this.byCollider.get(other.handle); if (o && o !== b) out.add(o); });
+      else this.world.contactPairsWith(c, (other) => { const o = this.byCollider.get(other.handle); if (!o || o === b || o.trigger) return; let hit = false; this.world.contactPair(c, other, (m) => { if (m.numContacts() > 0) hit = true; }); if (hit) out.add(o); });
+    }
+    return [...out];
+  }
   /** Nearest hit along a ray: { body, point, normal, distance } or null. */
   raycast(origin, dir, maxDist = 100, { ignore, triggers = false } = {}) {
     const d = _v.copy(dir); if (d.lengthSq() < 1e-12) return null; d.normalize();
