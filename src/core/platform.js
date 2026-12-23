@@ -83,6 +83,22 @@ platform.exec = {
   async tools() { return api('/api/tools'); },
 };
 
+/* ---------- Building apps (compile to a real program, desktop app only) ---------- */
+const buildCall = (name) => (body = {}) => {
+  if (!platform.service) return Promise.reject(new Error('Building apps needs the Enterprise desktop app.'));
+  return api('/api/build/' + name, body);
+};
+platform.build = {
+  get available() { return !!platform.service; },
+  compilers: buildCall('compilers'), plan: buildCall('plan'), start: buildCall('start'), poll: buildCall('poll'), stop: buildCall('stop'),
+  clean: buildCall('clean'), install: buildCall('install'), uninstall: buildCall('uninstall'), export: buildCall('export'), terminal: buildCall('terminal'),
+  /** Save a copy of a built app where the person chooses (desktop), else into Downloads. Returns the new path or null. */
+  async saveCopy({ id, path: from, name }) {
+    if (platform.desktop?.saveCopy) return platform.desktop.saveCopy({ from, defaultName: name });
+    const r = await api('/api/build/export', { id }); if (r.error) throw new Error(r.error); return r.path;
+  },
+};
+
 /* ---------- Multiplayer transport ---------- */
 // net.join(room) -> { id, kind, send(data), on(fn), onPeers(fn), peers(), leave() }
 // Order: a relay server you set (internet play) > the built-in service (this computer / LAN) > same-device channel.

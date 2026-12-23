@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { LANGS, runCommand } from '../src/core/runners.js';
+import { createBuilder } from './builder.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
@@ -123,9 +124,10 @@ async function detectTools() {
   if (toolsCache) return toolsCache;
   const result = {};
   await Promise.all(Object.entries(LANGS).map(async ([id, L]) => {
-    let p = await which(L.tool);
+    let p = await which(L.tool); let via = null;
     if (!p && L.tool === 'python3') p = await which('python');
-    result[id] = { name: L.name, tool: L.tool, available: !!p, path: p };
+    if (!p && (id === 'c' || id === 'cpp')) { p = (await which(id === 'c' ? 'clang' : 'clang++')) || (await which('zig')); if (p) via = /zig(\.exe)?$/i.test(p) ? 'zig' : 'clang'; }
+    result[id] = { name: L.name, tool: L.tool, available: !!p, path: p, via };
   }));
   return (toolsCache = result);
 }
@@ -136,7 +138,9 @@ async function runCode({ lang, files, entry, stdin = '', timeout = 60000 }) {
   const dir = path.join(WORK, 'run-' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'));
   await fsp.mkdir(dir, { recursive: true });
   await writeFiles(dir, { ...(L.extraFiles?.(entry) || {}), ...files });
-  const cmd = runCommand(lang, entry, process.platform);
+  let cmd = runCommand(lang, entry, process.platform);
+  const via = (lang === 'c' || lang === 'cpp') ? (await detectTools())[lang]?.via : null;
+  if (via) cmd = cmd.replace(/^g\+\+ /, via === 'zig' ? 'zig c++ ' : 'clang++ ').replace(/^gcc /, via === 'zig' ? 'zig cc ' : 'clang ');
   const t0 = Date.now();
   return new Promise((resolve) => {
     const child = spawn(cmd, { cwd: dir, shell: true, env: { ...process.env, PYTHONUNBUFFERED: '1', FORCE_COLOR: '0' } });
@@ -237,7 +241,8 @@ function startLanRelay(port = 7777) {
 const lanRelayInfo = () => lanRelay ? { running: true, port: lanRelay.port, urls: lanAddresses().map((a) => `ws://${a}:${lanRelay.port}/ws`) } : { running: false };
 
 /* ============================== Main server ============================== */
-export async function startServer({ port = 0, token = crypto.randomBytes(24).toString('hex'), injectToken = false, relayOnly = false, host = '127.0.0.1', modelsDir, log = console.log } = {}) {
+export async function startServer({ port = 0, token = crypto.randomBytes(24).toString('hex'), injectToken = false, relayOnly = false, host = '127.0.0.1', modelsDir, toolchainsDir, buildsDir, log = console.log } = {}) {
+  const builder = relayOnly ? null : createBuilder({ toolchainsDir, buildsDir, log, onChange: () => { toolsCache = null; } });
   let llm = null;
   const getLLM = async () => { if (!llm) { const mod = await import('./llm.js'); llm = mod.createLLM({ modelsDir: modelsDir || path.join(os.homedir(), '.enterprise', 'models'), log }); } return llm; };
   const previews = new Map();
@@ -284,6 +289,16 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
           }
           case '/api/run': return send(res, 200, await runCode(body));
           case '/api/exec': return send(res, 200, await execCommand(body));
+          case '/api/build/compilers': return send(res, 200, await builder.compilers(body || {}));
+          case '/api/build/plan': return send(res, 200, await builder.plan(body || {}));
+          case '/api/build/start': return send(res, 200, await builder.start(body || {}));
+          case '/api/build/poll': return send(res, 200, builder.poll(body || {}));
+          case '/api/build/stop': return send(res, 200, builder.stop(body || {}));
+          case '/api/build/clean': return send(res, 200, await builder.clean(body || {}));
+          case '/api/build/install': return send(res, 200, await builder.install(body || {}));
+          case '/api/build/uninstall': return send(res, 200, await builder.uninstall(body || {}));
+          case '/api/build/export': return send(res, 200, await builder.exportArtifact(body || {}));
+          case '/api/build/terminal': return send(res, 200, await builder.runInTerminal(body || {}));
           case '/api/fs/readdir': return send(res, 200, await readTree(body.dir));
           case '/api/fs/readfile': { const st = await fsp.stat(body.path); if (st.size > 5 * 1024 * 1024) return send(res, 413, { error: 'File is larger than 5 MB' }); const buf = await fsp.readFile(body.path); const bin = buf.includes(0); return send(res, 200, { content: bin ? 'data:application/octet-stream;base64,' + buf.toString('base64') : buf.toString('utf8'), binary: bin }); }
           case '/api/fs/writefile': { await fsp.mkdir(path.dirname(body.path), { recursive: true }); await fsp.writeFile(body.path, body.content.startsWith?.('data:') && body.content.includes(';base64,') ? Buffer.from(body.content.split(',')[1], 'base64') : body.content); return send(res, 200, { ok: true }); }
@@ -348,6 +363,7 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
   actualPort = server.address().port;
   const close = async () => {
     for (const p of procs.values()) if (p.running) killTree(p.child);
+    builder?.close();
     for (const x of hosts.values()) x.srv.close();
     if (lanRelay) lanRelay.srv.close();
     if (llm) await llm.dispose().catch(() => { });

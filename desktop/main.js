@@ -34,8 +34,16 @@ app.setName('Enterprise');
 // port included, so the app always uses the same local port. A few fixed alternatives cover a port that
 // another program holds; a random port is the last resort, and the app warns that its data is elsewhere then.
 const STABLE_PORTS = [43117, 43217, 43317, 43417];
+// Compilers that Enterprise installs and the apps it builds can take a few GB, so they go where big local
+// data belongs: Local AppData on Windows (not the roaming profile), ~/.local/share on Linux, Application Support on macOS.
+function bigDataDir() {
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) return path.join(process.env.LOCALAPPDATA, 'Enterprise');
+  if (process.platform === 'linux') return path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'Enterprise');
+  return app.getPath('userData');
+}
+
 async function startService() {
-  const opts = { modelsDir: path.join(app.getPath('userData'), 'models'), log: (...a) => console.log(...a) };
+  const opts = { modelsDir: path.join(app.getPath('userData'), 'models'), toolchainsDir: path.join(bigDataDir(), 'toolchains'), buildsDir: path.join(bigDataDir(), 'builds'), log: (...a) => console.log(...a) };
   for (const port of STABLE_PORTS) {
     try { return await startServer({ ...opts, port }); } catch (e) { if (e?.code !== 'EADDRINUSE' && e?.code !== 'EACCES') throw e; }
   }
@@ -98,6 +106,16 @@ ipcMain.handle('enterprise:print-pdf', async (_e, { html, defaultPath, landscape
 });
 ipcMain.handle('enterprise:open-external', (_e, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); });
 ipcMain.handle('enterprise:show-item', (_e, p) => shell.showItemInFolder(p));
+// "Save a copy" of an app built in Enterprise Code: the person picks where it goes.
+ipcMain.handle('enterprise:save-copy', async (_e, { from, defaultName } = {}) => {
+  const st = typeof from === 'string' ? await fs.stat(from).catch(() => null) : null;
+  if (!st?.isFile()) return null;
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), path.basename(defaultName || from)) });
+  if (r.canceled || !r.filePath) return null;
+  await fs.copyFile(from, r.filePath);
+  if (process.platform !== 'win32') await fs.chmod(r.filePath, st.mode & 0o777).catch(() => { });
+  return r.filePath;
+});
 
 function autoFilters(name = '') {
   const ext = path.extname(name).slice(1);

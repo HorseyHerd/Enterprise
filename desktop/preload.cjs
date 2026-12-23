@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('enterpriseDesktop', {
   printPDF: (opts) => ipcRenderer.invoke('enterprise:print-pdf', opts),
   openExternal: (url) => ipcRenderer.invoke('enterprise:open-external', url),
   showItemInFolder: (p) => ipcRenderer.invoke('enterprise:show-item', p),
+  saveCopy: (opts) => ipcRenderer.invoke('enterprise:save-copy', opts),
   onMenu: (fn) => { ipcRenderer.on('enterprise:menu', (_e, action) => fn(action)); },
   quitReady: () => ipcRenderer.send('enterprise:quit-ready'),
 });

@@ -9,6 +9,7 @@ import { TEMPLATES } from './templates.js';
 import { lineDiff, renderDiff } from './diff.js';
 import { CODE_CSS } from './code-css.js';
 import { createCommandsPanel } from './commands-panel.js';
+import { createBuild, buildEditorExt, diagsEffect, problemPos } from './build-panel.js';
 import { REF_LANGS, refLangFor, loadReference, searchReference } from './reference/index.js';
 import { newApp, serializeApp, parseApp, describeApp } from './blocks/app-model.js';
 import { BLOCK_TEMPLATES } from './blocks/templates-blocks.js';
@@ -29,7 +30,7 @@ const LANG_EXT = {
 const extOf = (p) => (p.toLowerCase().endsWith('dockerfile') ? 'dockerfile' : (p.split('.').pop() || '').toLowerCase());
 const langFor = (p) => (LANG_EXT[extOf(p)] || (() => []))();
 const isBlockFile = (p) => !!p && /\.eapp$/i.test(p);
-const CODE_GUIDE = 'You are a senior engineer pair-programming. Read files before changing them, make focused changes (prefer edit_file for small edits), then run the code to verify. Keep explanations short. Never claim code works unless you ran it.';
+const CODE_GUIDE = 'You are a senior engineer pair-programming. Read files before changing them, make focused changes (prefer edit_file for small edits), then run the code to verify. For compiled languages (C, C++, C#, Rust, Go, Java, Kotlin, Swift, Zig), build_project compiles the project into an app and lists errors by file and line: use it to check your changes. Keep explanations short. Never claim code works unless you ran or built it.';
 const BLOCK_GUIDE = 'The open file is a block app (.eapp): an app made with blocks, probably by someone learning to code, maybe a child. Help first, do second: explain simply, give one hint at a time, and name the blocks to use as they appear in the toolbox (for example: Blocks → Screen1 → Button1 → “when Button1 is clicked”). Encourage them to try it themselves. Only build or change the app with the app_* tools when they clearly ask you to; then call app_describe first, app_block_reference before app_add_blocks, and app_check plus app_run afterwards. Keep blocks small and readable, give things clear names, and never claim the app works unless app_run showed it.';
 
 export default async function create(ctx) {
@@ -48,7 +49,9 @@ export default async function create(ctx) {
     CM.lineNumbers(), CM.highlightActiveLineGutter(), CM.highlightSpecialChars(), CM.history(), CM.foldGutter(), CM.drawSelection(), CM.dropCursor(), CM.EditorState.allowMultipleSelections.of(true),
     CM.indentOnInput(), CM.bracketMatching(), CM.closeBrackets(), CM.autocompletion(), CM.rectangularSelection(), CM.crosshairCursor(), CM.highlightActiveLine(), CM.highlightSelectionMatches(),
     CM.keymap.of([...CM.closeBracketsKeymap, ...CM.defaultKeymap, ...CM.searchKeymap, ...CM.historyKeymap, ...CM.foldKeymap, ...CM.completionKeymap, CM.indentWithTab,
-      { key: 'Mod-Enter', run: () => { run(); return true; } }, { key: 'Mod-s', run: () => { saveActive(); return true; } }, { key: 'F1', run: () => { lookUp(); return true; } }]),
+      { key: 'Mod-Enter', run: () => { run(); return true; } }, { key: 'Mod-s', run: () => { saveActive(); return true; } }, { key: 'F1', run: () => { lookUp(); return true; } },
+      { key: 'Mod-Shift-b', run: () => { if (!build) return false; build.build(); return true; } }, { key: 'F5', run: () => { if (!build) return false; build.build({ run: true }); return true; } }]),
+    buildEditorExt,
     CM.EditorView.updateListener.of((u) => { if (u.docChanged && current) { st.files[current] = u.state.doc.toString(); if (st.folder) dirty.add(current); else project.touch('code'); renderTabs(); livePreview(); } }),
     CM.EditorView.theme({ '&': { height: '100%', fontSize: '13.5px' }, '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' } }),
   ];
@@ -58,7 +61,11 @@ export default async function create(ctx) {
   let current = null;
 
   function stateFor(path) {
-    if (!states.has(path)) states.set(path, CM.EditorState.create({ doc: st.files[path] ?? '', extensions: [baseExt(), themeC.of(themeExt()), langC.of(langFor(path))] }));
+    if (!states.has(path)) {
+      let s = CM.EditorState.create({ doc: st.files[path] ?? '', extensions: [baseExt(), themeC.of(themeExt()), langC.of(langFor(path))] });
+      const list = build?.problems() || []; if (list.some((d) => d.file === path)) s = s.update(diagsEffect(s, path, list)).state;
+      states.set(path, s);
+    }
     return states.get(path);
   }
   function openFile(path) {
@@ -148,7 +155,14 @@ export default async function create(ctx) {
   const previewFrame = h('iframe.code-preview-frame', { sandbox: 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-same-origin', title: 'Preview' });
   const previewBar = h('div.code-preview-bar', icon('globe', 13), h('span.code-preview-url', 'Preview'), h('div.spacer'), iconBtn('refresh-cw', 'Reload', () => run(), { size: 'sm' }), iconBtn('external-link', 'Open in a new window', () => previewUrl && window.open(previewUrl), { size: 'sm' }), iconBtn('x', 'Close preview', () => showPreview(false), { size: 'sm' }));
   const previewPane = h('div.code-preview', previewBar, previewFrame);
-  const outPanel = h('div.code-bottom', outTabs, h('div.code-out-body', output, termBox));
+  const runIn = h('input.code-term-in', { placeholder: 'Type input for your app, then press Enter', spellcheck: false });
+  const runRow = h('div.code-term-row.code-run-row', { style: { display: 'none' } }, icon('corner-down-left', 13), runIn);
+  const outBox = h('div.code-term.code-outbox', output, runRow);
+  const buildHost = h('div.code-build-host', { style: { display: 'none' } });
+  const buildSlot = h('div.code-build-slot', { style: { display: 'contents' } });
+  let build = null, runInput = null;
+  runIn.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key !== 'Enter') return; const v = runIn.value; runIn.value = ''; runInput?.(v); });
+  const outPanel = h('div.code-bottom', outTabs, h('div.code-out-body', outBox, buildHost, termBox));
   const runTarget = select({ options: [{ value: 'auto', label: 'Run: automatic' }, { value: 'browser', label: 'Run JS in sandbox' }, { value: 'node', label: 'Run JS with Node.js' }], value: st.runTarget, onChange: (v) => (st.runTarget = v), cls: 'code-target' });
   const statusEl = h('div.code-status');
   const cmdsBtn = button({ icon: 'book-open', label: 'Commands', size: 'sm', title: 'Commands for this language: read, search and insert them (F1)', onClick: () => showCommands(cmds.el.style.display === 'none') });
@@ -166,6 +180,7 @@ export default async function create(ctx) {
   const center = h('div.app-center', h('div.app-toolbar',
     button({ icon: 'play', label: 'Run', variant: 'primary', size: 'sm', title: 'Run (Ctrl+Enter)', onClick: () => run() }), runTarget,
     button({ icon: 'square', label: 'Stop', size: 'sm', onClick: () => stopRun() }), h('div.sep'),
+    platform.build?.available ? buildSlot : null, platform.build?.available ? h('div.sep') : null,
     button({ icon: 'sparkles', label: 'Ask AI', size: 'sm', variant: 'subtle', onClick: () => { shell.toggleAI(true); } }),
     button({ icon: 'bug', label: 'Fix error', size: 'sm', onClick: () => fixError() }),
     button({ icon: 'lightbulb', label: 'Explain', size: 'sm', title: 'Explain the selected code', onClick: () => explainSelection() }), h('div.sep'),
@@ -195,7 +210,7 @@ export default async function create(ctx) {
   /** Put a command into the Terminal's input line, ready to run with Enter. */
   function putInTerminal(cmd) {
     const lines = cmd.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-    outTab = 'terminal'; renderOutTabs(); output.style.display = 'none'; termBox.style.display = '';
+    showOut('terminal'); renderOutTabs();
     termIn.value = lines.join(' && '); termIn.focus(); termIn.setSelectionRange(termIn.value.length, termIn.value.length);
     toast('Check the command, then press Enter in the Terminal to run it.', { ms: 3000 });
   }
@@ -220,8 +235,60 @@ export default async function create(ctx) {
   });
 
   let outTab = 'output';
-  const renderOutTabs = () => { clear(outTabs).append(tabs({ items: [{ value: 'output', label: 'Output', icon: 'terminal' }, { value: 'terminal', label: 'Terminal', icon: 'command' }], value: outTab, onChange: (v) => { outTab = v; output.style.display = v === 'output' ? '' : 'none'; termBox.style.display = v === 'terminal' ? '' : 'none'; if (v === 'terminal') termIn.focus(); } }), h('div.spacer'), iconBtn('trash-2', 'Clear', () => { if (outTab === 'output') clear(output); else clear(termOut); }, { size: 'sm' })); };
-  renderOutTabs(); termBox.style.display = 'none';
+  function showOut(v) {
+    outTab = v; outBox.style.display = v === 'output' ? '' : 'none'; buildHost.style.display = v === 'build' ? '' : 'none'; termBox.style.display = v === 'terminal' ? '' : 'none';
+    if (v === 'terminal') termIn.focus(); if (v === 'build') build?.refreshIdle();
+  }
+  const renderOutTabs = () => {
+    const items = [{ value: 'output', label: 'Output', icon: 'terminal' }, ...(platform.build?.available ? [{ value: 'build', label: 'Build', icon: 'hammer' }] : []), { value: 'terminal', label: 'Terminal', icon: 'command' }];
+    const t = tabs({ items, value: outTab, onChange: (v) => showOut(v) });
+    const c = build?.counts();
+    if (c && (c.errors || c.warnings || c.running)) [...t.children].find((b) => b._v === 'build')?.append(h('span', { class: 'code-tab-badge' + (c.running ? ' busy' : c.errors ? ' err' : ' warn') }, c.running ? '…' : String(c.errors || c.warnings)));
+    clear(outTabs).append(t, h('div.spacer'));
+    if (outTab !== 'build') outTabs.append(iconBtn('trash-2', 'Clear', () => { if (outTab === 'output') clear(output); else clear(termOut); }, { size: 'sm' }));
+  };
+  renderOutTabs(); showOut('output');
+  /* ---------- Build: compile the project into an app ---------- */
+  const PROJECT_FILE = /(^|\/)(Cargo\.toml|CMakeLists\.txt|go\.mod|pom\.xml|(build|settings)\.gradle(\.kts)?|build\.zig|(GNU)?[Mm]akefile|package\.json|[^/]+\.(csproj|fsproj|vbproj|sln|slnx))$/;
+  const BUILD_SRC = /\.(c|h|cc|cpp|cxx|hpp|hh|hxx|rs|go|cs|java|kt|swift|zig|py|pyw)$/i;
+  function buildSource() {
+    if (current && !isBlockFile(current)) st.files[current] = view.state.doc.toString();
+    const keys = Object.keys(st.files).filter((k) => typeof st.files[k] === 'string' && !k.endsWith('.keep') && !isBlockFile(k));
+    let entry = current && !isBlockFile(current) && (BUILD_SRC.test(current) || PROJECT_FILE.test(current)) ? current : null;
+    entry ||= keys.find((k) => PROJECT_FILE.test(k) && !k.includes('/')) || keys.find((k) => /(^|\/)main\.\w+$/i.test(k) && BUILD_SRC.test(k)) || keys.find((k) => BUILD_SRC.test(k)) || current || null;
+    if (st.folder) return { dir: st.folder, entry };
+    return { key: project.current?.id || 'code', name: project.current?.name || 'My app', files: Object.fromEntries(keys.map((k) => [k, st.files[k]])), entry };
+  }
+  function refreshBuildDiags() {
+    const list = build?.problems() || [];
+    for (const [p, s] of states) if (p !== current) states.set(p, s.update(diagsEffect(s, p, list)).state);
+    if (current && !isBlockFile(current)) view.dispatch(diagsEffect(view.state, current, list));
+    renderOutTabs();
+  }
+  function openAt(d, bid) {
+    if (!(d.file in st.files)) { toast(`${d.file} is not part of this project.`, { ms: 2500 }); return; }
+    openFile(d.file); if (isBlockFile(d.file)) return;
+    let pos = problemPos(view.state, bid);
+    if (pos == null) { const ln = view.state.doc.line(Math.max(1, Math.min(d.line || 1, view.state.doc.lines))); pos = ln.from + Math.max(0, Math.min((d.col || 1) - 1, ln.length)); }
+    view.dispatch({ selection: { anchor: pos }, effects: CM.EditorView.scrollIntoView(pos, { y: 'center' }) }); view.focus();
+  }
+  if (platform.build?.available) {
+    build = createBuild(ctx, {
+      source: buildSource,
+      prepare: async (quiet) => { if (current && !isBlockFile(current)) st.files[current] = view.state.doc.toString(); if (!quiet && st.folder && dirty.size) await saveAll(); },
+      settings: () => (st.build ||= {}), saveSettings: () => project.touch('code'),
+      showTab: () => { showOut('build'); renderOutTabs(); },
+      onDiags: refreshBuildDiags, openAt, openPath: (p) => { if (!(p in st.files)) return false; openFile(p); return true; },
+      setLastError: (t) => { lastError = t; },
+      startOutput: (title) => { showOut('output'); renderOutTabs(); clear(output); log(title, 'dim'); },
+      log: (t, cls) => log(t, cls),
+      setInput: (fn) => { runInput = fn; runRow.style.display = fn ? '' : 'none'; if (fn && outTab === 'output') runIn.focus(); },
+      toTerminal: (cmd) => putInTerminal(cmd), askAI: (q) => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', q); },
+      onToolsChanged: () => platform.exec.tools().then((t) => { tools = t; renderStatus(); }).catch(() => { }),
+      renderTabs: () => renderOutTabs(),
+    });
+    buildHost.append(build.el); buildSlot.append(build.toolbar);
+  }
   { let on = false; try { on = localStorage.getItem(CMDS_KEY) === '1'; } catch { } cmds.el.style.display = on ? '' : 'none'; cmdsResizer.style.display = on ? '' : 'none'; cmdsBtn.classList.toggle('active', on); cmds.refresh(); }
 
   /* ---------- Tree ---------- */
@@ -283,7 +350,7 @@ export default async function create(ctx) {
     if (isBlockFile(current)) { const b = activeBlockApp(); if (b) b.run(); return; }
     if (current) st.files[current] = view.state.doc.toString();
     if (st.folder && dirty.size) await saveAll();
-    outTab = 'output'; renderOutTabs(); output.style.display = ''; termBox.style.display = 'none';
+    showOut('output'); renderOutTabs();
     const target = st.runTarget; const file = current;
     if ((isWeb() && (!file || /\.(html?|css|js|mjs)$/.test(file)) && target !== 'node') || (file && /\.html?$/.test(file))) return runWeb();
     if (!file) { toast('Open a file to run.'); return; }
@@ -336,7 +403,7 @@ export default async function create(ctx) {
   }
   window.addEventListener('message', (e) => { if (e.source !== previewFrame.contentWindow || !e.data?.__ent) return; const err = e.data.level === 'error'; if (err) lastError = e.data.args.join(' '); log(e.data.args.join(' ') + '\n', err ? 'err' : e.data.level === 'warn' ? 'warn' : ''); });
   const livePreview = debounce(() => { if (previewPane.style.display !== 'none' && isWeb()) runWeb(); }, 900);
-  function stopRun() { running?.abort(); workerRun?.terminate(); previewFrame.src = 'about:blank'; log('\n■ Stopped\n', 'warn'); }
+  function stopRun() { if (build?.isAppRunning()) { build.stopApp(); return; } running?.abort(); workerRun?.terminate(); previewFrame.src = 'about:blank'; log('\n■ Stopped\n', 'warn'); }
 
   /* ---------- Terminal ---------- */
   let cwd = null;
@@ -441,6 +508,7 @@ export default async function create(ctx) {
       const ref = await loadReference(id); const hits = searchReference(ref, query).flatMap((sec) => sec.items).slice(0, 6);
       return hits.length ? hits.map((it) => `### ${it.title}${it.terminal ? ' (terminal)' : ''}\n${it.code}\n${it.desc}`).join('\n\n') : `Nothing found for "${query}" in ${ref.name}.`;
     }, { summarize: (a) => `${a.language}: ${a.query}` }),
+    ...(build ? [T('build_project', 'Build the app', 'Compile the project into a real app file (an .exe on Windows) with the compilers on this computer, and wait for the result: errors and warnings as file:line:column, the command used, and where the app file is. Use it to check that compiled code (C, C++, C#, Rust, Go, Java, Kotlin, Swift, Zig, or a Cargo, CMake, .NET, Go module, Maven, Gradle, Zig or Makefile project) builds, after fixing build errors, or when the user wants an app file. It does not run the app.', { path: { type: 'string', description: 'file to build (its project is found by itself); omit for the open file' }, mode: { type: 'string', enum: ['release', 'debug'], description: 'release (default, fast app to share) or debug' }, target: { type: 'string', description: 'native (default, this computer), windows-x64, windows-arm64, macos-arm64, macos-x64, linux-x64 or linux-arm64' } }, async (a) => build.aiBuild(a), { required: [], summarize: (a) => [a.path || current || 'project', a.mode, a.target].filter(Boolean).join(' · ') })] : []),
     T('search_files', 'Search code', 'Find lines containing text (case-insensitive) across all files.', { query: { type: 'string' } }, async ({ query }) => { const q = query.toLowerCase(); const out = []; for (const [k, v] of Object.entries(st.files)) { if (v == null) continue; v.split('\n').forEach((l, i) => { if (l.toLowerCase().includes(q) && out.length < 200) out.push(`${k}:${i + 1}: ${l.trim()}`); }); } return out.join('\n') || 'No matches'; }, { summarize: (a) => a.query }),
   ];
 
@@ -460,7 +528,7 @@ export default async function create(ctx) {
   return {
     el, invertSelection, get blockApp() { return activeBlockApp(); }, newBlockApp,
     onShow: () => { view.requestMeasure(); activeBlockApp()?.onShow(); },
-    onProject: () => { for (const bp of [...blockApps.keys()]) dropBlockApp(bp); hideBlockFiles(); st = project.data('code', () => ({ files: {}, open: [], active: null, folder: null, runTarget: 'auto' })); states.clear(); current = null; renderTree(); renderTabs(); if (st.active) openFile(st.active); else emptyEd.style.display = ''; },
+    onProject: () => { build?.stopApp(); build?.reset(); for (const bp of [...blockApps.keys()]) dropBlockApp(bp); hideBlockFiles(); st = project.data('code', () => ({ files: {}, open: [], active: null, folder: null, runTarget: 'auto' })); states.clear(); current = null; renderTree(); renderTabs(); if (st.active) openFile(st.active); else emptyEd.style.display = ''; },
     undo: () => { const b = activeBlockApp(); if (b) return b.undo(); CM.undo(view); }, redo: () => { const b = activeBlockApp(); if (b) return b.redo(); CM.redo(view); },
     acceptFiles: async (files) => { for (const f of files) { if (f.size > 2e6) continue; setFile(f.name, await f.text()); } if (files[0]) openFile(files[0].name); return true; },
     receive(p) {
@@ -472,8 +540,9 @@ export default async function create(ctx) {
     menus: () => [
       { label: 'File', items: [{ label: 'New file…', icon: 'file-plus', onClick: () => newFile() }, { label: 'New block app…', icon: 'puzzle', onClick: () => templateDialog() }, { label: 'New project from template…', icon: 'layout-template', onClick: templateDialog }, platform.desktop ? { label: 'Open folder…', icon: 'folder-open', onClick: openFolder } : null, '-', { label: 'Save', icon: 'save', shortcut: 'Ctrl+S', onClick: saveActive }, st.folder ? { label: 'Save all', shortcut: 'Ctrl+Shift+S', onClick: saveAll } : null, platform.desktop ? { label: 'Save project to folder…', onClick: saveToFolder } : null, { label: 'Download as .zip', icon: 'download', onClick: downloadZip }] },
       { label: 'Run', items: [{ label: 'Run', icon: 'play', shortcut: 'Ctrl+Enter', onClick: () => run() }, { label: 'Stop', icon: 'square', onClick: stopRun }, { label: 'Program input (stdin)…', onClick: projectMenu().find((x) => x?.label?.startsWith('Program'))?.onClick }, '-', { label: 'Host as a website', icon: 'server', onClick: () => shell.send('server', { kind: 'host', files: st.files, name: project.current.name }) }] },
+      ...(build ? [{ label: 'Build', items: build.menuItems() }] : []),
       { label: 'AI', items: [{ label: 'Fix the last error', icon: 'bug', onClick: fixError }, { label: 'Explain selection', icon: 'lightbulb', onClick: explainSelection }, { label: 'Write tests for this file', icon: 'circle-check', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', `Write tests for ${current}, add them as a new file, and run them.`); } }, { label: 'Add comments', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', `Add helpful comments to ${current} without changing behavior.`); } }] },
-      { label: 'Help', items: [{ label: 'Command list for this language', icon: 'book-open', shortcut: 'F1', onClick: () => showCommands(true) }, { label: 'Look up the word at the cursor', icon: 'search', onClick: () => lookUp() }] },
+      { label: 'Help', items: [{ label: 'Command list for this language', icon: 'book-open', shortcut: 'F1', onClick: () => showCommands(true) }, { label: 'Look up the word at the cursor', icon: 'search', onClick: () => lookUp() }, build ? { label: 'Compilers and tools…', icon: 'package', onClick: () => build.compilersDialog() } : null] },
     ],
     commands: [
       { id: 'code.run', title: 'Run code', icon: 'play', shortcut: 'Ctrl+Enter', allowWhileTyping: true, run: () => run() },
@@ -482,12 +551,17 @@ export default async function create(ctx) {
       { id: 'code.template', title: 'New code project from template', icon: 'layout-template', keywords: ['website', 'python', 'game', 'server'], run: templateDialog },
       { id: 'code.saveall', title: 'Save all files', shortcut: 'Ctrl+Shift+S', allowWhileTyping: true, run: () => (st.folder ? saveAll() : project.save()) },
       { id: 'code.folder', title: 'Open folder', icon: 'folder-open', run: openFolder },
+      ...(build ? [
+        { id: 'code.build', title: 'Build app (compile it into a program file)', icon: 'hammer', shortcut: 'Ctrl+Shift+B', allowWhileTyping: true, keywords: ['compile', 'exe', 'executable', 'binary', 'make', 'cmake', 'cargo', 'gcc', 'release', 'publish', 'package', 'export app'], run: () => build.build() },
+        { id: 'code.buildrun', title: 'Build and run the app', icon: 'play', shortcut: 'F5', allowWhileTyping: true, keywords: ['compile and run', 'debug', 'start'], run: () => build.build({ run: true }) },
+        { id: 'code.compilers', title: 'Compilers and tools (install a compiler)', icon: 'package', keywords: ['install compiler', 'gcc', 'clang', 'zig', 'rust', 'go', 'java', 'jdk', '.net', 'dotnet', 'msvc', 'visual studio', 'cmake', 'ninja', 'pyinstaller', 'toolchain', 'sdk'], run: () => build.compilersDialog() },
+      ] : []),
       { id: 'code.commands', title: 'Command list for this language', icon: 'book-open', shortcut: 'F1', allowWhileTyping: true, keywords: ['reference', 'cheat sheet', 'syntax', 'docs', 'documentation', 'functions', 'how do i', 'c++', 'c#', 'rust', 'python', 'java', 'go'], run: () => showCommands(true) },
     ],
     aiPlaceholder: 'Ask me to build, fix or explain code…',
     aiSuggestions: ['Build a snake game in index.html', 'Explain this file', 'Find and fix bugs in my code', 'Add a dark mode toggle'],
     get aiGuide() { return activeBlockApp() ? BLOCK_GUIDE : CODE_GUIDE; },
-    getContext: () => (activeBlockApp() ? `The open file ${current} is a block app (made with blocks in the Blocks tab, not typed code).\n${describeApp(activeBlockApp().app)}\nIts blocks as JavaScript:\n${(activeBlockApp().code('read') || '(no blocks yet)').slice(0, 3000)}` : '') + `\nFiles: ${Object.keys(st.files).filter((k) => !k.endsWith('.keep')).slice(0, 80).join(', ') || 'none'}. Open file: ${current || 'none'}.${current ? `\nFirst 60 lines of ${current}:\n${(st.files[current] || '').split('\n').slice(0, 60).join('\n')}` : ''}${lastError ? `\nLast error:\n${lastError.slice(-1200)}` : ''}`,
+    getContext: () => (activeBlockApp() ? `The open file ${current} is a block app (made with blocks in the Blocks tab, not typed code).\n${describeApp(activeBlockApp().app)}\nIts blocks as JavaScript:\n${(activeBlockApp().code('read') || '(no blocks yet)').slice(0, 3000)}` : '') + `\nFiles: ${Object.keys(st.files).filter((k) => !k.endsWith('.keep')).slice(0, 80).join(', ') || 'none'}. Open file: ${current || 'none'}.${current ? `\nFirst 60 lines of ${current}:\n${(st.files[current] || '').split('\n').slice(0, 60).join('\n')}` : ''}${lastError ? `\nLast error:\n${lastError.slice(-1200)}` : ''}${build?.context() ? `\n${build.context()}` : ''}`,
     aiTools,
   };
 }
