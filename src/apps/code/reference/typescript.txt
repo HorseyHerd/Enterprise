@@ -1,0 +1,219 @@
+§ Start here
+¶ What TypeScript adds | typescript types intro
+let count: number = 0;
+function greet(name: string): string {
+  return `Hi, ${name}!`;
+}
+» TypeScript is JavaScript plus types. Every JavaScript command works here too: switch the list to JavaScript for those.
+
+¶ Print to the console | console log print output
+console.log(`${name} has ${points} points`);
+» Same as in JavaScript.
+
+¶ Check types without running | tsc noemit typecheck [terminal]
+npx tsc --noEmit
+» Looks for type mistakes in the whole project.
+
+§ Basic types
+¶ Basic types | number string boolean annotation
+let price: number = 9.99;
+let title: string = "Report";
+let done: boolean = false;
+let ids: number[] = [1, 2, 3];
+let pair: [string, number] = ["Ada", 36];   // a tuple
+» Write : Type after a name. Often TypeScript works the type out by itself.
+
+¶ any, unknown and never | any unknown never void
+let raw: unknown = JSON.parse(text);   // must be checked before use
+let loose: any = 5;                    // turns checking off: avoid
+function fail(msg: string): never { throw new Error(msg); }
+function log(msg: string): void { console.log(msg); }
+» unknown is the safe "could be anything". void means nothing is returned.
+
+¶ Union types | union | or literal
+let id: string | number;
+type Direction = "up" | "down" | "left" | "right";
+function move(dir: Direction) { }
+» A union allows one of several types. String literals make a fixed set of choices.
+
+¶ Null checks | null undefined optional strict ? !
+function length(s?: string): number {
+  return s?.length ?? 0;
+}
+const el = document.getElementById("app")!;   // "I know it exists"
+» ? marks an optional value. ! tells TypeScript a value isn't null; use it only when you're sure.
+
+§ Objects and interfaces
+¶ Interfaces | interface object shape properties
+interface User {
+  id: number;
+  name: string;
+  email?: string;           // optional
+  readonly created: Date;   // can't be changed
+}
+const u: User = { id: 1, name: "Ada", created: new Date() };
+» An interface describes the shape of an object.
+
+¶ Type aliases | type alias object
+type Point = { x: number; y: number };
+type Id = string | number;
+» type names any type, including unions. Interfaces can be extended and merged.
+
+¶ Extend interfaces | extends intersection &
+interface Animal { name: string }
+interface Dog extends Animal { breed: string }
+type Pet = Animal & { owner: string };
+» extends and & combine types.
+
+¶ Index signatures and Record | record dictionary index signature map
+const ages: Record<string, number> = { Ada: 36 };
+interface Scores { [player: string]: number }
+» Record<Key, Value> types an object used as a dictionary.
+
+§ Functions
+¶ Typed functions | function parameter return type
+function add(a: number, b: number): number {
+  return a + b;
+}
+const square = (x: number): number => x * x;
+» Parameters need types; the return type is optional but helps.
+
+¶ Optional and default parameters | optional default parameter
+function greet(name: string, greeting = "Hello", punct?: string) {
+  return `${greeting}, ${name}${punct ?? "!"}`;
+}
+» ? makes a parameter optional; a default value also makes it optional.
+
+¶ Function types | function type callback signature
+type Handler = (event: string, data?: unknown) => void;
+function on(event: string, handler: Handler) { }
+» Describe the shape of a function, for callbacks.
+
+¶ Overloads | overload signatures
+function format(value: number): string;
+function format(value: Date): string;
+function format(value: number | Date): string {
+  return typeof value === "number" ? value.toFixed(2) : value.toISOString();
+}
+» Several signatures for one function; the last one holds the code.
+
+§ Generics
+¶ Generic functions | generic T type parameter
+function first<T>(items: T[]): T | undefined {
+  return items[0];
+}
+const n = first([1, 2, 3]);      // number
+» T is filled in with the real type when the function is used.
+
+¶ Generic constraints | extends keyof constraint
+function getProp<T, K extends keyof T>(obj: T, key: K): T[K] {
+  return obj[key];
+}
+» keyof T is the union of T's property names.
+
+¶ Generic types | generic interface class box
+interface ApiResult<T> {
+  ok: boolean;
+  data: T;
+}
+class Stack<T> {
+  private items: T[] = [];
+  push(x: T) { this.items.push(x); }
+  pop(): T | undefined { return this.items.pop(); }
+}
+» Types and classes can take type parameters too.
+
+§ Narrowing
+¶ typeof and instanceof checks | narrowing typeof instanceof in
+function show(x: string | number | Date) {
+  if (typeof x === "string") return x.toUpperCase();
+  if (x instanceof Date) return x.toISOString();
+  return x.toFixed(1);
+}
+» Inside each check, TypeScript knows the narrower type.
+
+¶ Tagged unions | discriminated union tagged kind switch
+type Shape =
+  | { kind: "circle"; r: number }
+  | { kind: "rect"; w: number; h: number };
+
+function area(s: Shape): number {
+  switch (s.kind) {
+    case "circle": return Math.PI * s.r ** 2;
+    case "rect": return s.w * s.h;
+  }
+}
+» A shared kind field tells the shapes apart.
+
+¶ Type guards | type guard is predicate
+function isUser(x: unknown): x is User {
+  return typeof x === "object" && x !== null && "id" in x;
+}
+» A function returning x is Type teaches TypeScript a custom check.
+
+§ Classes and enums
+¶ Classes with types | class public private readonly constructor
+class Account {
+  private balance = 0;
+  constructor(public readonly owner: string) { }
+  deposit(amount: number): void { this.balance += amount; }
+  get total(): number { return this.balance; }
+}
+» public/private/readonly in the constructor create fields for you.
+
+¶ Implement an interface | implements abstract interface class
+interface Drawable { draw(ctx: CanvasRenderingContext2D): void }
+abstract class Sprite implements Drawable {
+  abstract draw(ctx: CanvasRenderingContext2D): void;
+}
+» implements checks that a class has everything the interface lists.
+
+¶ Enums and const objects | enum as const
+enum Color { Red, Green, Blue }
+const Size = { S: "s", M: "m", L: "l" } as const;
+type SizeValue = typeof Size[keyof typeof Size];   // "s" | "m" | "l"
+» as const keeps exact values; many projects prefer it to enum.
+
+§ Utility types
+¶ Partial, Required, Readonly | partial required readonly utility
+type Draft = Partial<User>;         // every field optional
+type Full = Required<User>;         // every field required
+type Frozen = Readonly<User>;       // nothing can change
+» Ready-made types that change every field at once.
+
+¶ Pick, Omit, ReturnType | pick omit returntype parameters utility
+type Preview = Pick<User, "id" | "name">;
+type NoEmail = Omit<User, "email">;
+type Result = ReturnType<typeof load>;
+type Args = Parameters<typeof add>;
+» Build new types from existing ones.
+
+¶ Typed JSON with satisfies | satisfies config check
+const config = {
+  port: 8080,
+  host: "localhost",
+} satisfies Record<string, string | number>;
+» satisfies checks a value against a type but keeps its exact type.
+
+§ Modules
+¶ Export and import types | export import type module
+export interface Settings { theme: "light" | "dark" }
+import type { Settings } from "./settings";
+» import type brings in only types, which disappear when compiled.
+
+¶ Types for a library | types definitelytyped @types [terminal]
+npm install --save-dev @types/node
+» Adds type information for libraries written in plain JavaScript.
+
+§ Build and run
+¶ Run TypeScript directly | tsx run node [terminal]
+npx --yes tsx main.ts
+» Runs a .ts file without a separate build step. Enterprise's Run button does this for you.
+
+¶ Set up a project | tsconfig init [terminal]
+npx tsc --init
+» Makes tsconfig.json, where the compiler settings live.
+
+¶ Compile to JavaScript | tsc compile build [terminal]
+npx tsc
+» Turns the .ts files into .js files using tsconfig.json.

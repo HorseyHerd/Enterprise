@@ -1,0 +1,179 @@
+§ Start here
+¶ A script file | shebang script start bash
+#!/usr/bin/env bash
+set -euo pipefail
+echo "Hello, world!"
+» The first line picks the shell. set -euo pipefail stops the script on errors and unset variables.
+
+¶ Print | echo printf output
+echo "Score: $score"
+printf "%s has %.2f points\n" "$name" "$points"
+echo "Error!" >&2          # to the error output
+» printf formats like in C. Always put "quotes" around variables.
+
+¶ Read input | read input prompt
+read -rp "Your name: " name
+echo "Hi, $name"
+» read -r keeps backslashes; -p shows a prompt.
+
+¶ Comments | comment
+# A comment to the end of the line
+» # starts a comment (except in the first #! line).
+
+§ Variables
+¶ Variables | variable assign export
+name="Ada"            # no spaces around =
+count=0
+echo "$name has $count"
+export API_URL="https://example.com"   # visible to programs you start
+» No spaces around =. Use "$name" to read a variable.
+
+¶ Command output into a variable | $( ) command substitution
+today=$(date +%Y-%m-%d)
+files=$(ls | wc -l)
+» $( ) runs a command and gives its output.
+
+¶ Math | arithmetic $(( )) let math
+total=$(( price * count ))
+(( count++ ))
+half=$(( 7 / 2 ))       # 3: whole numbers only
+» $(( )) does whole-number math. Use bc or awk for decimals.
+
+¶ Default values | default parameter expansion ${:-}
+port=${PORT:-8080}       # 8080 if PORT is empty
+file=${1:?"usage: script FILE"}
+» ${var:-default} gives a fallback; ${var:?msg} stops with a message.
+
+¶ Text tricks | length substring replace parameter expansion
+echo "${#name}"            # length
+echo "${name:0:3}"         # first 3 characters
+echo "${file%.txt}.md"     # change the extension
+echo "${path##*/}"         # the file name from a path
+echo "${text//cat/dog}"    # replace every cat
+» Shell tricks for working with text without other programs.
+
+§ Decisions and loops
+¶ If and tests | if then elif else fi test [[ ]]
+if [[ -f "$file" ]]; then
+  echo "file exists"
+elif [[ -d "$file" ]]; then
+  echo "it's a folder"
+else
+  echo "not found"
+fi
+if [[ "$answer" == "yes" && $count -gt 3 ]]; then echo ok; fi
+» -f file, -d folder, -z empty text, -eq -lt -gt numbers, == text.
+
+¶ Case | case esac pattern
+case "$1" in
+  start) start_server ;;
+  stop)  stop_server ;;
+  *)     echo "usage: $0 start|stop" ;;
+esac
+» Matches a value against patterns; * catches the rest.
+
+¶ For loops | for in do done loop
+for f in *.txt; do
+  echo "Found $f"
+done
+for i in {1..5}; do echo "$i"; done
+for (( i = 0; i < 3; i++ )); do echo "$i"; done
+» Loops over words, file patterns or number ranges.
+
+¶ While and reading lines | while read loop lines file
+while IFS= read -r line; do
+  echo "Line: $line"
+done < data.txt
+» The safe way to go through a file line by line.
+
+§ Functions and arguments
+¶ Functions | function local return
+greet() {
+  local name=${1:-friend}
+  echo "Hi, $name!"
+}
+greet "Ada"
+» $1, $2… are the function's arguments. local keeps a variable inside it.
+
+¶ Script arguments | arguments $1 $@ $# shift
+echo "Script: $0, first: $1, count: $#"
+for arg in "$@"; do echo "$arg"; done
+» "$@" is every argument, kept apart correctly.
+
+¶ Exit codes | exit status $? && ||
+mkdir -p out && echo "made out"
+grep -q "error" log.txt || echo "no errors"
+if ! command -v git >/dev/null; then echo "git is missing"; exit 1; fi
+» Every command returns 0 for success. && runs next on success, || on failure.
+
+§ Arrays
+¶ Arrays | array list index length
+fruits=("apple" "banana")
+fruits+=("cherry")
+echo "${fruits[0]}"
+echo "${#fruits[@]}"           # how many
+for f in "${fruits[@]}"; do echo "$f"; done
+» Arrays hold several values; "${fruits[@]}" gives them all.
+
+¶ Key-value arrays | associative array declare -A
+declare -A ages
+ages[Ada]=36
+echo "${ages[Ada]}"
+for name in "${!ages[@]}"; do echo "$name ${ages[$name]}"; done
+» declare -A makes a dictionary (Bash 4 and later).
+
+§ Files and text
+¶ Redirect output | redirect > >> 2> /dev/null pipe |
+ls > files.txt            # replace
+date >> log.txt           # append
+make 2> errors.txt        # errors only
+command > /dev/null 2>&1  # hide everything
+cat log.txt | grep error | wc -l
+» > writes to a file, >> appends, | sends output to the next command.
+
+¶ Find files | find name type exec
+find . -name "*.log" -type f
+find . -name "*.tmp" -mtime +7 -delete
+» Searches folders by name, type, age and more.
+
+¶ Search and change text | grep sed awk sort uniq
+grep -rn "TODO" src/
+sed -i 's/old/new/g' file.txt
+awk -F, '{ sum += $3 } END { print sum }' data.csv
+sort names.txt | uniq -c | sort -rn
+» grep finds lines, sed edits them, awk works with columns.
+
+¶ Files and folders | mkdir cp mv rm touch ls
+mkdir -p out/images
+cp -r src backup
+mv old.txt new.txt
+rm -rf build
+» rm -rf deletes without asking, so check the path first.
+
+¶ Here documents | heredoc cat <<EOF multiline
+cat > config.txt <<EOF
+name=$name
+port=8080
+EOF
+» Writes several lines at once. Use <<'EOF' to stop variables being filled in.
+
+§ Processes
+¶ Background jobs | background & wait jobs kill
+long_task &
+pid=$!
+wait "$pid"
+» & runs a command in the background; wait waits for it.
+
+¶ Clean up on exit | trap exit cleanup
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+» trap runs a command when the script ends, even after an error.
+
+§ Run
+¶ Run a script | bash run chmod [terminal]
+bash script.sh
+» Or make it runnable once with chmod +x script.sh, then run ./script.sh.
+
+¶ Check a script for mistakes | shellcheck lint [terminal]
+shellcheck script.sh
+» ShellCheck finds common bugs, if it's installed.

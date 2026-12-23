@@ -1,0 +1,204 @@
+§ Start here
+¶ A complete program | main hello world start
+fun main() {
+    println("Hello, world!")
+}
+» Every program starts in main.
+
+¶ Print with templates | println print string template $
+println("$name has $points points")
+println("Total: ${price * count}")
+println("%.2f".format(price))
+» $name puts a value into text; ${…} puts in an expression.
+
+¶ Read input | readln readline input
+print("Your name: ")
+val name = readln()
+val age = readln().toInt()
+» readln reads one line of text.
+
+¶ Comments | comment kdoc
+// A comment to the end of the line
+/* Several
+   lines */
+/** KDoc: describes the function below. */
+fun add(a: Int, b: Int) = a + b
+» /** */ comments become documentation.
+
+§ Variables and types
+¶ val and var | val var variable immutable
+val name = "Ada"      // can't be reassigned
+var score = 0         // can change
+score += 10
+val price: Double = 9.99
+» Use val by default and var when the value changes.
+
+¶ Types and conversion | int long double string toint conversion
+val n = "42".toInt()
+val safe = "abc".toIntOrNull() ?: 0
+val d = 3.toDouble()
+val whole = 3.7.toInt()     // 3
+val text = 99.toString()
+» Kotlin never converts silently. toIntOrNull returns null instead of failing.
+
+¶ Null safety | null ? ?. ?: !! nullable
+var nickname: String? = null
+val len = nickname?.length ?: 0
+nickname?.let { println("Hi $it") }
+» A ? type may be null. ?. skips the call when null; ?: gives a fallback.
+
+§ Text
+¶ Strings | substring contains split trim uppercase replace
+val n = s.length
+val has = "cat" in s
+val part = s.substring(2, 5)
+val words = s.split(" ")
+val clean = s.trim()
+val loud = s.uppercase()
+val fixed = s.replace("cat", "dog")
+» Strings never change; these return new strings.
+
+¶ Multi-line and build text | raw string buildstring multiline
+val json = """
+    { "name": "Ada" }
+""".trimIndent()
+val list = buildString { for (i in 1..3) append(i).append(',') }
+» Triple quotes keep line breaks; buildString builds text efficiently.
+
+§ Decisions and loops
+¶ if and when | if else when switch expression
+val grade = if (score >= 90) "A" else "B"
+val size = when {
+    n < 10 -> "small"
+    n < 100 -> "medium"
+    else -> "large"
+}
+» if and when are expressions that produce a value.
+
+¶ Loops and ranges | for while range until step downto repeat
+for (i in 0 until 10) { }       // 0 to 9
+for (i in 1..10 step 2) { }     // 1, 3, 5, 7, 9
+for (i in 10 downTo 1) { }
+repeat(3) { println("hi") }
+while (lives > 0) lives--
+» Ranges like 1..10 include both ends; until leaves out the last.
+
+¶ Loop over items | for in withindex foreach
+for (name in names) println(name)
+for ((i, name) in names.withIndex()) println("$i $name")
+names.forEach { println(it) }
+» it is the default name for a lambda's single parameter.
+
+§ Functions
+¶ Functions | fun function return default named
+fun add(a: Int, b: Int): Int = a + b
+fun greet(name: String = "friend", punct: String = "!") = "Hi, $name$punct"
+greet(punct = "?")
+» Parameters can have defaults and be passed by name.
+
+¶ Lambdas | lambda it higher order function
+val square = { x: Int -> x * x }
+val evens = nums.filter { it % 2 == 0 }
+fun twice(f: () -> Unit) { f(); f() }
+» A lambda is a function in { }. If it's the last argument, it goes outside the ( ).
+
+¶ Extension functions | extension function receiver
+fun String.shout() = uppercase() + "!"
+"hello".shout()
+» Adds a function to an existing type.
+
+§ Collections
+¶ Lists | list mutablelist add remove listof
+val fixed = listOf(3, 1, 2)
+val nums = mutableListOf(3, 1, 2)
+nums.add(4)
+nums.removeAt(0)
+val first = nums[0]
+» listOf can't change; mutableListOf can.
+
+¶ Collection functions | map filter sum sortedby groupby first
+val doubled = nums.map { it * 2 }
+val total = nums.sum()
+val byAge = people.sortedBy { it.age }
+val groups = people.groupBy { it.city }
+val firstBig = nums.firstOrNull { it > 10 }
+» Ready-made functions for transforming lists.
+
+¶ Maps and sets | map mapof mutablemap set
+val ages = mutableMapOf("Ada" to 36)
+ages["Alan"] = 41
+val age = ages["Bob"] ?: 0
+for ((name, a) in ages) println("$name $a")
+val seen = mutableSetOf(1, 2)
+» a to b makes a pair; maps are built from pairs.
+
+§ Classes
+¶ Classes | class constructor property method
+class Player(val name: String, var score: Int = 0) {
+    fun addPoints(n: Int) { score += n }
+}
+val p = Player("Ada")
+» Constructor parameters with val or var become properties.
+
+¶ Data classes | data class copy equals
+data class Point(val x: Double, val y: Double)
+val a = Point(1.0, 2.0)
+val b = a.copy(y = 5.0)
+» data class writes equals, toString and copy for you.
+
+¶ Inheritance and interfaces | open override interface abstract
+interface Shape { fun area(): Double }
+open class Animal { open fun speak() = "..." }
+class Dog : Animal() { override fun speak() = "Woof" }
+» Classes are closed by default: mark them open to inherit from them.
+
+¶ Objects and companions | object singleton companion static
+object Settings { var volume = 5 }
+class Game { companion object { const val MAX = 4 } }
+» object makes a single instance; companion object holds "static" members.
+
+¶ Sealed classes and enums | sealed enum when
+sealed interface Result
+data class Ok(val value: Int) : Result
+data class Failed(val reason: String) : Result
+enum class Color { RED, GREEN, BLUE }
+» when over a sealed type must handle every case.
+
+§ Errors
+¶ Try and catch | try catch finally throw exception
+val n = try { text.toInt() } catch (e: NumberFormatException) { 0 }
+require(age >= 0) { "age can't be negative" }
+» try is an expression. require throws an error when its condition is false.
+
+§ Files and time
+¶ Read and write files | file readtext writetext io
+import java.io.File
+val text = File("notes.txt").readText()
+File("out.txt").writeText("Hello\n")
+File("data.txt").forEachLine { println(it) }
+» Kotlin adds handy helpers to Java's File.
+
+¶ Random and time | random measuretime sleep
+import kotlin.time.measureTime
+val roll = (1..6).random()
+val took = measureTime { work() }
+println(took)
+» random() picks from a range; measureTime times a block.
+
+§ Coroutines
+¶ Coroutines | coroutine launch async suspend delay
+import kotlinx.coroutines.*
+fun main() = runBlocking {
+    launch { delay(500); println("later") }
+    println("now")
+}
+» Coroutines run work without blocking threads. Add the kotlinx-coroutines library first.
+
+§ Build and run
+¶ Compile and run | kotlinc compile jar [terminal]
+kotlinc main.kt -include-runtime -d app.jar && java -jar app.jar
+» Makes a runnable JAR. Enterprise's Build button does this for you.
+
+¶ Build with Gradle | gradle build [terminal]
+gradle build
+» Builds a Gradle project (or use ./gradlew build if the project has a wrapper).

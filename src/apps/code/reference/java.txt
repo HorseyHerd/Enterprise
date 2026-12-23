@@ -1,0 +1,402 @@
+§ Start here
+¶ A complete program | main hello world class start entry
+public class Main {
+    public static void main(String[] args) {
+        System.out.println("Hello, world!");
+    }
+}
+» The program starts in main. The file must be named after the public class: Main.java.
+
+¶ Print text and values | println print printf output console
+System.out.println("Score: " + score);
+System.out.printf("%s has %.2f points%n", name, points);
+System.out.print("no new line");
+» printf fills %s (text), %d (whole number) and %.2f (2 decimals). %n is a new line.
+
+¶ Read input | scanner input read keyboard nextline
+import java.util.Scanner;
+
+Scanner in = new Scanner(System.in);
+System.out.print("Your name: ");
+String name = in.nextLine();
+int age = Integer.parseInt(in.nextLine().trim());
+» Scanner reads what the user types.
+
+¶ Comments | comment javadoc
+// A comment to the end of the line
+/* A comment over
+   several lines */
+/** Javadoc: describes the method below. */
+int add(int a, int b) { return a + b; }
+» /** */ comments become documentation with the javadoc tool.
+
+§ Variables and types
+¶ Variables | int double boolean char string var variable
+int count = 0;
+long big = 9_000_000_000L;
+double price = 9.99;
+boolean ready = true;
+char letter = 'A';
+String name = "Ada";
+var list = new ArrayList<String>();   // the type is worked out for you
+» Primitive types (int, double…) are lowercase; String is a class.
+
+¶ Constants | final static constant
+static final int MAX_PLAYERS = 4;
+final String greeting = "Hello";
+» final values can't be changed after they are set.
+
+¶ Convert between types | parse cast valueof tostring convert
+int n = Integer.parseInt("42");
+double d = Double.parseDouble("2.5");
+int whole = (int) 3.7;        // 3
+String s = String.valueOf(99);
+long rounded = Math.round(3.6);  // 4
+» parseInt and parseDouble read numbers from text.
+
+§ Text (strings)
+¶ Join and format strings | concat format join +
+String full = first + " " + last;
+String msg = String.format("%s is %d", name, age);
+String csv = String.join(", ", names);
+» + joins text; String.format works like printf.
+
+¶ Length, find and cut | length indexof substring charat contains
+int n = s.length();
+char c = s.charAt(0);
+int pos = s.indexOf("cat");     // -1 when missing
+String part = s.substring(2, 5);
+boolean has = s.contains("cat");
+» substring(start, end) leaves out the end index.
+
+¶ Compare strings | equals compare equalsignorecase
+if (a.equals(b)) { }
+if (a.equalsIgnoreCase(b)) { }
+int order = a.compareTo(b);   // < 0, 0 or > 0
+» Always use equals for text. == checks if they are the same object.
+
+¶ Split, trim and case | split trim strip upper lower replace startswith
+String[] parts = "a,b,c".split(",");
+String clean = "  hi  ".strip();
+String loud = s.toUpperCase();
+String fixed = s.replace("cat", "dog");
+boolean web = s.startsWith("http");
+» Strings never change; these methods return new strings.
+
+¶ Build long text fast | stringbuilder append
+StringBuilder sb = new StringBuilder();
+for (int i = 0; i < 3; i++) sb.append(i).append(',');
+String result = sb.toString();
+» Much faster than + when building text in a loop.
+
+¶ Text blocks | text block multiline triple quotes
+String json = """
+    { "name": "Ada" }
+    """;
+» Triple quotes keep line breaks and quotes (Java 15 and later).
+
+§ Decisions and loops
+¶ If, else if, else | if else condition
+if (score >= 90) grade = 'A';
+else if (score >= 80) grade = 'B';
+else grade = 'C';
+» Runs the first branch whose condition is true.
+
+¶ Switch expressions | switch case arrow yield
+String size = switch (n) {
+    case 1, 2 -> "small";
+    case 3 -> "medium";
+    default -> "large";
+};
+» The arrow form needs no break and can produce a value (Java 14 and later).
+
+¶ Short if | ternary ? :
+String label = count == 1 ? "item" : "items";
+» condition ? value if true : value if false.
+
+¶ Loops | for while do loop repeat
+for (int i = 0; i < 10; i++) { }
+while (lives > 0) { lives--; }
+do { ask(); } while (!valid);
+» for counts; while repeats while true; do always runs once first.
+
+¶ Loop over items | for each iterate enhanced for
+for (String name : names) {
+    System.out.println(name);
+}
+» Visits every item of an array or collection.
+
+¶ Pattern matching | instanceof pattern record switch
+if (shape instanceof Circle c && c.radius() > 1) { }
+String text = switch (shape) {
+    case Circle c -> "circle " + c.radius();
+    case Square s -> "square " + s.side();
+    default -> "other";
+};
+» instanceof and switch can check a type and name the value at once (Java 21).
+
+§ Methods
+¶ Define a method | method function return static void
+static int add(int a, int b) {
+    return a + b;
+}
+» static methods belong to the class, so you can call them without an object.
+
+¶ Overloads and varargs | overload varargs ... arguments
+static double area(double r) { return Math.PI * r * r; }
+static double area(double w, double h) { return w * h; }
+static int sum(int... nums) { int t = 0; for (int n : nums) t += n; return t; }
+» Methods can share a name if their parameters differ. int... takes any number of values.
+
+¶ Lambdas | lambda function interface -> method reference
+Function<Integer, Integer> square = x -> x * x;
+Runnable hello = () -> System.out.println("hi");
+names.forEach(System.out::println);
+» A lambda is a short function. Class::method is a method reference.
+
+¶ Generic methods | generic T extends comparable
+static <T extends Comparable<T>> T biggest(T a, T b) {
+    return a.compareTo(b) >= 0 ? a : b;
+}
+» T stands for any type that can be compared.
+
+§ Collections and streams
+¶ ArrayList (grows as you add) | arraylist list add remove get size
+import java.util.ArrayList;
+import java.util.List;
+
+List<Integer> nums = new ArrayList<>(List.of(3, 1, 2));
+nums.add(4);
+nums.remove(Integer.valueOf(3));   // removes the value 3
+int first = nums.get(0);
+int size = nums.size();
+» The everyday list. List.of makes a fixed list; wrap it in ArrayList to change it.
+
+¶ Arrays | array length sort fill
+int[] scores = new int[5];
+String[] names = {"Ada", "Alan"};
+int len = names.length;
+Arrays.sort(scores);
+System.out.println(Arrays.toString(scores));
+» Arrays have a fixed size. Arrays.toString shows them nicely.
+
+¶ Sort lists | sort comparator order reverse
+import java.util.Collections;
+import java.util.Comparator;
+
+Collections.sort(nums);
+people.sort(Comparator.comparing(Person::name));
+nums.sort(Comparator.reverseOrder());
+» Comparator.comparing sorts by a field.
+
+¶ HashMap (key → value) | hashmap map key value getordefault put
+import java.util.HashMap;
+import java.util.Map;
+
+Map<String, Integer> ages = new HashMap<>();
+ages.put("Ada", 36);
+int age = ages.getOrDefault("Bob", 0);
+ages.merge("Ada", 1, Integer::sum);   // add 1
+for (var e : ages.entrySet()) System.out.println(e.getKey() + ": " + e.getValue());
+» merge is a handy way to count. TreeMap keeps keys sorted.
+
+¶ HashSet (each value once) | hashset set unique contains
+import java.util.HashSet;
+import java.util.Set;
+
+Set<String> seen = new HashSet<>();
+boolean added = seen.add("x");   // false if it was there
+» A set keeps each value once.
+
+¶ Streams | stream filter map collect sum
+import java.util.stream.Collectors;
+
+List<String> adults = people.stream()
+    .filter(p -> p.age() >= 18)
+    .map(Person::name)
+    .sorted()
+    .toList();
+int total = nums.stream().mapToInt(Integer::intValue).sum();
+» Streams filter, change and collect items in one chain.
+
+¶ Group and count | groupingby counting collectors
+Map<String, Long> perCity = people.stream()
+    .collect(Collectors.groupingBy(Person::city, Collectors.counting()));
+» groupingBy puts items with the same key together.
+
+¶ Optional | optional maybe empty orelse
+Optional<String> found = names.stream().filter(n -> n.startsWith("A")).findFirst();
+String name = found.orElse("nobody");
+» Optional says a value may be missing, instead of returning null.
+
+§ Classes, records and enums
+¶ Class with a constructor | class constructor fields getter this
+public class Player {
+    private final String name;
+    private int score;
+
+    public Player(String name) { this.name = name; }
+
+    public void addPoints(int points) { score += points; }
+    public int getScore() { return score; }
+}
+» private fields are hidden; public methods let others use the object.
+
+¶ Records | record data immutable
+public record Point(double x, double y) { }
+
+Point p = new Point(3, 4);
+double x = p.x();
+» A record is a data class with a constructor, getters, equals and toString written for you.
+
+¶ Inheritance and interfaces | extends implements interface abstract override
+public interface Shape { double area(); }
+
+public class Circle implements Shape {
+    private final double r;
+    public Circle(double r) { this.r = r; }
+    @Override public double area() { return Math.PI * r * r; }
+}
+» An interface lists methods a class must have. @Override checks the name matches.
+
+¶ Enums | enum constants values
+public enum Color { RED, GREEN, BLUE }
+
+Color c = Color.valueOf("GREEN");
+for (Color each : Color.values()) System.out.println(each);
+» A type with a fixed set of named values.
+
+§ Errors
+¶ Try, catch, finally | try catch finally exception
+try {
+    int n = Integer.parseInt(text);
+} catch (NumberFormatException e) {
+    System.out.println("Not a number: " + e.getMessage());
+} finally {
+    System.out.println("Done");
+}
+» catch handles one kind of error; finally always runs.
+
+¶ Throw an error | throw throws exception illegalargument
+static void setAge(int age) {
+    if (age < 0) throw new IllegalArgumentException("age can't be negative");
+}
+» throw stops the method with an error the caller can catch.
+
+¶ Clean up automatically | try with resources close autoclose
+try (var reader = Files.newBufferedReader(Path.of("notes.txt"))) {
+    System.out.println(reader.readLine());
+}
+» Resources opened in try ( ) are closed for you.
+
+§ Files
+¶ Read and write files | files readstring writestring path nio
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+String text = Files.readString(Path.of("notes.txt"));
+List<String> lines = Files.readAllLines(Path.of("data.txt"));
+Files.writeString(Path.of("out.txt"), "Hello\n");
+» Files and Path read and write whole files in one line. These throw IOException.
+
+¶ Folders | createdirectories list exists folder walk
+Files.createDirectories(Path.of("out/images"));
+try (var files = Files.list(Path.of("."))) {
+    files.forEach(System.out::println);
+}
+boolean there = Files.exists(Path.of("out"));
+» Create, list and check folders.
+
+§ Math and random
+¶ Math | math sqrt pow abs max min round
+double r = Math.sqrt(16);
+double p = Math.pow(2, 10);
+int a = Math.abs(-3);
+int hi = Math.max(a, b);
+int safe = Math.clamp(value, 0, 100);   // Java 21
+» Math has the everyday math functions.
+
+¶ Division | division % remainder integer
+int q = 7 / 2;      // 3
+int r = 7 % 2;      // 1
+double d = 7 / 2.0; // 3.5
+» Dividing two ints drops the fraction.
+
+¶ Random numbers | random nextint dice threadlocalrandom
+import java.util.concurrent.ThreadLocalRandom;
+
+int roll = ThreadLocalRandom.current().nextInt(1, 7);   // 1 to 6
+double chance = Math.random();
+» nextInt(a, b) gives a number from a up to but not including b.
+
+¶ Big and exact numbers | bigdecimal biginteger money precision
+import java.math.BigDecimal;
+
+BigDecimal total = new BigDecimal("0.10").add(new BigDecimal("0.20"));   // exactly 0.30
+» BigDecimal avoids rounding errors, which matters for money.
+
+§ Time
+¶ Dates and times | localdate localdatetime now format duration
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+
+LocalDateTime now = LocalDateTime.now();
+String shown = now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+LocalDate tomorrow = LocalDate.now().plusDays(1);
+» java.time handles dates, times and lengths of time.
+
+¶ Measure time and wait | nanotime sleep timer elapsed
+long start = System.nanoTime();
+Thread.sleep(500);
+long ms = (System.nanoTime() - start) / 1_000_000;
+» nanoTime is for measuring; sleep pauses (it can throw InterruptedException).
+
+§ Threads
+¶ Run work in the background | thread executor virtual threads concurrency
+try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+    Future<Integer> f = pool.submit(() -> slowSum());
+    System.out.println(f.get());
+}
+» Executors run tasks on other threads. Virtual threads (Java 21) are cheap, so you can run thousands.
+
+¶ Protect shared data | synchronized lock atomic thread safe
+private final AtomicInteger counter = new AtomicInteger();
+counter.incrementAndGet();
+
+synchronized (this) {
+    total += amount;
+}
+» Atomic values and synchronized blocks stop threads from getting in each other's way.
+
+§ Packages and libraries
+¶ Packages and imports | package import
+package com.example.game;
+
+import java.util.List;
+import java.util.*;
+» package names your code's folder; import brings in classes from other packages.
+
+¶ Maven build file | maven pom dependency
+<dependency>
+  <groupId>com.google.code.gson</groupId>
+  <artifactId>gson</artifactId>
+  <version>2.11.0</version>
+</dependency>
+» Add a library by putting this inside <dependencies> in pom.xml.
+
+§ Build and run
+¶ Run one file | java run source file [terminal]
+java Main.java
+» Java 11 and later can run a single file without compiling it first.
+
+¶ Compile and run | javac compile class [terminal]
+javac -d out Main.java && java -cp out Main
+» javac makes .class files in out; java runs them.
+
+¶ Make a runnable JAR | jar package executable [terminal]
+jar --create --file app.jar --main-class Main -C out .
+» Packs the classes into one file. Run it with: java -jar app.jar. Enterprise's Build button does this for you.
+
+¶ Build with Maven or Gradle | maven gradle package build [terminal]
+mvn package
+» Maven builds into target/. With Gradle, use: gradle build (into build/libs).

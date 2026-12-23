@@ -1,0 +1,392 @@
+§ Start here
+¶ Print to the console | console log print output debug
+console.log("Score:", score);
+console.log(`${name} has ${points} points`);
+console.table(rows);
+console.error("Something went wrong");
+» console.log shows values in the Output (or the browser's console). Backticks let you put values in ${ }.
+
+¶ Comments | comment jsdoc
+// A comment to the end of the line
+/* A comment over
+   several lines */
+/** Adds two numbers. @param {number} a @param {number} b */
+function add(a, b) { return a + b; }
+» /** */ comments describe functions; editors show them as hints.
+
+¶ Strict mode and modules | use strict module type import
+<script type="module" src="main.js"></script>
+» In a web page, type="module" turns on modern JavaScript with import and export. Modules are always strict.
+
+§ Variables and types
+¶ Variables | let const var variable declare
+let count = 0;          // can change
+const name = "Ada";     // can't be reassigned
+count += 1;
+» Use const by default and let when the value changes. Avoid the old var.
+
+¶ Types | typeof number string boolean null undefined bigint
+typeof 42           // "number"
+typeof "hi"         // "string"
+typeof true         // "boolean"
+typeof undefined    // "undefined"
+typeof 10n          // "bigint"
+let nothing = null;
+» Numbers are all decimals (64-bit). null means "empty on purpose"; undefined means "not set".
+
+¶ Convert between types | number parseint string convert cast
+const n = Number("42");
+const i = parseInt("42px", 10);     // 42
+const f = parseFloat("2.5");
+const s = String(99);
+const whole = Math.trunc(3.7);       // 3
+const ok = Number.isNaN(Number("abc")); // true
+» Number() is strict; parseInt reads digits from the start. NaN means "not a number".
+
+¶ Equality | === == equal compare
+1 === 1        // true
+"1" === 1      // false
+null ?? "default"   // "default"
+» Always use === and !==. ?? gives a fallback only for null or undefined.
+
+¶ Destructuring | destructure unpack spread rest
+const { name, age = 0 } = person;
+const [first, ...rest] = [1, 2, 3];
+const copy = { ...person, age: 37 };
+» Pull values out of objects and arrays in one line. ... copies or collects the rest.
+
+§ Text (strings)
+¶ Template strings | template literal backtick interpolation
+const msg = `Hi ${name}, you have ${count} new ${count === 1 ? "message" : "messages"}`;
+const multi = `Line one
+Line two`;
+» Backticks allow ${values} and line breaks.
+
+¶ Length, find and cut | length includes indexof slice substring
+s.length
+s.includes("cat")
+s.indexOf("cat")        // -1 when missing
+s.slice(2, 5)           // characters 2 to 4
+s.slice(-3)             // last 3
+s.at(-1)                // last character
+» slice cuts out a piece; negative numbers count from the end.
+
+¶ Split, trim and case | split trim upper lower startswith padstart replace
+"a,b,c".split(",")
+"  hi  ".trim()
+s.toUpperCase()
+s.startsWith("http")
+"5".padStart(3, "0")         // "005"
+s.replaceAll("cat", "dog")
+» Strings never change; these methods return new ones.
+
+¶ Regular expressions | regex regexp match test replace
+const re = /(\d+)-(\d+)/;
+const m = "10-20".match(re);         // m[1] === "10"
+const ok = /^[a-z]+$/i.test(word);
+const clean = text.replace(/\s+/g, " ");
+» /…/ is a pattern. g means every match, i ignores case.
+
+§ Decisions and loops
+¶ If, else if, else | if else condition
+if (score >= 90) {
+  grade = "A";
+} else if (score >= 80) {
+  grade = "B";
+} else {
+  grade = "C";
+}
+» Runs the first block whose condition is true.
+
+¶ Short conditions | ternary && || ?? optional chaining ?.
+const label = count === 1 ? "item" : "items";
+const city = user?.address?.city ?? "unknown";
+isReady && start();
+» ?. stops when something is null or undefined instead of crashing.
+
+¶ Switch | switch case break default
+switch (key) {
+  case "ArrowUp": move(0, -1); break;
+  case "ArrowDown": move(0, 1); break;
+  default: break;
+}
+» break stops a case from running into the next.
+
+¶ Loops | for while loop repeat
+for (let i = 0; i < 10; i++) { }
+while (lives > 0) { lives--; }
+» for counts; while repeats while true.
+
+¶ Loop over items | for of in foreach entries
+for (const item of items) { }
+for (const [i, item] of items.entries()) { }
+for (const key in object) { }
+items.forEach((item, i) => console.log(i, item));
+» for…of walks values (arrays, strings, maps). for…in walks an object's keys.
+
+§ Functions
+¶ Define a function | function return declaration
+function add(a, b) {
+  return a + b;
+}
+» Function declarations can be used before the line they're on.
+
+¶ Arrow functions | arrow => lambda anonymous
+const square = (x) => x * x;
+const greet = (name = "friend") => `Hi, ${name}!`;
+const make = () => ({ ready: true });   // return an object
+» Arrow functions are short and keep the surrounding this.
+
+¶ Rest parameters and spread | rest spread arguments ...
+function sum(...nums) {
+  return nums.reduce((a, b) => a + b, 0);
+}
+sum(...[1, 2, 3]);
+» ...nums collects arguments into an array; ...array spreads one out.
+
+¶ Closures | closure counter private
+function counter() {
+  let n = 0;
+  return () => ++n;
+}
+const next = counter();
+next(); next();   // 2
+» Inner functions remember the variables around them.
+
+§ Arrays
+¶ Arrays | array push pop shift unshift length
+const nums = [3, 1, 2];
+nums.push(4);         // add to the end
+nums.pop();           // remove from the end
+nums.unshift(0);      // add to the start
+nums.shift();         // remove from the start
+nums.length
+» Arrays grow and shrink as you need.
+
+¶ Map, filter, reduce | map filter reduce find some every
+const doubled = nums.map((n) => n * 2);
+const evens = nums.filter((n) => n % 2 === 0);
+const total = nums.reduce((sum, n) => sum + n, 0);
+const firstBig = nums.find((n) => n > 10);
+const anyNeg = nums.some((n) => n < 0);
+» The everyday tools for transforming lists.
+
+¶ Sort | sort toSorted compare order
+nums.sort((a, b) => a - b);                  // numbers, small to big
+people.sort((a, b) => a.name.localeCompare(b.name));
+const sorted = nums.toSorted((a, b) => b - a); // a new array
+» Without a compare function, sort orders as text ("10" before "9").
+
+¶ Insert, remove and copy | splice slice includes indexof concat
+nums.splice(1, 0, 99);     // insert 99 at index 1
+nums.splice(2, 1);         // remove 1 item at index 2
+const part = nums.slice(1, 3);
+const both = [...a, ...b];
+const has = nums.includes(3);
+» splice changes the array; slice copies a part.
+
+¶ Unique values and groups | set unique dedupe group
+const unique = [...new Set(items)];
+const byCity = Object.groupBy(people, (p) => p.city);
+» A Set drops repeats. Object.groupBy collects items by key.
+
+§ Objects, maps and classes
+¶ Objects | object key value property
+const user = { name: "Ada", age: 36 };
+user.email = "ada@example.com";
+delete user.age;
+const keys = Object.keys(user);
+for (const [k, v] of Object.entries(user)) console.log(k, v);
+» Objects store named values. Object.entries gives key-value pairs.
+
+¶ Map and Set | map set key value has
+const ages = new Map();
+ages.set("Ada", 36);
+ages.get("Ada");
+ages.has("Bob");
+const seen = new Set([1, 2]);
+seen.add(3);
+» Map keys can be any value and keep their order; Set keeps each value once.
+
+¶ Classes | class constructor method extends super
+class Animal {
+  #sound;                       // private field
+  constructor(name, sound) {
+    this.name = name;
+    this.#sound = sound;
+  }
+  speak() { return `${this.name} says ${this.#sound}`; }
+}
+
+class Dog extends Animal {
+  constructor(name) { super(name, "woof"); }
+}
+» extends inherits from another class; # makes a field private.
+
+¶ Getters and static members | get set static
+class Circle {
+  static unit = new Circle(1);
+  constructor(r) { this.r = r; }
+  get area() { return Math.PI * this.r ** 2; }
+}
+» A getter is read like a value: circle.area.
+
+¶ JSON | json parse stringify
+const text = JSON.stringify({ name: "Ada" }, null, 2);
+const data = JSON.parse(text);
+const copy = structuredClone(data);   // deep copy
+» Turns objects into JSON text and back.
+
+§ Errors
+¶ Try, catch, finally | try catch finally error exception
+try {
+  const data = JSON.parse(text);
+} catch (err) {
+  console.error("Bad JSON:", err.message);
+} finally {
+  console.log("done");
+}
+» catch handles an error; finally always runs.
+
+¶ Throw an error | throw error
+if (age < 0) throw new Error("age can't be negative");
+» throw stops the function with an error callers can catch.
+
+§ Async code
+¶ Promises and async/await | async await promise
+async function load() {
+  const res = await fetch("data.json");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+load().then(console.log).catch(console.error);
+» await waits for a promise without freezing the page.
+
+¶ Run several at once | promise all allsettled parallel
+const [users, posts] = await Promise.all([getUsers(), getPosts()]);
+» Starts both together and waits for both.
+
+¶ Timers | settimeout setinterval delay wait sleep
+const id = setTimeout(() => console.log("1 second later"), 1000);
+const tick = setInterval(update, 100);
+clearInterval(tick);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+await sleep(500);
+» setTimeout runs once later; setInterval repeats.
+
+§ Web pages (DOM)
+¶ Find elements | queryselector getelementbyid dom select
+const button = document.querySelector("#start");
+const items = document.querySelectorAll(".item");
+» CSS selectors find elements: #id, .class or tag names.
+
+¶ Change the page | textcontent innerhtml classlist style createelement
+title.textContent = "Hello";
+box.classList.add("active");
+box.style.color = "tomato";
+const li = document.createElement("li");
+li.textContent = "New item";
+list.append(li);
+» textContent sets text safely. Prefer it to innerHTML for text from users.
+
+¶ Events | addeventlistener click event keydown input
+button.addEventListener("click", () => {
+  console.log("clicked");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") submit();
+});
+» Run code when the user clicks, types and more.
+
+¶ Animation loop | requestanimationframe game loop canvas
+function frame(time) {
+  update(time);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+» Runs once per screen refresh: the standard game loop.
+
+¶ Draw on a canvas | canvas 2d draw rectangle
+const ctx = document.querySelector("canvas").getContext("2d");
+ctx.fillStyle = "#4a90e2";
+ctx.fillRect(10, 10, 100, 50);
+ctx.font = "20px sans-serif";
+ctx.fillText("Score: 3", 10, 90);
+» The 2D canvas draws shapes, text and images.
+
+¶ Save in the browser | localstorage save store
+localStorage.setItem("best", String(score));
+const best = Number(localStorage.getItem("best") ?? 0);
+» localStorage keeps small text values after the page is closed.
+
+§ Math and random
+¶ Math | math round floor max min abs sqrt pow
+Math.round(2.5)   // 3
+Math.floor(2.7)   // 2
+Math.max(...nums)
+Math.abs(-3)
+Math.sqrt(16)
+2 ** 10           // 1024
+(3.14159).toFixed(2)  // "3.14"
+» toFixed gives text with a set number of decimals.
+
+¶ Random numbers | random dice integer
+const roll = Math.floor(Math.random() * 6) + 1;   // 1 to 6
+const pick = items[Math.floor(Math.random() * items.length)];
+» Math.random gives a number from 0 up to (not including) 1. Use crypto.getRandomValues for security.
+
+§ Time
+¶ Dates | date now format time
+const now = new Date();
+now.toLocaleDateString();
+now.toISOString();          // "2026-12-23T10:00:00.000Z"
+const ms = Date.now();
+» Date holds a moment in time. Months count from 0 (January is 0).
+
+¶ Measure time | performance now timer benchmark
+const t0 = performance.now();
+work();
+console.log(`${(performance.now() - t0).toFixed(1)} ms`);
+» performance.now is the precise clock for timing code.
+
+§ Modules and Node.js
+¶ Export and import | export import module default
+// math.js
+export function add(a, b) { return a + b; }
+export default class Vector { }
+
+// main.js
+import Vector, { add } from "./math.js";
+» export shares code from a file; import uses it in another.
+
+¶ Read and write files (Node.js) | fs readfile writefile node file
+import { readFile, writeFile } from "node:fs/promises";
+const text = await readFile("notes.txt", "utf8");
+await writeFile("out.txt", "Hello\n");
+» Node.js can use files; web pages can't.
+
+¶ A tiny web server (Node.js) | http server node createserver
+import { createServer } from "node:http";
+createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("Hello from Node!");
+}).listen(3000);
+» Serves http://localhost:3000.
+
+¶ Install a package | npm install package [terminal]
+npm install lodash
+» Downloads a package into node_modules and lists it in package.json.
+
+¶ Start a project | npm init package.json [terminal]
+npm init -y
+» Makes package.json for a new project.
+
+§ Build and run
+¶ Run with Node.js | node run [terminal]
+node main.js
+» Runs a script outside the browser. Enterprise's Run button does this for you.
+
+¶ Make a single program file | bundle sea executable package [terminal]
+npx --yes esbuild main.js --bundle --platform=node --outfile=dist/app.js
+» Bundles your code and its packages into one file you can run with node.

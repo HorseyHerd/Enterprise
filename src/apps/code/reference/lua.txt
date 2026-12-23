@@ -1,0 +1,144 @@
+§ Start here
+¶ Print values | print output
+print("Hello, world!")
+print("Score:", score)
+print(string.format("%s has %.2f points", name, points))
+» print separates values with tabs. string.format works like printf.
+
+¶ Read input | io read input
+io.write("Your name: ")
+local name = io.read("l")
+local age = tonumber(io.read("l"))
+» io.read("l") reads one line.
+
+¶ Comments | comment
+-- A comment to the end of the line
+--[[ A comment over
+     several lines ]]
+» -- starts a comment.
+
+§ Variables and types
+¶ Variables | local variable nil types
+local count = 0
+local name = "Ada"
+local ready = true
+local nothing = nil
+» Always use local; without it, variables are global.
+
+¶ Convert types | tonumber tostring type convert
+local n = tonumber("42")       -- nil if it isn't a number
+local s = tostring(99)
+print(type(n))                 -- "number"
+local whole = math.floor(3.7)  -- 3
+» tonumber returns nil when the text isn't a number.
+
+§ Text
+¶ Strings | len sub upper find gsub concat ..
+local full = first .. " " .. last
+local n = #s
+local part = s:sub(2, 4)
+local loud = s:upper()
+local pos = s:find("cat", 1, true)
+local fixed = s:gsub("cat", "dog")
+» .. joins strings. Positions start at 1, not 0.
+
+¶ Patterns | gmatch match pattern split
+for word in s:gmatch("%S+") do print(word) end
+local year, month = date:match("(%d+)-(%d+)")
+» %d is a digit, %s a space and %S anything but a space.
+
+§ Decisions and loops
+¶ If, elseif, else | if then elseif else end
+if score >= 90 then
+  grade = "A"
+elseif score >= 80 then
+  grade = "B"
+else
+  grade = "C"
+end
+» Only nil and false count as false; 0 and "" are true.
+
+¶ Loops | for while repeat until break
+for i = 1, 10 do end            -- 1 to 10
+for i = 10, 1, -1 do end         -- counting down
+while lives > 0 do lives = lives - 1 end
+repeat ask() until valid
+» Numeric for loops include both ends.
+
+§ Functions
+¶ Functions | function local return multiple
+local function add(a, b)
+  return a + b
+end
+local function minmax(list)
+  return math.min(table.unpack(list)), math.max(table.unpack(list))
+end
+local lo, hi = minmax({3, 1, 2})
+» Functions can return several values.
+
+¶ Varargs and closures | ... varargs closure
+local function sum(...)
+  local total = 0
+  for _, n in ipairs({...}) do total = total + n end
+  return total
+end
+local function counter()
+  local n = 0
+  return function() n = n + 1; return n end
+end
+» ... takes any number of arguments.
+
+§ Tables
+¶ Tables as lists | table list array insert remove ipairs
+local nums = {3, 1, 2}
+table.insert(nums, 4)
+table.remove(nums, 1)
+print(#nums)
+for i, v in ipairs(nums) do print(i, v) end
+table.sort(nums)
+» Tables are Lua's only collection. Lists start at index 1.
+
+¶ Tables as dictionaries | table dictionary key value pairs
+local ages = { Ada = 36, ["Alan Turing"] = 41 }
+ages.Grace = 85
+for name, age in pairs(ages) do print(name, age) end
+ages.Ada = nil   -- remove
+» pairs walks every key (in no set order).
+
+¶ Objects with metatables | metatable class object self :
+local Player = {}
+Player.__index = Player
+function Player.new(name)
+  return setmetatable({ name = name, score = 0 }, Player)
+end
+function Player:addPoints(n) self.score = self.score + n end
+local p = Player.new("Ada")
+p:addPoints(10)
+» : passes the object as self. Metatables make tables behave like classes.
+
+§ Errors and files
+¶ Errors | error pcall assert
+local ok, err = pcall(function() error("something broke") end)
+if not ok then print("Failed: " .. err) end
+local f = assert(io.open("notes.txt"))
+» pcall runs a function and catches errors instead of stopping.
+
+¶ Read and write files | io open read write file
+local f = io.open("notes.txt", "r")
+local text = f:read("a")
+f:close()
+local out = io.open("out.txt", "w")
+out:write("Hello\n")
+out:close()
+» "a" reads everything; "w" replaces the file.
+
+¶ Math and random | math random floor
+local roll = math.random(1, 6)
+local r = math.sqrt(16)
+local big = math.max(3, 7)
+» math has the usual functions.
+
+§ Build and run
+¶ Run a script | lua run [terminal]
+lua main.lua
+» Runs a Lua file. Enterprise's Run button does this for you.

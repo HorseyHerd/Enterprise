@@ -1,0 +1,154 @@
+§ Read data
+¶ Select rows | select from query read
+SELECT name, email FROM users;
+SELECT * FROM users;
+» Reads columns from a table. * means every column.
+
+¶ Filter rows | where and or in between like
+SELECT * FROM orders
+WHERE total > 100 AND status = 'paid';
+SELECT * FROM users WHERE country IN ('NO', 'SE');
+SELECT * FROM users WHERE name LIKE 'A%';      -- starts with A
+SELECT * FROM events WHERE day BETWEEN '2026-01-01' AND '2026-01-31';
+» WHERE keeps the rows that match. % in LIKE means "anything".
+
+¶ Missing values | null is null coalesce
+SELECT * FROM users WHERE phone IS NULL;
+SELECT name, COALESCE(nickname, name) AS shown FROM users;
+» NULL means "no value": test it with IS NULL, never = NULL.
+
+¶ Sort and limit | order by limit offset top
+SELECT name, score FROM players
+ORDER BY score DESC, name
+LIMIT 10 OFFSET 20;
+» DESC sorts big to small. LIMIT and OFFSET page through results (SQL Server uses TOP and OFFSET … FETCH).
+
+¶ Unique values | distinct unique
+SELECT DISTINCT country FROM users;
+» Removes repeated rows from the result.
+
+¶ Rename and calculate | as alias calculate expression
+SELECT name, price * quantity AS line_total FROM order_items;
+» AS names a column in the result.
+
+¶ Case expressions | case when then else end
+SELECT name,
+  CASE WHEN score >= 90 THEN 'A'
+       WHEN score >= 80 THEN 'B'
+       ELSE 'C' END AS grade
+FROM results;
+» Picks a value by conditions, like if … else.
+
+§ Summaries
+¶ Count, sum and average | count sum avg min max aggregate
+SELECT COUNT(*) AS orders, SUM(total) AS revenue, AVG(total) AS average
+FROM orders;
+» Aggregate functions turn many rows into one answer.
+
+¶ Group rows | group by having summary
+SELECT country, COUNT(*) AS people
+FROM users
+GROUP BY country
+HAVING COUNT(*) > 10
+ORDER BY people DESC;
+» GROUP BY makes one row per group. HAVING filters groups (WHERE filters rows).
+
+§ Combine tables
+¶ Inner join | join inner on combine
+SELECT o.id, u.name, o.total
+FROM orders AS o
+JOIN users AS u ON u.id = o.user_id;
+» Keeps rows that have a match in both tables.
+
+¶ Left join | left join outer missing
+SELECT u.name, COUNT(o.id) AS orders
+FROM users AS u
+LEFT JOIN orders AS o ON o.user_id = u.id
+GROUP BY u.name;
+» Keeps every row from the left table, even with no match (those values are NULL).
+
+¶ Subqueries and WITH | subquery with cte common table expression
+WITH big_spenders AS (
+  SELECT user_id FROM orders GROUP BY user_id HAVING SUM(total) > 1000
+)
+SELECT name FROM users WHERE id IN (SELECT user_id FROM big_spenders);
+» WITH names a query so you can use it like a table.
+
+¶ Union | union combine results
+SELECT email FROM customers
+UNION
+SELECT email FROM newsletter;
+» Stacks two results and removes repeats (UNION ALL keeps them).
+
+¶ Window functions | window over partition rank row_number running total
+SELECT name, team, score,
+  RANK() OVER (PARTITION BY team ORDER BY score DESC) AS place,
+  SUM(score) OVER (ORDER BY played_at) AS running_total
+FROM results;
+» Calculates across related rows without merging them into one.
+
+§ Change data
+¶ Insert rows | insert into values add
+INSERT INTO users (name, email) VALUES ('Ada', 'ada@example.com');
+INSERT INTO users (name, email) VALUES
+  ('Alan', 'alan@example.com'),
+  ('Grace', 'grace@example.com');
+» Adds new rows. List the columns you're filling.
+
+¶ Update rows | update set where change
+UPDATE users SET email = 'new@example.com' WHERE id = 7;
+» Without WHERE, every row changes, so always check the WHERE first.
+
+¶ Delete rows | delete from where remove
+DELETE FROM sessions WHERE expires_at < CURRENT_TIMESTAMP;
+» Without WHERE, every row is deleted.
+
+¶ Insert or update | upsert on conflict merge
+INSERT INTO stock (item, count) VALUES ('apple', 5)
+ON CONFLICT (item) DO UPDATE SET count = stock.count + excluded.count;
+» Adds a row, or updates it if it exists (SQLite and PostgreSQL; MySQL uses ON DUPLICATE KEY UPDATE).
+
+¶ Transactions | transaction begin commit rollback
+BEGIN;
+UPDATE accounts SET balance = balance - 50 WHERE id = 1;
+UPDATE accounts SET balance = balance + 50 WHERE id = 2;
+COMMIT;
+» Both changes happen together or not at all. ROLLBACK cancels them.
+
+§ Tables
+¶ Create a table | create table columns primary key
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT UNIQUE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+» Each column has a type and optional rules like NOT NULL and UNIQUE.
+
+¶ Link tables | foreign key references relation
+CREATE TABLE orders (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  total REAL NOT NULL CHECK (total >= 0)
+);
+» REFERENCES makes sure every order belongs to a real user.
+
+¶ Change a table | alter table add column rename drop
+ALTER TABLE users ADD COLUMN phone TEXT;
+ALTER TABLE users RENAME TO members;
+DROP TABLE IF EXISTS old_logs;
+» DROP TABLE deletes the table and all its rows.
+
+¶ Indexes | index create speed performance
+CREATE INDEX idx_orders_user ON orders(user_id);
+» Makes lookups on that column much faster for big tables.
+
+¶ Views | view create saved query
+CREATE VIEW paid_orders AS
+SELECT * FROM orders WHERE status = 'paid';
+» A saved query you can read like a table.
+
+§ Run
+¶ Open a SQLite database | sqlite3 database file [terminal]
+sqlite3 app.db
+» Opens (or creates) a database file. Type .tables to list tables and .quit to leave.

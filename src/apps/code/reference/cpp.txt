@@ -1,0 +1,524 @@
+§ Start here
+¶ A complete program | main hello world start entry point
+#include <iostream>
+
+int main() {
+    std::cout << "Hello, world!\n";
+    return 0;
+}
+» Every C++ program starts in main. Returning 0 tells the system it worked.
+
+¶ Print text and values | cout output print write console
+std::cout << "Score: " << score << '\n';
+» Sends text and values to the output, one after another. '\n' starts a new line.
+
+¶ Print with formatting (C++20) | format printf fmt decimals
+#include <format>
+std::cout << std::format("{} has {:.2f} points\n", name, points);
+» Fills each {} with the next value. {:.2f} shows a number with 2 decimals.
+
+¶ Print a line (C++23) | println print
+#include <print>
+std::println("Hello, {}!", name);
+» Formats like std::format and adds a new line. Needs a C++23 compiler.
+
+¶ Read input | cin input read keyboard getline
+std::string name;
+std::getline(std::cin, name);   // a whole line
+int age;
+std::cin >> age;                // one number
+» getline reads a whole line of text; >> reads one word or number.
+
+¶ Comments | comment note
+// A comment to the end of the line
+/* A comment over
+   several lines */
+» The compiler ignores comments. Use them to explain why the code does something.
+
+§ Variables and types
+¶ Variables | variable int double bool char auto declare
+int count = 0;
+double price = 9.99;
+bool ready = true;
+char letter = 'A';
+std::string name = "Ada";
+auto total = count * price;   // the type is worked out for you
+» Each variable has a type. auto lets the compiler pick the type from the value.
+
+¶ Constants | const constexpr constant fixed
+const int maxPlayers = 4;
+constexpr double pi = 3.14159265358979;
+» const values can't change after they are set. constexpr values are known while compiling.
+
+¶ Number types | int long size_t int64_t uint8_t float double sizes
+#include <cstdint>
+int a = 42;                 // usually 32 bits
+long long big = 9'000'000'000LL;
+std::int64_t exact = 1;     // exactly 64 bits
+std::size_t n = items.size(); // for sizes and indexes
+float f = 1.5f;
+double d = 1.5;
+» Pick a type big enough for your numbers. The ' mark can separate digits so they are easier to read.
+
+¶ Convert between types | cast static_cast convert stoi stod to_string parse
+int whole = static_cast<int>(3.7);      // 3
+double half = static_cast<double>(7) / 2; // 3.5
+int n = std::stoi("42");
+double d = std::stod("2.5");
+std::string s = std::to_string(99);
+» static_cast changes a value's type on purpose. stoi and stod read numbers from text; to_string turns numbers into text.
+
+§ Text (strings)
+¶ Create and join strings | string concat append + join
+#include <string>
+std::string first = "Ada", last = "Lovelace";
+std::string full = first + " " + last;
+full += "!";
+» + joins strings and += adds to the end.
+
+¶ Length and characters | size length at index char empty
+std::size_t n = s.size();
+char c = s[0];          // first character
+char safe = s.at(1);    // checks the index first
+bool none = s.empty();
+» size() counts characters (bytes). at() throws an error if the index is outside the string.
+
+¶ Find and cut out | find substr npos search part
+auto pos = s.find("world");
+if (pos != std::string::npos) {
+    std::string rest = s.substr(pos);    // from pos to the end
+    std::string five = s.substr(0, 5);   // 5 characters from the start
+}
+» find gives the position of the first match, or npos when there is none.
+
+¶ Replace text | replace change
+auto at = s.find("cat");
+if (at != std::string::npos) s.replace(at, 3, "dog");
+» Replaces 3 characters starting where "cat" was found.
+
+¶ Starts with, ends with, contains | starts_with ends_with contains prefix suffix
+if (file.ends_with(".txt")) { /* C++20 */ }
+if (url.starts_with("https://")) { /* C++20 */ }
+if (text.contains("error")) { /* C++23 */ }
+» Quick checks on the beginning, end or middle of a string.
+
+¶ Upper and lower case | toupper tolower uppercase lowercase transform
+#include <algorithm>
+#include <cctype>
+std::transform(s.begin(), s.end(), s.begin(),
+    [](unsigned char c) { return std::toupper(c); });
+» Changes every character. This works for plain English letters (ASCII).
+
+¶ Split a string | split stringstream tokens delimiter comma
+#include <sstream>
+#include <vector>
+std::vector<std::string> parts;
+std::stringstream ss("a,b,c");
+for (std::string item; std::getline(ss, item, ','); )
+    parts.push_back(item);
+» Reads the text piece by piece, stopping at each comma.
+
+¶ Build text from values | ostringstream stream to string
+#include <sstream>
+std::ostringstream out;
+out << "x=" << x << ", y=" << y;
+std::string text = out.str();
+» Write into a string the same way you write to std::cout.
+
+¶ Text views (no copying) | string_view view
+#include <string_view>
+void greet(std::string_view name) { std::cout << "Hi " << name << '\n'; }
+» A string_view looks at existing text without copying it. Good for read-only parameters.
+
+§ Decisions and loops
+¶ If, else if, else | if else condition branch
+if (score >= 90) {
+    grade = 'A';
+} else if (score >= 80) {
+    grade = 'B';
+} else {
+    grade = 'C';
+}
+» Runs the first block whose condition is true.
+
+¶ Compare and combine | == != && || ! < > operators logic
+if (a == b && !done) { }
+if (x < 0 || x > 100) { }
+» == equal, != not equal, && and, || or, ! not.
+
+¶ Switch | switch case break default
+switch (choice) {
+    case 1: start(); break;
+    case 2: load(); break;
+    default: std::cout << "Unknown\n";
+}
+» Picks a case by value. break stops it from running into the next case.
+
+¶ Short if (ternary) | ternary ? : conditional
+std::string label = (count == 1) ? "item" : "items";
+» condition ? value if true : value if false.
+
+¶ Counting loop | for loop count repeat times
+for (int i = 0; i < 10; ++i) {
+    std::cout << i << '\n';
+}
+» Repeats with i = 0, 1, … 9.
+
+¶ Loop over items | range for each foreach iterate
+for (const auto& item : items) {
+    std::cout << item << '\n';
+}
+» Visits every item in a container. const auto& avoids copying each one.
+
+¶ While and do-while | while do loop until
+while (lives > 0) { play(); }
+do { askAgain(); } while (!valid);
+» while checks first; do … while always runs at least once.
+
+¶ Break and continue | break continue skip stop leave
+for (int n : numbers) {
+    if (n < 0) continue;   // skip this one
+    if (n == 0) break;     // stop the loop
+    sum += n;
+}
+» continue jumps to the next round; break leaves the loop.
+
+§ Functions
+¶ Define a function | function return define void
+int add(int a, int b) {
+    return a + b;
+}
+int total = add(2, 3);
+» Give the return type, the name and the parameters. Use void when nothing is returned.
+
+¶ Pass by reference | reference & change parameter const
+void addBonus(int& score) { score += 10; }                  // changes the caller's variable
+void show(const std::string& text) { std::cout << text; }    // no copy, read-only
+» & passes the original instead of a copy. Use const & for big values you only read.
+
+¶ Default values and overloads | default parameter overload optional
+void greet(const std::string& name = "friend") {
+    std::cout << "Hi, " << name << '\n';
+}
+double area(double radius);              // a circle
+double area(double width, double height); // a rectangle
+» Parameters can have defaults. Functions can share a name when their parameters differ.
+
+¶ Lambdas | lambda anonymous closure capture inline function
+auto square = [](int x) { return x * x; };
+int factor = 3;
+auto times = [factor](int x) { return x * factor; };
+int nine = square(3);
+» A small function you can keep in a variable. The [ ] part lists what it uses from around it.
+
+¶ Templates | template generic typename any type
+template <typename T>
+T biggest(T a, T b) { return a > b ? a : b; }
+int i = biggest(3, 7);
+double d = biggest(2.5, 1.5);
+» Write a function once and use it with many types.
+
+§ Collections
+¶ Vector (a list that grows) | vector list array dynamic push_back add
+#include <vector>
+std::vector<int> nums = {3, 1, 2};
+nums.push_back(4);
+int first = nums[0];
+std::size_t n = nums.size();
+nums.pop_back();   // removes the last one
+» The everyday list in C++: it grows as you add items.
+
+¶ Insert and erase | insert erase remove delete
+nums.insert(nums.begin() + 1, 99);   // put 99 at index 1
+nums.erase(nums.begin());            // remove the first item
+std::erase(nums, 99);                // C++20: remove every 99
+» begin() + i points at index i.
+
+¶ Sort and search | sort find algorithm ranges order
+#include <algorithm>
+std::sort(nums.begin(), nums.end());            // small to big
+std::ranges::sort(nums, std::greater{});        // big to small (C++20)
+auto it = std::find(nums.begin(), nums.end(), 7);
+bool found = it != nums.end();
+» <algorithm> has ready-made sort, find, count, min and max, and more.
+
+¶ Sum, count and more | accumulate count count_if any_of all_of numeric
+#include <numeric>
+#include <algorithm>
+int sum = std::accumulate(nums.begin(), nums.end(), 0);
+auto evens = std::count_if(nums.begin(), nums.end(), [](int n) { return n % 2 == 0; });
+bool anyBig = std::any_of(nums.begin(), nums.end(), [](int n) { return n > 100; });
+» Ready-made loops for common questions about a list.
+
+¶ Fixed-size array | array std::array fixed
+#include <array>
+std::array<int, 3> rgb = {255, 128, 0};
+» The size is fixed when compiling. Safer than a plain C array.
+
+¶ Map (key → value) | map unordered_map dictionary hash key value lookup
+#include <unordered_map>
+std::unordered_map<std::string, int> ages;
+ages["Ada"] = 36;
+if (ages.contains("Ada")) { /* C++20 */ }
+for (const auto& [name, age] : ages)
+    std::cout << name << ": " << age << '\n';
+» Looks values up by key. std::map keeps keys sorted; unordered_map is usually faster.
+
+¶ Set (each value once) | set unordered_set unique
+#include <set>
+std::set<int> seen = {3, 1};
+seen.insert(2);
+bool has = seen.contains(3);   // C++20
+» Keeps each value only once. std::set stays sorted.
+
+¶ Pair and tuple | pair tuple structured binding unpack
+std::pair<std::string, int> p{"Ada", 36};
+auto [name, age] = p;   // unpack into two variables
+auto t = std::make_tuple(1, 2.5, 'x');
+» Group a few values without making a struct.
+
+¶ A value that may be missing | optional nullopt maybe
+#include <optional>
+std::optional<int> findIndex(const std::string& s);
+if (auto i = findIndex("x")) std::cout << *i;
+» Either holds a value or holds nothing (std::nullopt).
+
+§ Classes and structs
+¶ Struct | struct record fields data
+struct Point {
+    double x = 0;
+    double y = 0;
+};
+Point p{3, 4};
+p.x += 1;
+» Groups related values. Members are public by default.
+
+¶ Class with a constructor and methods | class constructor method member public private
+class Counter {
+public:
+    explicit Counter(int start = 0) : value_(start) {}
+    void add() { ++value_; }
+    int value() const { return value_; }
+private:
+    int value_;
+};
+» private members can only be used inside the class. const methods promise not to change the object.
+
+¶ Inheritance and virtual functions | inheritance virtual override base derived polymorphism abstract
+class Shape {
+public:
+    virtual ~Shape() = default;
+    virtual double area() const = 0;   // each shape must write this
+};
+class Circle : public Shape {
+public:
+    explicit Circle(double r) : r_(r) {}
+    double area() const override { return 3.14159 * r_ * r_; }
+private:
+    double r_;
+};
+» virtual lets the right area() run through a Shape pointer or reference. override checks the name matches.
+
+¶ Enum | enum class enumeration options
+enum class Color { Red, Green, Blue };
+Color c = Color::Green;
+if (c == Color::Green) { }
+» A type with a fixed set of named values.
+
+¶ Operator overloading | operator overload + == compare
+struct Vec2 {
+    double x, y;
+    Vec2 operator+(const Vec2& o) const { return {x + o.x, y + o.y}; }
+    bool operator==(const Vec2&) const = default;   // C++20
+};
+» Lets your own types work with +, == and other operators.
+
+§ Memory and pointers
+¶ Smart pointers | unique_ptr shared_ptr make_unique make_shared memory pointer
+#include <memory>
+auto player = std::make_unique<Player>("Ada");       // one owner
+auto texture = std::make_shared<Texture>("sky.png"); // shared by several owners
+player->jump();
+» They free the memory by themselves when it's no longer used. Prefer them over new and delete.
+
+¶ Pointers and references | pointer reference & * nullptr address
+int x = 5;
+int* p = &x;    // p holds the address of x
+*p = 6;         // x is now 6
+int& r = x;     // r is another name for x
+if (p != nullptr) { }
+» & takes an address and * follows a pointer. nullptr means it points at nothing.
+
+¶ new and delete | new delete heap manual allocate free
+int* data = new int[100];
+// ... use data ...
+delete[] data;
+» Manual memory: every new needs a delete (delete[] for arrays). It's easy to get wrong, so prefer vector and smart pointers.
+
+¶ Move instead of copy | move std::move rvalue transfer
+std::vector<int> big = makeData();
+std::vector<int> other = std::move(big);   // big is now empty
+» std::move hands the contents over instead of copying them.
+
+§ Errors
+¶ Throw and catch | try catch throw exception error
+#include <stdexcept>
+try {
+    if (age < 0) throw std::invalid_argument("age can't be negative");
+} catch (const std::exception& e) {
+    std::cerr << "Error: " << e.what() << '\n';
+}
+» throw stops the current code and jumps to the nearest matching catch.
+
+¶ Assertions | assert debug check
+#include <cassert>
+assert(index < size && "index out of range");
+» Stops the program in debug builds when the condition is false. Release builds (with NDEBUG) skip it.
+
+¶ Print errors | cerr stderr error output
+std::cerr << "Could not open the file\n";
+» std::cerr writes to the error output, which shows up apart from normal output.
+
+§ Files
+¶ Read a whole file | ifstream read file text load
+#include <fstream>
+#include <sstream>
+std::ifstream in("notes.txt");
+std::stringstream buffer;
+buffer << in.rdbuf();
+std::string text = buffer.str();
+» Opens the file and copies everything into a string.
+
+¶ Read line by line | getline lines ifstream
+std::ifstream in("data.txt");
+for (std::string line; std::getline(in, line); ) {
+    std::cout << line << '\n';
+}
+» Reads one line at a time until the end of the file.
+
+¶ Write a file | ofstream write save append
+std::ofstream out("result.txt");               // replaces the file
+out << "Score: " << score << '\n';
+std::ofstream log("log.txt", std::ios::app);   // adds to the end
+» The file is saved and closed when out goes out of scope.
+
+¶ Files and folders | filesystem exists create_directories path directory list
+#include <filesystem>
+namespace fs = std::filesystem;
+if (!fs::exists("out")) fs::create_directories("out");
+for (const auto& entry : fs::directory_iterator("."))
+    std::cout << entry.path().filename() << '\n';
+» std::filesystem checks, creates, lists, copies and removes files and folders.
+
+§ Math and random
+¶ Math functions | cmath sqrt pow abs sin cos round floor ceil
+#include <cmath>
+double r = std::sqrt(16.0);     // 4
+double p = std::pow(2.0, 10);   // 1024
+double a = std::abs(-3.5);      // 3.5
+double up = std::ceil(2.1), down = std::floor(2.9), near = std::round(2.5);
+» Everyday math lives in <cmath>.
+
+¶ Whole-number division and remainder | division modulo % remainder integer
+int q = 7 / 2;       // 3 (whole numbers drop the fraction)
+int r = 7 % 2;       // 1 (the remainder)
+double d = 7 / 2.0;  // 3.5
+» Dividing two ints gives an int. Make one side a double to keep the fraction.
+
+¶ Min, max and clamp | min max clamp limit
+#include <algorithm>
+int lo = std::min(a, b), hi = std::max(a, b);
+int safe = std::clamp(value, 0, 100);
+» clamp keeps a value inside a range.
+
+¶ Random numbers | random rand mt19937 uniform dice
+#include <random>
+std::mt19937 rng(std::random_device{}());
+std::uniform_int_distribution<int> dice(1, 6);
+int roll = dice(rng);
+std::uniform_real_distribution<double> unit(0.0, 1.0);
+double chance = unit(rng);
+» Make the generator once and reuse it. Each call gives a new number in the range.
+
+§ Time
+¶ Measure how long something takes | chrono time elapsed duration steady_clock benchmark timer
+#include <chrono>
+auto start = std::chrono::steady_clock::now();
+work();
+auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::steady_clock::now() - start).count();
+» steady_clock never jumps, so it's the right clock for timing.
+
+¶ Wait (sleep) | sleep wait pause this_thread delay
+#include <thread>
+#include <chrono>
+using namespace std::chrono_literals;
+std::this_thread::sleep_for(500ms);
+» Pauses the current thread for a while.
+
+§ Threads
+¶ Start a thread | thread jthread concurrency parallel background
+#include <thread>
+std::jthread worker([] { doWork(); });   // C++20: waits for itself at the end
+std::thread t(doWork);
+t.join();                                // wait for it to finish
+» Runs code at the same time as the rest of the program.
+
+¶ Protect shared data | mutex lock_guard scoped_lock race lock
+#include <mutex>
+std::mutex m;
+{
+    std::lock_guard<std::mutex> lock(m);
+    ++sharedCounter;
+}
+» Only one thread at a time gets past the lock.
+
+¶ Get a result from the background | async future get
+#include <future>
+auto result = std::async(std::launch::async, [] { return slowSum(); });
+int value = result.get();   // waits if it isn't done yet
+» async runs a function on another thread; get() returns what it gave back.
+
+§ Organize your code
+¶ Include headers | include header #include library
+#include <vector>      // from the standard library
+#include "player.h"    // from your project
+» Angle brackets for library headers, quotes for your own files.
+
+¶ Header and source files | header .h .hpp .cpp declaration pragma once
+// player.h
+#pragma once
+class Player { public: void jump(); };
+
+// player.cpp
+#include "player.h"
+void Player::jump() { /* ... */ }
+» Declarations go in the header and the code in the .cpp file. #pragma once stops a header being included twice.
+
+¶ Namespaces | namespace using scope
+namespace game {
+    int score = 0;
+}
+game::score = 10;
+using std::cout;   // now cout works without std::
+» Namespaces keep names from clashing.
+
+§ Build and run
+¶ Compile with GCC or Clang | g++ clang++ compile build command line [terminal]
+g++ -std=c++20 -Wall -O2 main.cpp -o app
+» -Wall shows helpful warnings, -O2 makes it fast and -o names the program. Enterprise's Build button does this for you.
+
+¶ Compile several files | multiple files link [terminal]
+clang++ -std=c++20 -Wall -O2 main.cpp player.cpp -o app
+» List every .cpp file. Headers are found through the #include lines.
+
+¶ Compile with Visual Studio (MSVC) | cl msvc windows visual studio [terminal]
+cl /std:c++20 /EHsc /O2 main.cpp /Fe:app.exe
+» Run this in a "Developer Command Prompt for Visual Studio".
+
+¶ CMake project file | cmake CMakeLists project
+cmake_minimum_required(VERSION 3.20)
+project(MyApp CXX)
+set(CMAKE_CXX_STANDARD 20)
+add_executable(myapp main.cpp)
+» Save it as CMakeLists.txt. Build with: cmake -S . -B build, then cmake --build build. Enterprise's Build button runs these steps for you.

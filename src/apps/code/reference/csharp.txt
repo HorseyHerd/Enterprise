@@ -1,0 +1,436 @@
+§ Start here
+¶ A complete program | main hello world start top-level statements
+Console.WriteLine("Hello, world!");
+» In modern C# (.NET 6 and later) a file can start with statements; no Main method or class is needed.
+
+¶ A program with Main | main class static void program
+namespace MyApp;
+
+class Program
+{
+    static void Main(string[] args)
+    {
+        Console.WriteLine("Hello, world!");
+    }
+}
+» The classic layout: the program starts in Main. args holds words typed after the program's name.
+
+¶ Print text and values | console writeline write output print
+Console.WriteLine($"{name} has {points} points");
+Console.WriteLine($"{price:F2}");      // 2 decimals
+Console.Write("No new line");
+» A $ before the quotes lets you put values in { }. :F2 shows 2 decimals.
+
+¶ Read input | readline input keyboard read
+Console.Write("Your name: ");
+string name = Console.ReadLine() ?? "";
+int age = int.Parse(Console.ReadLine() ?? "0");
+» ReadLine reads one line of text (or null at the end of the input).
+
+¶ Comments | comment xml doc ///
+// A comment to the end of the line
+/* A comment over
+   several lines */
+/// <summary>Adds two numbers.</summary>
+int Add(int a, int b) => a + b;
+» /// comments describe the code and show up as tooltips in editors.
+
+§ Variables and types
+¶ Variables | var int double bool string decimal variable
+int count = 0;
+double price = 9.99;
+decimal money = 19.95m;   // exact, for money
+bool ready = true;
+char letter = 'A';
+string name = "Ada";
+var total = count * price;   // the type is worked out for you
+» Each variable has a type. var lets the compiler pick it from the value.
+
+¶ Constants and read-only values | const readonly constant
+const int MaxPlayers = 4;
+readonly DateTime started = DateTime.Now;   // in a class: set once
+» const is fixed when compiling; readonly fields are set once when the object is made.
+
+¶ Convert between types | parse tryparse convert cast tostring
+int n = int.Parse("42");
+if (int.TryParse(text, out int value)) { /* it was a number */ }
+double d = double.Parse("2.5", System.Globalization.CultureInfo.InvariantCulture);
+int whole = (int)3.7;           // 3
+string s = 99.ToString();
+» TryParse doesn't throw an error when the text isn't a number.
+
+¶ Values that can be null | nullable ? ?? null
+int? maybe = null;
+int value = maybe ?? 0;          // 0 when maybe is null
+string? text = GetText();
+int length = text?.Length ?? 0;
+» ? marks a type that may be null. ?? gives a fallback; ?. skips the call when null.
+
+§ Text (strings)
+¶ Join and format strings | concat interpolation format join
+string full = first + " " + last;
+string msg = $"{first} {last} is {age}";
+string csv = string.Join(", ", names);
+» $"…" (interpolation) is the easiest way to mix text and values.
+
+¶ Length, find and cut | length indexof substring contains
+int n = s.Length;
+int pos = s.IndexOf("cat");     // -1 when missing
+string part = s.Substring(2, 3);
+string tail = s[2..];           // from index 2 to the end
+bool has = s.Contains("cat");
+» Ranges like s[2..5] cut out a piece.
+
+¶ Split, trim and case | split trim upper lower startswith endswith replace
+string[] parts = "a,b,c".Split(',');
+string clean = "  hi  ".Trim();
+string loud = s.ToUpper();
+bool web = s.StartsWith("http") && s.EndsWith(".html");
+string fixedText = s.Replace("cat", "dog");
+» Strings never change; these methods return new strings.
+
+¶ Build long text fast | stringbuilder append build
+using System.Text;
+
+var sb = new StringBuilder();
+for (int i = 0; i < 3; i++) sb.Append(i).Append(',');
+string result = sb.ToString();
+» StringBuilder is much faster than + when building text in a loop.
+
+¶ Multi-line and raw text | verbatim raw string multiline
+string path = @"C:\new\folder";
+string json = """
+    { "name": "Ada" }
+    """;
+» @ keeps backslashes as they are. Triple quotes (C# 11) keep quotes and line breaks.
+
+§ Decisions and loops
+¶ If, else if, else | if else condition
+if (score >= 90) grade = 'A';
+else if (score >= 80) grade = 'B';
+else grade = 'C';
+» Runs the first branch whose condition is true.
+
+¶ Switch expressions | switch case pattern expression
+string size = n switch
+{
+    < 10 => "small",
+    < 100 => "medium",
+    _ => "large",
+};
+» Picks a value by matching patterns. _ matches anything else.
+
+¶ Switch statement | switch case break default
+switch (choice)
+{
+    case 1: Start(); break;
+    case 2: Load(); break;
+    default: Console.WriteLine("Unknown"); break;
+}
+» The classic switch; each case ends with break.
+
+¶ Loops | for while do loop repeat
+for (int i = 0; i < 10; i++) { }
+while (lives > 0) { lives--; }
+do { Ask(); } while (!valid);
+» for counts; while repeats while true; do always runs once first.
+
+¶ Loop over items | foreach each iterate
+foreach (var name in names)
+{
+    Console.WriteLine(name);
+}
+» Visits each item in a list or other collection.
+
+¶ Pattern matching | is pattern type check property
+if (shape is Circle c && c.Radius > 1) { }
+if (person is { Age: >= 18, Name: var n }) Console.WriteLine(n);
+» is checks a type or shape and can pull out values at the same time.
+
+§ Methods
+¶ Define a method | method function return static void
+static int Add(int a, int b)
+{
+    return a + b;
+}
+static int Square(int x) => x * x;
+» => is a short form for a method that returns one expression.
+
+¶ Optional and named arguments | optional default named parameter
+static void Greet(string name = "friend", string punctuation = "!")
+    => Console.WriteLine($"Hi, {name}{punctuation}");
+
+Greet(punctuation: "?");
+» Parameters can have defaults and can be passed by name.
+
+¶ ref, out and params | ref out params arguments
+static void AddBonus(ref int score) => score += 10;
+static bool TryHalf(int n, out int half) { half = n / 2; return n % 2 == 0; }
+static int Sum(params int[] nums) => nums.Sum();
+» ref changes the caller's variable; out returns an extra value; params takes any number of arguments.
+
+¶ Lambdas and delegates | lambda func action delegate anonymous
+Func<int, int> square = x => x * x;
+Action<string> say = msg => Console.WriteLine(msg);
+say($"{square(4)}");
+» Func returns a value; Action doesn't. Lambdas are written with =>.
+
+¶ Generic methods | generic T where
+static T Biggest<T>(T a, T b) where T : IComparable<T>
+    => a.CompareTo(b) >= 0 ? a : b;
+» T can be any type that meets the where rule.
+
+§ Collections and LINQ
+¶ List (grows as you add) | list add remove count index
+var nums = new List<int> { 3, 1, 2 };
+nums.Add(4);
+nums.Insert(0, 99);
+nums.Remove(99);
+int first = nums[0];
+int count = nums.Count;
+» The everyday list in C#.
+
+¶ Arrays | array fixed length
+int[] scores = new int[5];
+string[] names = { "Ada", "Alan" };
+int len = names.Length;
+Array.Sort(names);
+» Arrays have a fixed length. Use List when the number of items changes.
+
+¶ Dictionary (key → value) | dictionary map key value trygetvalue
+var ages = new Dictionary<string, int>();
+ages["Ada"] = 36;
+if (ages.TryGetValue("Ada", out int age)) Console.WriteLine(age);
+foreach (var (name, a) in ages) Console.WriteLine($"{name}: {a}");
+» TryGetValue looks a key up without throwing when it's missing.
+
+¶ HashSet (each value once) | hashset set unique
+var seen = new HashSet<int> { 1, 2 };
+bool added = seen.Add(2);     // false: already there
+» A set keeps each value once and checks membership fast.
+
+¶ LINQ queries | linq where select orderby sum count first
+using System.Linq;
+
+var adults = people.Where(p => p.Age >= 18).OrderBy(p => p.Name).ToList();
+var names = people.Select(p => p.Name);
+int total = nums.Sum();
+bool any = nums.Any(n => n < 0);
+var top = people.MaxBy(p => p.Score);
+» LINQ filters, sorts and transforms collections in one readable chain.
+
+¶ Group and count | groupby linq count group
+var byCity = people.GroupBy(p => p.City)
+                   .Select(g => new { City = g.Key, Count = g.Count() });
+» GroupBy puts items with the same key together.
+
+§ Classes, records and structs
+¶ Class with a constructor and properties | class property constructor get set
+public class Player
+{
+    public string Name { get; set; }
+    public int Score { get; private set; }
+
+    public Player(string name) => Name = name;
+
+    public void AddPoints(int points) => Score += points;
+}
+
+var p = new Player("Ada");
+» Properties ({ get; set; }) are how C# classes expose values.
+
+¶ Primary constructors | primary constructor class
+public class Greeter(string name)
+{
+    public string Hello() => $"Hello, {name}!";
+}
+» C# 12 lets you put constructor parameters right after the class name.
+
+¶ Records | record immutable data with
+public record Point(double X, double Y);
+
+var a = new Point(1, 2);
+var b = a with { Y = 5 };
+Console.WriteLine(a == new Point(1, 2));   // True
+» A record is a data class with ==, printing and copying (with) written for you.
+
+¶ Inheritance and interfaces | inheritance interface abstract virtual override
+public interface IShape { double Area(); }
+
+public abstract class Shape : IShape
+{
+    public abstract double Area();
+}
+
+public class Circle(double r) : Shape
+{
+    public override double Area() => Math.PI * r * r;
+}
+» Interfaces list what a type must do; override replaces an abstract or virtual method.
+
+¶ Enums | enum flags options
+public enum Color { Red, Green, Blue }
+
+Color c = Color.Green;
+string name = c.ToString();        // "Green"
+» A type with a fixed set of named values.
+
+¶ Structs | struct value type
+public struct Vector2
+{
+    public float X, Y;
+    public Vector2(float x, float y) { X = x; Y = y; }
+}
+» Structs are copied by value. Good for small data like points and colors.
+
+¶ Static classes and extension methods | static extension method helper
+public static class StringExtensions
+{
+    public static bool IsBlank(this string s) => string.IsNullOrWhiteSpace(s);
+}
+
+bool empty = "  ".IsBlank();
+» this before the first parameter adds a method to an existing type.
+
+§ Errors
+¶ Try, catch, finally | try catch finally exception error
+try
+{
+    int n = int.Parse(text);
+}
+catch (FormatException ex)
+{
+    Console.WriteLine($"Not a number: {ex.Message}");
+}
+finally
+{
+    Console.WriteLine("Done");
+}
+» catch handles a kind of error; finally always runs.
+
+¶ Throw an error | throw exception argument
+if (age < 0) throw new ArgumentOutOfRangeException(nameof(age), "Age can't be negative");
+ArgumentNullException.ThrowIfNull(name);
+» throw stops the method with an error the caller can catch.
+
+¶ Clean up with using | using dispose idisposable
+using var reader = new StreamReader("notes.txt");
+string text = reader.ReadToEnd();
+» using closes the file (or other resource) when the block ends.
+
+§ Files
+¶ Read and write a whole file | file readalltext writealltext io
+string text = File.ReadAllText("notes.txt");
+string[] lines = File.ReadAllLines("data.txt");
+File.WriteAllText("out.txt", "Hello\n");
+File.AppendAllText("log.txt", "one more line\n");
+» The File class reads and writes whole files in one line.
+
+¶ Read line by line | readlines lines file loop
+foreach (string line in File.ReadLines("big.txt"))
+{
+    Console.WriteLine(line);
+}
+» ReadLines reads one line at a time, so big files don't fill memory.
+
+¶ Folders and paths | directory path combine exists createdirectory
+Directory.CreateDirectory("out");
+foreach (string f in Directory.GetFiles(".", "*.txt")) Console.WriteLine(f);
+string full = Path.Combine("out", "result.txt");
+bool there = File.Exists(full);
+» Path.Combine joins folder and file names the right way on every system.
+
+¶ JSON | json serialize deserialize system.text.json
+using System.Text.Json;
+
+string json = JsonSerializer.Serialize(player);
+var copy = JsonSerializer.Deserialize<Player>(json);
+» Turns objects into JSON text and back.
+
+§ Math and random
+¶ Math | math sqrt pow abs round clamp
+double r = Math.Sqrt(16);
+double p = Math.Pow(2, 10);
+int a = Math.Abs(-3);
+double near = Math.Round(2.567, 2);   // 2.57
+int safe = Math.Clamp(value, 0, 100);
+» Math has the everyday math functions.
+
+¶ Random numbers | random next shuffle dice
+int roll = Random.Shared.Next(1, 7);      // 1 to 6
+double chance = Random.Shared.NextDouble();
+Random.Shared.Shuffle(cards);              // .NET 8
+» Random.Shared is a ready-made generator. Next's upper number is not included.
+
+§ Time
+¶ Dates and times | datetime now format timespan
+DateTime now = DateTime.Now;
+Console.WriteLine(now.ToString("yyyy-MM-dd HH:mm"));
+DateTime tomorrow = now.AddDays(1);
+TimeSpan gap = tomorrow - now;
+» DateTime holds a date and time; TimeSpan is a length of time.
+
+¶ Measure time | stopwatch elapsed benchmark timer
+using System.Diagnostics;
+
+var sw = Stopwatch.StartNew();
+Work();
+Console.WriteLine($"{sw.ElapsedMilliseconds} ms");
+» Stopwatch is the accurate way to time code.
+
+§ Async and threads
+¶ Async and await | async await task
+static async Task<string> LoadAsync(string path)
+{
+    string text = await File.ReadAllTextAsync(path);
+    return text.ToUpper();
+}
+
+string result = await LoadAsync("notes.txt");
+» await waits without freezing the program. Async methods return Task.
+
+¶ Download from the web | httpclient http get download
+using var http = new HttpClient();
+string html = await http.GetStringAsync("https://example.com");
+» HttpClient talks to web servers.
+
+¶ Run work in the background | task run parallel whenall
+var a = Task.Run(() => SlowSum(1));
+var b = Task.Run(() => SlowSum(2));
+int[] results = await Task.WhenAll(a, b);
+» Task.Run uses another thread; WhenAll waits for all of them.
+
+¶ Protect shared data | lock thread safe
+private readonly object _gate = new();
+lock (_gate)
+{
+    counter++;
+}
+» Only one thread at a time can be inside a lock block.
+
+§ Projects and packages
+¶ Namespaces and using | namespace using import
+using System.Text.Json;
+namespace MyGame.Physics;
+» using makes a namespace's types available; namespace groups your own types.
+
+¶ New project | dotnet new console create project [terminal]
+dotnet new console -n MyApp
+» Makes a folder with MyApp.csproj and Program.cs.
+
+¶ Add a package | nuget package add dotnet add [terminal]
+dotnet add package Newtonsoft.Json
+» Downloads a library from NuGet and adds it to the project.
+
+§ Build and run
+¶ Run a project | dotnet run [terminal]
+dotnet run
+» Builds and runs the project in this folder.
+
+¶ Build a release | dotnet build release [terminal]
+dotnet build -c Release
+» The program goes to bin/Release. Enterprise's Build button does this for you.
+
+¶ Make a single program file | publish self-contained single file exe [terminal]
+dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
+» Makes one program that runs without .NET installed. Use linux-x64, osx-arm64 and so on for other systems.

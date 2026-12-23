@@ -23,6 +23,7 @@
     "test": "node tools/smoke-test.mjs",
     "test:blocks": "node tools/test-block-apps.mjs",
     "test:engine": "node tools/test-engine.mjs",
+    "test:reference": "node tools/test-reference.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac",

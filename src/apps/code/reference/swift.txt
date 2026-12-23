@@ -1,0 +1,214 @@
+§ Start here
+¶ A complete program | main hello world print start
+print("Hello, world!")
+» A Swift script runs from top to bottom. In apps, @main marks where the program starts.
+
+¶ Print with interpolation | print string interpolation \( )
+print("\(name) has \(points) points")
+print("Total:", price * Double(count))
+print(String(format: "%.2f", price))   // needs: import Foundation
+» \( ) puts a value into text.
+
+¶ Read input | readline input
+if let line = readLine(), let age = Int(line) {
+    print("In a year you'll be \(age + 1)")
+}
+» readLine returns an optional String (nil at the end of input).
+
+¶ Comments | comment doc
+// A comment to the end of the line
+/* Several
+   lines */
+/// Adds two numbers.
+func add(_ a: Int, _ b: Int) -> Int { a + b }
+» /// comments show up in Xcode's quick help.
+
+§ Variables and types
+¶ let and var | let var constant variable
+let name = "Ada"      // can't change
+var score = 0         // can change
+score += 10
+let price: Double = 9.99
+» Use let by default and var when the value changes.
+
+¶ Convert types | int double string conversion
+let n = Int("42") ?? 0         // Int(...) can fail, so it's optional
+let d = Double(3)
+let whole = Int(3.7)           // 3
+let text = String(99)
+» Swift never converts silently.
+
+¶ Optionals | optional nil if let guard ?? !
+var nickname: String? = nil
+let shown = nickname ?? "friend"
+if let nick = nickname { print("Hi \(nick)") }
+guard let n = Int(text) else { return }
+» ? means a value may be nil. if let and guard let unwrap it safely.
+
+§ Text
+¶ Strings | count contains split uppercase replacing hasprefix
+let n = s.count
+let has = s.contains("cat")
+let words = s.split(separator: " ")
+let loud = s.uppercased()
+let fixed = s.replacingOccurrences(of: "cat", with: "dog")   // Foundation
+let web = s.hasPrefix("http")
+» count counts characters, including emoji, correctly.
+
+¶ Multi-line strings | multiline triple quotes
+let poem = """
+    Roses are red,
+    code is fun.
+    """
+» Triple quotes keep line breaks.
+
+§ Decisions and loops
+¶ If and switch | if else switch case
+if score >= 90 { grade = "A" } else { grade = "B" }
+switch n {
+case 0: print("zero")
+case 1...9: print("small")
+default: print("big")
+}
+» switch must cover every case and doesn't fall through.
+
+¶ Loops | for in while repeat range stride
+for i in 0..<10 { }               // 0 to 9
+for i in stride(from: 10, to: 0, by: -2) { }
+while lives > 0 { lives -= 1 }
+repeat { ask() } while !valid
+» 0..<10 leaves out 10; 1...10 includes it.
+
+¶ Loop over items | for in enumerated
+for name in names { print(name) }
+for (i, name) in names.enumerated() { print(i, name) }
+» enumerated() gives the position too.
+
+§ Functions and closures
+¶ Functions | func argument label return
+func greet(_ name: String, with greeting: String = "Hello") -> String {
+    "\(greeting), \(name)!"
+}
+greet("Ada", with: "Hi")
+» Each parameter has a label for callers; _ means no label.
+
+¶ Closures | closure lambda trailing $0
+let square = { (x: Int) -> Int in x * x }
+let evens = nums.filter { $0 % 2 == 0 }
+let sorted = names.sorted { $0 < $1 }
+» $0 and $1 are the closure's parameters.
+
+¶ inout parameters | inout change caller &
+func addBonus(_ score: inout Int) { score += 10 }
+addBonus(&score)
+» inout lets a function change the caller's variable.
+
+§ Collections
+¶ Arrays | array append remove count
+var nums = [3, 1, 2]
+nums.append(4)
+nums.remove(at: 0)
+let first = nums.first ?? 0
+let total = nums.reduce(0, +)
+» Arrays are copied when assigned (value types).
+
+¶ Map, filter, sort | map filter sorted contains
+let doubled = nums.map { $0 * 2 }
+let big = nums.filter { $0 > 10 }
+let ordered = people.sorted { $0.age < $1.age }
+let has = nums.contains(3)
+» The everyday tools for transforming arrays.
+
+¶ Dictionaries and sets | dictionary set key value
+var ages = ["Ada": 36]
+ages["Alan"] = 41
+let age = ages["Bob", default: 0]
+for (name, a) in ages { print(name, a) }
+var seen: Set<Int> = [1, 2]
+seen.insert(3)
+» Looking up a key gives an optional (or a default you choose).
+
+§ Types
+¶ Structs | struct property method mutating
+struct Point {
+    var x = 0.0, y = 0.0
+    mutating func move(by dx: Double) { x += dx }
+}
+var p = Point(x: 3, y: 4)
+» Structs are values (copied). mutating methods can change them.
+
+¶ Classes | class init inheritance override
+class Animal {
+    let name: String
+    init(name: String) { self.name = name }
+    func speak() -> String { "..." }
+}
+class Dog: Animal {
+    override func speak() -> String { "Woof" }
+}
+» Classes are shared references and can inherit.
+
+¶ Enums with values | enum case associated values
+enum Shape {
+    case circle(r: Double)
+    case rect(w: Double, h: Double)
+}
+func area(_ s: Shape) -> Double {
+    switch s {
+    case .circle(let r): return .pi * r * r
+    case .rect(let w, let h): return w * h
+    }
+}
+» Each case can carry its own values.
+
+¶ Protocols and extensions | protocol extension conform
+protocol Describable { func describe() -> String }
+extension Int: Describable {
+    func describe() -> String { "the number \(self)" }
+}
+» A protocol lists requirements; extensions add abilities to existing types.
+
+§ Errors
+¶ Throw and catch | throws try catch do error
+enum LoadError: Error { case missing }
+func load() throws -> String { throw LoadError.missing }
+do {
+    let text = try load()
+} catch {
+    print("Failed: \(error)")
+}
+let maybe = try? load()   // nil on failure
+» Functions that can fail are marked throws and called with try.
+
+§ Async and files
+¶ Async and await | async await task
+func fetchName() async -> String { "Ada" }
+Task {
+    let name = await fetchName()
+    print(name)
+}
+» async functions can pause while they wait.
+
+¶ Read and write files | file string contentsof write foundation
+import Foundation
+let text = try String(contentsOfFile: "notes.txt", encoding: .utf8)
+try "Hello\n".write(toFile: "out.txt", atomically: true, encoding: .utf8)
+» Foundation handles files and much more.
+
+¶ Random numbers | random int range
+let roll = Int.random(in: 1...6)
+let pick = names.randomElement()
+» Built in, no library needed.
+
+§ Build and run
+¶ Run a script | swift run script [terminal]
+swift main.swift
+» Runs a file right away.
+
+¶ Compile a program | swiftc compile build [terminal]
+swiftc -O main.swift -o app
+» Makes an optimized program. Enterprise's Build button does this for you.
+
+¶ Swift package | swift package build release [terminal]
+swift build -c release
+» Builds a Swift package (a folder with Package.swift).

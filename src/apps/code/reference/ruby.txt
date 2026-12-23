@@ -1,0 +1,181 @@
+§ Start here
+¶ Print values | puts print p output
+puts "Hello, world!"
+puts "#{name} has #{points} points"
+print "no new line"
+p value          # shows the value for debugging
+» #{ } puts a value into text in double quotes.
+
+¶ Read input | gets input read
+print "Your name: "
+name = gets.chomp
+age = gets.to_i
+» gets reads a line; chomp removes the newline.
+
+¶ Comments | comment
+# A comment to the end of the line
+=begin
+A comment over several lines
+=end
+» # starts a comment.
+
+§ Variables and types
+¶ Variables | variable constant symbol nil
+count = 0
+price = 9.99
+name = "Ada"
+ready = true
+nothing = nil
+MAX_PLAYERS = 4         # a constant
+status = :active        # a symbol
+» Symbols like :active are lightweight names, often used as keys.
+
+¶ Convert types | to_i to_f to_s convert
+n = "42".to_i
+f = "2.5".to_f
+s = 99.to_s
+safe = Integer("42", exception: false)   # nil if it isn't a number
+» to_i gives 0 for text that isn't a number; Integer() can be strict.
+
+§ Text
+¶ Strings | length include split strip upcase sub gsub start_with
+s.length
+s.include?("cat")
+s.split(",")
+s.strip
+s.upcase
+s.gsub("cat", "dog")      # every match
+s.start_with?("http")
+s[0, 3]                   # 3 characters from index 0
+» Methods ending in ? answer yes or no.
+
+§ Decisions and loops
+¶ If, unless and case | if elsif else unless case when
+if score >= 90
+  grade = "A"
+elsif score >= 80
+  grade = "B"
+else
+  grade = "C"
+end
+puts "Game over" unless lives > 0
+size = case n
+       when 0..9 then "small"
+       when 10..99 then "medium"
+       else "large"
+       end
+» unless means "if not". case … when matches ranges, classes and more.
+
+¶ Loops and iterators | each times upto while loop
+5.times { |i| puts i }
+1.upto(3) { |i| puts i }
+names.each { |name| puts name }
+names.each_with_index { |name, i| puts "#{i}: #{name}" }
+while lives > 0
+  lives -= 1
+end
+» Ruby loops are usually methods with a block.
+
+§ Methods and blocks
+¶ Methods | def method return default keyword
+def greet(name = "friend", punctuation: "!")
+  "Hi, #{name}#{punctuation}"
+end
+greet("Ada", punctuation: "?")
+» The last line's value is returned automatically.
+
+¶ Blocks and lambdas | block yield lambda proc
+def twice
+  yield
+  yield
+end
+twice { puts "hi" }
+square = ->(x) { x * x }
+square.call(4)
+» A block is code passed to a method; yield runs it.
+
+§ Collections
+¶ Arrays | array push pop map select sort sum
+nums = [3, 1, 2]
+nums << 4
+nums.pop
+doubled = nums.map { |n| n * 2 }
+evens = nums.select(&:even?)
+total = nums.sum
+sorted = people.sort_by { |p| p[:age] }
+» &:even? is short for { |n| n.even? }.
+
+¶ Hashes | hash key value fetch each
+ages = { "Ada" => 36, alan: 41 }
+ages["Grace"] = 85
+age = ages.fetch("Bob", 0)
+ages.each { |name, a| puts "#{name}: #{a}" }
+counts = Hash.new(0)
+words.each { |w| counts[w] += 1 }
+» Hash.new(0) gives 0 for missing keys, great for counting.
+
+§ Classes
+¶ Classes | class initialize attr_accessor method
+class Player
+  attr_reader :name
+  attr_accessor :score
+
+  def initialize(name)
+    @name = name
+    @score = 0
+  end
+
+  def add_points(n)
+    @score += n
+  end
+end
+p1 = Player.new("Ada")
+» @name is an instance variable. attr_accessor makes a getter and setter.
+
+¶ Inheritance and modules | inheritance < module include mixin
+module Greets
+  def hello = "Hi, I'm #{name}"
+end
+class Dog < Animal
+  include Greets
+end
+» < inherits from a class; include mixes in a module's methods.
+
+¶ Structs | struct data record
+Point = Struct.new(:x, :y)
+pt = Point.new(3, 4)
+» A quick class with named fields.
+
+§ Errors and files
+¶ Begin and rescue | begin rescue ensure raise exception
+begin
+  n = Integer(text)
+rescue ArgumentError => e
+  puts "Not a number: #{e.message}"
+ensure
+  puts "done"
+end
+raise ArgumentError, "age can't be negative" if age < 0
+» rescue catches an error; ensure always runs.
+
+¶ Read and write files | file read write each_line
+text = File.read("notes.txt")
+File.write("out.txt", "Hello\n")
+File.foreach("data.txt") { |line| puts line }
+» Whole files in one line, or one line at a time.
+
+¶ JSON and random | json parse generate random rand
+require "json"
+data = JSON.parse('{"name": "Ada"}')
+text = JSON.pretty_generate(data)
+roll = rand(1..6)
+» require loads a library.
+
+§ Build and run
+¶ Run a script | ruby run [terminal]
+ruby main.rb
+» Runs a Ruby file. Enterprise's Run button does this for you.
+
+¶ Install a gem | gem install bundler [terminal]
+gem install sinatra
+» Gems are Ruby libraries. Projects list theirs in a Gemfile (bundle install).

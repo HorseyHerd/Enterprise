@@ -1,0 +1,339 @@
+§ Start here
+¶ A complete program | main hello world start entry
+#include <stdio.h>
+
+int main(void) {
+    printf("Hello, world!\n");
+    return 0;
+}
+» Every C program starts in main. Returning 0 means it worked.
+
+¶ Print with printf | printf print output format %d %s %f
+#include <stdio.h>
+printf("%s has %d points\n", name, points);
+printf("%.2f\n", price);      // 2 decimals
+printf("%5d|%-5d|\n", 42, 42); // right- and left-aligned
+» %d whole numbers, %f decimals, %s text, %c one character, %p an address.
+
+¶ Read input | scanf fgets input read keyboard
+#include <stdio.h>
+char name[64];
+fgets(name, sizeof name, stdin);   // a whole line (keeps the \n)
+int age;
+if (scanf("%d", &age) == 1) { /* got a number */ }
+» fgets reads a line safely. scanf returns how many values it read.
+
+¶ Comments | comment
+// A comment to the end of the line
+/* A comment over
+   several lines */
+» The compiler ignores comments.
+
+§ Variables and types
+¶ Variables | int double char bool variable declare
+#include <stdbool.h>
+int count = 0;
+double price = 9.99;
+char letter = 'A';
+bool ready = true;
+» Each variable has a type. In C23, bool and true are built in.
+
+¶ Exact-size numbers | int32_t uint8_t int64_t size_t stdint
+#include <stdint.h>
+#include <stddef.h>
+int64_t big = 9000000000;
+uint8_t byte = 255;
+size_t n = sizeof(int);   // for sizes and counts
+» stdint.h types have an exact number of bits on every system.
+
+¶ Constants | const define constant macro enum
+#define MAX_PLAYERS 4
+const double PI = 3.14159265358979;
+enum { ROWS = 10, COLS = 20 };
+» #define replaces text before compiling. const variables can't change.
+
+¶ Convert between types | cast atoi strtol strtod convert
+#include <stdlib.h>
+int whole = (int)3.7;                 // 3
+double half = (double)7 / 2;          // 3.5
+long n = strtol("42", NULL, 10);
+double d = strtod("2.5", NULL);
+» A cast in ( ) changes a value's type. strtol and strtod read numbers from text.
+
+§ Text (strings)
+¶ Strings are char arrays | string char array null terminator
+char name[] = "Ada";        // 4 bytes: 'A' 'd' 'a' '\0'
+const char *greeting = "Hello";
+» C text ends with a '\0' byte. Arrays need room for it.
+
+¶ Length, copy and join | strlen strcpy strcat snprintf string.h
+#include <string.h>
+#include <stdio.h>
+size_t n = strlen(name);
+char buf[64];
+snprintf(buf, sizeof buf, "%s %s", first, last);   // safe join
+» snprintf never writes past the end of buf, so prefer it over strcpy and strcat.
+
+¶ Compare and search | strcmp strstr strchr compare find
+#include <string.h>
+if (strcmp(a, b) == 0) { /* equal */ }
+char *hit = strstr(text, "cat");   // NULL when missing
+char *dot = strrchr(path, '.');    // last '.'
+» strcmp gives 0 when the strings match. Never compare strings with ==.
+
+¶ Characters | ctype toupper isdigit isalpha
+#include <ctype.h>
+for (size_t i = 0; s[i]; i++) s[i] = (char)toupper((unsigned char)s[i]);
+if (isdigit((unsigned char)c)) { }
+» ctype.h checks and changes single characters.
+
+¶ Split text | strtok split tokens
+#include <string.h>
+char line[] = "a,b,c";
+for (char *tok = strtok(line, ","); tok; tok = strtok(NULL, ",")) {
+    printf("%s\n", tok);
+}
+» strtok changes the string it splits, so pass a copy you can change.
+
+§ Decisions and loops
+¶ If, else if, else | if else condition
+if (score >= 90) {
+    grade = 'A';
+} else if (score >= 80) {
+    grade = 'B';
+} else {
+    grade = 'C';
+}
+» Runs the first block whose condition is true (non-zero).
+
+¶ Switch | switch case break default
+switch (choice) {
+    case 1: start(); break;
+    case 2: load(); break;
+    default: puts("Unknown");
+}
+» break stops a case from running into the next.
+
+¶ Loops | for while do loop repeat
+for (int i = 0; i < 10; i++) { }
+while (lives > 0) { lives--; }
+do { ask(); } while (!valid);
+» for counts; while repeats while true; do always runs once first.
+
+¶ Break and continue | break continue skip
+for (int i = 0; i < n; i++) {
+    if (a[i] < 0) continue;
+    if (a[i] == 0) break;
+    sum += a[i];
+}
+» continue skips to the next round; break leaves the loop.
+
+§ Functions
+¶ Define a function | function return void prototype
+int add(int a, int b);        // declaration (prototype)
+
+int add(int a, int b) {
+    return a + b;
+}
+» Declare a function before using it, often in a header file.
+
+¶ Change the caller's variable | pointer parameter & out
+void add_bonus(int *score) { *score += 10; }
+
+int s = 5;
+add_bonus(&s);   // s is now 15
+» C passes copies; pass an address (&s) to let a function change the original.
+
+¶ Pass an array | array parameter length
+double average(const double *values, size_t count) {
+    double sum = 0;
+    for (size_t i = 0; i < count; i++) sum += values[i];
+    return count ? sum / count : 0;
+}
+» A function can't tell an array's length, so pass it too.
+
+¶ Function pointers | function pointer callback qsort
+int compare_ints(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+qsort(nums, count, sizeof nums[0], compare_ints);
+» Pass a function to another function, like a sort's comparison.
+
+§ Arrays and memory
+¶ Arrays | array index length sizeof
+int scores[5] = {90, 85, 70};    // the rest are 0
+size_t count = sizeof scores / sizeof scores[0];
+scores[0] = 100;
+» Indexes start at 0. C doesn't check them, so stay inside the array.
+
+¶ 2D arrays | 2d array grid matrix
+int grid[3][4] = {0};
+grid[1][2] = 7;
+» Rows first, then columns.
+
+¶ Allocate memory | malloc calloc free heap dynamic
+#include <stdlib.h>
+int *data = malloc(100 * sizeof *data);
+if (!data) { /* out of memory */ }
+// ... use data[0] … data[99] ...
+free(data);
+» malloc gets memory while the program runs. Every malloc needs exactly one free.
+
+¶ Grow memory | realloc resize grow
+int *bigger = realloc(data, 200 * sizeof *data);
+if (bigger) data = bigger;
+» realloc resizes a block. Keep the old pointer until you know it worked.
+
+¶ Pointers | pointer address * & null
+int x = 5;
+int *p = &x;   // p holds x's address
+*p = 6;        // x is now 6
+if (p != NULL) { }
+» & takes an address and * follows a pointer.
+
+¶ Copy and fill memory | memcpy memset memmove
+#include <string.h>
+memcpy(dst, src, n * sizeof *src);
+memset(buf, 0, sizeof buf);
+» memcpy copies bytes; memset fills them. Use memmove when the areas overlap.
+
+§ Structs
+¶ Struct | struct typedef record fields
+typedef struct {
+    double x, y;
+} Point;
+
+Point p = {.x = 3, .y = 4};
+p.x += 1;
+» typedef lets you write Point instead of struct Point.
+
+¶ Struct pointers | struct pointer -> arrow
+void move(Point *p, double dx) {
+    p->x += dx;     // same as (*p).x += dx
+}
+» -> reaches a field through a pointer.
+
+¶ Enums | enum constants options
+typedef enum { RED, GREEN, BLUE } Color;
+Color c = GREEN;
+» Named whole-number constants.
+
+§ Errors
+¶ Check results | errno perror error return
+#include <stdio.h>
+#include <errno.h>
+FILE *f = fopen("notes.txt", "r");
+if (!f) {
+    perror("Could not open notes.txt");
+    return 1;
+}
+» Functions report failure by their return value. perror prints the reason.
+
+¶ Assertions | assert debug check
+#include <assert.h>
+assert(count <= capacity);
+» Stops the program when the condition is false (skipped when NDEBUG is defined).
+
+¶ Print errors | stderr fprintf error output
+fprintf(stderr, "Error: %s\n", message);
+» stderr is the error output, apart from normal output.
+
+§ Files
+¶ Read a file line by line | fopen fgets file read lines
+#include <stdio.h>
+FILE *f = fopen("data.txt", "r");
+char line[256];
+while (fgets(line, sizeof line, f)) {
+    printf("%s", line);
+}
+fclose(f);
+» fgets reads up to one line at a time. Always fclose when done.
+
+¶ Write a file | fopen fprintf write append
+FILE *out = fopen("out.txt", "w");   // "a" adds to the end
+fprintf(out, "Score: %d\n", score);
+fclose(out);
+» "w" replaces the file, "a" appends.
+
+¶ Binary files | fread fwrite binary rb wb
+FILE *f = fopen("data.bin", "wb");
+fwrite(values, sizeof values[0], count, f);
+fclose(f);
+» fread and fwrite move raw bytes. Use "rb" and "wb" for binary files.
+
+§ Math and random
+¶ Math | math sqrt pow fabs floor ceil
+#include <math.h>
+double r = sqrt(16.0);
+double p = pow(2.0, 10);
+double a = fabs(-3.5);
+double down = floor(2.7), up = ceil(2.1);
+» On Linux and macOS, add -lm when compiling to link the math library.
+
+¶ Division | division % remainder integer
+int q = 7 / 2;      // 3
+int r = 7 % 2;      // 1
+double d = 7 / 2.0; // 3.5
+» Dividing two ints drops the fraction.
+
+¶ Random numbers | rand srand random dice
+#include <stdlib.h>
+#include <time.h>
+srand((unsigned)time(NULL));   // once, at the start
+int roll = rand() % 6 + 1;     // 1 to 6
+» Fine for games. Not suitable for passwords or security.
+
+§ Time
+¶ Measure time and dates | time clock elapsed strftime
+#include <time.h>
+clock_t start = clock();
+work();
+double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+time_t now = time(NULL);
+char buf[32];
+strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", localtime(&now));
+» clock measures processor time; time and strftime give the date.
+
+§ Organize your code
+¶ Header files | header include guard .h
+// shapes.h
+#ifndef SHAPES_H
+#define SHAPES_H
+double area(double w, double h);
+#endif
+
+// shapes.c
+#include "shapes.h"
+double area(double w, double h) { return w * h; }
+» Declarations go in .h files; code goes in .c files. The #ifndef lines stop double includes.
+
+¶ Static and extern | static extern global scope
+static int hits = 0;        // only visible in this file
+extern int total_score;     // defined in another file
+» static hides a global from other files; extern uses one defined elsewhere.
+
+§ Build and run
+¶ Compile with GCC or Clang | gcc clang compile build [terminal]
+gcc -std=c17 -Wall -Wextra -O2 main.c -o app -lm
+» -Wall and -Wextra show helpful warnings, -O2 makes it fast. Enterprise's Build button does this for you.
+
+¶ Compile several files | multiple files link [terminal]
+gcc -Wall -O2 main.c shapes.c -o app -lm
+» List every .c file.
+
+¶ Debug build | debug -g gdb sanitizer [terminal]
+gcc -g -O0 -fsanitize=address,undefined main.c -o app
+» -g adds debug info; the sanitizers catch memory mistakes while it runs.
+
+¶ Compile with Visual Studio | cl msvc windows [terminal]
+cl /W4 /O2 main.c /Fe:app.exe
+» Run this in a "Developer Command Prompt for Visual Studio".
+
+¶ Makefile | make makefile build rules
+app: main.c shapes.c
+	cc -Wall -O2 -o app main.c shapes.c -lm
+
+clean:
+	rm -f app
+» Save as Makefile and run make. Recipe lines must start with a tab.

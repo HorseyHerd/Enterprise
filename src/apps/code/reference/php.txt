@@ -1,0 +1,190 @@
+§ Start here
+¶ A complete script | hello world php tag start
+<?php
+echo "Hello, world!\n";
+» PHP code goes after <?php. In a web page, PHP's output becomes the page.
+
+¶ Print values | echo print printf var_dump output
+echo "Score: $score\n";
+echo "Total: {$order['total']}\n";
+printf("%s has %.2f points\n", $name, $points);
+var_dump($value);      // shows type and value, for debugging
+print_r($list);        // readable view of arrays
+» Double quotes put variables into text; single quotes don't.
+
+¶ Read input | readline stdin input cli
+$name = readline("Your name: ");
+$age = (int) trim(fgets(STDIN));
+» For command-line scripts. Web pages read input from forms ($_POST, $_GET).
+
+¶ Comments | comment phpdoc
+// A comment
+# Also a comment
+/** @param int $a  PHPDoc describes the function below */
+function add(int $a, int $b): int { return $a + $b; }
+» PHPDoc comments help editors understand your code.
+
+§ Variables and types
+¶ Variables and types | variable $ int float string bool null
+$count = 0;
+$price = 9.99;
+$name = "Ada";
+$ready = true;
+$nothing = null;
+» Variables start with $. Their type comes from the value.
+
+¶ Convert types | intval cast convert string number
+$n = (int) "42";
+$f = (float) "2.5";
+$s = (string) 99;
+$isNumber = is_numeric("3.14");
+» Casts like (int) change a value's type.
+
+¶ Constants | const define constant
+const MAX_PLAYERS = 4;
+define('APP_NAME', 'Enterprise demo');
+» Constants have no $ and can't change.
+
+§ Text
+¶ Strings | strlen str_contains substr strtoupper str_replace explode implode
+$n = strlen($s);
+$has = str_contains($s, "cat");
+$part = substr($s, 2, 3);
+$loud = strtoupper($s);
+$fixed = str_replace("cat", "dog", $s);
+$parts = explode(",", "a,b,c");
+$csv = implode(", ", $parts);
+» explode splits text into an array; implode joins an array into text.
+
+¶ Escape text for web pages | htmlspecialchars xss escape security
+echo htmlspecialchars($userInput, ENT_QUOTES, 'UTF-8');
+» Always escape text from users before putting it in a page.
+
+§ Decisions and loops
+¶ If and match | if elseif else match switch
+if ($score >= 90) {
+    $grade = 'A';
+} elseif ($score >= 80) {
+    $grade = 'B';
+} else {
+    $grade = 'C';
+}
+$size = match (true) {
+    $n < 10 => 'small',
+    $n < 100 => 'medium',
+    default => 'large',
+};
+» match compares strictly and returns a value.
+
+¶ Loops | for foreach while loop
+for ($i = 0; $i < 10; $i++) { }
+foreach ($names as $name) { echo $name, "\n"; }
+foreach ($ages as $name => $age) { echo "$name: $age\n"; }
+while ($lives > 0) { $lives--; }
+» foreach walks arrays, with or without keys.
+
+§ Functions
+¶ Functions | function return type default
+function greet(string $name = "friend"): string {
+    return "Hi, $name!";
+}
+echo greet(name: "Ada");
+» Types are optional but help catch mistakes. Arguments can be named.
+
+¶ Arrow functions and closures | fn closure anonymous callback
+$square = fn($x) => $x * $x;
+$evens = array_filter($nums, fn($n) => $n % 2 === 0);
+» fn(…) => … is a short function that can use variables around it.
+
+§ Arrays
+¶ Arrays | array list push count
+$nums = [3, 1, 2];
+$nums[] = 4;               // add to the end
+$count = count($nums);
+$last = array_pop($nums);
+$has = in_array(3, $nums, true);
+» PHP arrays are lists and dictionaries at the same time.
+
+¶ Key-value arrays | associative array key value isset
+$ages = ['Ada' => 36, 'Alan' => 41];
+$ages['Grace'] = 85;
+$age = $ages['Bob'] ?? 0;
+unset($ages['Ada']);
+» ?? gives a fallback when a key is missing.
+
+¶ Sort and transform | sort usort array_map array_sum
+sort($nums);
+usort($people, fn($a, $b) => $a['age'] <=> $b['age']);
+$doubled = array_map(fn($n) => $n * 2, $nums);
+$total = array_sum($nums);
+» <=> compares two values (-1, 0 or 1), handy for sorting.
+
+§ Classes
+¶ Classes | class constructor property method
+class Player {
+    public function __construct(
+        public string $name,
+        private int $score = 0,
+    ) {}
+
+    public function addPoints(int $n): void { $this->score += $n; }
+}
+$p = new Player("Ada");
+» Constructor parameters with public or private become properties.
+
+¶ Interfaces, inheritance and enums | interface extends implements enum
+interface Shape { public function area(): float; }
+class Circle implements Shape {
+    public function __construct(private float $r) {}
+    public function area(): float { return M_PI * $this->r ** 2; }
+}
+enum Suit: string { case Hearts = 'H'; case Spades = 'S'; }
+» Interfaces list required methods; enums list fixed choices.
+
+§ Errors
+¶ Try and catch | try catch finally throw exception
+try {
+    $data = json_decode($text, flags: JSON_THROW_ON_ERROR);
+} catch (JsonException $e) {
+    echo "Bad JSON: ", $e->getMessage();
+}
+» throw new Exception("message") raises an error.
+
+§ Files and web
+¶ Read and write files | file_get_contents file_put_contents file
+$text = file_get_contents("notes.txt");
+file_put_contents("out.txt", "Hello\n");
+file_put_contents("log.txt", "more\n", FILE_APPEND);
+$lines = file("data.txt", FILE_IGNORE_NEW_LINES);
+» Whole files in one line.
+
+¶ JSON | json encode decode
+$json = json_encode(['name' => 'Ada'], JSON_PRETTY_PRINT);
+$data = json_decode($json, true);    // true: arrays instead of objects
+» Converts between PHP arrays and JSON text.
+
+¶ Form data and database | post get pdo database sql query
+$name = $_POST['name'] ?? '';
+$db = new PDO('sqlite:app.db');
+$stmt = $db->prepare('SELECT * FROM users WHERE name = ?');
+$stmt->execute([$name]);
+$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+» Prepared statements keep user input out of the SQL, which stops SQL injection.
+
+¶ Random and time | random_int date time
+$roll = random_int(1, 6);
+echo date('Y-m-d H:i');
+» random_int is safe for security uses too.
+
+§ Build and run
+¶ Run a script | php run cli [terminal]
+php main.php
+» Runs a PHP file. Enterprise's Run button does this for you.
+
+¶ Built-in web server | php server serve [terminal]
+php -S localhost:8000
+» Serves the current folder at http://localhost:8000 for testing.
+
+¶ Install packages | composer require package [terminal]
+composer require monolog/monolog
+» Composer downloads libraries into vendor/.

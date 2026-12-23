@@ -1,0 +1,495 @@
+§ Start here
+¶ A complete program | main hello world start entry
+fn main() {
+    println!("Hello, world!");
+}
+» Every Rust program starts in main. println! prints a line (the ! means it's a macro).
+
+¶ Print values | println print format debug {:?}
+println!("{} has {} points", name, points);
+println!("{name} has {points:.2} points");   // names inside the braces
+println!("{:?}", list);                       // debug view of a value
+eprintln!("Something went wrong");            // to the error output
+» {} shows a value, {:?} shows its debug form, {:.2} rounds to 2 decimals.
+
+¶ Build text without printing | format string
+let msg = format!("{}-{}", year, month);
+» format! works like println! but returns a String.
+
+¶ Read input | stdin read_line input keyboard
+use std::io;
+
+let mut line = String::new();
+io::stdin().read_line(&mut line).expect("could not read");
+let age: u32 = line.trim().parse().expect("not a number");
+» read_line adds the text to a String. trim() removes the newline before parsing.
+
+¶ Comments | comment doc ///
+// A normal comment
+/// A doc comment: shows up in generated documentation
+fn area(r: f64) -> f64 { 3.14159 * r * r }
+» /// comments describe the item below them and appear in cargo doc.
+
+§ Variables and types
+¶ Variables | let mut variable immutable shadow
+let count = 5;           // can't change
+let mut score = 0;       // can change
+score += 10;
+let count = count * 2;   // a new variable that hides the old one
+» Variables can't change unless you write mut.
+
+¶ Number and other types | i32 u64 f64 usize bool char types
+let a: i32 = -42;        // whole numbers: i8 … i128, u8 … u128
+let big: u64 = 9_000_000_000;
+let x: f64 = 1.5;        // decimals: f32, f64
+let n: usize = items.len();
+let ok: bool = true;
+let c: char = 'é';
+» i types can be negative, u types can't. usize is for sizes and indexes.
+
+¶ Constants | const static constant
+const MAX_PLAYERS: u32 = 4;
+static GREETING: &str = "Hello";
+» Constants need a type and are written in CAPITALS.
+
+¶ Convert numbers | as convert cast into try_from parse
+let whole = 3.7_f64 as i32;            // 3
+let wide: i64 = 5_i32.into();          // safe widening
+let small = u8::try_from(300_i32);     // Err: doesn't fit
+let n: i32 = "42".parse().unwrap();
+let s = 99.to_string();
+» as converts quickly (and can cut values). try_from reports values that don't fit.
+
+¶ Tuples and arrays | tuple array fixed
+let point = (3, 4);
+let (x, y) = point;
+let rgb = [255, 128, 0];
+let zeros = [0; 10];     // ten zeros
+» Tuples group different types; arrays have a fixed length.
+
+§ Text (strings)
+¶ String and &str | String str text owned borrowed
+let name: &str = "Ada";           // borrowed text
+let mut owned = String::from("Ada");
+owned.push_str(" Lovelace");
+owned.push('!');
+» String owns its text and can grow. &str is a view of text owned elsewhere.
+
+¶ Join strings | concat join + format
+let full = first.to_string() + " " + last;
+let full = format!("{first} {last}");
+let csv = vec!["a", "b", "c"].join(",");
+» format! is the easiest way to combine values into text.
+
+¶ Length, find and slices | len contains find slice substring
+let n = s.len();                  // in bytes
+let chars = s.chars().count();    // in characters
+if s.contains("cat") { }
+if let Some(pos) = s.find("cat") { let rest = &s[pos..]; }
+» Slices like &s[0..5] work on byte positions.
+
+¶ Split, trim and case | split trim lines upper lower starts_with
+for word in s.split_whitespace() { }
+let parts: Vec<&str> = s.split(',').collect();
+let clean = s.trim();
+let loud = s.to_uppercase();
+let ok = s.starts_with("http") && s.ends_with(".rs");
+» split gives an iterator; collect() turns it into a Vec.
+
+¶ Replace | replace change
+let fixed = s.replace("cat", "dog");
+» Returns a new String with every match replaced.
+
+¶ Loop over characters | chars char_indices bytes
+for (i, c) in s.char_indices() {
+    println!("{i}: {c}");
+}
+» chars() walks the text one character at a time.
+
+§ Decisions and loops
+¶ If and else | if else condition expression
+let grade = if score >= 90 { 'A' } else if score >= 80 { 'B' } else { 'C' };
+» if is an expression: it can produce a value.
+
+¶ Match | match switch pattern case
+match number {
+    0 => println!("zero"),
+    1 | 2 => println!("one or two"),
+    3..=9 => println!("a few"),
+    _ => println!("lots"),
+}
+» match must cover every case. _ catches everything else.
+
+¶ If let | if let Some option pattern
+if let Some(user) = find_user(id) {
+    println!("Found {}", user.name);
+}
+» Runs the block only when the value matches the pattern.
+
+¶ Loops | for while loop range repeat
+for i in 0..10 { }          // 0 to 9
+for i in (1..=3).rev() { }  // 3, 2, 1
+while lives > 0 { lives -= 1; }
+let found = loop {
+    if ready() { break 42; }
+};
+» loop repeats until break, and break can return a value.
+
+¶ Loop over items | iter for each enumerate
+for item in &items { println!("{item}"); }
+for (i, item) in items.iter().enumerate() { }
+for item in items.iter_mut() { *item += 1; }
+» &items borrows the list; iter_mut() lets you change each item.
+
+¶ Break and continue | break continue label
+'outer: for row in 0..10 {
+    for col in 0..10 {
+        if col > row { continue 'outer; }
+        if row == 5 { break 'outer; }
+    }
+}
+» Labels like 'outer let you leave or skip an outer loop.
+
+§ Functions and closures
+¶ Define a function | fn function return
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+» The last expression without a ; is the return value.
+
+¶ Borrowing parameters | borrow reference & &mut ownership
+fn print_name(name: &str) { println!("{name}"); }
+fn add_bonus(score: &mut u32) { *score += 10; }
+
+let mut s = 5;
+add_bonus(&mut s);
+» & lends a value without giving it away; &mut lends it so it can be changed.
+
+¶ Closures | closure lambda anonymous |x|
+let square = |x: i32| x * x;
+let factor = 3;
+let times = move |x: i32| x * factor;
+println!("{}", square(4));
+» Small functions written with |args|. move makes the closure own what it uses.
+
+¶ Generic functions | generic trait bound T where
+fn biggest<T: PartialOrd + Copy>(items: &[T]) -> T {
+    let mut max = items[0];
+    for &x in items { if x > max { max = x; } }
+    max
+}
+» T stands for any type that has the listed abilities (traits).
+
+§ Collections
+¶ Vec (a list that grows) | vec list array push pop
+let mut nums = vec![3, 1, 2];
+nums.push(4);
+let first = nums[0];
+let maybe = nums.get(10);    // None instead of a crash
+nums.pop();
+nums.insert(0, 99);
+nums.remove(0);
+» Vec is the everyday growable list.
+
+¶ Sort and search | sort sort_by dedup contains binary_search
+nums.sort();
+nums.sort_by(|a, b| b.cmp(a));           // big to small
+people.sort_by_key(|p| p.age);
+let has = nums.contains(&3);
+nums.dedup();                             // removes repeats next to each other
+» sort_by_key sorts by one field. Floats need sort_by with partial_cmp.
+
+¶ Iterator chains | iter map filter sum collect fold
+let total: i32 = nums.iter().sum();
+let evens: Vec<i32> = nums.iter().filter(|&&n| n % 2 == 0).cloned().collect();
+let doubled: Vec<i32> = nums.iter().map(|n| n * 2).collect();
+let biggest = nums.iter().max();
+» Chain steps together; collect() gathers the results.
+
+¶ HashMap (key → value) | hashmap map dictionary key value entry
+use std::collections::HashMap;
+
+let mut ages = HashMap::new();
+ages.insert("Ada", 36);
+if let Some(age) = ages.get("Ada") { println!("{age}"); }
+*ages.entry("Bob").or_insert(0) += 1;
+for (name, age) in &ages { }
+» entry().or_insert() adds a default when a key is missing; great for counting.
+
+¶ HashSet (each value once) | hashset set unique btreeset
+use std::collections::HashSet;
+
+let mut seen = HashSet::new();
+seen.insert(3);
+let is_new = seen.insert(3);   // false: it was already there
+» A set keeps values once. BTreeSet keeps them sorted.
+
+¶ Option: a value that may be missing | option some none unwrap_or
+let maybe: Option<i32> = nums.first().copied();
+let value = maybe.unwrap_or(0);
+match maybe {
+    Some(n) => println!("{n}"),
+    None => println!("empty"),
+}
+» Rust has no null. Option is either Some(value) or None.
+
+§ Structs, enums and traits
+¶ Struct with methods | struct impl method self new
+struct Counter { value: u32 }
+
+impl Counter {
+    fn new() -> Self { Counter { value: 0 } }
+    fn add(&mut self) { self.value += 1; }
+    fn value(&self) -> u32 { self.value }
+}
+
+let mut c = Counter::new();
+c.add();
+» impl holds the methods. &self reads the struct; &mut self changes it.
+
+¶ Derive common abilities | derive Debug Clone PartialEq Default
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Point { x: f64, y: f64 }
+
+let p = Point { x: 1.0, ..Default::default() };
+println!("{p:?}");
+» derive writes printing, copying, comparing and defaults for you.
+
+¶ Enums with data | enum variant data match
+enum Shape {
+    Circle(f64),
+    Rect { w: f64, h: f64 },
+}
+
+fn area(s: &Shape) -> f64 {
+    match s {
+        Shape::Circle(r) => 3.14159 * r * r,
+        Shape::Rect { w, h } => w * h,
+    }
+}
+» Each variant can carry its own data.
+
+¶ Traits | trait interface impl dyn
+trait Speak {
+    fn speak(&self) -> String;
+}
+
+struct Dog;
+impl Speak for Dog {
+    fn speak(&self) -> String { "Woof".into() }
+}
+
+let animals: Vec<Box<dyn Speak>> = vec![Box::new(Dog)];
+» A trait lists methods a type promises to have, like an interface.
+
+¶ Display your type | Display fmt print impl
+use std::fmt;
+
+impl fmt::Display for Point {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "({}, {})", self.x, self.y)
+    }
+}
+» Lets println!("{}", p) show your type nicely.
+
+§ Errors
+¶ Result and ? | result error ? propagate
+use std::fs;
+use std::io;
+
+fn read_config() -> Result<String, io::Error> {
+    let text = fs::read_to_string("config.txt")?;
+    Ok(text)
+}
+» Result is Ok(value) or Err(error). ? returns the error to the caller.
+
+¶ Handle a Result | match unwrap expect unwrap_or_else
+match "42".parse::<i32>() {
+    Ok(n) => println!("{n}"),
+    Err(e) => eprintln!("Bad number: {e}"),
+}
+let n: i32 = "42".parse().expect("should be a number");
+» expect stops the program with your message if it fails. Use it when failure is a bug.
+
+¶ Any error in main | Box dyn Error main result
+use std::error::Error;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let text = std::fs::read_to_string("data.txt")?;
+    println!("{}", text.len());
+    Ok(())
+}
+» With this, ? works in main for many kinds of errors.
+
+¶ Stop with an error | panic unreachable todo
+if index >= len { panic!("index {index} is out of range"); }
+todo!("finish this later");
+» panic! stops the program. todo! marks code you haven't written yet.
+
+§ Files
+¶ Read a file | read_to_string fs file text
+use std::fs;
+
+let text = fs::read_to_string("notes.txt")?;
+» Reads the whole file into a String.
+
+¶ Read line by line | BufReader lines file
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+
+let file = File::open("data.txt")?;
+for line in BufReader::new(file).lines() {
+    println!("{}", line?);
+}
+» BufReader reads big files efficiently, one line at a time.
+
+¶ Write a file | write fs create append
+use std::fs;
+use std::io::Write;
+
+fs::write("out.txt", "Hello\n")?;
+let mut log = fs::OpenOptions::new().append(true).create(true).open("log.txt")?;
+writeln!(log, "one more line")?;
+» fs::write replaces the file; OpenOptions can add to the end.
+
+¶ Folders | create_dir_all read_dir exists path folder
+use std::fs;
+use std::path::Path;
+
+fs::create_dir_all("out/images")?;
+for entry in fs::read_dir(".")? {
+    println!("{}", entry?.path().display());
+}
+let exists = Path::new("out").exists();
+» Create, list and check folders.
+
+§ Math and random
+¶ Math | sqrt pow abs min max clamp math
+let r = 16.0_f64.sqrt();
+let p = 2_i32.pow(10);
+let a = (-3.5_f64).abs();
+let safe = value.clamp(0, 100);
+let biggest = a.max(b);
+» Math is done with methods on the number itself.
+
+¶ Division and overflow | division % checked wrapping overflow
+let q = 7 / 2;                  // 3
+let r = 7 % 2;                  // 1
+let sum = 250_u8.checked_add(10);   // None: too big for u8
+let wrap = 250_u8.wrapping_add(10); // 4
+» Whole-number division drops the fraction. checked_ methods catch overflow.
+
+¶ Random numbers | rand random crate dice
+// Add to Cargo.toml: rand = "0.8"
+use rand::Rng;
+
+let mut rng = rand::thread_rng();
+let roll = rng.gen_range(1..=6);
+» Random numbers come from the rand crate (run: cargo add rand@0.8).
+
+§ Time
+¶ Measure time and wait | Instant Duration sleep elapsed timer
+use std::time::{Duration, Instant};
+use std::thread;
+
+let start = Instant::now();
+thread::sleep(Duration::from_millis(500));
+println!("took {:?}", start.elapsed());
+» Instant measures elapsed time; sleep pauses the thread.
+
+§ Memory and smart pointers
+¶ Box, Rc and RefCell | box rc refcell shared pointer heap
+use std::cell::RefCell;
+use std::rc::Rc;
+
+let big = Box::new([0u8; 1024]);           // on the heap
+let shared = Rc::new(RefCell::new(vec![1, 2]));
+let other = Rc::clone(&shared);
+other.borrow_mut().push(3);
+» Box puts a value on the heap. Rc shares it between owners; RefCell allows changes through shared access.
+
+¶ Clone and move | clone move ownership copy
+let a = String::from("hi");
+let b = a.clone();   // a full copy: both still usable
+let c = a;           // a moves into c and can't be used anymore
+» Each value has one owner. clone() makes a copy when you need two.
+
+¶ Lifetimes | lifetime 'a borrow reference
+fn longest<'a>(x: &'a str, y: &'a str) -> &'a str {
+    if x.len() > y.len() { x } else { y }
+}
+» 'a tells Rust the returned reference lives as long as both inputs.
+
+§ Threads
+¶ Start threads | thread spawn join concurrency
+use std::thread;
+
+let handle = thread::spawn(|| {
+    println!("working in the background");
+});
+handle.join().unwrap();
+» spawn runs a closure on a new thread; join waits for it.
+
+¶ Share data between threads | Arc Mutex lock shared
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+let counter = Arc::new(Mutex::new(0));
+let c = Arc::clone(&counter);
+thread::spawn(move || { *c.lock().unwrap() += 1; }).join().unwrap();
+» Arc shares a value between threads; Mutex lets one thread change it at a time.
+
+¶ Send messages between threads | channel mpsc send recv
+use std::sync::mpsc;
+use std::thread;
+
+let (tx, rx) = mpsc::channel();
+thread::spawn(move || { tx.send("done").unwrap(); });
+println!("{}", rx.recv().unwrap());
+» A channel passes values from one thread to another.
+
+§ Modules and crates
+¶ Modules | mod pub use module
+mod shapes {
+    pub fn area(w: f64, h: f64) -> f64 { w * h }
+}
+
+use shapes::area;
+» pub makes an item visible outside its module. Put a module in shapes.rs with mod shapes; in main.rs.
+
+¶ Add a crate (library) | cargo add dependency crate install [terminal]
+cargo add serde --features derive
+» Adds a library from crates.io to Cargo.toml.
+
+¶ New project | cargo new project create [terminal]
+cargo new my_app
+» Makes a folder with Cargo.toml and src/main.rs.
+
+§ Build and run
+¶ Run a project | cargo run [terminal]
+cargo run
+» Builds and runs the project in the current folder.
+
+¶ Build a fast release | cargo build release optimize [terminal]
+cargo build --release
+» The program goes to target/release. Enterprise's Build button does this for you.
+
+¶ Check, test and tidy | cargo check test clippy fmt [terminal]
+cargo check && cargo test && cargo fmt
+» check finds errors quickly, test runs your tests and fmt formats the code.
+
+¶ Compile one file | rustc compile single file [terminal]
+rustc -O main.rs
+» Compiles a single file without Cargo.
+
+¶ A test | test #[test] assert_eq unit
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds() {
+        assert_eq!(add(2, 3), 5);
+    }
+}
+» cargo test runs every function marked #[test].

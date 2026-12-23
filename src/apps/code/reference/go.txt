@@ -1,0 +1,490 @@
+§ Start here
+¶ A complete program | main hello world package start entry
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("Hello, world!")
+}
+» Every program has package main and starts in func main.
+
+¶ Print text and values | println printf print fmt output
+import "fmt"
+fmt.Println("Score:", score)
+fmt.Printf("%s has %.2f points\n", name, points)
+fmt.Printf("%v %+v %T\n", value, value, value)
+» Printf fills %s (text), %d (whole number), %.2f (2 decimals), %v (any value) and %T (its type).
+
+¶ Build text without printing | sprintf format string
+import "fmt"
+msg := fmt.Sprintf("%d-%02d", year, month)
+» Sprintf works like Printf but returns the text.
+
+¶ Read input | bufio scanner stdin input read
+import (
+	"bufio"
+	"os"
+)
+reader := bufio.NewScanner(os.Stdin)
+fmt.Print("Your name: ")
+reader.Scan()
+name := reader.Text()
+» Scan reads one line; Text returns it without the newline.
+
+¶ Comments | comment doc
+// A comment to the end of the line
+/* A comment over
+   several lines */
+
+// Add returns the sum of a and b. (A doc comment starts with the name.)
+func Add(a, b int) int { return a + b }
+» A comment right above a function documents it.
+
+§ Variables and types
+¶ Variables | var := variable declare
+var count int          // starts at 0
+name := "Ada"          // type worked out from the value
+x, y := 1, 2
+var price float64 = 9.99
+» := declares and sets a variable in one go (inside functions only).
+
+¶ Basic types | int int64 float64 string bool byte rune types
+var a int = -42
+var big int64 = 9_000_000_000
+var f float64 = 1.5
+var ok bool = true
+var b byte = 'A'      // a single byte
+var r rune = 'é'      // a single character
+» Every type has a zero value: 0, "", false or nil.
+
+¶ Constants and iota | const iota constant enum
+const MaxPlayers = 4
+
+const (
+	Red = iota   // 0
+	Green        // 1
+	Blue         // 2
+)
+» iota counts up inside a const block, handy for lists of options.
+
+¶ Convert between types | convert strconv atoi itoa parsefloat cast
+import "strconv"
+n, err := strconv.Atoi("42")
+f, err := strconv.ParseFloat("2.5", 64)
+s := strconv.Itoa(99)
+whole := int(3.7)        // 3
+ratio := float64(a) / float64(b)
+» Go never converts types silently: write the conversion yourself.
+
+§ Text (strings)
+¶ Join strings | concat + join builder
+import "strings"
+full := first + " " + last
+csv := strings.Join([]string{"a", "b", "c"}, ",")
+var sb strings.Builder
+sb.WriteString("fast ")
+sb.WriteString("building")
+result := sb.String()
+» strings.Builder is the fast way to build text in a loop.
+
+¶ Length, find and cut | len contains index slice substring
+import "strings"
+n := len(s)                          // in bytes
+has := strings.Contains(s, "cat")
+pos := strings.Index(s, "cat")       // -1 when missing
+part := s[2:5]
+» Slicing works on byte positions. Use []rune(s) to work with characters.
+
+¶ Split, trim and case | split fields trim upper lower replace hasprefix
+import "strings"
+parts := strings.Split("a,b,c", ",")
+words := strings.Fields("  a b  c ")
+clean := strings.TrimSpace(s)
+loud := strings.ToUpper(s)
+fixed := strings.ReplaceAll(s, "cat", "dog")
+web := strings.HasPrefix(s, "http")
+» The strings package has the everyday text tools.
+
+¶ Loop over characters | range rune characters
+for i, r := range "héllo" {
+	fmt.Println(i, string(r))
+}
+» range over a string gives each character (rune) and its byte position.
+
+§ Decisions and loops
+¶ If and else | if else condition
+if score >= 90 {
+	grade = "A"
+} else if score >= 80 {
+	grade = "B"
+} else {
+	grade = "C"
+}
+» No parentheses around the condition, but braces are required.
+
+¶ If with a short statement | if err init statement
+if n, err := strconv.Atoi(text); err == nil {
+	fmt.Println("number", n)
+}
+» The part before ; runs first; its variables only exist inside the if.
+
+¶ Switch | switch case default fallthrough
+switch day {
+case "Sat", "Sun":
+	fmt.Println("weekend")
+default:
+	fmt.Println("weekday")
+}
+» Cases don't fall through to the next one, so no break is needed.
+
+¶ For loops | for loop while repeat range
+for i := 0; i < 10; i++ { }
+for lives > 0 { lives-- }     // like while
+for { break }                 // forever until break
+for i := range 5 { }          // 0 to 4 (Go 1.22)
+» for is Go's only loop, and it covers every kind.
+
+¶ Loop over items | range slice map each
+for i, name := range names {
+	fmt.Println(i, name)
+}
+for _, name := range names { }
+» range gives the index and the value. _ ignores what you don't need.
+
+§ Functions
+¶ Define a function | func function return
+func add(a, b int) int {
+	return a + b
+}
+» Parameter types come after the names.
+
+¶ Return several values | multiple return values error
+func divide(a, b float64) (float64, error) {
+	if b == 0 {
+		return 0, errors.New("division by zero")
+	}
+	return a / b, nil
+}
+
+result, err := divide(10, 2)
+» Functions often return a result and an error.
+
+¶ Any number of arguments | variadic ... arguments
+func sum(nums ...int) int {
+	total := 0
+	for _, n := range nums {
+		total += n
+	}
+	return total
+}
+
+sum(1, 2, 3)
+sum(list...)
+» ...int collects any number of values into a slice.
+
+¶ Function values and closures | closure anonymous func literal
+square := func(x int) int { return x * x }
+counter := func() func() int {
+	n := 0
+	return func() int { n++; return n }
+}()
+» Functions are values. A closure remembers the variables around it.
+
+¶ Defer | defer cleanup close finally
+f, err := os.Open("notes.txt")
+if err != nil {
+	return err
+}
+defer f.Close()
+» defer runs a call when the function ends, perfect for cleanup.
+
+¶ Generics | generic type parameter constraints any comparable
+func Max[T int | float64 | string](a, b T) T {
+	if a > b {
+		return a
+	}
+	return b
+}
+» [T …] lets one function work with several types.
+
+§ Slices and maps
+¶ Slices (lists that grow) | slice append list array make
+nums := []int{3, 1, 2}
+nums = append(nums, 4)
+first := nums[0]
+n := len(nums)
+part := nums[1:3]
+empty := make([]string, 0, 10)   // room for 10 before growing
+» Always use the result of append: it may return a new slice.
+
+¶ Sort and search | sort slices contains index
+import "slices"
+slices.Sort(nums)
+slices.SortFunc(people, func(a, b Person) int { return a.Age - b.Age })
+has := slices.Contains(nums, 3)
+i := slices.Index(nums, 3)
+» The slices package (Go 1.21) sorts and searches.
+
+¶ Remove from a slice | delete remove slice
+import "slices"
+nums = slices.Delete(nums, 1, 2)   // remove index 1
+» Delete removes the items from index 1 up to (not including) 2.
+
+¶ Maps (key → value) | map dictionary key value delete
+ages := map[string]int{"Ada": 36}
+ages["Alan"] = 41
+age, ok := ages["Bob"]      // ok is false when missing
+delete(ages, "Ada")
+for name, age := range ages { fmt.Println(name, age) }
+» The ok value tells you if the key was there. Map order is random.
+
+¶ Sets with maps | set unique map struct{}
+seen := map[string]bool{}
+seen["x"] = true
+if seen["x"] { }
+» Go has no set type; a map to bool works as one.
+
+§ Structs and interfaces
+¶ Struct with methods | struct method receiver type
+type Player struct {
+	Name  string
+	Score int
+}
+
+func (p *Player) AddPoints(n int) { p.Score += n }
+
+p := &Player{Name: "Ada"}
+p.AddPoints(10)
+» A method has a receiver before its name. Use a pointer (*Player) to change the struct.
+
+¶ Constructor functions | new constructor factory
+func NewPlayer(name string) *Player {
+	return &Player{Name: name}
+}
+» Go has no constructors; a NewX function is the usual way to make one.
+
+¶ Interfaces | interface implement method
+type Shape interface {
+	Area() float64
+}
+
+type Circle struct{ R float64 }
+
+func (c Circle) Area() float64 { return math.Pi * c.R * c.R }
+
+var s Shape = Circle{R: 2}
+» A type implements an interface just by having its methods. No keyword needed.
+
+¶ Embedding | embed composition struct
+type Animal struct{ Name string }
+func (a Animal) Hello() string { return "I'm " + a.Name }
+
+type Dog struct {
+	Animal
+	Breed string
+}
+» Dog gets Animal's fields and methods by embedding it.
+
+¶ Type switches | type switch assertion any
+switch v := value.(type) {
+case int:
+	fmt.Println("int", v)
+case string:
+	fmt.Println("string", v)
+}
+» Checks what type a value really holds.
+
+¶ JSON tags | json struct tag marshal unmarshal
+import "encoding/json"
+type User struct {
+	Name string `json:"name"`
+	Age  int    `json:"age,omitempty"`
+}
+data, err := json.Marshal(User{Name: "Ada"})
+var u User
+err = json.Unmarshal(data, &u)
+» Tags choose the JSON names. Only fields starting with a capital letter are saved.
+
+§ Errors
+¶ Check errors | error if err nil handle
+f, err := os.Open("notes.txt")
+if err != nil {
+	log.Fatal(err)
+}
+» Go returns errors as values. Check them right after each call.
+
+¶ Make and wrap errors | errors new fmt errorf wrap %w
+import (
+	"errors"
+	"fmt"
+)
+var ErrNotFound = errors.New("not found")
+err := fmt.Errorf("loading %s: %w", name, ErrNotFound)
+if errors.Is(err, ErrNotFound) { }
+» %w wraps an error so errors.Is can still find the original.
+
+¶ Panic and recover | panic recover crash
+defer func() {
+	if r := recover(); r != nil {
+		fmt.Println("recovered:", r)
+	}
+}()
+panic("something went very wrong")
+» panic stops the program unless a deferred recover catches it. Use errors for normal failures.
+
+§ Files
+¶ Read and write a file | os readfile writefile file
+import "os"
+data, err := os.ReadFile("notes.txt")
+text := string(data)
+err = os.WriteFile("out.txt", []byte("Hello\n"), 0644)
+» ReadFile and WriteFile handle whole files. 0644 sets who may read and write.
+
+¶ Read line by line | bufio scanner lines file
+import (
+	"bufio"
+	"os"
+)
+f, _ := os.Open("data.txt")
+defer f.Close()
+sc := bufio.NewScanner(f)
+for sc.Scan() {
+	fmt.Println(sc.Text())
+}
+» The scanner reads one line at a time.
+
+¶ Folders and paths | mkdirall readdir filepath join folder
+import (
+	"os"
+	"path/filepath"
+)
+os.MkdirAll("out/images", 0755)
+entries, _ := os.ReadDir(".")
+for _, e := range entries { fmt.Println(e.Name()) }
+full := filepath.Join("out", "result.txt")
+» filepath.Join uses the right separator on every system.
+
+§ Math and random
+¶ Math | math sqrt pow abs floor max
+import "math"
+r := math.Sqrt(16)
+p := math.Pow(2, 10)
+a := math.Abs(-3.5)
+down := math.Floor(2.7)
+hi := max(a, b)     // built in since Go 1.21
+» The math package works with float64.
+
+¶ Random numbers | rand random intn dice
+import "math/rand/v2"
+roll := rand.IntN(6) + 1     // 1 to 6
+chance := rand.Float64()
+» math/rand/v2 (Go 1.22) needs no seeding. Use crypto/rand for passwords and keys.
+
+§ Time
+¶ Time, dates and waiting | time now sleep duration format since
+import "time"
+start := time.Now()
+time.Sleep(500 * time.Millisecond)
+fmt.Println("took", time.Since(start))
+fmt.Println(time.Now().Format("2006-01-02 15:04"))
+» Formats are written using the reference date 2006-01-02 15:04:05.
+
+§ Concurrency
+¶ Goroutines | goroutine go concurrency background
+go doWork()          // runs at the same time
+go func() {
+	fmt.Println("also running")
+}()
+» go starts a function in the background. It's cheap: you can run thousands.
+
+¶ Channels | channel chan send receive make
+results := make(chan int)
+go func() { results <- 42 }()
+value := <-results
+» Channels pass values between goroutines and wait until both sides are ready.
+
+¶ Wait for goroutines | waitgroup sync wait
+import "sync"
+var wg sync.WaitGroup
+for _, url := range urls {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		fetch(url)
+	}()
+}
+wg.Wait()
+» WaitGroup waits until every goroutine has called Done.
+
+¶ Protect shared data | mutex lock sync
+import "sync"
+var mu sync.Mutex
+mu.Lock()
+counter++
+mu.Unlock()
+» Only one goroutine at a time gets past Lock.
+
+¶ Select | select channel timeout
+select {
+case msg := <-messages:
+	fmt.Println(msg)
+case <-time.After(2 * time.Second):
+	fmt.Println("timed out")
+}
+» Waits for whichever channel is ready first.
+
+§ Web
+¶ A small web server | http server handlefunc listenandserve
+import (
+	"fmt"
+	"net/http"
+)
+http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Hello from Go!")
+})
+http.ListenAndServe(":8080", nil)
+» Serves pages at http://localhost:8080 using only the standard library.
+
+¶ Download a page | http get request
+import (
+	"io"
+	"net/http"
+)
+resp, err := http.Get("https://example.com")
+if err == nil {
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	fmt.Println(len(body))
+}
+» Always close the body when you're done with it.
+
+§ Modules and packages
+¶ Start a module | go mod init module [terminal]
+go mod init example.com/myapp
+» Makes go.mod, which names your module and lists its libraries.
+
+¶ Add a library | go get dependency package [terminal]
+go get github.com/google/uuid
+» Downloads a library and adds it to go.mod.
+
+¶ Tidy dependencies | go mod tidy [terminal]
+go mod tidy
+» Adds missing libraries and removes unused ones.
+
+§ Build and run
+¶ Run | go run [terminal]
+go run .
+» Compiles and runs the package in this folder.
+
+¶ Build a program | go build compile [terminal]
+go build -o myapp .
+» Makes a program file. Enterprise's Build button does this for you.
+
+¶ Build for another system | cross compile goos goarch windows linux mac [terminal]
+GOOS=windows GOARCH=amd64 go build -o myapp.exe .
+» Go can build for Windows, macOS and Linux from any of them. (In Windows PowerShell set $env:GOOS first.)
+
+¶ Test, format and check | go test fmt vet [terminal]
+go test ./... && go fmt ./... && go vet ./...
+» Runs tests (files ending in _test.go), formats code and looks for mistakes.

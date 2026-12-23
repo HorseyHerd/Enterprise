@@ -8,6 +8,8 @@ import { LANGS, langFromPath } from '../../core/runners.js';
 import { TEMPLATES } from './templates.js';
 import { lineDiff, renderDiff } from './diff.js';
 import { CODE_CSS } from './code-css.js';
+import { createCommandsPanel } from './commands-panel.js';
+import { REF_LANGS, refLangFor, loadReference, searchReference } from './reference/index.js';
 import { newApp, serializeApp, parseApp, describeApp } from './blocks/app-model.js';
 import { BLOCK_TEMPLATES } from './blocks/templates-blocks.js';
 import { LESSONS, lessonById } from './blocks/coach.js';
@@ -46,7 +48,7 @@ export default async function create(ctx) {
     CM.lineNumbers(), CM.highlightActiveLineGutter(), CM.highlightSpecialChars(), CM.history(), CM.foldGutter(), CM.drawSelection(), CM.dropCursor(), CM.EditorState.allowMultipleSelections.of(true),
     CM.indentOnInput(), CM.bracketMatching(), CM.closeBrackets(), CM.autocompletion(), CM.rectangularSelection(), CM.crosshairCursor(), CM.highlightActiveLine(), CM.highlightSelectionMatches(),
     CM.keymap.of([...CM.closeBracketsKeymap, ...CM.defaultKeymap, ...CM.searchKeymap, ...CM.historyKeymap, ...CM.foldKeymap, ...CM.completionKeymap, CM.indentWithTab,
-      { key: 'Mod-Enter', run: () => { run(); return true; } }, { key: 'Mod-s', run: () => { saveActive(); return true; } }]),
+      { key: 'Mod-Enter', run: () => { run(); return true; } }, { key: 'Mod-s', run: () => { saveActive(); return true; } }, { key: 'F1', run: () => { lookUp(); return true; } }]),
     CM.EditorView.updateListener.of((u) => { if (u.docChanged && current) { st.files[current] = u.state.doc.toString(); if (st.folder) dirty.add(current); else project.touch('code'); renderTabs(); livePreview(); } }),
     CM.EditorView.theme({ '&': { height: '100%', fontSize: '13.5px' }, '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' } }),
   ];
@@ -69,6 +71,7 @@ export default async function create(ctx) {
     if (s.doc.toString() !== (st.files[path] ?? '')) states.set(path, s.update({ changes: { from: 0, to: s.doc.length, insert: st.files[path] ?? '' } }).state);
     view.setState(states.get(path)); view.dispatch({ effects: themeC.reconfigure(themeExt()) });
     renderTabs(); renderTree(); renderStatus(); view.focus(); emptyEd.style.display = 'none';
+    cmds.followFile(path);
   }
   function closeFile(path) {
     dropBlockApp(path);
@@ -148,27 +151,78 @@ export default async function create(ctx) {
   const outPanel = h('div.code-bottom', outTabs, h('div.code-out-body', output, termBox));
   const runTarget = select({ options: [{ value: 'auto', label: 'Run: automatic' }, { value: 'browser', label: 'Run JS in sandbox' }, { value: 'node', label: 'Run JS with Node.js' }], value: st.runTarget, onChange: (v) => (st.runTarget = v), cls: 'code-target' });
   const statusEl = h('div.code-status');
+  const cmdsBtn = button({ icon: 'book-open', label: 'Commands', size: 'sm', title: 'Commands for this language: read, search and insert them (F1)', onClick: () => showCommands(cmds.el.style.display === 'none') });
   const side = h('aside.app-side.code-side',
     h('div.panel-head', h('span.grow', 'Files'), iconBtn('file-plus', 'New file', () => newFile()), iconBtn('folder-plus', 'New folder', () => newFolder()), iconBtn('ellipsis', 'More', (e) => dropdown(e.currentTarget, projectMenu()))),
     tree);
   const editorCol = h('div.code-editor-col', tabsBar, h('div.code-editor-wrap', editorHost, emptyEd, blockHost));
-  const mainRow = h('div.code-main-row', editorCol, h('div.resizer'), previewPane);
+  const cmds = createCommandsPanel({
+    getView: () => (current && !isBlockFile(current) ? view : null), getFile: () => current,
+    toTerminal: (cmd) => putInTerminal(cmd), askAI: (q) => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', q); }, onClose: () => showCommands(false),
+  });
+  const cmdsResizer = h('div.resizer');
+  const mainRow = h('div.code-main-row', editorCol, h('div.resizer'), previewPane, cmdsResizer, cmds.el);
   const bottomResizer = h('div.resizer.y');
   const center = h('div.app-center', h('div.app-toolbar',
     button({ icon: 'play', label: 'Run', variant: 'primary', size: 'sm', title: 'Run (Ctrl+Enter)', onClick: () => run() }), runTarget,
     button({ icon: 'square', label: 'Stop', size: 'sm', onClick: () => stopRun() }), h('div.sep'),
     button({ icon: 'sparkles', label: 'Ask AI', size: 'sm', variant: 'subtle', onClick: () => { shell.toggleAI(true); } }),
     button({ icon: 'bug', label: 'Fix error', size: 'sm', onClick: () => fixError() }),
-    button({ icon: 'lightbulb', label: 'Explain', size: 'sm', title: 'Explain the selected code', onClick: () => explainSelection() }),
+    button({ icon: 'lightbulb', label: 'Explain', size: 'sm', title: 'Explain the selected code', onClick: () => explainSelection() }), h('div.sep'),
+    cmdsBtn,
     h('div.spacer'), statusEl), mainRow, bottomResizer, outPanel);
   const el = h('div.code', h('div.app-layout', side, h('div.resizer'), center));
   splitter(el.querySelector('.app-layout > .resizer'), side, { side: 'right', min: 160, max: 420, storeKey: 'code-side' });
   splitter(mainRow.children[1], previewPane, { side: 'left', min: 240, max: 1200, storeKey: 'code-preview' });
   splitter(bottomResizer, outPanel, { side: 'top', min: 80, max: 600, storeKey: 'code-bottom' });
+  splitter(cmdsResizer, cmds.el, { side: 'left', min: 260, max: 760, storeKey: 'code-cmds' });
+  const CMDS_KEY = 'enterprise.code.commands';
+  /** Show or hide the Commands panel (remembered between sessions). */
+  function showCommands(on, opts) {
+    cmds.el.style.display = on ? '' : 'none'; cmdsResizer.style.display = on ? '' : 'none'; cmdsBtn.classList.toggle('active', !!on);
+    try { localStorage.setItem(CMDS_KEY, on ? '1' : '0'); } catch { }
+    if (on) cmds.show(opts); else if (current && !isBlockFile(current)) view.focus();
+  }
+  /** Look up the selected text, or the word at a position (default: the cursor), in the Commands panel. */
+  function lookUp(pos) {
+    if (!current || isBlockFile(current)) { showCommands(true); return; }
+    const { state } = view; const sel = state.selection.main;
+    let text = !sel.empty && (pos == null || (pos >= sel.from && pos <= sel.to)) ? state.sliceDoc(sel.from, sel.to) : '';
+    if (!text) { const w = state.wordAt(pos ?? sel.head); if (w) text = state.sliceDoc(w.from, w.to); }
+    text = text.trim(); if (text.length > 40 || text.includes('\n')) text = '';
+    showCommands(true, { find: text });
+  }
+  /** Put a command into the Terminal's input line, ready to run with Enter. */
+  function putInTerminal(cmd) {
+    const lines = cmd.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    outTab = 'terminal'; renderOutTabs(); output.style.display = 'none'; termBox.style.display = '';
+    termIn.value = lines.join(' && '); termIn.focus(); termIn.setSelectionRange(termIn.value.length, termIn.value.length);
+    toast('Check the command, then press Enter in the Terminal to run it.', { ms: 3000 });
+  }
+  /* Right-click in the editor */
+  editorHost.addEventListener('contextmenu', (e) => {
+    if (!current || isBlockFile(current)) return;
+    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }); const { state } = view; const sel = state.selection.main;
+    const inSel = !sel.empty && pos != null && pos >= sel.from && pos <= sel.to;
+    if (!inSel && pos != null) view.dispatch({ selection: { anchor: pos } });
+    const w = !inSel && pos != null ? state.wordAt(pos) : null; const word = inSel ? state.sliceDoc(sel.from, sel.to).trim() : w ? state.sliceDoc(w.from, w.to) : '';
+    const short = word && word.length <= 40 && !word.includes('\n') ? word : '';
+    const selected = () => { const m = view.state.selection.main; return view.state.sliceDoc(m.from, m.to); };
+    contextMenu(e, [
+      { label: 'Cut', icon: 'scissors', shortcut: 'Ctrl+X', disabled: !inSel, onClick: () => { navigator.clipboard?.writeText(selected()); view.dispatch(view.state.replaceSelection('')); view.focus(); } },
+      { label: 'Copy', icon: 'copy', shortcut: 'Ctrl+C', disabled: !inSel, onClick: () => { navigator.clipboard?.writeText(selected()); view.focus(); } },
+      { label: 'Paste', icon: 'clipboard-paste', shortcut: 'Ctrl+V', onClick: async () => { try { const t = await navigator.clipboard.readText(); view.dispatch(view.state.replaceSelection(t)); } catch { toast('Use Ctrl+V to paste here.'); } view.focus(); } },
+      { label: 'Select all', shortcut: 'Ctrl+A', onClick: () => { view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }); view.focus(); } }, '-',
+      { label: short ? `Look up “${short.length > 24 ? short.slice(0, 24) + '…' : short}” in Commands` : 'Show the command list', icon: 'book-open', shortcut: 'F1', onClick: () => lookUp(pos ?? undefined) },
+      { label: inSel ? 'Explain the selected code' : 'Explain this file', icon: 'lightbulb', onClick: () => explainSelection() },
+      { label: 'Fix the last error', icon: 'bug', disabled: !lastError, onClick: () => fixError() },
+    ]);
+  });
 
   let outTab = 'output';
   const renderOutTabs = () => { clear(outTabs).append(tabs({ items: [{ value: 'output', label: 'Output', icon: 'terminal' }, { value: 'terminal', label: 'Terminal', icon: 'command' }], value: outTab, onChange: (v) => { outTab = v; output.style.display = v === 'output' ? '' : 'none'; termBox.style.display = v === 'terminal' ? '' : 'none'; if (v === 'terminal') termIn.focus(); } }), h('div.spacer'), iconBtn('trash-2', 'Clear', () => { if (outTab === 'output') clear(output); else clear(termOut); }, { size: 'sm' })); };
   renderOutTabs(); termBox.style.display = 'none';
+  { let on = false; try { on = localStorage.getItem(CMDS_KEY) === '1'; } catch { } cmds.el.style.display = on ? '' : 'none'; cmdsResizer.style.display = on ? '' : 'none'; cmdsBtn.classList.toggle('active', on); cmds.refresh(); }
 
   /* ---------- Tree ---------- */
   const collapsed = new Set();
@@ -381,6 +435,12 @@ export default async function create(ctx) {
     T('edit_file', 'Edit a file', 'Replace an exact snippet in a file. old_text must match exactly once.', { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, async ({ path, old_text, new_text }) => { const c = st.files[path]; if (c == null) return { error: 'No such file' }; const n = c.split(old_text).length - 1; if (n !== 1) return { error: n ? 'old_text matches more than once; include more context' : 'old_text not found' }; setFile(path, c.replace(old_text, new_text), { open: true }); return { ok: true }; }, { mutates: true, summarize: (a) => a.path, preview: (a) => { const c = st.files[a.path] ?? ''; return renderDiff(lineDiff(c, c.includes(a.old_text) ? c.replace(a.old_text, a.new_text) : c), a.path); } }),
     T('delete_file', 'Delete a file', 'Delete a file from the project.', { path: { type: 'string' } }, async ({ path }) => { delete st.files[path]; states.delete(path); if (st.open.includes(path)) closeFile(path); renderTree(); project.touch('code'); return { ok: true }; }, { mutates: true, summarize: (a) => a.path }),
     T('run_project', 'Run the code', 'Run a file (or the web project) and return its output so you can check your work.', { path: { type: 'string', description: 'file to run; omit for the open file or the web project' } }, async ({ path }) => { if (path && path in st.files) openFile(path); lastError = null; await run(); await new Promise((r) => setTimeout(r, 2500)); return { output: output.textContent.slice(-6000), error: lastError }; }, { required: [], summarize: (a) => a.path || current || 'project' }),
+    T('lookup_commands', 'Look up commands', `Search Enterprise's built-in command list for a programming language (correct syntax and library calls with short explanations). Languages: ${REF_LANGS.map((l) => l.id).join(', ')}.`, { language: { type: 'string', description: 'language id, e.g. cpp, rust, python' }, query: { type: 'string', description: 'what to find, e.g. "read file", "sort", "thread"' } }, async ({ language, query }) => {
+      const id = REF_LANGS.find((l) => l.id === String(language).toLowerCase() || l.name.toLowerCase() === String(language).toLowerCase())?.id || refLangFor('x.' + language);
+      if (!id) return { error: 'No command list for ' + language };
+      const ref = await loadReference(id); const hits = searchReference(ref, query).flatMap((sec) => sec.items).slice(0, 6);
+      return hits.length ? hits.map((it) => `### ${it.title}${it.terminal ? ' (terminal)' : ''}\n${it.code}\n${it.desc}`).join('\n\n') : `Nothing found for "${query}" in ${ref.name}.`;
+    }, { summarize: (a) => `${a.language}: ${a.query}` }),
     T('search_files', 'Search code', 'Find lines containing text (case-insensitive) across all files.', { query: { type: 'string' } }, async ({ query }) => { const q = query.toLowerCase(); const out = []; for (const [k, v] of Object.entries(st.files)) { if (v == null) continue; v.split('\n').forEach((l, i) => { if (l.toLowerCase().includes(q) && out.length < 200) out.push(`${k}:${i + 1}: ${l.trim()}`); }); } return out.join('\n') || 'No matches'; }, { summarize: (a) => a.query }),
   ];
 
@@ -413,6 +473,7 @@ export default async function create(ctx) {
       { label: 'File', items: [{ label: 'New file…', icon: 'file-plus', onClick: () => newFile() }, { label: 'New block app…', icon: 'puzzle', onClick: () => templateDialog() }, { label: 'New project from template…', icon: 'layout-template', onClick: templateDialog }, platform.desktop ? { label: 'Open folder…', icon: 'folder-open', onClick: openFolder } : null, '-', { label: 'Save', icon: 'save', shortcut: 'Ctrl+S', onClick: saveActive }, st.folder ? { label: 'Save all', shortcut: 'Ctrl+Shift+S', onClick: saveAll } : null, platform.desktop ? { label: 'Save project to folder…', onClick: saveToFolder } : null, { label: 'Download as .zip', icon: 'download', onClick: downloadZip }] },
       { label: 'Run', items: [{ label: 'Run', icon: 'play', shortcut: 'Ctrl+Enter', onClick: () => run() }, { label: 'Stop', icon: 'square', onClick: stopRun }, { label: 'Program input (stdin)…', onClick: projectMenu().find((x) => x?.label?.startsWith('Program'))?.onClick }, '-', { label: 'Host as a website', icon: 'server', onClick: () => shell.send('server', { kind: 'host', files: st.files, name: project.current.name }) }] },
       { label: 'AI', items: [{ label: 'Fix the last error', icon: 'bug', onClick: fixError }, { label: 'Explain selection', icon: 'lightbulb', onClick: explainSelection }, { label: 'Write tests for this file', icon: 'circle-check', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', `Write tests for ${current}, add them as a new file, and run them.`); } }, { label: 'Add comments', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', `Add helpful comments to ${current} without changing behavior.`); } }] },
+      { label: 'Help', items: [{ label: 'Command list for this language', icon: 'book-open', shortcut: 'F1', onClick: () => showCommands(true) }, { label: 'Look up the word at the cursor', icon: 'search', onClick: () => lookUp() }] },
     ],
     commands: [
       { id: 'code.run', title: 'Run code', icon: 'play', shortcut: 'Ctrl+Enter', allowWhileTyping: true, run: () => run() },
@@ -421,6 +482,7 @@ export default async function create(ctx) {
       { id: 'code.template', title: 'New code project from template', icon: 'layout-template', keywords: ['website', 'python', 'game', 'server'], run: templateDialog },
       { id: 'code.saveall', title: 'Save all files', shortcut: 'Ctrl+Shift+S', allowWhileTyping: true, run: () => (st.folder ? saveAll() : project.save()) },
       { id: 'code.folder', title: 'Open folder', icon: 'folder-open', run: openFolder },
+      { id: 'code.commands', title: 'Command list for this language', icon: 'book-open', shortcut: 'F1', allowWhileTyping: true, keywords: ['reference', 'cheat sheet', 'syntax', 'docs', 'documentation', 'functions', 'how do i', 'c++', 'c#', 'rust', 'python', 'java', 'go'], run: () => showCommands(true) },
     ],
     aiPlaceholder: 'Ask me to build, fix or explain code…',
     aiSuggestions: ['Build a snake game in index.html', 'Explain this file', 'Find and fix bugs in my code', 'Add a dark mode toggle'],

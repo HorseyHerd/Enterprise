@@ -61,4 +61,30 @@ export const CODE_CSS = `
 .code-template-head .muted { font-weight: 500; color: var(--text-3); font-size: 12.5px; }
 .code-template { position: relative; }
 .code-template-level { position: absolute; top: 12px; right: 12px; font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--bg-4); color: var(--text-2); white-space: nowrap; }
+/* Commands panel: each language's everyday commands */
+.code-cmds { width: 400px; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--bg-1); min-width: 0; }
+.code-cmds-head { display: flex; align-items: center; gap: 7px; padding: 4px 6px 4px 10px; background: var(--bg-2); border-bottom: 1px solid var(--line); color: var(--text-2); font-size: 12.5px; min-height: 36px; }
+.code-cmds-title { font-weight: 650; color: var(--text); }
+.code-cmds-lang { height: 26px; font-size: 12px; max-width: 150px; }
+.code-cmds-search { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 10px; border-bottom: 1px solid var(--line); color: var(--text-3); }
+.code-cmds-q { flex: 1; min-width: 0; height: 28px; font-size: 12.5px; }
+.code-cmds-count { font-size: 11.5px; color: var(--text-3); white-space: nowrap; }
+.code-cmds-body { flex: 1; overflow: auto; padding-bottom: 24px; }
+.code-cmds-sec-head { position: sticky; top: 0; z-index: 1; width: 100%; display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 0; border-bottom: 1px solid var(--line); background: var(--bg-2); color: var(--text-2); font: 650 11.5px var(--font, inherit); letter-spacing: .04em; text-transform: uppercase; cursor: pointer; text-align: left; }
+.code-cmds-sec-head:hover { color: var(--text); }
+.code-cmds-sec-n { margin-left: auto; font-weight: 500; color: var(--text-3); letter-spacing: 0; }
+.code-cmd { padding: 9px 10px 11px 12px; border-bottom: 1px solid var(--line); }
+.code-cmd:hover { background: rgba(var(--accent-rgb), .04); }
+.code-cmd-head { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.code-cmd-title { font-weight: 600; font-size: 13px; color: var(--text); }
+.code-cmd-tag { display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: rgba(var(--accent-rgb), .14); color: var(--accent); }
+.code-cmd-actions { margin-left: auto; display: flex; gap: 1px; opacity: .55; transition: opacity .12s; }
+.code-cmd:hover .code-cmd-actions, .code-cmd:focus-within .code-cmd-actions { opacity: 1; }
+.code-cmd-code { margin: 6px 0 7px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font: 12px/1.55 var(--mono); white-space: pre; overflow-x: auto; tab-size: 4; color: var(--text); }
+.code-cmd-desc { font-size: 12.5px; line-height: 1.5; color: var(--text-2); }
+.code-cmds-empty { padding: 24px 16px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.5; }
+.code-cmds-empty-title { font-weight: 650; font-size: 14px; }
+.code-cmds-langs { display: flex; flex-wrap: wrap; gap: 6px; }
+.cr-kw { color: #c678dd; } .cr-str { color: #98c379; } .cr-num { color: #d19a66; } .cr-com { color: #7f848e; font-style: italic; }
+:root[data-theme="light"] .cr-kw { color: #a626a4; } :root[data-theme="light"] .cr-str { color: #3f8f3b; } :root[data-theme="light"] .cr-num { color: #986801; } :root[data-theme="light"] .cr-com { color: #8a8d94; }
 `;

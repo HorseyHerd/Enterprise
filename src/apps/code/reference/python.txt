@@ -1,0 +1,523 @@
+§ Start here
+¶ A complete program | main hello world start script entry
+def main():
+    print("Hello, world!")
+
+if __name__ == "__main__":
+    main()
+» The if line runs main() only when this file is run directly, not when another file imports it.
+
+¶ Print | print output console show write
+print("Score:", score)
+print("a", "b", sep=", ", end="!\n")
+» print shows values separated by spaces. sep changes the separator and end what comes last.
+
+¶ Print with f-strings | f-string format interpolation decimals
+print(f"{name} has {points:.2f} points")
+print(f"{count:>5}")     # right-aligned in 5 spaces
+print(f"{value=}")       # shows value=... for debugging
+» Put an f before the quotes and write values inside { }. :.2f shows 2 decimals.
+
+¶ Read input | input read keyboard ask
+name = input("What is your name? ")
+age = int(input("How old are you? "))
+» input always gives text. Convert it with int() or float() when you need a number.
+
+¶ Comments | comment note docstring
+# A comment to the end of the line
+def area(r):
+    """Return the area of a circle with radius r."""
+    return 3.14159 * r * r
+» # starts a comment. A string right under def is a docstring: help(area) shows it.
+
+§ Variables and types
+¶ Variables | variable assign int float str bool none
+count = 0
+price = 9.99
+name = "Ada"
+ready = True
+nothing = None
+» No type is written: a variable takes the type of the value you give it.
+
+¶ Several at once and swapping | multiple assignment swap unpack
+x, y = 1, 2
+x, y = y, x          # swap
+first, *rest = [1, 2, 3, 4]
+» Python can set several variables in one line and unpack lists into variables.
+
+¶ Check a type | type isinstance
+if isinstance(value, int):
+    print("a whole number")
+print(type(value).__name__)
+» isinstance checks a value's type (and accepts subclasses).
+
+¶ Convert between types | int float str bool convert cast parse
+n = int("42")
+x = float("2.5")
+s = str(99)
+whole = int(3.7)        # 3 (cuts off the fraction)
+nearest = round(3.7)    # 4
+» int() and float() read numbers from text; str() turns anything into text.
+
+¶ Type hints | type hints annotations typing
+def greet(name: str, times: int = 1) -> str:
+    return ("Hi " + name + "! ") * times
+
+scores: dict[str, int] = {}
+» Hints explain the expected types. Python doesn't enforce them, but editors and checkers like mypy use them.
+
+§ Text (strings)
+¶ Join and repeat | concat + join repeat
+full = first + " " + last
+line = "-" * 20
+csv = ", ".join(["a", "b", "c"])
+» + joins strings, * repeats one, and join puts a separator between items of a list.
+
+¶ Length, index and slices | len index slice substring
+n = len(s)
+first = s[0]
+last = s[-1]
+part = s[2:5]       # characters 2, 3 and 4
+reverse = s[::-1]
+» Indexes start at 0; negative ones count from the end. [start:stop] cuts out a piece.
+
+¶ Find and replace | find replace in count index
+if "cat" in s:
+    pos = s.find("cat")       # -1 when missing
+s = s.replace("cat", "dog")
+n = s.count("a")
+» in checks if text appears; replace changes every match.
+
+¶ Split, strip and case | split strip upper lower title startswith endswith
+words = "a b  c".split()          # ['a', 'b', 'c']
+parts = "a,b,c".split(",")
+clean = "  hi  ".strip()
+s.upper(); s.lower(); s.title()
+s.startswith("http"); s.endswith(".txt")
+» split breaks text into a list; strip removes spaces at both ends.
+
+¶ Check what text contains | isdigit isalpha isspace numeric
+"123".isdigit()   # True
+"abc".isalpha()   # True
+"   ".isspace()   # True
+» Quick checks for digits, letters or spaces.
+
+¶ Multi-line text | multiline triple quotes raw string
+text = """Line one
+Line two"""
+path = r"C:\new\folder"    # r keeps backslashes as they are
+» Triple quotes keep line breaks. An r before the quotes turns off escapes like \n.
+
+§ Decisions and loops
+¶ If, elif, else | if elif else condition
+if score >= 90:
+    grade = "A"
+elif score >= 80:
+    grade = "B"
+else:
+    grade = "C"
+» Indentation marks the block. elif means "else if".
+
+¶ Compare and combine | and or not == != in is comparison
+if 0 < x < 100 and not done:
+    ...
+if name in ("Ada", "Alan"):
+    ...
+if value is None:
+    ...
+» and, or and not combine conditions. Comparisons can be chained like 0 < x < 100.
+
+¶ Short if | ternary conditional expression
+label = "item" if count == 1 else "items"
+» value if condition else other value.
+
+¶ Match (pattern matching) | match case switch pattern
+match command.split():
+    case ["go", direction]:
+        move(direction)
+    case ["quit" | "exit"]:
+        quit_game()
+    case _:
+        print("Unknown command")
+» Compares a value against patterns and can pull parts out of it. _ matches anything.
+
+¶ For loops | for range loop repeat times
+for i in range(5):          # 0 to 4
+    print(i)
+for i in range(10, 0, -2):  # 10, 8, 6, 4, 2
+    print(i)
+» range(stop), range(start, stop) or range(start, stop, step). stop is never included.
+
+¶ Loop over items with their index | enumerate zip loop index pairs
+for i, name in enumerate(names, start=1):
+    print(i, name)
+for name, score in zip(names, scores):
+    print(name, score)
+» enumerate gives the position too; zip walks several lists side by side.
+
+¶ While loops, break and continue | while break continue else
+while lives > 0:
+    if paused:
+        continue
+    if won():
+        break
+    play()
+» continue skips to the next round; break leaves the loop.
+
+§ Functions
+¶ Define a function | def function return parameter
+def add(a, b):
+    return a + b
+
+total = add(2, 3)
+» def names a function. Without return, it gives back None.
+
+¶ Default and keyword arguments | default keyword argument named optional
+def greet(name="friend", punctuation="!"):
+    return f"Hi, {name}{punctuation}"
+
+greet()
+greet("Ada", punctuation="?")
+» Parameters can have defaults, and you can pass arguments by name.
+
+¶ Any number of arguments | args kwargs variadic
+def total(*numbers, **options):
+    result = sum(numbers)
+    return round(result, options.get("digits", 2))
+
+total(1.234, 2, 3, digits=1)
+» *numbers collects extra values into a tuple; **options collects named ones into a dict.
+
+¶ Lambda | lambda anonymous inline function key
+square = lambda x: x * x
+people.sort(key=lambda p: p["age"])
+» A one-line function without a name, often used as a sort key.
+
+¶ Decorators | decorator wrapper @ functools
+import functools
+
+def logged(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        print("Calling", func.__name__)
+        return func(*args, **kwargs)
+    return wrapper
+
+@logged
+def hello():
+    print("Hello")
+» A decorator wraps a function to add behavior. @logged above def applies it.
+
+¶ Generators | generator yield lazy iterator
+def countdown(n):
+    while n > 0:
+        yield n
+        n -= 1
+
+for x in countdown(3):
+    print(x)
+» yield hands out values one at a time, so huge sequences don't fill memory.
+
+§ Lists, dicts and sets
+¶ Lists | list append insert remove pop index
+nums = [3, 1, 2]
+nums.append(4)
+nums.insert(0, 99)
+nums.remove(99)      # the first 99
+last = nums.pop()    # removes and returns the last
+n = len(nums)
+» The everyday list. It can grow, shrink and hold any mix of values.
+
+¶ Sort | sort sorted reverse key order
+nums.sort()                        # changes the list
+ordered = sorted(nums, reverse=True)
+by_len = sorted(words, key=len)
+» sort() changes the list itself; sorted() returns a new sorted list.
+
+¶ List comprehension | comprehension map filter transform
+squares = [n * n for n in range(10)]
+evens = [n for n in nums if n % 2 == 0]
+» A short way to build a list from another one.
+
+¶ Sum, min, max, any, all | sum min max any all count
+total = sum(nums)
+lowest, highest = min(nums), max(nums)
+has_negative = any(n < 0 for n in nums)
+all_positive = all(n > 0 for n in nums)
+» Built-in answers to common questions about a list.
+
+¶ Dictionaries | dict dictionary map key value get
+ages = {"Ada": 36, "Alan": 41}
+ages["Grace"] = 85
+age = ages.get("Bob", 0)       # 0 when the key is missing
+if "Ada" in ages:
+    del ages["Ada"]
+» Look values up by key. get() avoids an error when a key is missing.
+
+¶ Loop over a dictionary | items keys values loop dict
+for name, age in ages.items():
+    print(name, age)
+names = list(ages.keys())
+» items() gives key and value together.
+
+¶ Dict comprehension and counting | comprehension Counter defaultdict count
+from collections import Counter, defaultdict
+lengths = {w: len(w) for w in words}
+counts = Counter(words)          # how often each word appears
+groups = defaultdict(list)
+groups["fruit"].append("apple")
+» Counter counts things; defaultdict creates missing entries for you.
+
+¶ Sets | set unique union intersection
+seen = {1, 2, 3}
+seen.add(4)
+unique = set(items)
+both = a & b      # in both
+either = a | b    # in either
+» A set keeps each value once and checks membership fast.
+
+¶ Tuples | tuple immutable pair
+point = (3, 4)
+x, y = point
+» Like a list that can't be changed. Good for fixed groups of values.
+
+§ Classes
+¶ Class with methods | class init self method object
+class Counter:
+    def __init__(self, start=0):
+        self.value = start
+
+    def add(self, amount=1):
+        self.value += amount
+
+c = Counter()
+c.add()
+» __init__ sets up a new object. self is the object the method was called on.
+
+¶ Dataclasses | dataclass record fields
+from dataclasses import dataclass, field
+
+@dataclass
+class Point:
+    x: float = 0
+    y: float = 0
+    tags: list[str] = field(default_factory=list)
+
+p = Point(3, 4)
+» @dataclass writes __init__, a readable print and == for you.
+
+¶ Inheritance | inheritance subclass super override
+class Animal:
+    def speak(self):
+        return "..."
+
+class Dog(Animal):
+    def speak(self):
+        return "Woof"
+» Dog gets everything from Animal and can replace methods. super().speak() calls the parent's version.
+
+¶ Properties | property getter setter
+class Circle:
+    def __init__(self, r):
+        self.r = r
+
+    @property
+    def area(self):
+        return 3.14159 * self.r ** 2
+» A property is a method you read like a value: circle.area.
+
+¶ Text form of an object | __str__ __repr__ print object
+class Card:
+    def __init__(self, rank):
+        self.rank = rank
+
+    def __repr__(self):
+        return f"Card({self.rank!r})"
+» __repr__ (and __str__) control what print shows for your object.
+
+¶ Enums | enum choices constants
+from enum import Enum
+
+class Color(Enum):
+    RED = 1
+    GREEN = 2
+
+c = Color.GREEN
+print(c.name, c.value)
+» A fixed set of named values.
+
+§ Errors
+¶ Try and except | try except error exception handle
+try:
+    n = int(text)
+except ValueError:
+    print("That's not a number")
+else:
+    print("Got", n)
+finally:
+    print("Done")
+» except catches an error type. else runs if nothing failed; finally always runs.
+
+¶ Raise an error | raise exception throw
+if age < 0:
+    raise ValueError("age can't be negative")
+» raise stops the function with an error that callers can catch.
+
+¶ Your own error type | custom exception class
+class OutOfStock(Exception):
+    pass
+
+raise OutOfStock("No more apples")
+» Make a class based on Exception to name your own kind of error.
+
+¶ Assert | assert check debug
+assert total >= 0, "total should never be negative"
+» Stops with an error when the condition is false. Good for catching your own mistakes.
+
+§ Files
+¶ Read a file | open read file text with
+with open("notes.txt", encoding="utf-8") as f:
+    text = f.read()
+» with closes the file automatically, even if something fails.
+
+¶ Read line by line | lines readline loop file
+with open("data.txt", encoding="utf-8") as f:
+    for line in f:
+        print(line.rstrip())
+» Looping over a file gives one line at a time.
+
+¶ Write a file | write save append file
+with open("out.txt", "w", encoding="utf-8") as f:
+    f.write("Hello\n")
+with open("log.txt", "a", encoding="utf-8") as f:
+    f.write("one more line\n")
+» "w" replaces the file, "a" adds to the end.
+
+¶ Paths, folders and file lists | pathlib path exists mkdir glob folder
+from pathlib import Path
+out = Path("output")
+out.mkdir(exist_ok=True)
+for p in Path(".").glob("*.txt"):
+    print(p.name, p.stat().st_size)
+text = Path("notes.txt").read_text(encoding="utf-8")
+» pathlib handles paths on every system and has handy read and write helpers.
+
+¶ JSON | json load dump parse save
+import json
+data = json.loads('{"name": "Ada"}')
+text = json.dumps(data, indent=2)
+with open("data.json", "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+» Converts between Python dicts and lists and JSON text.
+
+¶ CSV | csv spreadsheet rows read write
+import csv
+with open("people.csv", newline="", encoding="utf-8") as f:
+    for row in csv.DictReader(f):
+        print(row["name"])
+» DictReader gives each row as a dict keyed by the header row.
+
+§ Math and random
+¶ Math | math sqrt pow floor ceil pi
+import math
+math.sqrt(16)      # 4.0
+2 ** 10            # 1024
+math.floor(2.7)    # 2
+math.ceil(2.1)     # 3
+math.pi
+» ** is power. The math module has square roots, rounding, trig and more.
+
+¶ Division | division // % divmod remainder
+7 / 2     # 3.5
+7 // 2    # 3 (whole-number division)
+7 % 2     # 1 (remainder)
+q, r = divmod(7, 2)
+» / always gives a decimal; // rounds down to a whole number.
+
+¶ Random | random randint choice shuffle
+import random
+roll = random.randint(1, 6)       # 1 to 6
+pick = random.choice(names)
+random.shuffle(cards)
+chance = random.random()          # 0.0 to < 1.0
+» Handy for games and tests. Use the secrets module for passwords and tokens.
+
+¶ Exact decimals and fractions | decimal fraction money precision
+from decimal import Decimal
+total = Decimal("0.10") + Decimal("0.20")   # exactly 0.30
+» Decimal avoids tiny rounding errors, which matters for money.
+
+§ Time
+¶ Dates and times | datetime date now today format
+from datetime import datetime, timedelta
+now = datetime.now()
+print(now.strftime("%Y-%m-%d %H:%M"))
+tomorrow = now + timedelta(days=1)
+» datetime handles dates, times, formatting and adding time.
+
+¶ Measure and wait | time sleep perf_counter timer benchmark
+import time
+start = time.perf_counter()
+time.sleep(0.5)
+print(f"{time.perf_counter() - start:.3f} s")
+» perf_counter is the clock for timing; sleep pauses the program.
+
+§ Modules and packages
+¶ Import | import from module as
+import math
+from pathlib import Path
+import numpy as np
+» import loads a module. from … import takes just what you need; as gives it a short name.
+
+¶ Your own module | module file import own
+# helpers.py
+def double(x):
+    return x * 2
+
+# main.py
+from helpers import double
+» Any .py file is a module. Import it by its file name.
+
+¶ Install a package | pip install package library [terminal]
+python -m pip install requests
+» Downloads a package from PyPI for this Python.
+
+¶ Virtual environment | venv virtualenv environment isolate [terminal]
+python -m venv .venv
+» Makes a private set of packages for one project. Turn it on with .venv\Scripts\activate (Windows) or source .venv/bin/activate (macOS and Linux).
+
+¶ Save and restore dependencies | requirements freeze [terminal]
+python -m pip freeze > requirements.txt
+» Lists the packages you use. Others install them with: pip install -r requirements.txt
+
+§ Web and threads
+¶ Download a web page | http request urllib fetch download
+from urllib.request import urlopen
+with urlopen("https://example.com") as r:
+    html = r.read().decode("utf-8")
+» Built into Python. The requests package is a popular, friendlier choice.
+
+¶ Run in the background | threading thread concurrent futures parallel
+from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor() as pool:
+    results = list(pool.map(download, urls))
+» Runs a function for many inputs at the same time. Good for waiting on networks and files.
+
+¶ Async code | async await asyncio coroutine
+import asyncio
+
+async def main():
+    await asyncio.sleep(1)
+    print("done")
+
+asyncio.run(main())
+» async functions can pause with await while other work goes on.
+
+§ Build and run
+¶ Run a script | run python execute [terminal]
+python main.py
+» Use python3 on macOS and Linux if python isn't found. Enterprise's Run button does this for you.
+
+¶ Make a stand-alone app | pyinstaller exe build package executable [terminal]
+python -m PyInstaller --onefile main.py
+» Packs your script and Python into one program in the dist folder. Install it first with: python -m pip install pyinstaller. Enterprise's Build button can do this.
