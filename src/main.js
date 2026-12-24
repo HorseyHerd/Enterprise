@@ -7,6 +7,7 @@ import { platform } from './core/platform.js';
 import { toast } from './core/ui.js';
 import { APPS, appById } from './apps/registry.js';
 import { initAI } from './ai/ai.js';
+import { native } from './core/native.js';
 
 function applyTheme() {
   let t = settings.get('theme');
@@ -14,6 +15,9 @@ function applyTheme() {
   document.documentElement.dataset.theme = t;
   document.documentElement.style.fontSize = '';
   document.body.style.zoom = settings.get('uiScale') !== 1 ? settings.get('uiScale') : '';
+  // The phone's own bars follow the theme: the browser's colour for the web app, the status bar's icons in the Android app.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#f4f5f8' : '#0f1117');
+  if (native.has('SystemBars')) native.call('SystemBars', 'setStyle', { style: t === 'light' ? 'LIGHT' : 'DARK' }).catch(() => { });
   bus.emit('theme', t);
 }
 
@@ -33,6 +37,31 @@ async function boot() {
 
   setupDragAndDrop();
   setupDesktopBridge();
+  setupPhoneApp();
+}
+
+/* Phones and tablets: save when Enterprise goes to the background (the phone may close it there), and keep the web
+   app's offline copy up to date. */
+function setupPhoneApp() {
+  if (platform.desktop) return;
+  const saveNow = () => { project.save().catch(() => { }); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+  if (native.has('App')) native.listen('App', 'appStateChange', (s) => { if (s && s.isActive === false) saveNow(); });
+  if (platform.kind !== 'web' || native.available || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    const offer = (worker) => toast('A new version of Enterprise is ready.', {
+      kind: 'info', ms: 0,
+      action: { label: 'Update', onClick: async () => { try { await project.save(); } catch { } worker.postMessage('update'); } },
+    });
+    if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing; if (!w) return;
+      w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
+    });
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
+    setInterval(() => reg.update().catch(() => { }), 60 * 60 * 1000);
+  }).catch((e) => console.warn('offline copy', e));
 }
 
 /* Drop files anywhere: the current app gets first pick, otherwise they go to the shared media library. */

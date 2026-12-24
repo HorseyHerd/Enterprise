@@ -18,7 +18,7 @@ import { createClassroom } from './classroom.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.webm': 'video/webm', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.map': 'application/json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.webm': 'video/webm', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.map': 'application/json', '.webmanifest': 'application/manifest+json' };
 const mime = (p) => MIME[path.extname(p).toLowerCase()] || 'application/octet-stream';
 
 /* ============================== WebSocket (RFC 6455) ============================== */
@@ -347,7 +347,7 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
       // Static files of the suite.
       let p = decodeURIComponent(url.pathname); if (p === '/') p = '/index.html';
       const file = safeJoin(ROOT, p);
-      { const rel = path.relative(ROOT, file).split(path.sep).join('/'); if (!(rel === 'index.html' || /^(src|vendor|assets)\//.test(rel))) return send(res, 404, 'Not found'); }
+      { const rel = path.relative(ROOT, file).split(path.sep).join('/'); if (!(rel === 'index.html' || rel === 'manifest.webmanifest' || /^(src|vendor|assets)\//.test(rel))) return send(res, 404, 'Not found'); }
       let data = await fsp.readFile(file);
       if (p === '/index.html' && injectToken) data = Buffer.from(String(data).replace('<head>', `<head><script>window.__ENTERPRISE_SERVER__=${JSON.stringify({ token, version: VERSION })}</script>`));
       res.writeHead(200, { 'content-type': mime(file), 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });

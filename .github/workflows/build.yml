@@ -1,11 +1,20 @@
-# Builds Enterprise installers for Windows, macOS and Linux.
+# Builds Enterprise for Windows, macOS and Linux (installers), Android (an APK) and the web (the web app that iPhones
+# and iPads install from Safari, also a zip of it).
 #
-# Publish a release (installers attached to a public GitHub Release):
-#  - Actions tab -> "Build desktop apps" -> Run workflow -> type a version like 1.2.0 -> Run workflow, or
+# Publish a release (everything attached to a public GitHub Release):
+#  - Actions tab -> "Build apps" -> Run workflow -> type a version like 1.2.0 -> Run workflow, or
 #  - push a version tag like v1.2.0, or
-#  - create a release with a new tag on the GitHub website; the installers are added to it when they are ready.
-# Leave the version empty when running it by hand to only build (installers kept as run artifacts for 90 days).
-name: Build desktop apps
+#  - create a release with a new tag on the GitHub website; the files are added to it when they are ready.
+# A version with a dash (2.0.0-dev, 2.1.0-beta.1) is published as a pre-release.
+# Leave the version empty when running it by hand to only build (files kept as run artifacts for 90 days).
+#
+# Optional:
+#  - The web app goes online with GitHub Pages when Settings > Pages > Source is set to "GitHub Actions".
+#  - Android releases are signed with your own key when these repository secrets are set:
+#    ANDROID_KEYSTORE_BASE64 (the keystore file in base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
+#    ANDROID_KEY_PASSWORD. Without them each build is signed with a one-time key, so installing a newer build means
+#    uninstalling the old one first.
+name: Build apps
 
 on:
   push:
@@ -73,10 +82,86 @@ jobs:
             release/*.AppImage
             release/*.deb
 
+  mobile:
+    name: Android and web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          # The Capacitor tools that make the Android project need Node 24.
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install
+        # Only the build tools are needed here: no Electron download or native modules.
+        run: npm ci --ignore-scripts
+
+      - name: Set the version number
+        if: env.RELEASE_VERSION != ''
+        shell: bash
+        run: |
+          v="${RELEASE_VERSION#v}"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then echo "::error::The version must look like 1.2.0 (got '$RELEASE_VERSION')"; exit 1; fi
+          npm pkg set version="$v"
+
+      - name: Build the web app
+        run: |
+          node tools/build-web.mjs
+          v=$(node -p "require('./package.json').version")
+          mkdir -p dist && (cd www && zip -qr "../dist/Enterprise-$v-web.zip" .)
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: www
+
+      - name: Build the Android app
+        env:
+          CAP_TELEMETRY_DISABLED: '1'
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          npx cap sync android
+          export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/enterprise.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_FILE"
+            echo "Signing with your key from the repository secrets."
+          else
+            # A key made for this build only and thrown away afterwards. Nobody else can sign an update that
+            # replaces this app and reads its data (saved work, your AI keys).
+            ANDROID_KEYSTORE_PASSWORD=$(openssl rand -hex 24); echo "::add-mask::$ANDROID_KEYSTORE_PASSWORD"
+            ANDROID_KEY_PASSWORD=$ANDROID_KEYSTORE_PASSWORD; ANDROID_KEY_ALIAS=enterprise
+            export ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD ANDROID_KEY_ALIAS
+            keytool -genkeypair -noprompt -keystore "$ANDROID_KEYSTORE_FILE" -storetype PKCS12 -alias enterprise -keyalg RSA -keysize 3072 -validity 10000 \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" -dname "CN=Enterprise developer build"
+            echo "::notice title=Android signing::Signed with a one-time key (no signing key in the repository secrets). To install a newer build, uninstall this one first: export your work before."
+          fi
+          (cd android && ./gradlew --no-daemon assembleRelease)
+          rm -f "$ANDROID_KEYSTORE_FILE"
+          v=$(node -p "require('./package.json').version")
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/Enterprise-$v-android.apk"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: enterprise-mobile
+          if-no-files-found: error
+          path: |
+            dist/*.apk
+            dist/*.zip
+
   release:
-    # Only when a version was given, and only when all three platforms built.
+    # Only when a version was given, and only when every platform built.
     if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
-    needs: build
+    needs: [build, mobile]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -86,6 +171,7 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           path: dist
+          pattern: enterprise-*
           merge-multiple: true
 
       - name: Publish the GitHub Release
@@ -104,10 +190,38 @@ jobs:
               gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
             fi
           else
+            # Versions with a dash (2.0.0-dev) are pre-releases: listed, but never offered as the latest version.
+            pre=(); case "$tag" in *-*) pre=(--prerelease --latest=false);; esac
             gh release create "$tag" dist/* \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "Enterprise $tag" \
               --notes-file "$notes" \
-              --generate-notes
+              --generate-notes "${pre[@]}"
           fi
+
+  pages:
+    # Puts the web app online when GitHub Pages is set to deploy from GitHub Actions (Settings > Pages).
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check GitHub Pages
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          t=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || true)
+          if [ "$t" = "workflow" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "::notice title=Web app::Not put online: GitHub Pages is not set up. To put the web app online, set Settings > Pages > Source to GitHub Actions and run this workflow again. The web app is also in the release as a zip."; fi
+
+      - name: Put the web app online
+        if: steps.check.outputs.enabled == 'true'
+        id: deployment
+        uses: actions/deploy-pages@v5

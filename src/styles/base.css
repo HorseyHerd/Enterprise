@@ -307,9 +307,13 @@ html.soft-gpu * { backdrop-filter: none !important; }
 
 /* ---------------- Narrow windows, phones and tablets ---------------- */
 /* The same conditions as src/core/device.js: is-compact = (max-width: 760px), is-phone = that and (min-height: 501px). */
-.ws { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+/* Screen edges (notches, rounded corners, the home indicator): the phone layout pads its app bar and tab bar instead. */
+.ws { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* The installed iPhone and iPad app draws under the status bar, whose clock and battery are white: keep them readable
+   on the light theme with a dark strip behind them. */
+html.is-ios.is-standalone[data-theme="light"] body::after { content: ""; position: fixed; left: 0; right: 0; top: 0; height: env(safe-area-inset-top); background: #16181f; z-index: 2147483000; pointer-events: none; }
 .appbar-more, .appbar-undo, .appbar-drawers { display: none; }
-@media (max-width: 1100px) { .ws.ai-open { grid-template-columns: var(--dock-w) minmax(0, 1fr) 0; } .ws.ai-open .aipanel { position: fixed; right: 0; top: 0; bottom: 0; width: min(var(--ai-w), 92vw); z-index: 800; box-shadow: var(--shadow); visibility: visible; } .search-chip { width: auto; } .search-chip span, .search-chip kbd { display: none; } }
+@media (max-width: 1100px) { .ws.ai-open { grid-template-columns: var(--dock-w) minmax(0, 1fr) 0; } .ws.ai-open .aipanel { position: fixed; right: 0; top: 0; bottom: 0; width: min(var(--ai-w), 92vw); z-index: 800; box-shadow: var(--shadow); visibility: visible; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) 0; } .search-chip { width: auto; } .search-chip span, .search-chip kbd { display: none; } }
 /* Narrow: the app's menus, search, Send to and the project move into ⋯; the app name opens every app. */
 @media (max-width: 760px) {
   .appbar { gap: 6px; padding: 0 6px 0 8px; }
@@ -335,7 +339,7 @@ html.soft-gpu * { backdrop-filter: none !important; }
 /* Upright phones: the app fills the screen, apps switch from the bar at the bottom, the assistant opens full screen. */
 @media (max-width: 760px) and (min-height: 501px) {
   :root { --dock-w: 0px; --tabbar-h: 56px; }
-  .ws { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "main" "dock"; }
+  .ws { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "main" "dock"; padding-top: 0; padding-bottom: 0; }
   .main { grid-area: main; }
   .appbar { height: calc(var(--appbar-h) + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); }
   .statusbar { display: none; }

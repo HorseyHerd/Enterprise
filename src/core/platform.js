@@ -5,6 +5,7 @@
 import { downloadBlobLocal, uid, pickFiles } from './dom.js';
 import { bus } from './bus.js';
 import { settings } from './settings.js';
+import { native, nativeSave, nativePrint } from './native.js';
 
 const D = window.enterpriseDesktop || null;          // exposed by desktop/preload.cjs
 const S = window.__ENTERPRISE_SERVER__ || null;      // injected when a browser opens the service directly
@@ -16,6 +17,8 @@ export const platform = {
   service: token ? { token, info: null } : null,
   os: D?.platform || (/Mac/.test(navigator.platform) ? 'darwin' : /Win/.test(navigator.platform) ? 'win32' : 'linux'),
   version: D?.version || S?.version || 'dev',
+  /** The Android app (web files on the phone, with a few native helpers). Its kind is 'web': there is no local service. */
+  native: native.available,
   get online() { return navigator.onLine !== false; },
 };
 
@@ -45,6 +48,13 @@ platform.download = async function (data, filename, { filters } = {}) {
       return !!path;
     } catch (e) { bus.emit('toast', { message: 'Could not save: ' + e.message, kind: 'error' }); return false; }
   }
+  if (native.has('EnterpriseFiles')) {
+    try {
+      const saved = await nativeSave(blob, filename);
+      if (saved) bus.emit('toast', { message: 'Saved ' + filename, kind: 'ok' });
+      return saved;
+    } catch (e) { bus.emit('toast', { message: 'Could not save: ' + (e?.message || e), kind: 'error' }); return false; }
+  }
   downloadBlobLocal(blob, filename); return true;
 };
 /** Pick files to open. Returns File[] (works the same on desktop and browser). */
@@ -52,8 +62,32 @@ platform.openFiles = (opts) => pickFiles(opts);
 /** Save HTML as a PDF (native PDF printing on desktop; print dialog in a browser). */
 platform.savePDF = async function (html, filename = 'Document.pdf', { landscape = false, pageSize = null } = {}) {
   if (D?.printPDF) { const p = await D.printPDF({ html, defaultPath: filename, landscape, pageSize }); if (p) bus.emit('toast', { message: 'Saved ' + p.split(/[\\/]/).pop(), kind: 'ok', action: D.showItemInFolder ? { label: 'Show', onClick: () => D.showItemInFolder(p) } : null }); return !!p; }
-  const w = window.open('', '_blank'); if (!w) return false; w.document.write(html); w.document.close(); setTimeout(() => w.print(), 400); return true;
+  if (native.has('EnterprisePrint')) {
+    try { return await nativePrint(html, filename, { landscape, pageSize }); }
+    catch (e) { bus.emit('toast', { message: 'Could not print: ' + (e?.message || e), kind: 'error' }); return false; }
+  }
+  bus.emit('toast', { message: 'Choose “Save as PDF” in the print window to save it.', kind: 'info' });
+  return printInFrame(html);
 };
+// Browsers print the page from a hidden frame where its scripts cannot run (as in the desktop app's print window).
+let printFrame = null;
+function printInFrame(html) {
+  return new Promise((resolve) => {
+    printFrame?.remove();
+    const f = printFrame = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-modals allow-same-origin');
+    f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1;
+    f.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+    f.onload = () => setTimeout(() => {
+      try { f.contentWindow.focus(); f.contentWindow.print(); resolve(true); }
+      catch {
+        const w = window.open('', '_blank'); if (!w) { resolve(false); return; }
+        w.document.write(html); w.document.close(); setTimeout(() => w.print(), 400); resolve(true);
+      }
+    }, 300);
+    f.srcdoc = html; document.body.append(f);
+  });
+}
 platform.pickFolder = async () => (D?.pickFile ? D.pickFile({ directory: true }) : null);
 platform.openExternal = (url) => { if (D?.openExternal) D.openExternal(url); else window.open(url, '_blank', 'noopener'); };
 platform.setTitle = (t) => { document.title = t; };

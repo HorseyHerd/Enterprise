@@ -8,6 +8,7 @@ import { commands } from './commands.js';
 import { settings } from './settings.js';
 import { platform } from './platform.js';
 import { device } from './device.js';
+import { native } from './native.js';
 import { APPS, appById } from '../apps/registry.js';
 import './learn.js'; // quick questions: starts its quiet period when Enterprise starts
 
@@ -69,11 +70,11 @@ export const shell = {
     commands.setContext(() => current);
     device.onChange(() => { renderDock(); scanDrawers(); if (device.phone && els.root.classList.contains('ai-open')) trackAIBack(true); });
     // The Android app's back button: close what is on top, then the assistant, then go Home, then leave.
-    window.Capacitor?.Plugins?.App?.addListener?.('backButton', () => {
+    if (native.has('App')) native.listen('App', 'backButton', () => {
       if (device.back()) return;
       if (els.root.classList.contains('ai-open') && (device.phone || innerWidth <= 1100)) { shell.toggleAI(false); return; }
       if (current !== 'home') { shell.open('home'); return; }
-      const App = window.Capacitor.Plugins.App; (App.minimizeApp || App.exitApp)?.call(App);
+      native.call('App', 'minimizeApp').catch(() => native.call('App', 'exitApp').catch(() => { }));
     });
     window.addEventListener('hashchange', () => { const id = appById(location.hash.slice(1))?.id; if (id && id !== current) shell.open(id); });
   },

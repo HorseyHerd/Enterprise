@@ -201,7 +201,8 @@ export const ai = {
   async transcribe(opts) { const { transcribe } = await import('./media.js'); return transcribe(opts); },
   async speak(text, opts) { const { speak } = await import('./media.js'); return speak(text, opts); },
 
-  async detect() { await detectLocal(); refreshStatus(); },
+  /** Look for local AI servers now (Settings asks when it opens, so it may reach them even before they are switched on). */
+  async detect() { await detectLocal({ asked: true }); refreshStatus(); },
   status: () => statusInfo(),
 };
 
@@ -414,7 +415,7 @@ export function parseJSONLoose(text) {
 }
 
 /* ---------- Local engine detection ---------- */
-async function detectLocal() {
+async function detectLocal({ asked = false } = {}) {
   const tasks = [];
   if (platform.service) tasks.push(platform.api('/api/llm/status').then((s) => { detected.local = (s.models || []).filter((m) => m.downloaded).map((m) => ({ id: m.id, name: m.name })); detected.localInfo = s; }).catch(() => { detected.local = []; }));
   else detected.local = [];
@@ -427,11 +428,19 @@ async function detectLocal() {
     }).catch(() => { detected.ollama = []; detected.lmstudio = []; }));
   } else {
     const probe = async (pid, url, pick) => {
-      try { const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 1500); const r = await fetch(url, { signal: ctrl.signal }); clearTimeout(t); if (!r.ok) throw 0; detected[pid] = pick(await r.json()); }
+      try {
+        const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 1500); const r = await fetch(url, { signal: ctrl.signal }); clearTimeout(t); if (!r.ok) throw 0; detected[pid] = pick(await r.json());
+        if (detected[pid].length && !ai.config(pid).enabled) ai.setConfig(pid, { enabled: true }); // found: keep looking for it from now on
+      }
       catch { detected[pid] = []; }
     };
-    tasks.push(probe('ollama', ollamaUrl, (j) => (j.models || []).map((m) => m.name)));
-    tasks.push(probe('lmstudio', lmUrl, (j) => (j.data || []).map((m) => m.id)));
+    // Without the desktop app's service the page asks Ollama or LM Studio itself. From a phone, the Android app or the
+    // web app online that means asking for local-network access, so look only once they are switched on in Settings
+    // (or when Enterprise itself runs on this computer, as when developing).
+    const devHere = location.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    const want = (pid) => asked || devHere || !!(ai.config(pid).enabled || ai.config(pid).baseUrl);
+    if (want('ollama')) tasks.push(probe('ollama', ollamaUrl, (j) => (j.models || []).map((m) => m.name))); else detected.ollama = [];
+    if (want('lmstudio')) tasks.push(probe('lmstudio', lmUrl, (j) => (j.data || []).map((m) => m.id))); else detected.lmstudio = [];
   }
   await Promise.all(tasks);
 }
