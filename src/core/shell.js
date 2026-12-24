@@ -7,6 +7,7 @@ import { project } from './project.js';
 import { commands } from './commands.js';
 import { settings } from './settings.js';
 import { platform } from './platform.js';
+import { device } from './device.js';
 import { APPS, appById } from '../apps/registry.js';
 import './learn.js'; // quick questions: starts its quiet period when Enterprise starts
 
@@ -26,14 +27,19 @@ export const shell = {
     els.appName = h('span.app-badge-name');
     els.menubar = h('nav.menubar');
     els.center = h('div.appbar-center');
-    els.sendBtn = button({ icon: 'share-2', label: 'Send to', variant: 'subtle', size: 'sm', title: 'Carry this work into another app', onClick: (e) => openSendMenu(e.currentTarget) });
+    els.sendBtn = button({ icon: 'share-2', label: 'Send to', variant: 'subtle', size: 'sm', title: 'Carry this work into another app', cls: 'appbar-send', onClick: (e) => openSendMenu(e.currentTarget) });
     els.projectBtn = h('button.project-chip', { type: 'button', onclick: (e) => openProjectMenu(e.currentTarget), dataset: { tip: 'Project' } }, icon('folder', 15), h('span.project-name'), h('span.save-dot'));
-    els.aiBtn = button({ icon: 'sparkles', label: 'AI', variant: 'subtle', size: 'sm', title: 'AI assistant', kbd: 'Ctrl+J', onClick: () => shell.toggleAI() });
+    els.aiBtn = button({ icon: 'sparkles', label: 'AI', variant: 'subtle', size: 'sm', title: 'AI assistant', kbd: 'Ctrl+J', cls: 'appbar-ai', onClick: () => shell.toggleAI() });
+    // Narrow screens: the app's menus, search, Send to and the project live behind ⋯; touch screens get undo and redo buttons.
+    els.undoBtn = iconBtn('undo-2', 'Undo', () => instances.get(current)?.undo?.(), { size: 'sm', cls: 'appbar-undo' });
+    els.redoBtn = iconBtn('redo-2', 'Redo', () => instances.get(current)?.redo?.(), { size: 'sm', cls: 'appbar-undo' });
+    els.moreBtn = iconBtn('ellipsis', 'Menu', (e) => openMoreMenu(e.currentTarget), { size: 'sm', cls: 'appbar-more' });
+    els.drawerBtns = h('div.appbar-drawers'); // phones: one button per side panel of the app
     els.searchBtn = h('button.search-chip', { type: 'button', onclick: () => commands.openPalette() }, icon('search', 14), h('span', 'Search or ask…'), h('kbd', kbd('Ctrl+K')));
     els.appbar = h('header.appbar',
-      h('div.appbar-left', h('div.app-badge', els.appIcon, els.appName), els.menubar),
+      h('div.appbar-left', h('div.app-badge', { onclick: () => { if (device.compact) openAppSwitcher(); } }, els.appIcon, els.appName), els.menubar),
       els.center,
-      h('div.appbar-right', els.searchBtn, els.sendBtn, els.projectBtn, els.aiBtn));
+      h('div.appbar-right', els.searchBtn, els.sendBtn, els.projectBtn, els.drawerBtns, els.undoBtn, els.redoBtn, els.moreBtn, els.aiBtn));
     els.host = h('div.host');
     els.statusLeft = h('div.status-left');
     els.statusApp = h('span.status-app');
@@ -61,6 +67,14 @@ export const shell = {
     if (settings.get('ai.panelOpen') && innerWidth > 1100) shell.toggleAI(true);
     registerGlobalCommands();
     commands.setContext(() => current);
+    device.onChange(() => { renderDock(); scanDrawers(); if (device.phone && els.root.classList.contains('ai-open')) trackAIBack(true); });
+    // The Android app's back button: close what is on top, then the assistant, then go Home, then leave.
+    window.Capacitor?.Plugins?.App?.addListener?.('backButton', () => {
+      if (device.back()) return;
+      if (els.root.classList.contains('ai-open') && (device.phone || innerWidth <= 1100)) { shell.toggleAI(false); return; }
+      if (current !== 'home') { shell.open('home'); return; }
+      const App = window.Capacitor.Plugins.App; (App.minimizeApp || App.exitApp)?.call(App);
+    });
     window.addEventListener('hashchange', () => { const id = appById(location.hash.slice(1))?.id; if (id && id !== current) shell.open(id); });
   },
 
@@ -82,11 +96,13 @@ export const shell = {
       if (current !== id) { if (payload) inst.receive?.(payload); return inst; }
     } else showView(id, def);
     renderMenus(inst, def);
+    els.root.classList.toggle('has-undo', !!inst.undo);
     els.center.replaceChildren(...(inst.headerCenter ? [inst.headerCenter] : []));
     els.sendBtn.style.display = inst.sendTargets ? '' : 'none';
     inst.onShow?.();
     if (payload) await inst.receive?.(payload);
     updateStatusText(inst);
+    scanDrawers();
     bus.emit('app:shown', id);
     return inst;
   },
@@ -101,12 +117,15 @@ export const shell = {
 
   setStatus(appId, text) { const inst = instances.get(appId); if (inst) inst._status = text; if (appId === current) els.statusApp.textContent = text || ''; },
 
-  refreshMenus() { const inst = instances.get(current); if (inst) renderMenus(inst, appById(current)); },
+  refreshMenus() { const inst = instances.get(current); if (inst) renderMenus(inst, appById(current)); scanDrawers(); },
+  /** Apps call this after adding or removing a side panel, so phones get the right drawer buttons. */
+  refreshPanels: () => scanDrawers(),
 
   async toggleAI(force) {
     const open = force ?? !els.root.classList.contains('ai-open');
     els.root.classList.toggle('ai-open', open);
-    settings.set('ai.panelOpen', open);
+    trackAIBack(open && (device.phone || innerWidth <= 1100));
+    if (!device.compact) settings.set('ai.panelOpen', open);
     els.aiBtn.classList.toggle('active', open);
     if (open && !els.aiPanel.dataset.ready) {
       els.aiPanel.dataset.ready = '1'; els.aiPanel.append(loadingBlock('Starting assistant…'));
@@ -121,6 +140,51 @@ export const shell = {
   openProjects: () => openProjectsDialog(),
   context() { const inst = instances.get(current); const def = appById(current); return { app: current, appName: def?.name, text: inst?.getContext?.() || '' }; },
 };
+
+/* Phones: an app's side panels (.app-side, or any element marked data-drawer="left|right|bottom") slide in over the
+   app from a button in the app bar. data-drawer-label and data-drawer-icon name the button; data-drawer="off" keeps a
+   panel where it is. The list follows the app as it changes (a start screen turning into an editor, say). */
+let drawer = null; // { panel, scrim, btn, backDone }
+let drawerPanels = [], drawerWatch = null, drawerTimer = 0;
+function scanDrawers() {
+  const view = els.host.querySelector('.app-view.active');
+  const panels = !view || !device.phone ? [] : [...view.querySelectorAll('.app-side, [data-drawer]')]
+    .filter((p) => p.dataset.drawer !== 'off' && !p.parentElement.closest('.app-side, [data-drawer]:not([data-drawer="off"])') && getComputedStyle(p).display !== 'none');
+  if (drawer && !panels.includes(drawer.panel)) closeDrawer();
+  if (panels.length !== drawerPanels.length || panels.some((p, i) => p !== drawerPanels[i])) {
+    drawerPanels = panels;
+    clear(els.drawerBtns);
+    for (const p of panels) {
+      const side = p.dataset.drawer || (p.classList.contains('right') ? 'right' : 'left');
+      const label = p.dataset.drawerLabel || (side === 'left' ? 'Panel' : side === 'bottom' ? 'More' : 'Properties');
+      const b = iconBtn(p.dataset.drawerIcon || 'panel-' + side, label, () => toggleDrawer(p, b), { size: 'sm', cls: 'appbar-drawer' + (drawer?.panel === p ? ' active' : '') });
+      if (drawer?.panel === p) drawer.btn = b;
+      els.drawerBtns.append(b);
+    }
+  }
+  drawerWatch?.disconnect(); drawerWatch = null;
+  if (view && device.phone) {
+    drawerWatch = new MutationObserver(() => { clearTimeout(drawerTimer); drawerTimer = setTimeout(scanDrawers, 200); });
+    drawerWatch.observe(view, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'data-drawer'] });
+  }
+}
+function toggleDrawer(panel, btn) {
+  if (drawer?.panel === panel) { closeDrawer(); return; }
+  closeDrawer();
+  const scrim = h('div.drawer-scrim', { onclick: () => closeDrawer() });
+  panel.before(scrim); panel.classList.add('drawer-open'); btn?.classList.add('active');
+  const d = { panel, scrim, btn, backDone: null };
+  d.backDone = device.overlay(() => { d.backDone = null; if (drawer === d) closeDrawer(); });
+  drawer = d;
+}
+function closeDrawer() {
+  if (!drawer) return;
+  const d = drawer; drawer = null;
+  d.panel.classList.remove('drawer-open'); d.scrim.remove(); d.btn?.classList.remove('active'); d.backDone?.();
+}
+
+let aiBackDone = null;
+function trackAIBack(on) { aiBackDone?.(); aiBackDone = on ? device.overlay(() => { aiBackDone = null; shell.toggleAI(false); }) : null; }
 
 async function createApp(def, view) {
   const mod = await def.load();
@@ -143,6 +207,9 @@ function showView(id, def) {
   const prev = current;
   if (prev && prev !== id) instances.get(prev)?.onHide?.();
   current = id;
+  closeDrawer();
+  if (id !== 'home') { const r = [id, ...recentApps().filter((x) => x !== id)].slice(0, 8); settings.set('shell.recentApps', r); }
+  if (device.phone) renderDock();
   for (const v of els.host.children) v.classList.toggle('active', v.dataset.app === id);
   document.documentElement.style.setProperty('--accent', def.color);
   document.documentElement.style.setProperty('--accent-rgb', hexRgb(def.color));
@@ -156,8 +223,42 @@ function showView(id, def) {
 
 function hexRgb(hex) { const n = parseInt(hex.slice(1), 16); return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`; }
 
+/** Most recently used apps first (Home not counted); a few useful ones until there is a history. */
+function recentApps() {
+  const known = (settings.get('shell.recentApps') || []).filter((id) => appById(id) && id !== 'home');
+  for (const id of ['ai', 'photo', 'writings', 'video']) if (!known.includes(id)) known.push(id);
+  return known;
+}
+
+/** Phones: Home, the three most recent apps and every app in a sheet. */
+function renderTabbar() {
+  els.dock.classList.add('tabbar');
+  const item = (a, label = a.short) => h('button.dock-item.tab-item', {
+    type: 'button', dataset: { app: a.id }, style: { '--c': a.color }, class: a.id === current ? 'active' : '',
+    onclick: () => shell.open(a.id),
+  }, icon(a.icon, 21), h('span.dock-label', label));
+  const recent = recentApps().filter((id) => id !== current).slice(0, current && current !== 'home' ? 2 : 3);
+  const shown = [appById('home'), ...(current && current !== 'home' ? [appById(current)] : []), ...recent.map(appById)];
+  els.dock.append(...shown.map((a) => item(a)), h('button.dock-item.tab-item', { type: 'button', onclick: () => openAppSwitcher() }, icon('layout-grid', 21), h('span.dock-label', 'Apps')));
+}
+
+/** Every app as a grid of tiles, plus Projects and Settings (phones, and the app name on narrow screens). */
+function openAppSwitcher() {
+  let m = null;
+  const go = (fn) => { m?.close(); fn(); };
+  const tile = (a) => h('button.switch-tile', { type: 'button', class: a.id === current ? 'on' : '', style: { '--c': a.color }, onclick: () => go(() => shell.open(a.id)) },
+    h('span.switch-icon', icon(a.icon, 24)), h('span.switch-name', a.short));
+  const body = h('div.switcher',
+    h('div.switch-grid', APPS.map(tile)),
+    h('div.switch-foot',
+      button({ icon: 'folder', label: 'Projects', onClick: () => go(() => openProjectsDialog()) }),
+      button({ icon: 'settings', label: 'Settings', onClick: () => go(() => shell.openSettings()) })));
+  m = modal({ title: 'Apps', body, cls: 'switcher-modal', width: 560 });
+}
+
 function renderDock() {
-  clear(els.dock);
+  clear(els.dock); els.dock.classList.remove('tabbar');
+  if (device.phone) return renderTabbar();
   els.dock.append(h('button.dock-logo', { type: 'button', onclick: () => shell.open('home'), dataset: { tip: 'Enterprise' } }, icon('enterprise', 22)));
   const list = h('div.dock-apps');
   let lastGroup = 'top';
@@ -185,6 +286,14 @@ window.addEventListener('resize', () => requestAnimationFrame(fitDock));
 
 function renderMenus(inst, def) {
   clear(els.menubar);
+  for (const m of menusFor(inst)) {
+    const b = h('button.menubar-item', { type: 'button', onclick: (e) => dropdown(e.currentTarget, typeof m.items === 'function' ? m.items() : m.items, { minWidth: 230 }) }, m.label);
+    els.menubar.append(b);
+  }
+}
+
+/** The app's menus, with the standard Edit items added. */
+function menusFor(inst) {
   const menus = [...(typeof inst.menus === 'function' ? inst.menus() : inst.menus || [])];
   // Standard Edit menu items if the app supports undo.
   if (inst.undo && !menus.some((m) => m.label === 'Edit')) menus.splice(1, 0, { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: () => inst.undo() }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: () => inst.redo?.() }] });
@@ -196,10 +305,23 @@ function renderMenus(inst, def) {
     if (at >= 0) { const base = menus[at].items; menus[at] = { ...menus[at], items: () => { const its = typeof base === 'function' ? base() : base; return listed(its) ? its : [...its, '-', item]; } }; }
     else menus.splice(1, 0, { label: 'Edit', items: [item] });
   }
-  for (const m of menus) {
-    const b = h('button.menubar-item', { type: 'button', onclick: (e) => dropdown(e.currentTarget, typeof m.items === 'function' ? m.items() : m.items, { minWidth: 230 }) }, m.label);
-    els.menubar.append(b);
-  }
+  return menus;
+}
+
+/** ⋯ on narrow screens: search, Send to, the project, the app's menus and settings. */
+function openMoreMenu(anchor) {
+  const inst = instances.get(current); const def = appById(current);
+  const targets = inst?.sendTargets?.() || [];
+  const MENU_ICONS = { File: 'file', Edit: 'pencil', View: 'eye', Insert: 'plus', Select: 'square-dashed-mouse-pointer', Layer: 'layers', Image: 'image', Format: 'type', Tools: 'hammer', Export: 'download', Help: 'circle-help', AI: 'sparkles' };
+  dropdown(anchor, [
+    { label: 'Search or ask…', icon: 'search', onClick: () => commands.openPalette() },
+    targets.length ? { label: 'Send to', icon: 'share-2', submenu: () => sendItems() } : null,
+    { label: project.current?.name || 'Project', hint: 'Project', icon: 'folder', submenu: () => projectItems() },
+    '-',
+    ...(inst ? menusFor(inst) : []).map((m) => ({ label: m.label, icon: MENU_ICONS[m.label] || 'list', submenu: m.items })),
+    '-',
+    { label: 'Settings', icon: 'settings', onClick: () => shell.openSettings() },
+  ], { minWidth: 260, alignRight: true, title: def?.name });
 }
 
 function updateStatusText(inst) { els.statusApp.textContent = inst?._status || ''; clear(els.statusLeft).append(els.statusApp); }
@@ -219,18 +341,23 @@ function setAIState(s) {
 function updateProjectChip() { els.projectBtn.querySelector('.project-name').textContent = project.current?.name || 'Project'; if (current) platform.setTitle(appById(current).name + ' · ' + project.current?.name); }
 
 /* ---------- Send to (hand-off) ---------- */
-function openSendMenu(anchor) {
+function sendItems() {
   const inst = instances.get(current); const targets = inst?.sendTargets?.() || [];
-  if (!targets.length) { toast('Nothing to send from here yet.'); return; }
-  dropdown(anchor, [{ header: 'Carry your work into…' }, ...targets.map((t) => {
+  return [{ header: 'Carry your work into…' }, ...targets.map((t) => {
     const d = appById(t.app);
     return { label: t.label, icon: d?.icon || 'share-2', hint: d?.short, onClick: () => t.run() };
-  })], { minWidth: 300, alignRight: true });
+  })];
+}
+function openSendMenu(anchor) {
+  const inst = instances.get(current);
+  if (!inst?.sendTargets?.()?.length) { toast('Nothing to send from here yet.'); return; }
+  dropdown(anchor, sendItems(), { minWidth: 300, alignRight: true });
 }
 
 /* ---------- Projects ---------- */
-function openProjectMenu(anchor) {
-  dropdown(anchor, [
+function openProjectMenu(anchor) { dropdown(anchor, projectItems(), { minWidth: 250, alignRight: true }); }
+function projectItems() {
+  return [
     { header: project.current.name },
     { label: 'Rename project…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename project', value: project.current.name }); if (n?.trim()) project.rename(n.trim()); } },
     { label: 'Save now', icon: 'save', shortcut: 'Ctrl+S', onClick: () => project.save().then(() => toast('Project saved', { kind: 'ok' })) },
@@ -240,7 +367,7 @@ function openProjectMenu(anchor) {
     '-',
     { label: 'Export project file…', icon: 'download', onClick: () => exportProject() },
     { label: 'Import project file…', icon: 'upload', onClick: () => importProject() },
-  ], { minWidth: 250, alignRight: true });
+  ];
 }
 async function newProject() { const n = await ask({ title: 'New project', value: 'Untitled Project', okLabel: 'Create' }); if (n?.trim()) { await project.create(n.trim()); toast('Created “' + n.trim() + '”', { kind: 'ok' }); } }
 /** True when the page is drawn without GPU acceleration, where blur and other costly effects should be off. */

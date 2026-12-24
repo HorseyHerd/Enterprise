@@ -9,7 +9,9 @@ import { avatar, checkBtn } from './parts.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const W = { day: 40, week: 18, month: 6, year: 2.2 };
-const ROW = 36, NAMES = 290;
+const ROW = 36;
+/** Width of the task names column: narrower on phones (the same breakpoint as plan-css.js). */
+const namesW = () => (innerWidth <= 760 ? 150 : 290);
 
 export function createTimeline(P) {
   const el = h('div.pt');
@@ -59,7 +61,7 @@ export function createTimeline(P) {
 
   function render() {
     const plan = P.plan(); if (!plan) return;
-    const vw = Math.max(0, scroller.clientWidth - NAMES);
+    const vw = Math.max(0, scroller.clientWidth - namesW());
     const anchor = origin && vw ? M.addDays(origin, Math.round((scroller.scrollLeft + vw / 2) / dayW)) : null; const y0 = scroller.scrollTop;
     dayW = W[plan.zoom] || W.week; const vis = P.visible();
     [origin, end] = range(plan, vis); const nDays = M.diffDays(origin, end) + 1; const chartW = nDays * dayW;
@@ -78,7 +80,7 @@ export function createTimeline(P) {
     chart.append(links(plan, chartW, rows.length * ROW));
     rows.forEach((r) => { if (r.type === 'task' && M.spanOf(r.t)) chart.append(bar(plan, r.t, yOf.get(r.t.id))); });
     const body = h('div.pt-body', names, chart);
-    clear(scroller).append(h('div.pt-inner', { style: { width: NAMES + chartW + 'px' } }, head, body));
+    clear(scroller).append(h('div.pt-inner', { style: { width: namesW() + chartW + 'px' } }, head, body));
     scroller.scrollTop = y0;
     const zoomed = lastZoom && lastZoom !== (plan.zoom || 'week'); lastZoom = plan.zoom || 'week';
     if (first && vw) { scrollToDate(firstDate(plan, vis), 0.15); first = false; }
@@ -190,7 +192,7 @@ export function createTimeline(P) {
       if (t.milestone) b.style.left = xOf(z) + dayW / 2 - 10 + 'px';
       else { b.style.left = xOf(a) + 1 + 'px'; b.style.width = Math.max(8, (M.diffDays(a, z) + 1) * dayW - 2) + 'px'; }
       showTip(ev.clientX, ev.clientY, spanText(a, z));
-      const r = scroller.getBoundingClientRect(); scroller.scrollLeft += ev.clientX > r.right - 40 ? 12 : ev.clientX < r.left + NAMES + 40 ? -12 : 0;
+      const r = scroller.getBoundingClientRect(); scroller.scrollLeft += ev.clientX > r.right - 40 ? 12 : ev.clientX < r.left + namesW() + 40 ? -12 : 0;
     };
     const up = (ev) => {
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); hideTip();
@@ -232,7 +234,7 @@ export function createTimeline(P) {
   }
 
   function scrollToDate(d, frac = 0.3, smooth = false) {
-    if (!origin) return; const vw = scroller.clientWidth - NAMES; const x = Math.max(0, xOf(d) - vw * frac);
+    if (!origin) return; const vw = scroller.clientWidth - namesW(); const x = Math.max(0, xOf(d) - vw * frac);
     if (smooth) scroller.scrollTo({ left: x, behavior: 'smooth' }); else scroller.scrollLeft = x;
   }
   function keyNav(e) {
@@ -245,7 +247,7 @@ export function createTimeline(P) {
   function scrollTo(id) {
     const y = yOf.get(id); if (y == null) return; const top = scroller.scrollTop, hgt = scroller.clientHeight - 60;
     if (y < top) scroller.scrollTop = y; else if (y + ROW > top + hgt) scroller.scrollTop = y + ROW - hgt;
-    const t = M.taskById(P.plan(), id); const sp = t && M.spanOf(t); if (sp) { const x = xOf(sp[0]); const vw = scroller.clientWidth - NAMES; if (x < scroller.scrollLeft || x > scroller.scrollLeft + vw - 80) scrollToDate(sp[0], 0.25); }
+    const t = M.taskById(P.plan(), id); const sp = t && M.spanOf(t); if (sp) { const x = xOf(sp[0]); const vw = scroller.clientWidth - namesW(); if (x < scroller.scrollLeft || x > scroller.scrollLeft + vw - 80) scrollToDate(sp[0], 0.25); }
   }
   function deleteSelectedLink() {
     if (!linkSel) return false; const { from, to } = linkSel; linkSel = null; P.unlink(from, to); return true;

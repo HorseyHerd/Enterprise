@@ -64,6 +64,8 @@ const CSS = `
 .pr-show-notes { flex: 1; max-height: 160px; overflow: auto; white-space: pre-wrap; line-height: 1.5; color: #e5e7eb; }
 @keyframes prFade { from { opacity: 0; } } @keyframes prSlide { from { transform: translateX(8%); opacity: 0; } } @keyframes prZoom { from { transform: scale(.92); opacity: 0; } }
 @media (max-width: 1200px) { .pr { grid-template-columns: 170px minmax(0, 1fr); } .pr-right { display: none; } }
+/* Phones: the slide list and the format panel slide in from the sides (buttons in the app bar). */
+@media (max-width: 760px) and (min-height: 501px) { .pr { grid-template-columns: minmax(0, 1fr); } .pr-right { display: block; } .pr-notes { height: 76px; } .pr-toolbar { overflow-x: auto; } }
 `;
 
 const LAYOUTS = {
@@ -105,7 +107,7 @@ export default async function create(ctx) {
   const thumbs = h('div.pr-thumbs');
   const stage = h('div.pr-stage'); const stageWrap = h('div.pr-stage-wrap', stage);
   const notes = h('textarea', { placeholder: 'Speaker notes… (only you see these when presenting)' });
-  const right = h('aside.pr-right');
+  const right = h('aside.pr-right', { dataset: { drawer: 'right', drawerLabel: 'Format', drawerIcon: 'paintbrush' } });
   right.addEventListener('input', () => { rightInput = true; }, true);
   right.addEventListener('input', () => { rightInput = false; });
   right.addEventListener('change', (e) => { if (softDirty && (e.target.type === 'range' || e.target.type === 'color')) setTimeout(() => { softDirty = false; renderRight(); }, 0); });
@@ -122,7 +124,7 @@ export default async function create(ctx) {
     button({ icon: 'download', title: 'Export (PDF, web page, image)', size: 'sm', variant: 'ghost', onClick: (e) => dropdown(e.currentTarget, exportMenu(), { alignRight: true, minWidth: 250 }) }),
     button({ icon: 'play', label: 'Present', size: 'sm', variant: 'primary', onClick: () => present(slideIdx) }));
   const el = h('div.pr',
-    h('aside.pr-side', h('div.panel-head', h('span.grow', 'Slides'), iconBtn('plus', 'New slide', (e) => dropdown(e.currentTarget, Object.entries(LAYOUT_NAMES).map(([k, n]) => ({ label: n, onClick: () => addSlide(k) }))))), thumbs),
+    h('aside.pr-side', { dataset: { drawer: 'left', drawerLabel: 'Slides', drawerIcon: 'layout-list' } }, h('div.panel-head', h('span.grow', 'Slides'), iconBtn('plus', 'New slide', (e) => dropdown(e.currentTarget, Object.entries(LAYOUT_NAMES).map(([k, n]) => ({ label: n, onClick: () => addSlide(k) }))))), thumbs),
     h('div.pr-center', toolbar, stageWrap, h('div.pr-notes', notes)), right);
   notes.addEventListener('input', debounce(() => { if (slide()) { history.checkpoint('Notes'); slide().notes = notes.value; project.touch('presents'); } }, 400));
   notes.addEventListener('keydown', (e) => e.stopPropagation());

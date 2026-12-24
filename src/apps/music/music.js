@@ -22,6 +22,7 @@ const CSS = `
 .au-rec { color: #e5484d !important; } .au-rec.on { background: #e5484d !important; color: #fff !important; animation: auPulse 1s infinite; }
 @keyframes auPulse { 50% { opacity: .65; } }
 .au-body { flex: 1; display: grid; grid-template-columns: 200px minmax(0, 1fr) 270px; min-height: 0; }
+@media (max-width: 760px) and (min-height: 501px) { .au-body { grid-template-columns: 124px minmax(0, 1fr); } .au-head { padding: 6px 8px; } }
 .au-heads { background: var(--bg-1); border-right: 1px solid var(--line); overflow: hidden; }
 .au-head { height: 84px; border-bottom: 1px solid var(--line); padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
 .au-head.on { background: rgba(var(--accent-rgb), .1); }
@@ -235,7 +236,7 @@ export default async function create(ctx) {
     h('div.spacer'), button({ icon: 'download', label: 'Export', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, exportMenu(), { alignRight: true, minWidth: 250 }) }));
   const zoomBtns = [iconBtn('zoom-out', 'Zoom out (Ctrl + scroll)', () => zoom(1 / 1.5), { size: 'sm' }), iconBtn('zoom-in', 'Zoom in (Ctrl + scroll)', () => zoom(1.5), { size: 'sm' })];
   const heads = h('div.au-heads'); const lanes = h('div.au-lanes'); const ruler = h('canvas.au-ruler'); const playheadEl = h('div.au-playhead');
-  const scroll = h('div.au-scroll', ruler, lanes, playheadEl); const side = h('aside.au-side');
+  const scroll = h('div.au-scroll', ruler, lanes, playheadEl); const side = h('aside.au-side', { dataset: { drawer: 'right', drawerLabel: 'Track settings', drawerIcon: 'sliders-horizontal' } });
   const empty = h('div.au-empty', h('div', 'Press Record, import a file, add an instrument, or make a beat.'),
     h('div.row', button({ icon: 'wand-sparkles', label: 'Song starter', variant: 'primary', onClick: () => songStarter() }), button({ icon: 'piano', label: 'Add an instrument', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 250 }) })));
   scroll.append(empty);

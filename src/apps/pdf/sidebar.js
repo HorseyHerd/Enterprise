@@ -3,6 +3,7 @@ import { h, clear, debounce, escapeHtml, fmtDate, copyText } from '../../core/do
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, emptyState, select, toggle, textInput, textArea, toast, spinner, contextMenu } from '../../core/ui.js';
 import { ai } from '../../ai/ai.js';
+import { device } from '../../core/device.js';
 import * as M from './model.js';
 import * as AI from './pdf-ai.js';
 
@@ -13,12 +14,13 @@ const esc = escapeHtml;
 export function createSidebar(P) {
   const rail = h('div.ps-rail'); const panel = h('div.ps-panel'); const head = h('div.ps-head'); const body = h('div.ps-body'); panel.append(head, body);
   const el = h('div.ps', rail, panel);
-  let tab = P.settings.get('pdf.sidebar', 'pages'); let open = P.settings.get('pdf.sidebarOpen', true); const dirty = new Set(TABS.map((t) => t[0]));
+  // On phones the panel covers the page, so it starts closed and closes again once a page is picked.
+  let tab = P.settings.get('pdf.sidebar', 'pages'); let open = device.phone ? false : P.settings.get('pdf.sidebarOpen', true); const dirty = new Set(TABS.map((t) => t[0]));
   const btns = {};
   for (const [id, ic, label] of TABS) { const b = h('button', { type: 'button', title: label, onclick: () => show(id, true) }, icon(ic, 18), h('span', label)); btns[id] = b; rail.append(b); }
   function show(id, fromRail = false) {
     if (fromRail && id === tab && open) { open = false; } else { tab = id; open = true; }
-    P.settings.set('pdf.sidebar', tab); P.settings.set('pdf.sidebarOpen', open);
+    P.settings.set('pdf.sidebar', tab); if (!device.phone) P.settings.set('pdf.sidebarOpen', open);
     for (const [k, b] of Object.entries(btns)) b.classList.toggle('on', open && k === tab);
     panel.classList.toggle('hidden', !open); P.onResize?.();
     if (open) { dirty.add(tab); render(); }
@@ -30,7 +32,7 @@ export function createSidebar(P) {
   }
   /** Something changed: 'pages' | 'marks' | 'page' | 'fields' | 'doc' | 'outline' */
   function refresh(what = 'doc') {
-    if (what === 'page') { markCurrent(); return; }
+    if (what === 'page') { markCurrent(); if (device.phone && open && tab !== 'form' && tab !== 'ask') show(tab, true); return; }
     if (what === 'marks') { if (tab === 'pages' && open && body.querySelector('.ps-thumbs')) P.thumbs.redraw(body); dirty.add('comments'); if (tab === 'comments') render(); return; }
     if (what === 'fields') { dirty.add('form'); if (tab === 'form' && !document.activeElement?.closest?.('.ps-form')) render(); return; }
     if (what === 'pages') { for (const k of ['pages', 'comments', 'outline', 'search', 'form']) dirty.add(k); }
@@ -307,6 +309,7 @@ export const SIDEBAR_CSS = `
 .ps-rail button.on::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
 .ps-panel { width: 272px; flex: none; background: var(--bg-1); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .ps-panel.hidden { display: none; }
+@media (max-width: 760px) and (min-height: 501px) { .ps { position: relative; z-index: 30; } .ps-rail { width: 56px; } .ps-rail button { font-size: 9.5px; } .ps-panel { position: absolute; left: 56px; top: 0; bottom: 0; width: min(300px, calc(100vw - 72px)); box-shadow: var(--shadow); } }
 .ps-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); min-height: 42px; }
 .ps-title { font-weight: 600; font-size: 13px; }
 .ps-count { font-size: 11px; color: var(--text-3); background: var(--bg-3); border-radius: 9px; padding: 1px 7px; }

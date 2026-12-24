@@ -1,6 +1,7 @@
 // Enterprise UI kit: buttons, inputs, menus, dialogs, toasts, tooltips.
 import { h, clear, clamp, drag, kbd, escapeHtml, round } from './dom.js';
 import { icon } from './icons.js';
+import { device } from './device.js';
 
 /* ---------------- Buttons ---------------- */
 export function button({ icon: ic, label, title, onClick, variant = '', size = '', active = false, disabled = false, kbd: k, cls = '', iconRight } = {}) {
@@ -145,13 +146,56 @@ export function kbdEl(text) { return h('kbd', kbd(text)); }
 export function spinner(size = 16) { return h('span.spinner', { style: { width: size + 'px', height: size + 'px' } }); }
 
 /* ---------------- Menus ---------------- */
-let openMenus = [];
-export function closeMenus() { openMenus.forEach((m) => m.remove()); openMenus = []; }
+let openMenus = [], menuBackDone = null;
+export function closeMenus() { openMenus.forEach((m) => m.remove()); openMenus = []; menuBackDone?.(); menuBackDone = null; }
+
+function menuRow(it) {
+  return h('div', {
+    class: 'menu-item' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '') + (it.submenu ? ' has-sub' : ''), role: 'menuitem', tabindex: -1,
+  },
+    h('span.menu-check', it.checked ? icon('check', 14) : it.icon ? icon(it.icon, 15) : null),
+    h('span.menu-label', it.label, it.hint ? h('span.menu-hint', it.hint) : null),
+    it.shortcut ? h('span.menu-kbd', kbd(it.shortcut)) : null,
+    it.submenu ? icon('chevron-right', 14, 'menu-sub-chev') : null);
+}
+
+/** On a narrow screen a menu is a sheet from the bottom of the screen; a submenu takes its place, with a row to go back. */
+function showMenuSheet(items, { onClose, title } = {}) {
+  closeMenus();
+  const sheet = h('div.menu.menu-sheet', { role: 'menu', tabindex: -1 });
+  // A tap on the dimmed backdrop only closes the sheet: it closes on click, so the tap never reaches what is underneath.
+  const backdrop = h('div.menu-sheet-backdrop', { onclick: (e) => { if (e.target === backdrop) { e.stopPropagation(); closeMenus(); } } }, sheet);
+  const trail = [];
+  const render = (list, heading) => {
+    clear(sheet);
+    if (trail.length) sheet.append(h('div.menu-item.menu-back', { role: 'menuitem', tabindex: -1, onclick: (e) => { e.stopPropagation(); const prev = trail.pop(); render(prev.list, prev.heading); } }, h('span.menu-check', icon('chevron-left', 16)), h('span.menu-label', heading)));
+    else if (heading) sheet.append(h('div.menu-header', heading));
+    for (const it of list) {
+      if (!it) continue;
+      if (it === '-' || it.sep) { sheet.append(h('div.menu-sep')); continue; }
+      if (it.header) { sheet.append(h('div.menu-header', it.header)); continue; }
+      const row = menuRow(it);
+      row.addEventListener('click', (e) => {
+        e.stopPropagation(); if (it.disabled) return;
+        if (it.submenu) { trail.push({ list, heading }); render(typeof it.submenu === 'function' ? it.submenu() : it.submenu, it.label); sheet.scrollTop = 0; return; }
+        closeMenus(); onClose?.(); it.onClick?.(e);
+      });
+      sheet.append(row);
+    }
+  };
+  render(items, title);
+  sheet.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeMenus(); onClose?.(); } });
+  document.body.appendChild(backdrop); openMenus.push(backdrop);
+  menuBackDone = device.overlay(() => { closeMenus(); onClose?.(); });
+  setTimeout(() => sheet.focus({ preventScroll: true }), 0);
+  return sheet;
+}
 
 /**
  * Show a menu. items: [{label, icon, shortcut, onClick, submenu:[...], disabled, checked, danger, hint}, '-' (separator), {header:'Title'}]
  */
-export function showMenu(x, y, items, { parent = null, minWidth = 200, onClose } = {}) {
+export function showMenu(x, y, items, { parent = null, minWidth = 200, onClose, title } = {}) {
+  if (!parent && device.compact) return showMenuSheet(items, { onClose, title });
   if (!parent) closeMenus();
   const el = h('div.menu', { role: 'menu', style: { minWidth: minWidth + 'px' } });
   let active = -1; const rows = [];
@@ -159,13 +203,7 @@ export function showMenu(x, y, items, { parent = null, minWidth = 200, onClose }
     if (!it) continue;
     if (it === '-' || it.sep) { el.appendChild(h('div.menu-sep')); continue; }
     if (it.header) { el.appendChild(h('div.menu-header', it.header)); continue; }
-    const row = h('div', {
-      class: 'menu-item' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '') + (it.submenu ? ' has-sub' : ''), role: 'menuitem', tabindex: -1,
-    },
-      h('span.menu-check', it.checked ? icon('check', 14) : it.icon ? icon(it.icon, 15) : null),
-      h('span.menu-label', it.label, it.hint ? h('span.menu-hint', it.hint) : null),
-      it.shortcut ? h('span.menu-kbd', kbd(it.shortcut)) : null,
-      it.submenu ? icon('chevron-right', 14, 'menu-sub-chev') : null);
+    const row = menuRow(it);
     const openSub = () => {
       if (!it.submenu) return; [...el.querySelectorAll('.menu-item.sub-open')].forEach((r) => r.classList.remove('sub-open'));
       const idx = openMenus.indexOf(el); openMenus.slice(idx + 1).forEach((m) => m.remove()); openMenus.length = idx + 1;
@@ -186,6 +224,7 @@ export function showMenu(x, y, items, { parent = null, minWidth = 200, onClose }
     else if (e.key === 'Escape' || e.key === 'ArrowLeft') { e.preventDefault(); el.remove(); openMenus = openMenus.filter((m) => m !== el); if (!parent) onClose?.(); }
   });
   document.body.appendChild(el); openMenus.push(el);
+  if (!parent) menuBackDone = device.overlay(() => { closeMenus(); onClose?.(); });
   const r = el.getBoundingClientRect();
   const vw = innerWidth, vh = innerHeight;
   let left = x, top = y;
@@ -200,9 +239,11 @@ export function dropdown(anchor, items, opts = {}) {
   const r = anchor.getBoundingClientRect();
   return showMenu(opts.alignRight ? r.right - (opts.minWidth || 200) : r.left, r.bottom + 4, items, opts);
 }
-document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenus(); }, true);
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu, .menu-sheet-backdrop')) closeMenus(); }, true);
 window.addEventListener('blur', closeMenus);
-window.addEventListener('resize', closeMenus);
+// A phone keyboard or a browser bar coming and going changes only the height: menus stay open for that.
+let menuW = innerWidth;
+window.addEventListener('resize', () => { if (innerWidth !== menuW) { menuW = innerWidth; closeMenus(); } });
 
 /* ---------------- Popover ---------------- */
 export function popover(anchor, content, { placement = 'bottom', width, onClose, cls = '' } = {}) {
@@ -215,8 +256,10 @@ export function popover(anchor, content, { placement = 'bottom', width, onClose,
   if (placement === 'left') { left = r.left - pr.width - 8; top = r.top; }
   left = clamp(left, 8, innerWidth - pr.width - 8); top = clamp(top, 8, innerHeight - pr.height - 8);
   el.style.left = left + 'px'; el.style.top = top + 'px';
-  const close = () => { el.remove(); document.removeEventListener('pointerdown', outside, true); onClose?.(); };
+  let backDone = null;
+  const close = () => { if (!el.isConnected) return; el.remove(); backDone?.(); document.removeEventListener('pointerdown', outside, true); onClose?.(); };
   const outside = (e) => { if (!el.contains(e.target) && !anchor.contains(e.target)) close(); };
+  backDone = device.overlay(close);
   setTimeout(() => document.addEventListener('pointerdown', outside, true), 0);
   el._close = close; return { el, close };
 }
@@ -226,7 +269,8 @@ export function closePopovers() { document.querySelectorAll('.popover').forEach(
 let modalStack = [];
 export function modal({ title, body, actions = [], width = 480, onClose, closable = true, cls = '', icon: ic } = {}) {
   const prevFocus = document.activeElement;
-  const close = (result) => { if (!el.isConnected) return; el.classList.add('closing'); setTimeout(() => el.remove(), 120); modalStack = modalStack.filter((m) => m !== api); onClose?.(result); prevFocus?.focus?.({ preventScroll: true }); };
+  let backDone = null;
+  const close = (result) => { if (!el.isConnected) return; el.classList.add('closing'); setTimeout(() => el.remove(), 120); backDone?.(); modalStack = modalStack.filter((m) => m !== api); onClose?.(result); prevFocus?.focus?.({ preventScroll: true }); };
   const footer = actions.length ? h('div.modal-foot', actions.map((a) => a instanceof Node ? a : button({ label: a.label, icon: a.icon, variant: a.primary ? 'primary' : a.danger ? 'danger' : '', onClick: async () => { const r = await a.onClick?.(); if (r !== false) close(a.value); } }))) : null;
   const box = h('div', { class: 'modal ' + cls, role: 'dialog', 'aria-modal': 'true', tabIndex: -1, style: { width: `min(${width}px, calc(100vw - 24px))` } },
     title ? h('div.modal-head', ic ? icon(ic, 18) : null, h('div.modal-title', title), closable ? iconBtn('x', 'Close', () => close()) : null) : null,
@@ -240,7 +284,9 @@ export function modal({ title, body, actions = [], width = 480, onClose, closabl
     }
   });
   document.body.appendChild(el);
-  setTimeout(() => (box.querySelector('[autofocus], input, textarea, select') || box.querySelector('.btn-primary') || box).focus?.(), 30);
+  if (closable) backDone = device.overlay(() => close());
+  // On a touch screen, focusing a text box would pop the keyboard up over the dialog before it has been read.
+  setTimeout(() => (box.querySelector(device.touch ? '[autofocus]' : '[autofocus], input, textarea, select') || box.querySelector('.btn-primary') || box).focus?.({ preventScroll: true }), 30);
   const api = { el, box, close }; modalStack.push(api);
   return api;
 }
@@ -252,6 +298,7 @@ export function ask({ title = 'Enter a value', label, value = '', placeholder = 
     const ok = () => m?.box.querySelector('.modal-foot .btn-primary')?.click();
     const inp = multiline ? textArea({ value, placeholder, rows: 6 }) : textInput({ value, placeholder, onEnter: ok });
     inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); m?.close(); } else if (multiline && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ok(); } });
+    inp.setAttribute('autofocus', ''); // typing is the point of this dialog, so the keyboard comes up on phones too
     m = modal({
       title, width: 420, body: h('div.stack', label ? h('div.muted', label) : null, inp),
       actions: [{ label: 'Cancel', onClick: () => { done = true; resolve(null); } }, { label: okLabel, primary: true, onClick: () => { done = true; resolve(inp.value); } }],

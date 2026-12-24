@@ -192,6 +192,7 @@ body.pb-dragging, body.pb-dragging * { cursor: grabbing !important; }
 .pt-lab.now { color: var(--accent); font-weight: 700; }
 .pt-lab.we { opacity: .65; }
 .pt-body { display: flex; position: relative; }
+@media (max-width: 760px) { .pt-corner, .pt-names { width: 150px !important; } }
 .pt-names { position: sticky; left: 0; z-index: 6; width: 290px; flex: none; background: var(--bg); border-right: 1px solid var(--line); }
 .pt-nrow { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; cursor: default; }
 .pt-nrow[data-id]:hover { background: var(--bg-1); }
@@ -305,6 +306,7 @@ body.pb-dragging, body.pb-dragging * { cursor: grabbing !important; }
 /* ---------- Task details panel ---------- */
 .pp { width: 0; flex: none; overflow: hidden; border-left: 1px solid transparent; background: var(--bg-1); display: flex; flex-direction: column; min-height: 0; outline: none; }
 .pp.open { width: 400px; border-left-color: var(--line); animation: pp-in .14s ease-out; }
+@media (max-width: 760px) and (min-height: 501px) { .pp.open { position: absolute; inset: 0; width: auto; z-index: 45; border-left: 0; } .pp.open > * { width: auto; } }
 @keyframes pp-in { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
 .pp > * { width: 400px; max-width: 100%; }
 @container pw (max-width: 1040px) { .pp.open { position: absolute; right: 0; top: 0; bottom: 0; z-index: 30; box-shadow: var(--shadow); width: min(400px, 100%); } }

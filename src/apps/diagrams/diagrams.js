@@ -92,7 +92,7 @@ export default async function create(ctx) {
   const start = h('div.dgs'); const work = h('div.dgw', { style: { display: 'none' } });
   const bar = h('div.dgw-bar'); const pagesBar = h('div.dgw-pages'); const main = h('div.dgw-main');
   const editor = createEditor(E); const library = createLibrary(E); const format = createFormat(E);
-  const left = h('div.dgw-left', library.el), right = h('div.dgw-right', format.el);
+  const left = h('div.dgw-left', { dataset: { drawer: 'left', drawerLabel: 'Shapes', drawerIcon: 'shapes' } }, library.el), right = h('div.dgw-right', { dataset: { drawer: 'right', drawerLabel: 'Format', drawerIcon: 'paintbrush' } }, format.el);
   const checkBox = h('div.dgw-check', { style: { display: 'none' } });
   main.append(left, h('div.dgw-center', editor.el, checkBox), right);
   work.append(bar, main, pagesBar); el.append(start, work);

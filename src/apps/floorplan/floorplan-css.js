@@ -20,6 +20,7 @@ export const CSS = `
 .fps-sec { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
 .fps-sech { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .fps-sech h2 { font-size: 15px; font-weight: 600; margin: 0; color: var(--text-2); }
+@media (max-width: 760px) { .fps-sech { flex-wrap: wrap; row-gap: 6px; } .fps-sech h2 { flex: 1 0 100%; } }
 .fps-units { margin-left: 8px; }
 .fps-docs, .fps-tpls { display: grid; grid-template-columns: repeat(auto-fill, minmax(206px, 1fr)); gap: 12px; }
 .fps-doc, .fps-tpl { display: flex; flex-direction: column; text-align: left; padding: 0; background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; transition: border-color .1s, transform .1s; color: var(--text); }

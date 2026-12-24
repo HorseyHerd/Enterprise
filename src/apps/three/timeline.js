@@ -37,7 +37,7 @@ const LS = 'enterprise.timeline';
  * E: the scene editor. Returns { el, time, playing, auto, setTime, play, pause, toggle, refresh, key(e), show(), hide(), expand() }.
  */
 export function createTimeline(E, { embedded = false } = {}) {
-  injectCSS('timeline', CSS);
+  injectCSS('timeline-3d', CSS);
   const saved = (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })();
   let time = 0, playing = false, raf = 0, last = 0, auto = false, collapsed = embedded ? false : saved.collapsed ?? true, height = clamp(saved.height || 190, 110, 600);
   let active = !embedded; // embedded (the Engine's bottom panel): keys work only while its tab is showing

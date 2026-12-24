@@ -37,7 +37,7 @@ export function createTableView(env) {
   const bar = h('div.dtv-bar');
   const banner = h('div.dtv-banner'); banner.hidden = true;
   const gridHost = h('div.dtv-grid');
-  const side = h('div.dtv-side');
+  const side = h('div.dtv-side', { dataset: { drawer: 'right', drawerLabel: 'Column details', drawerIcon: 'table' } });
   const colBox = h('div.dtv-colbox');
   const stepsBox = h('div.dtv-steps');
   side.append(colBox, stepsBox);

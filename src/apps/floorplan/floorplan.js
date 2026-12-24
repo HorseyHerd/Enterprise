@@ -79,7 +79,7 @@ export default async function create(ctx) {
   const start = h('div.fps'); const work = h('div.fpw', { style: { display: 'none' } });
   const bar = h('div.fpw-bar'); const main = h('div.fpw-main'); const levelsBar = h('div.fpw-levels');
   const editor = createEditor(E); const library = createLibrary(E); const props = createProps(E);
-  const left = h('div.fpw-left', library.el), right = h('div.fpw-right', props.el);
+  const left = h('div.fpw-left', { dataset: { drawer: 'left', drawerLabel: 'Furniture', drawerIcon: 'armchair' } }, library.el), right = h('div.fpw-right', { dataset: { drawer: 'right', drawerLabel: 'Properties', drawerIcon: 'sliders-horizontal' } }, props.el);
   const emptyHint = h('div.fpe-empty', { style: { display: 'none' } }, h('div', icon('wall-draw', 28), h('b', 'Draw your first walls'),
     h('span', 'Pick the wall tool (W) and click from corner to corner, or the room tool (R) and drag a box. Type a length while you draw for exact sizes.')));
   editor.el.appendChild(emptyHint);

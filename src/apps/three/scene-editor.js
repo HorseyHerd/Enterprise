@@ -25,6 +25,7 @@ import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
 const CSS = `
 .se { display: grid; grid-template-columns: 230px minmax(0, 1fr) 300px; height: 100%; min-height: 0; }
+.is-phone .se { grid-template-columns: minmax(0, 1fr); } /* phones: the scene list and the properties are drawers */
 .se-left, .se-right { background: var(--bg-1); min-height: 0; display: flex; flex-direction: column; }
 .se-left { border-right: 1px solid var(--line); } .se-right { border-left: 1px solid var(--line); overflow-y: auto; }
 .se-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -125,7 +126,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const S = shared(project); const history = () => shared(project).history;
 
   /* ---------- Layout ---------- */
-  const tree = h('div.se-tree'); const right = h('aside.se-right'); const view = h('div.se-view');
+  const tree = h('div.se-tree'); const right = h('aside.se-right', { dataset: { drawer: 'right', drawerLabel: 'Properties', drawerIcon: 'sliders-horizontal' } }); const view = h('div.se-view');
   const sceneBtn = h('button.chip', { type: 'button', onclick: (e) => dropdown(e.currentTarget, sceneMenu(), { minWidth: 250 }) });
   const modeSeg = segmented({ options: [{ value: 'translate', icon: 'move', title: 'Move (W)' }, { value: 'rotate', icon: 'rotate-3d', title: 'Rotate (E)' }, { value: 'scale', icon: 'scaling', title: 'Scale (R)' }], value: 'translate', onChange: (v) => vp.setMode(v) });
   const snapBtn = button({ icon: 'magnet', title: 'Snap to grid and 15° steps', variant: 'ghost', size: 'sm', onClick: () => { const on = !vp.snap; vp.setSnap(on); snapBtn.classList.toggle('active', on); } });
@@ -136,7 +137,7 @@ export function createSceneEditor(ctx, opts = {}) {
     button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn, editBtn, sculptBtn, poseBtn);
   const toolbarRight = h('div.row', { style: 'gap:4px;margin-left:auto' });
   toolbar.append(...(opts.toolbarItems?.() || []), toolbarRight); toolbarRight.append(...(opts.toolbarRight?.() || []));
-  const HINT = 'Drag to orbit · Right-drag to pan · Scroll to zoom · Click to select';
+  const HINT = matchMedia('(pointer: coarse)').matches ? 'Drag to orbit · Two fingers to pan and zoom · Tap to select' : 'Drag to orbit · Right-drag to pan · Scroll to zoom · Click to select';
   const hint = h('div.se-hint', HINT);
   let tool = null; // Edit mode or Sculpt mode while one is on
   function setTool(t) { tool = t; editBtn.classList.toggle('active', t?.name === 'edit'); sculptBtn.classList.toggle('active', t?.name === 'sculpt'); poseBtn.classList.toggle('active', t?.name === 'pose'); renderRight(); status(); }
@@ -148,7 +149,7 @@ export function createSceneEditor(ctx, opts = {}) {
   view.append(overlay, hint);
   const center = h('div.se-center', toolbar, view);
   if (opts.bottom) { const split = h('div.se-split'); center.append(split, opts.bottom); dragResize(split, opts.bottom); }
-  const el = h('div.se', h('aside.se-left', h('div.panel-head', h('span.grow', 'Scene'), iconBtn('plus', 'Add', (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }), { size: 'sm' })), tree), center, right);
+  const el = h('div.se', h('aside.se-left', { dataset: { drawer: 'left', drawerLabel: 'Scene', drawerIcon: 'list-tree' } }, h('div.panel-head', h('span.grow', 'Scene'), iconBtn('plus', 'Add', (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }), { size: 'sm' })), tree), center, right);
   tree.addEventListener('dragover', (e) => e.preventDefault());
   tree.addEventListener('drop', (e) => { if (e.target !== tree) return; const id = e.dataTransfer.getData('text/scene-obj'); if (id) setParent(id, null); });
   function dragResize(handle, target) { handle.addEventListener('pointerdown', (e) => { const h0 = target.getBoundingClientRect().height; const y0 = e.clientY; handle.setPointerCapture(e.pointerId); const mv = (ev) => { target.style.height = clamp(h0 - (ev.clientY - y0), 120, innerHeight * 0.75) + 'px'; }; const up = () => { handle.removeEventListener('pointermove', mv); handle.removeEventListener('pointerup', up); }; handle.addEventListener('pointermove', mv); handle.addEventListener('pointerup', up); }); }

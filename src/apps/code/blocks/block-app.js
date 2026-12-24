@@ -69,7 +69,7 @@ export function createBlockApp(ctx, { text, path, onChange, store = () => ({}), 
   const consoleList = h('div.ba-console-list.selectable');
   const errBadge = h('span.ba-err-badge');
   let live = true;
-  const preview = h('aside.ba-preview',
+  const preview = h('aside.ba-preview', { dataset: { drawer: 'right', drawerLabel: 'Preview', drawerIcon: 'smartphone' } },
     h('div.ba-preview-head', icon('smartphone', 14), h('span.grow', 'Preview'),
       toggle({ value: live, label: 'Live', title: 'Start again by itself after every change', onChange: (v) => { live = v; } }),
       iconBtn('rotate-ccw', 'Start again', () => run(), { size: 'sm' })),

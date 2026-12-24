@@ -10,7 +10,7 @@ import { sqlName } from './store.js';
 
 export function createSqlView(env) {
   const el = h('div.dsv');
-  const left = h('div.dsv-left');
+  const left = h('div.dsv-left', { dataset: { drawer: 'left', drawerLabel: 'Tables', drawerIcon: 'table' } });
   const editor = h('textarea.dsv-ed', { spellcheck: false, 'aria-label': 'SQL query', placeholder: 'SELECT * FROM table LIMIT 100' });
   const status = h('div.dsv-status');
   const bar = h('div.dsv-bar');

@@ -27,7 +27,7 @@ export function createEditor(opts) {
   const edit = (label, fn, { render = true } = {}) => { cp(label); fn(); course.updated = Date.now(); opts.touch(); if (render) renderAll(); else soon(); };
   const soon = debounce(() => { renderChecks(); renderOutline(); opts.touch(); }, 350);
 
-  const outline = h('aside.ln-ol'); const main = h('div.ln-edm'); const side = h('aside.ln-edside');
+  const outline = h('aside.ln-ol', { dataset: { drawer: 'left', drawerLabel: 'Lessons', drawerIcon: 'list-tree' } }); const main = h('div.ln-edm'); const side = h('aside.ln-edside', { dataset: { drawer: 'right', drawerLabel: 'Lesson tools', drawerIcon: 'sliders-horizontal' } });
   const el = h('div.ln-ed', outline, main, side);
 
   /* ---------------- Outline ---------------- */

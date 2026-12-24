@@ -39,7 +39,7 @@ export const tileSize = (spec) => (spec?.type === 'kpi' ? { w: 3, h: 2 } : ['don
 
 export function createDashView(env) {
   const el = h('div.ddv');
-  const left = h('div.ddv-left');
+  const left = h('div.ddv-left', { dataset: { drawer: 'left', drawerLabel: 'Charts', drawerIcon: 'chart-column' } });
   const filtersBar = h('div.ddv-filters');
   const scroller = h('div.ddv-scroll');
   const gridEl = h('div.ddv-grid');

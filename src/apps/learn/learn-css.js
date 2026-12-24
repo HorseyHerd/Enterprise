@@ -379,5 +379,9 @@ export const CSS = `
   .ln-qc-b { padding-left: 14px; }
   .ln-ctitle { max-width: 140px; }
 }
+/* Phones: the editor's lesson list and tools slide in from the sides; the course bar keeps to one row. */
+@media (max-width: 760px) and (min-height: 501px) { .ln-ed .ln-ol { display: block; } .ln-ed .ln-edside { display: flex; } }
+@media (max-width: 760px) { .ln-top { gap: 6px; padding: 6px 8px; min-height: 48px; } .ln-top .ln-ctitle { display: none; } .ln-top .segmented { flex: none; } .ln-top > .btn:not(.btn-icon) > span { display: none; } .ln-top > .btn:not(.btn-icon) { padding: 0 9px; } }
+@media (max-width: 760px) { .ln-hero { gap: 12px; } .ln-hero h1 { font-size: 21px; } .ln-learner { padding: 4px; } .ln-learner > span:not(.ln-avatar), .ln-learner > svg { display: none; } }
 @media (prefers-reduced-motion: reduce) { .ln * { animation: none !important; transition: none !important; } }
 `;

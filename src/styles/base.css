@@ -305,19 +305,104 @@ html.soft-gpu * { backdrop-filter: none !important; }
 .handoff-banner { display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: rgba(var(--accent-rgb), .12); border-bottom: 1px solid rgba(var(--accent-rgb), .3); color: var(--text); flex: none; }
 .handoff-banner .ico { color: var(--accent); }
 
-/* ---------------- Narrow windows ---------------- */
+/* ---------------- Narrow windows, phones and tablets ---------------- */
+/* The same conditions as src/core/device.js: is-compact = (max-width: 760px), is-phone = that and (min-height: 501px). */
+.ws { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.appbar-more, .appbar-undo, .appbar-drawers { display: none; }
 @media (max-width: 1100px) { .ws.ai-open { grid-template-columns: var(--dock-w) minmax(0, 1fr) 0; } .ws.ai-open .aipanel { position: fixed; right: 0; top: 0; bottom: 0; width: min(var(--ai-w), 92vw); z-index: 800; box-shadow: var(--shadow); visibility: visible; } .search-chip { width: auto; } .search-chip span, .search-chip kbd { display: none; } }
+/* Narrow: the app's menus, search, Send to and the project move into ⋯; the app name opens every app. */
 @media (max-width: 760px) {
-  :root { --dock-w: 0px; }
-  .ws { grid-template-columns: 0 minmax(0, 1fr) 0 !important; grid-template-rows: 1fr 58px; }
-  .dock { position: fixed; left: 0; right: 0; bottom: 0; height: 58px; flex-direction: row; padding: 0 6px; border-right: 0; border-top: 1px solid var(--line); z-index: 700; }
-  .dock-logo, .dock-bottom, .dock-sep { display: none; }
-  .dock-apps { flex-direction: row; overflow-x: auto; overflow-y: hidden; height: 100%; }
-  .dock-item.active::before { left: 10px; right: 10px; top: auto; bottom: -2px; width: auto; height: 3px; }
-  .main { padding-bottom: 58px; }
-  .menubar, .project-chip .project-name, .app-badge-name { display: none; }
+  .appbar { gap: 6px; padding: 0 6px 0 8px; }
+  .menubar, .search-chip, .appbar-send, .project-chip { display: none; }
+  .appbar-more { display: inline-flex; }
+  .appbar-left { flex: 0 1 auto; }
+  .appbar-right { flex: none; gap: 2px; }
+  .appbar-center { flex: 1; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
+  .appbar-center::-webkit-scrollbar { display: none; }
+  .app-badge { cursor: pointer; padding-right: 0; }
+  .app-badge-name { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; }
+  .appbar-ai { width: 28px; padding: 0; } .appbar-ai span { display: none; }
   .app-side { width: 220px; }
+  /* Toolbars keep to one row and scroll sideways instead of wrapping onto three or four rows. */
+  .app-toolbar, .wr-toolbar, .au-toolbar, .sh-toolbar, .se-toolbar, .pr-toolbar, .tl-head { flex-wrap: nowrap !important; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .app-toolbar > *, .wr-toolbar > *, .au-toolbar > *, .sh-toolbar > *, .se-toolbar > *, .pr-toolbar > *, .tl-head > * { flex-shrink: 0; }
+  .app-toolbar::-webkit-scrollbar, .wr-toolbar::-webkit-scrollbar, .au-toolbar::-webkit-scrollbar, .sh-toolbar::-webkit-scrollbar, .se-toolbar::-webkit-scrollbar, .pr-toolbar::-webkit-scrollbar { display: none; }
+  .popover { max-width: calc(100vw - 16px); }
+  .modal-backdrop { place-items: end center; padding: env(safe-area-inset-top) 0 0; }
+  .modal { width: 100% !important; max-height: 92vh; max-height: 92dvh; border-radius: 16px 16px 0 0; border-bottom: 0; animation: sheet-up .18s ease-out; }
+  .modal-foot { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
 }
+/* Upright phones: the app fills the screen, apps switch from the bar at the bottom, the assistant opens full screen. */
+@media (max-width: 760px) and (min-height: 501px) {
+  :root { --dock-w: 0px; --tabbar-h: 56px; }
+  .ws { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "main" "dock"; }
+  .main { grid-area: main; }
+  .appbar { height: calc(var(--appbar-h) + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); }
+  .statusbar { display: none; }
+  .dock { grid-area: dock; flex-direction: row; justify-content: space-around; align-items: stretch; gap: 2px; height: auto; min-height: var(--tabbar-h); padding: 0 6px env(safe-area-inset-bottom); border-right: 0; border-top: 1px solid var(--line); }
+  .dock .tab-item { flex: 1; width: auto; max-width: 96px; padding: 8px 0 6px; border-radius: 12px; gap: 3px; }
+  .dock .tab-item .dock-label { max-width: 100%; padding: 0 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+  .dock .tab-item.active { background: transparent; }
+  .dock .tab-item.active::before { left: 28%; right: 28%; top: 0; bottom: auto; width: auto; height: 3px; }
+  .dock .tab-item.running:not(.active)::after { display: none; }
+  .aipanel, .ws.ai-open .aipanel { position: fixed; inset: 0; width: auto; z-index: 800; border-left: 0; box-shadow: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .ws:not(.ai-open) .aipanel { display: none; }
+  .toasts { left: 12px; right: 12px; bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom)); align-items: stretch; }
+  .toast { min-width: 0; max-width: none; }
+  /* An app's side panels become drawers that slide in over the app (buttons in the app bar; see scanDrawers in shell.js). */
+  .appbar-drawers { display: flex; gap: 2px; }
+  .app-side:not([data-drawer="off"]), [data-drawer]:not([data-drawer="off"]) { position: absolute !important; top: 0; bottom: 0; z-index: 40; width: min(330px, 86vw) !important; min-width: 0 !important; max-width: none !important; height: auto !important; margin: 0 !important; background: var(--bg-1); box-shadow: var(--shadow); visibility: hidden; transition: transform .22s ease, visibility 0s .22s; }
+  .app-side:not(.right):not([data-drawer]), [data-drawer="left"] { left: 0; right: auto; transform: translateX(-104%); }
+  .app-side.right:not([data-drawer]), [data-drawer="right"] { right: 0; left: auto; transform: translateX(104%); }
+  [data-drawer="bottom"] { top: auto !important; left: 0; right: 0; width: 100% !important; height: min(62%, 460px) !important; transform: translateY(104%); border-radius: 14px 14px 0 0; }
+  .drawer-open { transform: none !important; visibility: visible; transition: transform .22s ease, visibility 0s; }
+  .drawer-scrim { position: absolute; inset: 0; z-index: 39; background: rgba(5, 6, 8, .42); animation: fade .15s; }
+}
+/* Phones on their side: every pixel of height counts. */
+@media (max-height: 500px) { :root { --appbar-h: 40px; } .statusbar { display: none; } }
+
+/* Touch screens: targets big enough for a finger, undo and redo in the app bar, no zoom when a text box gets focus. */
+.is-touch { -webkit-tap-highlight-color: transparent; }
+.is-touch body { touch-action: manipulation; -webkit-touch-callout: none; }
+.is-touch input, .is-touch textarea, .is-touch [contenteditable] { -webkit-touch-callout: default; }
+.is-touch .ws.has-undo .appbar-undo { display: inline-flex; }
+.is-touch .btn { height: 38px; } .is-touch .btn-icon { width: 38px; }
+.is-touch .btn-sm { height: 34px; } .is-touch .btn-sm.btn-icon { width: 34px; }
+.is-touch .input, .is-touch .select, .is-touch .num { height: 38px; font-size: 16px; }
+.is-touch textarea.input { height: auto; }
+.is-touch .segmented button { height: 32px; }
+.is-touch .tab { padding: 11px 12px 10px; }
+.is-touch .list-row { padding: 10px 12px; }
+.is-touch .menu-item { height: 42px; }
+.is-touch .section-head { height: 42px; }
+.is-touch .slider input[type=range] { height: 30px; }
+.is-touch .slider input[type=range]::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: -9px; }
+.is-touch .toggle-track { width: 40px; height: 24px; } .is-touch .toggle-knob { width: 20px; height: 20px; }
+.is-touch .toggle input:checked + .toggle-track .toggle-knob { transform: translateX(16px); }
+.is-touch .color-input { width: 36px; height: 36px; }
+.is-touch .swatch-btn { width: 30px; height: 30px; }
+.is-touch .resizer { width: 14px; margin: 0 -7px; } .is-touch .resizer.y { width: auto; height: 14px; margin: -7px 0; }
+.is-touch ::-webkit-scrollbar { width: 4px; height: 4px; }
+
+/* Menus as sheets from the bottom of the screen (narrow screens). */
+.menu-sheet-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgba(5, 6, 8, .5); display: flex; align-items: flex-end; justify-content: center; animation: fade .12s; }
+.menu.menu-sheet { position: relative; width: min(560px, 100%); max-height: 80vh; max-height: 80dvh; border-radius: 16px 16px 0 0; border-bottom: 0; padding: 6px 8px calc(10px + env(safe-area-inset-bottom)); animation: sheet-up .18s ease-out; }
+.menu-sheet .menu-item { height: 46px; padding: 0 10px; font-size: 15px; gap: 10px; }
+.menu-sheet .menu-kbd { display: none; }
+.menu-sheet .menu-header { padding: 10px 10px 6px; font-size: 12.5px; }
+.menu-sheet .menu-back { color: var(--text-2); font-weight: 600; }
+.menu-sheet .menu-sep { margin: 6px 8px; }
+@keyframes sheet-up { from { opacity: 0; transform: translateY(28px); } }
+
+/* Every app, as a grid (phones: the Apps button; narrow screens: the app name). */
+.switcher-modal .modal-body { padding: 4px 12px 14px; }
+.switch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); gap: 4px; }
+.switch-tile { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 2px 8px; border: 0; border-radius: 14px; background: transparent; color: var(--text-2); }
+.switch-tile:hover, .switch-tile.on { background: var(--bg-3); color: var(--text); }
+.switch-icon { width: 50px; height: 50px; border-radius: 15px; display: grid; place-items: center; background: var(--bg-3); background: color-mix(in srgb, var(--c) 18%, transparent); color: var(--c); }
+.switch-name { font-size: 12px; font-weight: 500; text-align: center; line-height: 1.25; }
+.switch-foot { display: flex; gap: 8px; margin-top: 14px; }
+.switch-foot .btn { flex: 1; }
 
 /* ---------------- Settings ---------------- */
 .settings-modal .modal-body { padding: 0; }

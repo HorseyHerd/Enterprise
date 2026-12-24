@@ -33,6 +33,7 @@ const CSS = `
 .chat-card b { color: var(--text); font-weight: 600; }
 .chat-modes { display: flex; gap: 6px; justify-content: center; margin-top: 4px; }
 @media (max-width: 760px) { .chat { grid-template-columns: 1fr; } .chat-side { display: none; } }
+@media (max-width: 760px) and (min-height: 501px) { .chat-side { display: flex; } } /* phones: the chat list is a drawer */
 `;
 
 const STARTERS = [
@@ -52,7 +53,7 @@ export default async function create(ctx) {
 
   const list = h('div.chat-list');
   const main = h('div.chat-main');
-  const el = h('div.chat', h('div.chat-side', h('div.chat-side-head', button({ label: 'New chat', icon: 'plus', variant: 'primary', onClick: () => newChat() })), list), main);
+  const el = h('div.chat', h('div.chat-side', { dataset: { drawer: 'left', drawerLabel: 'Chats', drawerIcon: 'message-square' } }, h('div.chat-side-head', button({ label: 'New chat', icon: 'plus', variant: 'primary', onClick: () => newChat() })), list), main);
 
   const agentTools = () => [
     { name: 'create_document', title: 'Create a document in Writings', mutates: true, description: 'Create a new Enterprise Writings document from Markdown. Use for essays, letters, reports, stories.', parameters: { type: 'object', properties: { title: { type: 'string' }, markdown: { type: 'string' } }, required: ['title', 'markdown'] }, summarize: (a) => a.title, run: async (a) => { await ctx.shell.send('writings', { kind: 'markdown', title: a.title, markdown: a.markdown }); ctx.shell.open('ai'); return { ok: true, note: 'Document created in Enterprise Writings.' }; } },

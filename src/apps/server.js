@@ -11,6 +11,7 @@ const CSS = `
 .sv-nav button:hover { background: var(--bg-3); color: var(--text); } .sv-nav button.on { background: rgba(var(--accent-rgb), .16); color: var(--text); }
 .sv-nav .count { margin-left: auto; font-size: 11px; background: var(--bg-3); border-radius: 10px; padding: 1px 7px; color: var(--text-2); }
 .sv-main { overflow-y: auto; padding: 22px 26px 40px; min-height: 0; }
+@media (max-width: 760px) { .sv { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); } .sv-nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 8px; } .sv-nav button { flex: none; } .sv-main { padding: 16px 14px 32px; } .sv-cards { grid-template-columns: minmax(0, 1fr); } }
 .sv-main h2 { margin: 0 0 4px; font-size: 20px; } .sv-sub { color: var(--text-2); margin-bottom: 18px; max-width: 760px; line-height: 1.5; }
 .sv-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; margin-bottom: 22px; }
 .sv-card { background: var(--bg-1); border: 1px solid var(--line); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 8px; }

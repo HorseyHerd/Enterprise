@@ -8,5 +8,16 @@ for (const f of files) { const r = spawnSync(process.execPath, ['--check', f], {
 const reg = fs.readFileSync(path.join(root, 'src/apps/registry.js'), 'utf8');
 for (const m of reg.matchAll(/import\('(\.\/[^']+)'\)/g)) { const p = path.join(root, 'src/apps', m[1]); if (!fs.existsSync(p)) { bad++; console.error('✗ missing app module', m[1]); } }
 for (const v of ['vendor/three/three.module.min.js', 'vendor/three/three-game.js', 'vendor/three/addons.js', 'vendor/codemirror.js', 'vendor/anthropic-sdk.js', 'src/core/icon-data.js', 'assets/icon.png']) if (!fs.existsSync(path.join(root, v))) { bad++; console.error('✗ missing', v, '(run npm run vendor)'); }
+// injectCSS(name, css) adds a stylesheet once per name, so two different stylesheets under one name means the second never loads.
+const sheets = new Map();
+for (const f of files.filter((f) => f.includes(path.sep + 'src' + path.sep))) {
+  const s = fs.readFileSync(f, 'utf8');
+  for (const m of s.matchAll(/injectCSS\(\s*'([^']+)'\s*,\s*([A-Za-z_$][\w$]*)\s*\)/g)) {
+    const [, name, ident] = m; const imp = s.match(new RegExp(`import\\s*\\{[^}]*\\b${ident.replace(/\$/g, '\\$')}\\b[^}]*\\}\\s*from\\s*'([^']+)'`));
+    const where = imp ? path.resolve(path.dirname(f), imp[1]) + '#' + ident : f + '#' + ident;
+    if (!sheets.has(name)) sheets.set(name, new Map()); sheets.get(name).set(where, path.relative(root, f));
+  }
+}
+for (const [name, defs] of sheets) if (defs.size > 1) { bad++; console.error(`✗ two different stylesheets are both named '${name}' (${[...defs.values()].join(', ')}); give each its own name`); }
 console.log(bad ? `${bad} problem(s) found` : `All ${files.length} files parse and all apps are present.`);
 process.exit(bad ? 1 : 0);

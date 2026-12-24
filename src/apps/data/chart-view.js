@@ -40,7 +40,7 @@ const OTHER_AGGS = ['count', 'countd'];
 
 export function createChartView(env) {
   const el = h('div.dcv');
-  const fieldsBox = h('div.dcv-fields');
+  const fieldsBox = h('div.dcv-fields', { dataset: { drawer: 'left', drawerLabel: 'Fields', drawerIcon: 'list' } });
   const shelvesBox = h('div.dcv-shelves');
   const card = h('div.dcv-card');
   const titleIn = h('input.dcv-title', { placeholder: 'Chart title', spellcheck: true, 'aria-label': 'Chart title' });
@@ -48,7 +48,7 @@ export function createChartView(env) {
   const modeSeg = segmented({ options: [{ value: 'chart', icon: 'chart-column', label: 'Chart' }, { value: 'table', icon: 'table', label: 'Table' }], value: 'chart', onChange: (v) => { mode = v; drawChart(); } });
   const stage = h('div.dcv-stage');
   const notesEl = h('div.dcv-notes');
-  const side = h('div.dcv-side');
+  const side = h('div.dcv-side', { dataset: { drawer: 'right', drawerLabel: 'Chart settings', drawerIcon: 'sliders-horizontal' } });
   card.append(h('div.dcv-head', h('div.dcv-titles', titleIn, subEl), modeSeg), stage, notesEl);
   el.append(fieldsBox, h('div.dcv-center', shelvesBox, card), side);
 

@@ -72,7 +72,7 @@ export default async function create(ctx) {
     const status = ai.status();
     clear(el).append(h('div.home-inner',
       h('div.home-hero',
-        h('h1.home-hello', hello + '. What will you make today?'),
+        h('h1.home-hello', hello + (hello.endsWith('?') ? ' ' : '. ') + 'What will you make today?'),
         h('p.home-sub', 'Every app shares your project, so you can move between them and everything comes with you.'),
         h('div.home-ask', icon('sparkles', 18), askInput, button({ label: 'Ask', variant: 'primary', onClick: () => askInput.value.trim() && shell.send('ai', { kind: 'ask', text: askInput.value.trim() }) })),
         h('div.home-chips', QUICK.map((q) => h('button.chip', { type: 'button', onclick: () => shell.send(q.app, q.payload) }, icon(q.icon, 14), q.label)))),

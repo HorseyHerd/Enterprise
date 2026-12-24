@@ -9,7 +9,7 @@ import { card, parseChips, avatar } from './parts.js';
 const LANE = 22, HEAD = 26;
 
 export function createCalendar(P) {
-  const el = h('div.pc'); const top = h('div.pc-top'); const wrap = h('div.pc-wrap'); const grid = h('div.pc-grid', { tabIndex: -1 }); const tray = h('div.pc-tray');
+  const el = h('div.pc'); const top = h('div.pc-top'); const wrap = h('div.pc-wrap'); const grid = h('div.pc-grid', { tabIndex: -1 }); const tray = h('div.pc-tray', { dataset: { drawer: 'right', drawerLabel: 'No date', drawerIcon: 'calendar-x' } });
   wrap.append(grid, tray); el.append(top, wrap);
   let cursor = null;
 

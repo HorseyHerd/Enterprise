@@ -58,6 +58,8 @@ const CSS = `
 .wr-tpl:hover { border-color: var(--accent); }
 @media (max-width: 1200px) { .wr { grid-template-columns: 200px minmax(0, 1fr); } .wr-right { display: none; } }
 @media (max-width: 760px) { .wr { grid-template-columns: 1fr; } .wr-side { display: none; } .wr-page { padding: 32px 22px; } }
+/* Phones: the document list and the coach slide in from the sides (buttons in the app bar). */
+@media (max-width: 760px) and (min-height: 501px) { .wr-side, .wr-right { display: flex; } .wr-page { padding: 22px 16px; } }
 `;
 
 const TEMPLATES = [
@@ -81,9 +83,9 @@ export default async function create(ctx) {
   const page = h('div.wr-page', { contentEditable: 'true', spellcheck: true });
   const scroll = h('div.wr-scroll', page);
   const toolbar = h('div.wr-toolbar');
-  const right = h('aside.wr-right');
+  const right = h('aside.wr-right', { dataset: { drawer: 'right', drawerLabel: 'Coach and outline', drawerIcon: 'spell-check' } });
   const el = h('div.wr',
-    h('aside.wr-side', h('div.panel-head', h('span.grow', 'Documents'), iconBtn('plus', 'New document', () => templatePicker())), docList),
+    h('aside.wr-side', { dataset: { drawer: 'left', drawerLabel: 'Documents', drawerIcon: 'file-text' } }, h('div.panel-head', h('span.grow', 'Documents'), iconBtn('plus', 'New document', () => templatePicker())), docList),
     h('div.wr-center', toolbar, scroll), right);
   const empty = emptyState({ icon: 'feather', title: 'Write something great', text: 'Start a document from a template. Select any text to get AI help, or run the free offline proofreader.', actions: [button({ label: 'New document', icon: 'plus', variant: 'primary', onClick: () => templatePicker() })] });
 

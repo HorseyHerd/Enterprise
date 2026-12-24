@@ -217,7 +217,7 @@ function tryShow(q, tries) {
 }
 
 function show(q) {
-  injectCSS('learn', CSS);
+  injectCSS('ai-questions', CSS);
   const s = state(); const a = (s.asked[q.id] ||= {}); a.lastShown = s.lastShown = Date.now(); save(s); sessionShown++;
   const el = h('div.learn-card', { role: 'region', 'aria-label': 'A quick question from Enterprise AI' },
     h('div.learn-head', icon('sparkles', 14), h('span.learn-title', 'Quick question'), h('span.learn-dim', 'optional'), h('div.spacer'), closeBtn()),
