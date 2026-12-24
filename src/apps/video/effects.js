@@ -213,7 +213,7 @@ export default async function create(ctx) {
     wantAnim = smart.drawTracked(x, cv) && !E.engine.playing; if (wantAnim) animate();
     draw.drawUnder(x, cv); // mask outlines and points of the selected clip
   };
-  E.onPreviewContext = (e) => { if (E.tool === 'draw') return draw.context(e); if (E.tool === 'selbrush') return contextMenu(e, brush.contextItems()); if (E.tool === 'aiselect') { const p = E.toSeq(e); const c = E.primary()?.type === 'video' ? E.primary() : null; const hov = smart.hovering;
+  E.onPreviewContext = (e) => { if (E.tool === 'draw') return draw.context(e); if (E.tool === 'selbrush') { brush.cancel(); return contextMenu(e, brush.contextItems()); } if (E.tool === 'aiselect') { const p = E.toSeq(e); const c = E.primary()?.type === 'video' ? E.primary() : null; const hov = smart.hovering;
       contextMenu(e, [
         ...(hov ? [{ label: 'Select this and exclude it from green screen', icon: 'shield', onClick: () => { smart.afterTrack((cc) => excludeFromKey(cc, true)); smart.pick(p, null); } }, '-'] : []),
         ...(c?.mask?.assetId ? [{ label: 'Touch up with the Selection brush', icon: 'selection-brush', shortcut: 'Shift+A', title: 'Paint to add to the selection or take some away on this frame', onClick: () => { E.select([c.id]); startBrush(); } }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.mask.invert, title: 'Select everything except the subject', onClick: () => invertSubject(c) }, { label: 'Exclude the selected subject from green screen', icon: 'shield', checked: keyProtected(c), onClick: () => excludeFromKey(c, !keyProtected(c)) }, '-'] : []),

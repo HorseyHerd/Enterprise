@@ -80,8 +80,15 @@ export function createFxBrush(E, ed, smart) {
     const target = e.currentTarget || e.target;
     try { target.setPointerCapture?.(e.pointerId); } catch { /* fine without */ }
     const mv = (ev) => { if (!stroke) return; hoverP = E.toSeq(ev); const q2 = toCell(c, hoverP); if (q2) { stroke.brush.add(q2.x, q2.y); stroke.raf ||= requestAnimationFrame(paintFrame); } };
-    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); end(); };
+    const detach = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
+    const up = () => { detach(); end(); };
+    stroke.detach = detach;
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  }
+  /** A long press on a touch screen opens the brush's menu: the stroke it started is dropped. */
+  function cancel() {
+    const st = stroke; if (!st) return; stroke = null; cancelAnimationFrame(st.raf); st.detach();
+    cur.mask.set(st.before); show(st.c); E.engine.dropLiveMask(); smart.clearLive(); ed.overlayDraw();
   }
   /** Work out what was painted since the last screen update and show it (preview, outline and tint). */
   function paintFrame() { const st = stroke; if (!st) return; st.raf = 0; if (st.brush.apply()) show(st.c); ed.overlayDraw(); }
@@ -205,5 +212,5 @@ export function createFxBrush(E, ed, smart) {
     ];
   }
 
-  return { pointer, hover, drawTint, drawCursor, hintText, leave, key, panel, contextItems, carry, get busy() { return busy; } };
+  return { pointer, cancel, hover, drawTint, drawCursor, hintText, leave, key, panel, contextItems, carry, get busy() { return busy; } };
 }
