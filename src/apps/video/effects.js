@@ -13,6 +13,7 @@ import { exportDialog } from './export.js';
 import { proColorSection } from './color-pro.js';
 import { engineMenu, engineLabel, currentEngine } from '../../vision/aiselect.js';
 import { createSmartPreview } from './smart-preview.js';
+import { createFxBrush } from './fx-brush.js';
 import { clipEnd, hasKeyframes, evalProp, setKeyframe } from './sequence.js';
 import { motionSection, blendSection, shapeSection, trimSection, masksSection, addShape, createDrawTools, animMenu, applyAnimPreset, ANIM_PRESETS, drawOn, WIGGLE_PRESETS } from './fx-motion.js';
 import { createGraphEditor, GRAPH_CSS, propName } from './graph.js';
@@ -115,6 +116,14 @@ export default async function create(ctx) {
 
   /* ---------- AI Select on the preview ---------- */
   const smart = createSmartPreview(E, ed);
+  const brush = createFxBrush(E, ed, smart);
+  /** The Selection brush: touch up the tracked subject on the frame shown now (Shift+A). */
+  function startBrush() {
+    const c = E.primary();
+    if (c?.type !== 'video' || !c.mask?.assetId) { toast(c?.type === 'video' ? 'Track the subject with AI Select first, then touch up its selection with the brush.' : 'Select a video clip with a tracked subject (AI Select) first.', { ms: 4500 }); return; }
+    E.setTool('selbrush');
+    toast('Selection brush: paint on the preview to add to the selection, hold Alt to take away. [ and ] change the size.', { ms: 5000 });
+  }
   const draw = createDrawTools(E);
 
   /* ---------- Keyframe graph editor (over the timeline) ---------- */
@@ -167,8 +176,15 @@ export default async function create(ctx) {
   }
   const keyProtected = (c) => !!c?.mask?.assetId && !!c.effects?.find((e) => e.type === 'chromakey' && e.enabled !== false && e.params?.protect);
   function startAISelect() { E.setTool('aiselect'); toast((currentEngine() === 'smart' ? 'AI Select: point at a person, animal or object in the preview to see it in blue, then click to track it (or drag a box around it).' : 'AI Select: click the person or object in the preview.') + ' (' + engineLabel() + ')', { ms: 5000 }); }
-  E.onTool = (t) => { aiSelBtn.classList.toggle('active', t === 'aiselect'); if (t !== 'surface') pinBox = null; if (t !== 'aiselect') smart.reset(); if (t !== 'draw') draw.reset(); };
-  E.onPreviewHover = (p) => { if (E.tool === 'aiselect') smart.hover(p); else if (E.tool === 'draw') draw.hover(p); };
+  let lastTool = null;
+  E.onTool = (t) => {
+    aiSelBtn.classList.toggle('active', t === 'aiselect'); if (t !== 'surface') pinBox = null; if (t !== 'aiselect') smart.reset(); if (t !== 'draw') draw.reset();
+    if (t !== 'selbrush') brush.leave();
+    if ((t === 'selbrush') !== (lastTool === 'selbrush')) E.refresh(); // the brush's options show in the AI Select section
+    lastTool = t;
+  };
+  E.toolCursor = (t) => (t === 'selbrush' ? 'none' : null);
+  E.onPreviewHover = (p, e) => { if (E.tool === 'aiselect') smart.hover(p); else if (E.tool === 'draw') draw.hover(p); else if (E.tool === 'selbrush') brush.hover(p, e); };
   // Animate the ants and the preview's moving dashes while they show.
   let animating = false;
   const animate = () => { if (!animating) { animating = true; requestAnimationFrame(function tick() { if (shell.current !== 'effects' || document.hidden || !needsAnim()) { animating = false; return; } ed.overlayDraw(); requestAnimationFrame(tick); }); } };
@@ -176,6 +192,11 @@ export default async function create(ctx) {
   const hint = (x, text) => { const d = devicePixelRatio; x.font = `600 ${13 * d}px Inter, sans-serif`; const w = x.measureText(text).width; x.fillStyle = 'rgba(8,12,18,.72)'; x.fillRect(8 * d, 8 * d, w + 16 * d, 26 * d); x.fillStyle = '#4fd1ff'; x.fillText(text, 16 * d, 26 * d); };
   E.drawToolOverlay = (x, cv) => {
     if (E.tool === 'draw') { draw.drawTool(x, cv); return; }
+    if (E.tool === 'selbrush') {
+      brush.drawTint(x, cv);
+      wantAnim = smart.drawTracked(x, cv) && !E.engine.playing; if (wantAnim) animate();
+      brush.drawCursor(x, cv); hint(x, brush.hintText()); return;
+    }
     if (E.tool === 'surface') {
       const fc = surfaceClip(); const k = cv.width / E.seq.w;
       const quad = pinBox ? boxQuad(pinBox) : null;
@@ -192,18 +213,19 @@ export default async function create(ctx) {
     wantAnim = smart.drawTracked(x, cv) && !E.engine.playing; if (wantAnim) animate();
     draw.drawUnder(x, cv); // mask outlines and points of the selected clip
   };
-  E.onPreviewContext = (e) => { if (E.tool === 'draw') return draw.context(e); if (E.tool === 'aiselect') { const p = E.toSeq(e); const c = E.primary()?.type === 'video' ? E.primary() : null; const hov = smart.hovering;
+  E.onPreviewContext = (e) => { if (E.tool === 'draw') return draw.context(e); if (E.tool === 'selbrush') return contextMenu(e, brush.contextItems()); if (E.tool === 'aiselect') { const p = E.toSeq(e); const c = E.primary()?.type === 'video' ? E.primary() : null; const hov = smart.hovering;
       contextMenu(e, [
         ...(hov ? [{ label: 'Select this and exclude it from green screen', icon: 'shield', onClick: () => { smart.afterTrack((cc) => excludeFromKey(cc, true)); smart.pick(p, null); } }, '-'] : []),
-        ...(c?.mask?.assetId ? [{ label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.mask.invert, title: 'Select everything except the subject', onClick: () => invertSubject(c) }, { label: 'Exclude the selected subject from green screen', icon: 'shield', checked: keyProtected(c), onClick: () => excludeFromKey(c, !keyProtected(c)) }, '-'] : []),
+        ...(c?.mask?.assetId ? [{ label: 'Touch up with the Selection brush', icon: 'selection-brush', shortcut: 'Shift+A', title: 'Paint to add to the selection or take some away on this frame', onClick: () => { E.select([c.id]); startBrush(); } }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.mask.invert, title: 'Select everything except the subject', onClick: () => invertSubject(c) }, { label: 'Exclude the selected subject from green screen', icon: 'shield', checked: keyProtected(c), onClick: () => excludeFromKey(c, !keyProtected(c)) }, '-'] : []),
         ...engineMenu(() => toast('AI Select will use ' + engineLabel()))]); return; } else if (E.tool === 'surface') E.setTool('select'); else { const c = E.primary(); if (c) contextMenu(e, ed.clipMenu(c)); } };
   E.onPreviewPointerSelect = (e, p) => draw.pointerSelect(e, p);
   E.onPreviewHoverSelect = (p) => draw.hoverSelect(p);
-  E.onKeyFirst = (e) => draw.key(e) || graph.key(e);
+  E.onKeyFirst = (e) => draw.key(e) || graph.key(e) || brush.key(e) || (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'a' ? (E.tool === 'selbrush' ? E.setTool('select') : startBrush(), true) : false);
   E.onPreviewPointer = async (e, p) => {
     if (E.tool === 'draw') return draw.pointer(e, p);
     if (E.tool === 'surface') return surfacePointer(e, p);
     if (E.tool === 'aiselect') smart.pointer(e, p);
+    if (E.tool === 'selbrush') brush.pointer(e, p);
   };
 
   /* ---------- Camera tracking ---------- */
@@ -262,6 +284,7 @@ export default async function create(ctx) {
     // AI mask status (video clips)
     if (c.type === 'video') host.append(section('AI Select', [
       c.mask?.assetId ? h('div.stack', h('div.row', icon('circle-check', 14), h('span.grow', `Subject tracked (${c.mask.count} frames)`), button({ label: 'Re-track', size: 'sm', onClick: startAISelect }), iconBtn('trash-2', 'Remove tracking', () => E.edit('Remove tracking', () => { delete c.mask; }), { size: 'sm' })),
+        E.tool === 'selbrush' ? brush.panel() : h('div.row', button({ label: 'Touch up', icon: 'selection-brush', size: 'sm', title: 'Selection brush (Shift+A): paint on the preview to add to the selection or take some away on the frame you are looking at', onClick: startBrush }), h('span.small.muted.grow', Object.keys(c.mask.fixes || {}).length ? `${Object.keys(c.mask.fixes).length} frame${Object.keys(c.mask.fixes).length === 1 ? '' : 's'} touched up` : 'Fix any frame with the brush')),
         toggle({ label: 'Invert selection (everything except the subject)', value: !!c.mask.invert, title: 'AI effects and the green screen use everything except the subject. Shortcut: Ctrl+Shift+I', onChange: (v) => invertSubject(c, v) }))
         : h('div.stack', h('div.small.muted', 'Track a person, animal or object to use AI effects (background blur, remove background, color pop, glow, spotlight).'), h('div.row', button({ label: 'AI Select subject', icon: 'ai-select', size: 'sm', variant: 'primary', onClick: startAISelect }), button({ label: engineLabel(), size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, engineMenu(() => E.refresh()), { minWidth: 330 }) }))),
     ], { open: true }));
@@ -297,7 +320,7 @@ export default async function create(ctx) {
     host.append(h('div.pad.small.muted', 'Keyframes: click the diamond next to a value to animate it from the playhead position.'));
   };
 
-  E.extraClipMenu = (c) => c.type === 'video' ? ['-', ...(c.mask?.assetId ? [{ label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.mask.invert, title: 'Select everything except the AI-selected subject', onClick: () => invertSubject(c) }] : maskActive(c) ? [{ label: 'Invert masks', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.maskInvert, onClick: () => invertSelection() }] : []), { label: 'Exclude from green screen', icon: 'shield', checked: keyProtected(c), title: 'Keep the AI-selected person whole: green light reflected on them is not removed', onClick: () => excludeFromKey(c, !keyProtected(c)) }, { label: c.camera ? 'Re-track camera' : 'Track camera', icon: 'move-3d', onClick: () => trackCamera(E, c) }, { label: 'Pin text or an image to a surface…', icon: 'land-plot', onClick: () => startPin(c) }, { label: 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : c.follow ? ['-', { label: 'Unpin from surface', icon: 'locate-fixed', onClick: () => E.edit('Unpin', () => { delete c.follow; }) }] : [];
+  E.extraClipMenu = (c) => c.type === 'video' ? ['-', ...(c.mask?.assetId ? [{ label: 'Touch up the selection (brush)', icon: 'selection-brush', shortcut: 'Shift+A', onClick: () => { E.select([c.id]); startBrush(); } }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.mask.invert, title: 'Select everything except the AI-selected subject', onClick: () => invertSubject(c) }] : maskActive(c) ? [{ label: 'Invert masks', icon: 'contrast', shortcut: 'Ctrl+Shift+I', checked: !!c.maskInvert, onClick: () => invertSelection() }] : []), { label: 'Exclude from green screen', icon: 'shield', checked: keyProtected(c), title: 'Keep the AI-selected person whole: green light reflected on them is not removed', onClick: () => excludeFromKey(c, !keyProtected(c)) }, { label: c.camera ? 'Re-track camera' : 'Track camera', icon: 'move-3d', onClick: () => trackCamera(E, c) }, { label: 'Pin text or an image to a surface…', icon: 'land-plot', onClick: () => startPin(c) }, { label: 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } }] : c.follow ? ['-', { label: 'Unpin from surface', icon: 'locate-fixed', onClick: () => E.edit('Unpin', () => { delete c.follow; }) }] : [];
 
   ed.empty.append(emptyState({ icon: 'wand-sparkles', title: 'Add effects to your video', text: 'Effects works on the same timeline as Enterprise Video. Add clips there (or import here), then select a clip and add green screen, AI effects, glows, glitches and particles. Or start motion graphics from nothing with shapes.', actions: [button({ label: 'Open Enterprise Video', icon: 'clapperboard', variant: 'primary', onClick: () => shell.open('video') }), button({ label: 'Import media', icon: 'upload', onClick: ed.importMedia }), button({ label: 'Draw a shape', icon: 'shapes', onClick: () => draw.start({ kind: 'shape', shape: 'rect' }) })] }));
 
@@ -331,6 +354,7 @@ export default async function create(ctx) {
     commands: [
       { id: 'fx.greenscreen', title: 'Remove green screen', icon: 'droplet', keywords: ['chroma key', 'green screen', 'blue screen', 'background'], run: greenScreen },
       { id: 'fx.aiselect', title: 'AI Select: track a person', icon: 'ai-select', keywords: ['subject', 'mask', 'person', 'rotoscope'], run: startAISelect },
+      { id: 'fx.selbrush', title: 'Selection brush: touch up the tracked subject', icon: 'selection-brush', keywords: ['refine edge', 'refine mask', 'add to selection', 'subtract', 'roto brush', 'fix mask'], run: startBrush },
       { id: 'fx.trackcam', title: 'Track camera motion', icon: 'move-3d', keywords: ['camera tracker', 'match move', 'motion tracking', 'planar tracking'], run: () => { const c = cameraTarget(); if (c) trackCamera(E, c); else toast('Put a video clip under the playhead first.', { kind: 'warn' }); } },
       { id: 'fx.pin', title: 'Pin text or an image to a surface in the video', icon: 'land-plot', keywords: ['corner pin', 'planar tracking', 'attach', 'stick', 'wall', 'sign'], run: () => startPin() },
       { id: 'fx.stabilize', title: 'Stabilize shaky video', icon: 'focus', keywords: ['steady', 'shake', 'warp stabilizer', 'handheld'], run: async () => { const c = cameraTarget(); if (c) { await stabilizeClip(E, c); E.refresh(); } else toast('Put a video clip under the playhead first.', { kind: 'warn' }); } },

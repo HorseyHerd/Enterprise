@@ -106,22 +106,59 @@ export class Engine {
     const b = await this.project.assets.blob(assetId); if (!b) return null;
     const bmp = await createImageBitmap(b); this.images.set(assetId, bmp); return bmp;
   }
-  async maskFor(clip) {
-    const mk = clip.mask; if (!mk?.assetId) return null;
-    let rec = this.masks.get(mk.assetId);
+  async maskFor(clip, wait = false) { return clip.mask?.assetId ? this.maskTex(clip.mask.assetId, wait) : null; }
+  /**
+   * A subject-mask picture (the tracked atlas, or one frame touched up with the Selection brush) as a texture.
+   * Null while it loads (the preview redraws once it is in), unless `wait` (an export waits for it).
+   */
+  async maskTex(assetId, wait = false) {
+    let rec = this.masks.get(assetId);
     if (!rec) {
-      rec = { loading: true }; this.masks.set(mk.assetId, rec);
-      const b = await this.project.assets.blob(mk.assetId); if (!b) return null;
-      const img = await createImageBitmap(b, { imageOrientation: 'none' });
-      const gl = this.comp.gl; const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-      Object.assign(rec, { loading: false, tex, aw: img.width, ah: img.height }); this.requestRender();
+      rec = { loading: true }; this.masks.set(assetId, rec);
+      rec.ready = (async () => {
+        try {
+          const b = await this.project.assets.blob(assetId); if (!b) throw new Error('missing');
+          const img = await createImageBitmap(b, { imageOrientation: 'none' });
+          const gl = this.comp.gl; const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+          Object.assign(rec, { loading: false, tex, aw: img.width, ah: img.height }); img.close?.(); this.requestRender();
+        } catch { rec.loading = false; } // a picture that is gone: no mask
+      })();
     }
-    if (rec.loading) return null;
-    return rec;
+    if (rec.loading && wait) await rec.ready;
+    return rec.tex ? rec : null;
   }
   forgetMask(assetId) { const r = this.masks.get(assetId); if (r?.tex) this.comp.gl.deleteTexture(r.tex); this.masks.delete(assetId); }
+  /**
+   * While the Selection brush paints: show this shape (alpha bytes, the mask's cell size) on frame idx of the clip
+   * right away, before it is saved.
+   */
+  liveMask(clip, idx, alpha) {
+    const gl = this.comp.gl; const w = clip.mask.fw, h = clip.mask.fh; let lv = this.live;
+    if (!lv || lv.clipId !== clip.id || lv.idx !== idx || lv.w !== w || lv.h !== h) {
+      this.dropLiveMask();
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      lv = this.live = { clipId: clip.id, idx, tex, w, h, buf: new Uint8Array(w * h * 4).fill(255) };
+    }
+    for (let i = 0; i < alpha.length; i++) lv.buf[i * 4 + 3] = alpha[i];
+    gl.bindTexture(gl.TEXTURE_2D, lv.tex); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, lv.buf);
+    this.requestRender();
+  }
+  /** A touched-up frame was saved as assetId with this shape (alpha bytes, w × h): use it without reading the file back. */
+  putMaskTex(assetId, alpha, w, h) {
+    const gl = this.comp.gl; const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const buf = new Uint8Array(w * h * 4).fill(255); for (let i = 0; i < alpha.length; i++) buf[i * 4 + 3] = alpha[i];
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const old = this.masks.get(assetId); if (old?.tex) gl.deleteTexture(old.tex);
+    this.masks.set(assetId, { loading: false, tex, aw: w, ah: h }); this.requestRender();
+  }
+  dropLiveMask() { const lv = this.live; if (!lv) return; this.live = null; this.comp.gl.deleteTexture(lv.tex); this.requestRender(); }
   /** Per-frame motion data (Float32 rows) from a hidden asset. The first call waits for it; later calls are instant. */
   async dataFor(assetId) {
     let rec = this.data.get(assetId); if (rec) return rec.loading ? rec.loading : rec.arr;
@@ -287,17 +324,21 @@ export class Engine {
         L.post = this.followPost(c, t);
       }
       if (c.mask?.assetId) {
-        const mk = await this.maskFor(c);
-        if (mk) {
-          const meta = c.mask; const srcT = (c.in || 0) + local * (c.speed || 1);
-          const sh = this.shownFrame(c); const ft = sh?.trust ? sh.pts : srcT; // while playing: the frame on screen
-          let idx = Math.round((ft - meta.start) * meta.fps); idx = Math.max(0, Math.min(meta.count - 1, idx));
+        const meta = c.mask; const srcT = (c.in || 0) + local * (c.speed || 1);
+        const sh = this.shownFrame(c); const ft = sh?.trust ? sh.pts : srcT; // while playing: the frame on screen
+        let idx = Math.round((ft - meta.start) * meta.fps); idx = Math.max(0, Math.min(meta.count - 1, idx));
+        const lv = this.live?.clipId === c.id && this.live.idx === idx ? this.live : null; // being painted now
+        const fix = !lv && meta.fixes?.[idx]; // touched up with the Selection brush: its own picture
+        const fm = fix ? await this.maskTex(fix, forExport) : null; // (the tracked shape shows while it loads)
+        const mk = lv || fm ? null : await this.maskFor(c, forExport);
+        if (lv || fm) L.mask = { tex: lv ? lv.tex : fm.tex, cell: [0, 1, 1, -1] };
+        else if (mk) {
           const col = idx % meta.cols, row = Math.floor(idx / meta.cols);
           L.mask = { tex: mk.tex, cell: [col * meta.fw / mk.aw, row * meta.fh / mk.ah, meta.fw / mk.aw, meta.fh / mk.ah] };
           // Mask atlas rows are stored top-down; flip the cell vertically within itself
           L.mask.cell = [L.mask.cell[0], L.mask.cell[1] + L.mask.cell[3], L.mask.cell[2], -L.mask.cell[3]];
-          L.mask.invert = !!meta.invert; // Invert selection: the effects work on everything except the subject
         }
+        if (L.mask) L.mask.invert = !!meta.invert; // Invert selection: the effects work on everything except the subject
       }
       layers.push(L);
     }

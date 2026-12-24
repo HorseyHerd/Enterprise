@@ -102,6 +102,8 @@ async function addEngine(n) {
 
 /** True when a cut-out comes back fast enough to follow the mouse (a GPU). */
 export const smartLive = () => pool.delegate === 'GPU' && pool.warmMs != null && pool.warmMs < 250;
+/** True when Smart Select can re-check a tracked shape now and then without slowing tracking down much (GPU, or a quick CPU). */
+export const smartQuickEnough = () => smartLive() || (pool.delegate === 'CPU' && (pool.warmMs == null || pool.warmMs < 1200));
 export const smartInfo = () => ({ delegate: pool.delegate, renderer: pool.renderer, warmMs: pool.warmMs, workers: pool.engines.length });
 
 function enqueue(job) {
@@ -135,6 +137,10 @@ async function run(e, job) {
   e.busy = true;
   try {
     if (job.img.disposed) { job.resolve(null); return; }
+    if (job.type === 'detect' && job.quick) { // boxes only: the picture this worker cuts out from stays the same
+      const bitmap = await job.img.bitmap();
+      job.resolve(await e.call({ type: 'image', key: job.img.key, bitmap, detect: true, quick: true }, [bitmap])); return;
+    }
     if (job.type === 'detect' || e.imageKey !== job.img.key) {
       const bitmap = await job.img.bitmap();
       e.imageKey = null; e.decodedKey = null;
@@ -173,12 +179,15 @@ export class SmartImage {
   bitmap() { return createImageBitmap(this.canvas); }
   pixels() { return (this._px ||= this.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, this.w, this.h)); }
 
-  /** Find people, animals and objects. Resolves with this.objects (each gets its exact shape later). */
-  analyze({ onProgress } = {}) {
+  /**
+   * Find people, animals and objects. Resolves with this.objects (each gets its exact shape later).
+   * quick: boxes only; the picture isn't prepared for cut-outs (tracking video frames).
+   */
+  analyze({ onProgress, quick = false } = {}) {
     if (!this.analyzed) {
       this.analyzed = (async () => {
         await smartReady({ onProgress });
-        const r = await enqueue({ img: this, type: 'detect', prio: 5, engine: 0 });
+        this.quick = quick; const r = await enqueue({ img: this, type: 'detect', prio: 5, engine: 0, quick });
         if (!r) return this.objects;
         this.objects = this.buildObjects(r.objects); this.ready = true;
         return this.objects;
@@ -190,7 +199,7 @@ export class SmartImage {
   buildObjects(raw) {
     const { w, h, s } = this; const minArea = w * h * 0.0006;
     const list = raw.map((d) => ({ ...d, src: d.src || 0, kind: kindOf(d.label) }))
-      .filter((d) => d.score >= (d.kind === 'object' ? 0.42 : 0.28) && d.box.w * d.box.h >= minArea);
+      .filter((d) => d.score >= (d.kind === 'object' ? 0.42 : this.quick ? 0.2 : 0.28) && d.box.w * d.box.h >= minArea); // tracking: less sure people count too
     list.sort((a, b) => b.score - a.score);
     // Both detectors usually report the same things: merge those into one (the box between theirs, the surer name).
     // A detector also sometimes reports one animal twice under different names: keep the surer one.

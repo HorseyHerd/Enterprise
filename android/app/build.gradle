@@ -1,10 +1,12 @@
 apply plugin: 'com.android.application'
 
 // The app's version is Enterprise's version (package.json). Android also wants a number that grows with every
-// version: 2.0.0-dev is 2000000, 2.0.0 is 2000099, 2.0.1-dev is 2000100.
+// version: 2.0.0-dev is 2000000, 2.0.0-dev.2 is 2000002, 2.0.0 is 2000099, 2.0.1-dev is 2000100.
 def enterprise = new groovy.json.JsonSlurper().parse(file('../../package.json'))
-def enterpriseParts = enterprise.version.replaceAll(/-.*/, '').tokenize('.').collect { it.toInteger() }
-def enterpriseCode = enterpriseParts[0] * 1000000 + enterpriseParts[1] * 10000 + enterpriseParts[2] * 100 + (enterprise.version.contains('-') ? 0 : 99)
+def enterpriseParts = enterprise.version.replaceAll(/[-+].*/, '').tokenize('.').collect { it.toInteger() }
+def enterprisePre = enterprise.version.contains('-') ? enterprise.version.replaceAll(/^[^-]*-/, '').replaceAll(/\+.*/, '') : null
+def enterprisePreNumber = enterprisePre == null ? 99 : Math.min(98, (enterprisePre.replaceAll(/^.*?(\d*)$/, '$1') ?: '0').toInteger())
+def enterpriseCode = enterpriseParts[0] * 1000000 + enterpriseParts[1] * 10000 + enterpriseParts[2] * 100 + enterprisePreNumber
 // Release builds are signed with the key in these variables when they are set (see .github/workflows/build.yml).
 def releaseKeystore = System.getenv('ANDROID_KEYSTORE_FILE')
 

@@ -186,7 +186,7 @@ export async function createEditor(ctx, mode) {
     }, () => { if (started) { seqCtx.changed('transform'); } });
   });
   overlay.addEventListener('pointermove', (e) => {
-    if (tool !== 'select' && tool !== 'move') { overlay.style.cursor = 'crosshair'; if (!e.buttons) E.onPreviewHover?.(toSeq(e), e); return; }
+    if (tool !== 'select' && tool !== 'move') { overlay.style.cursor = E.toolCursor?.(tool) || 'crosshair'; if (!e.buttons) E.onPreviewHover?.(toSeq(e), e); return; }
     if (e.buttons) return; const hov = E.onPreviewHoverSelect?.(toSeq(e)); if (hov) { overlay.style.cursor = hov; return; }
     const c = E.primary(); const hnd = c && c.type !== 'audio' && !c.follow ? handleAt(c, toSeq(e)) : null;
     overlay.style.cursor = hnd === 'scale' ? 'nwse-resize' : hnd === 'rotate' ? 'grab' : c && c.type !== 'audio' ? 'move' : '';

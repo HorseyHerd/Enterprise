@@ -152,27 +152,57 @@ export function createSmartPreview(E, ed) {
   }
 
   /* ---------- Marching ants around the tracked subject (any tool) ---------- */
-  const atlas = { id: null, bmp: null, loading: null, paths: new Map(), cell: null };
-  function atlasPath(meta) {
+  // The tracked shapes come in one picture (a grid of frames); a frame touched up with the Selection brush has its
+  // own small picture (fixes); the frame being painted shows what is painted so far (live).
+  const atlas = { id: null, bmp: null, loading: null, paths: new Map(), cell: null, fixA: new Map(), fixPaths: new Map(), live: null };
+  const pathOf = (a, fw, fh) => outlinePath(maskOutline(a, fw, fh, { thr: 128 }));
+  const alphaOf = (px, n) => { const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = px[i * 4 + 3]; return a; };
+  function loadAtlas(meta) {
     if (atlas.id !== meta.assetId) {
       atlas.bmp?.close?.(); Object.assign(atlas, { id: meta.assetId, bmp: null, paths: new Map(), cell: null });
       const id = meta.assetId;
       atlas.loading = E.ctx.project.assets.blob(id).then((b) => (b ? createImageBitmap(b, { imageOrientation: 'none' }) : null)).then((bmp) => { if (atlas.id === id) { atlas.bmp = bmp; ed.overlayDraw(); } else bmp?.close?.(); }, () => { });
     }
-    if (!atlas.bmp) return null;
-    let idx = Math.round(((meta._t ?? meta.start) - meta.start) * meta.fps); idx = clamp(idx, 0, meta.count - 1);
+    return atlas.bmp;
+  }
+  const cellIndex = (meta) => clamp(Math.round(((meta._t ?? meta.start) - meta.start) * meta.fps), 0, meta.count - 1);
+  function readCell(meta, idx) {
+    const { fw, fh, cols } = meta;
+    if (!atlas.cell || atlas.cell.width !== fw || atlas.cell.height !== fh) atlas.cell = new OffscreenCanvas(fw, fh);
+    const cx = atlas.cell.getContext('2d', { willReadFrequently: true }); cx.clearRect(0, 0, fw, fh);
+    cx.drawImage(atlas.bmp, (idx % cols) * fw, Math.floor(idx / cols) * fh, fw, fh, 0, 0, fw, fh);
+    return alphaOf(cx.getImageData(0, 0, fw, fh).data, fw * fh);
+  }
+  /** A touched-up frame's shape (alpha bytes); null while it loads (it then redraws). */
+  function fixAlpha(id, fw, fh) {
+    const v = atlas.fixA.get(id); if (v instanceof Uint8Array) return v; if (v) return null;
+    atlas.fixA.set(id, E.ctx.project.assets.blob(id).then((b) => (b ? createImageBitmap(b, { imageOrientation: 'none' }) : null)).then((bmp) => {
+      if (!bmp) { atlas.fixA.delete(id); return; }
+      const c = new OffscreenCanvas(fw, fh); const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0, fw, fh); bmp.close?.();
+      atlas.fixA.set(id, alphaOf(x.getImageData(0, 0, fw, fh).data, fw * fh)); ed.overlayDraw();
+    }, () => { atlas.fixA.delete(id); }));
+    return null;
+  }
+  function atlasPath(meta) {
+    if (!loadAtlas(meta)) return null;
+    const idx = cellIndex(meta); const { fw, fh } = meta;
+    const lv = atlas.live; if (lv && lv.id === meta.assetId && lv.idx === idx) return (lv.path ||= pathOf(lv.a, fw, fh));
+    const fix = meta.fixes?.[idx];
+    if (fix) { let p = atlas.fixPaths.get(fix); if (!p) { const a = fixAlpha(fix, fw, fh); if (!a) return null; p = pathOf(a, fw, fh); atlas.fixPaths.set(fix, p); } return p; }
     let path = atlas.paths.get(idx);
     if (!path) {
-      const { fw, fh, cols } = meta;
-      if (!atlas.cell || atlas.cell.width !== fw || atlas.cell.height !== fh) atlas.cell = new OffscreenCanvas(fw, fh);
-      const cx = atlas.cell.getContext('2d', { willReadFrequently: true }); cx.clearRect(0, 0, fw, fh);
-      cx.drawImage(atlas.bmp, (idx % cols) * fw, Math.floor(idx / cols) * fh, fw, fh, 0, 0, fw, fh);
-      const px = cx.getImageData(0, 0, fw, fh).data; const a = new Uint8Array(fw * fh); for (let i = 0; i < a.length; i++) a[i] = px[i * 4 + 3];
-      path = outlinePath(maskOutline(a, fw, fh, { thr: 128 }));
+      path = pathOf(readCell(meta, idx), fw, fh);
       if (atlas.paths.size > 400) atlas.paths.delete(atlas.paths.keys().next().value);
       atlas.paths.set(idx, path);
     }
     return path;
+  }
+  /** The shape on frame idx of a tracked clip (alpha bytes, a copy): where the Selection brush starts from. */
+  async function cellAlpha(meta, idx) {
+    const fix = meta.fixes?.[idx];
+    if (fix) { if (!fixAlpha(fix, meta.fw, meta.fh)) await atlas.fixA.get(fix); const a = atlas.fixA.get(fix); return a instanceof Uint8Array ? a.slice() : null; }
+    if (!loadAtlas(meta)) await atlas.loading;
+    return atlas.id === meta.assetId && atlas.bmp ? readCell(meta, idx) : null;
   }
   /** Ants around the selected clip's tracked subject on the frame shown now. Returns true while they show. */
   function drawTracked(x, cv) {
@@ -187,5 +217,13 @@ export function createSmartPreview(E, ed) {
   }
   function reset() { clearTimeout(st.timer); st.at = null; st.drag = null; if (st.hv) setHv(null); }
 
-  return { hover, pointer, draw, drawTracked, reset, pick, afterTrack: (fn) => { after = fn; }, get hovering() { return !!st.hv?.mask; } };
+  return {
+    hover, pointer, draw, drawTracked, reset, pick, afterTrack: (fn) => { after = fn; }, get hovering() { return !!st.hv?.mask; },
+    cellAlpha,
+    /** The Selection brush is painting frame idx: outline what is painted so far. */
+    setLive(meta, idx, a) { atlas.live = { id: meta.assetId, idx, a, path: null }; },
+    clearLive() { atlas.live = null; },
+    /** A touched-up frame was saved as assetId with this shape. */
+    keepFix(id, a) { atlas.fixA.set(id, a.slice()); atlas.fixPaths.delete(id); },
+  };
 }

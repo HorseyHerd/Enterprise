@@ -5,7 +5,7 @@
 // The page sends one job at a time and keeps its own priority queue, so a hover or a click never waits
 // behind background work for long.
 // Messages in:  {type:'init', base, det: ArrayBuffer, det2: ArrayBuffer|null, seg: ArrayBuffer, prefer: 'auto'|'GPU'|'CPU'}
-//               {type:'image', key, bitmap: ImageBitmap, detect: boolean}
+//               {type:'image', key, bitmap: ImageBitmap, detect: boolean, quick?: boolean (boxes only: no cut-outs from it)}
 //               {type:'segment', id, key, strokes: [{brushMode: 1|2|3, point: [{x, y}] (0..1)}]}
 // Messages out: {type:'ready', delegate, renderer} | {type:'objects', key, objects: [{label, score, box, src: 0|1}], ms}
 //               {type:'mask', id, key, data: ArrayBuffer (Uint8 0..255), w, h, ms} | {type:'error', id, message}
@@ -42,7 +42,7 @@ async function init({ base, det, det2 = null, seg, prefer = 'auto' }) {
   return { delegate, renderer: renderer || 'none' };
 }
 
-function setImage({ key, bitmap, detect }) {
+function setImage({ key, bitmap, detect, quick = false }) {
   const t0 = performance.now(); let objects = [];
   if (detect) {
     for (const { src, d: det } of detectors) {
@@ -50,6 +50,7 @@ function setImage({ key, bitmap, detect }) {
       for (const d of r.detections) objects.push({ src, label: d.categories[0]?.categoryName || 'object', score: d.categories[0]?.score || 0, box: { x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height } });
     }
   }
+  if (quick) { bitmap.close?.(); return { objects, ms: performance.now() - t0 }; } // boxes only (tracking video frames)
   segmenter.setImage(bitmap);
   current = { key, w: bitmap.width, h: bitmap.height };
   bitmap.close?.();
