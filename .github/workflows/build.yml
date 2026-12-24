@@ -138,6 +138,7 @@ jobs:
           (cd android && ./gradlew --no-daemon assembleRelease)
           rm -f "$ANDROID_KEYSTORE_FILE"
           v=$(node -p "require('./package.json').version")
+          mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/Enterprise-$v-android.apk"
           ls -l dist
 
