@@ -68,12 +68,22 @@ function setupPhoneApp() {
 
 /* Drop files anywhere: the current app gets first pick, otherwise they go to the shared media library. */
 function setupDragAndDrop() {
-  let depth = 0;
-  window.addEventListener('dragenter', (e) => { if (e.dataTransfer?.types?.includes('Files')) { depth++; document.body.classList.add('dragging-files'); } });
-  window.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; document.body.classList.remove('dragging-files'); } });
-  window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+  let depth = 0, idle = 0;
+  const hasFiles = (e) => !!e.dataTransfer?.types?.includes('Files');
+  const hide = () => { depth = 0; clearTimeout(idle); document.body.classList.remove('dragging-files'); };
+  // The "Drop to add" outline shows only while files are being dragged over the window. It goes away however the
+  // drag ends: dropped anywhere (also where an app takes the drop for itself and stops it there), cancelled with
+  // Esc, or carried out of the window. Browsers send dragover every few hundred ms while a drag is over the page,
+  // so when they stop coming the drag is over.
+  const alive = () => { document.body.classList.add('dragging-files'); clearTimeout(idle); idle = setTimeout(hide, 1200); };
+  window.addEventListener('dragenter', (e) => { if (hasFiles(e)) { depth++; alive(); } }, true);
+  window.addEventListener('dragleave', (e) => { if (hasFiles(e) && --depth <= 0) hide(); }, true);
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) alive(); }, true);
+  window.addEventListener('drop', hide, true);
+  window.addEventListener('dragend', hide, true);
+  window.addEventListener('blur', hide);
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
   window.addEventListener('drop', async (e) => {
-    depth = 0; document.body.classList.remove('dragging-files');
     const files = [...(e.dataTransfer?.files || [])]; if (!files.length) return;
     e.preventDefault();
     const inst = shell.instance(shell.current);
