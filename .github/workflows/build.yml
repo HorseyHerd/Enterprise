@@ -120,6 +120,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: www
+          retention-days: 30   # long enough to re-run the pages job after turning GitHub Pages on
 
       - name: Build the Android app
         env:
@@ -189,12 +190,16 @@ jobs:
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          ANDROID_OWN_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: |
           ls -l dist
           tag="v${RELEASE_VERSION#v}"
           # What's new for this version (from .github/notes/<tag>.md, if there is one) above the download help.
-          notes=.github/release-notes.md
-          if [ -f ".github/notes/$tag.md" ]; then cat ".github/notes/$tag.md" .github/release-notes.md > "$RUNNER_TEMP/notes.md"; notes="$RUNNER_TEMP/notes.md"; fi
+          cat $(ls ".github/notes/$tag.md" 2>/dev/null) .github/release-notes.md > "$RUNNER_TEMP/notes.md"; notes="$RUNNER_TEMP/notes.md"
+          if [ "$ANDROID_OWN_KEY" != "true" ]; then
+            # The Android app was signed with a key made for that build alone (see the mobile job).
+            printf '\n**Updating the Android app:** this build is signed with a key made for it alone, so Android will not install a later build over it. Before installing a newer one, export your work (project menu → Export project file), then uninstall this one.\n' >> "$notes"
+          fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # The release already exists (for example made on the GitHub website): add the installers to it.
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
@@ -214,6 +219,7 @@ jobs:
 
   pages:
     # Puts the web app online when GitHub Pages is set to deploy from GitHub Actions (Settings > Pages).
+    name: Web app online
     if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
     needs: release
     runs-on: ubuntu-latest
@@ -231,7 +237,7 @@ jobs:
         run: |
           t=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || true)
           if [ "$t" = "workflow" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "::notice title=Web app::Not put online: GitHub Pages is not set up. To put the web app online, set Settings > Pages > Source to GitHub Actions and run this workflow again. The web app is also in the release as a zip."; fi
+          else echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "::notice title=Web app::Not put online: GitHub Pages is not set up. To put it online, set Settings > Pages > Source to GitHub Actions, then re-run this job (within 30 days of the build). The web app is also in the release as a zip."; fi
 
       - name: Put the web app online
         if: steps.check.outputs.enabled == 'true'

@@ -48,6 +48,8 @@ function setupPhoneApp() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
   if (native.has('App')) native.listen('App', 'appStateChange', (s) => { if (s && s.isActive === false) saveNow(); });
   if (platform.kind !== 'web' || native.available || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+  // The first visit has no offline copy in charge yet; when it takes over there is nothing to reload for.
+  const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').then((reg) => {
     const offer = (worker) => toast('A new version of Enterprise is ready.', {
       kind: 'info', ms: 0,
@@ -59,7 +61,7 @@ function setupPhoneApp() {
       w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
     });
     let reloading = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloading) { reloading = true; location.reload(); } });
     setInterval(() => reg.update().catch(() => { }), 60 * 60 * 1000);
   }).catch((e) => console.warn('offline copy', e));
 }
