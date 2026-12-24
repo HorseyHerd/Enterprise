@@ -198,9 +198,20 @@ export class SmartImage {
   }
   buildObjects(raw) {
     const { w, h, s } = this; const minArea = w * h * 0.0006;
-    const list = raw.map((d) => ({ ...d, src: d.src || 0, kind: kindOf(d.label) }))
+    let list = raw.map((d) => ({ ...d, src: d.src || 0, kind: kindOf(d.label) }))
       .filter((d) => d.score >= (d.kind === 'object' ? 0.42 : this.quick ? 0.2 : 0.28) && d.box.w * d.box.h >= minArea); // tracking: less sure people count too
     list.sort((a, b) => b.score - a.score);
+    // The closer look (squares of a wide or tall picture) can cut a box short at the edge of its square. Drop such a
+    // box when a whole box of the same kind covers it, join the two parts of one thing cut by neighbouring squares,
+    // and keep the rest (a cat held up against someone often shows up only there).
+    const whole = list.filter((d) => !d.cut), parts = [];
+    for (const d of list) {
+      if (!d.cut || whole.some((k) => k.kind === d.kind && insideFrac(d.box, k.box) > 0.6)) continue;
+      const j = parts.find((k) => k.kind === d.kind && interArea(k.box, d.box) > 0.5 * Math.min(k.box.w * k.box.h, d.box.w * d.box.h));
+      if (j) { const x0 = Math.min(j.box.x, d.box.x), y0 = Math.min(j.box.y, d.box.y); j.box = { x: x0, y: y0, w: Math.max(j.box.x + j.box.w, d.box.x + d.box.w) - x0, h: Math.max(j.box.y + j.box.h, d.box.y + d.box.h) - y0 }; j.score = Math.max(j.score, d.score); }
+      else parts.push({ ...d, box: { ...d.box } });
+    }
+    list = [...whole, ...parts].sort((a, b) => b.score - a.score);
     // Both detectors usually report the same things: merge those into one (the box between theirs, the surer name).
     // A detector also sometimes reports one animal twice under different names: keep the surer one.
     let kept = [];
@@ -211,9 +222,14 @@ export class SmartImage {
       if (!twin.srcs.includes(d.src)) {
         const a = twin.score, b = d.score, f = (k) => (twin.box[k] * a + d.box[k] * b) / (a + b);
         const x0 = f('x'), y0 = f('y'); twin.box = { x: x0, y: y0, w: (twin.box.x + twin.box.w) * a / (a + b) + (d.box.x + d.box.w) * b / (a + b) - x0, h: (twin.box.y + twin.box.h) * a / (a + b) + (d.box.y + d.box.h) * b / (a + b) - y0 };
-        twin.srcs.push(d.src); twin.score = Math.min(0.99, twin.score + d.score * 0.1);
+        // Only the other detector makes it surer (the same one seeing it again, closer, does not).
+        if (!twin.srcs.some((t) => t % 2 === d.src % 2)) twin.score = Math.min(0.99, twin.score + d.score * 0.1);
+        twin.srcs.push(d.src);
       }
     }
+    // What only the closer look saw needs to be surer: up close, the detectors also see things that are not there (a
+    // dark window as a TV, a ball as a cat, blurry faces in a crowd as many more people).
+    kept = kept.filter((d) => d.srcs.some((t) => t < 2) || d.score >= (d.kind === 'object' ? 0.5 : 0.4));
     // A second box for part of one person or animal (just the upper body, say) lines up with the whole one on three
     // sides: drop it. Two individuals, one in front of the other, don't line up like that.
     kept = kept.filter((d) => !kept.some((k) => k !== d && k.kind === d.kind && k.box.w * k.box.h > d.box.w * d.box.h * 1.3 && k.score >= d.score * 0.8 && insideFrac(d.box, k.box) > 0.9 && alignedSides(d.box, k.box) >= 3));
@@ -221,7 +237,7 @@ export class SmartImage {
     return kept.slice(0, 30).map((d, i) => {
       const name = d.kind === 'person' ? 'Person' : d.kind === 'animal' ? (d.score >= 0.6 ? cap(d.label) : 'Animal') : cap(d.label);
       counts[name] = (counts[name] || 0) + 1;
-      return { id: i + 1, kind: d.kind, name, label: d.label, score: d.score, box: { x: d.box.x / s, y: d.box.y / s, w: d.box.w / s, h: d.box.h / s }, abox: d.box, mask: null, pending: null };
+      return { id: i + 1, kind: d.kind, name, label: d.label, score: d.score, box: { x: d.box.x / s, y: d.box.y / s, w: d.box.w / s, h: d.box.h / s }, abox: d.box, mask: null, pending: null, closeOnly: d.srcs.every((t) => t >= 2) };
     });
   }
   /** Trace every found person and animal (then objects) in the background, most important first. */
@@ -237,12 +253,22 @@ export class SmartImage {
    */
   separate() {
     if (this._sep) return this._sep;
-    const living = this.objects.filter((o) => o.kind !== 'object');
+    const living = this.objects.filter((o) => o.kind !== 'object'); const splits = new Map();
     // Each one is checked as soon as it and the ones whose boxes touch its box are traced (not after everything is).
-    this._sep = Promise.allSettled(living.map(async (o) => {
+    this._sep = Promise.allSettled(living.map((o) => (o.sepDone = (async () => {
       const near = living.filter((p) => p !== o && overlaps(p.abox, o.abox)); if (!near.length) return;
       await Promise.allSettled([o, ...near].map((p) => this.maskFor(p, { prio: 1 })));
       if (this.disposed || !o.mask || o.empty) return;
+      // Two whose boxes differ but whose shapes came back the same (someone holding a cat): one shape holds both.
+      for (const p of near) {
+        if (!p.mask || p.empty || o.empty || (o.kind === p.kind && iou(o.abox, p.abox) > 0.6) || !sameShape(o.mask, p.mask)) continue;
+        const key = Math.min(o.id, p.id) + ':' + Math.max(o.id, p.id);
+        if (!splits.has(key)) splits.set(key, this.split(o, p).catch(() => false));
+        const ok = await splits.get(key);
+        // Two of a kind that could not be told apart: most likely one individual found twice. Keep the surer one.
+        if (!ok && o.kind === p.kind && !o.empty && !p.empty) (o.score >= p.score ? p : o).empty = true;
+      }
+      if (this.disposed || o.empty) return;
       const others = [];
       for (const p of near) {
         if (!p.mask || p.empty || !overlaps(o.mask.bounds, p.mask.bounds)) continue;
@@ -251,9 +277,79 @@ export class SmartImage {
         if (o.kind === p.kind && shared > 0.72 * (o.mask.area + p.mask.area - shared)) { const drop = o.score >= p.score ? p : o; drop.empty = true; if (drop === o) return; continue; }
         if (shared > 0.1 * Math.min(o.mask.area, p.mask.area)) others.push(p);
       }
-      if (others.length) await this.retrace(o, others);
-    }));
+      // A box around two or more of the others (found once for the group as well): its shape is only theirs put
+      // together. Unless it is surer than each of them (someone also found in parts), it is not one of its own.
+      if (others.length >= 2 && others.every((p) => p.score > o.score)) {
+        const M = o.mask.data; let own = 0;
+        for (let i = 0; i < M.length; i++) if (M[i] >= 128 && !others.some((p) => p.mask.data[i] >= 128)) own++;
+        if (own < 0.15 * o.mask.area) { o.empty = true; return; }
+      }
+      const rest = others.filter((p) => !p.empty);
+      if (rest.length) await this.retrace(o, rest);
+      // Seen only in the closer look, and its shape lies inside a surer one's of the same kind, also once that one is
+      // traced on its own: a part of that one (a hand, half a face) found again.
+      if (!o.closeOnly) return;
+      for (const p of near) {
+        if (p.empty || !p.mask || p.kind !== o.kind || !(p.score > o.score || (p.score === o.score && p.id < o.id))) continue;
+        if (sharedArea(o.mask, p.mask) < 0.9 * o.mask.area) continue;
+        await p.sepDone?.catch(() => { });
+        if (!this.disposed && !p.empty && p.mask && o.mask && sharedArea(o.mask, p.mask) >= 0.9 * o.mask.area) { o.empty = true; return; }
+      }
+    })())));
     return this._sep;
+  }
+  /**
+   * The exact shape of a found object, once it is told apart from the found ones it overlaps (see separate): use
+   * this for a selection, so a click on someone holding a cat selects them without the cat.
+   */
+  async shapeOf(o, { prio = 5 } = {}) {
+    const m = await this.maskFor(o, { prio });
+    if (o.kind === 'object' || this.disposed) return m;
+    for (const p of this.objects) if (p !== o && p.kind !== 'object' && overlaps(p.abox, o.abox)) this.maskFor(p, { prio }).catch(() => { });
+    this.separate(); await o.sepDone?.catch(() => { });
+    return (await this.maskFor(o, { prio })) || m;
+  }
+  /**
+   * Split one shape that holds two found ones (someone holding a cat in front of them). A box takes in all that is
+   * inside it, but a point picks out one thing: trace the one that has a part of its box to itself from a point
+   * there alone, then the other inside its own box, with "not this" on the first one's parts. Resolves true when
+   * both came out as shapes of their own.
+   */
+  async split(a, b) {
+    const { w, h } = this; const blob = Math.max(a.mask.area, b.mask.area);
+    const ownPart = (o, p) => deepest((i) => o.mask.data[i] >= 128 && !inBox(i, w, p.abox), w, h, o.abox);
+    const ra = ownPart(a, b), rb = ownPart(b, a);
+    const [first, second, pos] = (ra?.d || 0) >= (rb?.d || 0) ? [a, b, ra] : [b, a, rb];
+    if (!pos || pos.d < 3) return false;
+    const pt = (q, mode) => ({ brushMode: mode, point: [{ x: clamp01((q.x + 0.5) / w), y: clamp01((q.y + 0.5) / h) }] });
+    const has = (m, q) => m.data[q.y * w + q.x] >= 128;
+    const fits = (m) => m.area >= blob * 0.12 && m.area <= blob * 0.92;
+    const before = [a.mask, b.mask];
+    const m1 = await enqueue({ img: this, type: 'segment', strokes: [pt(pos, 1)], prio: 2 });
+    if (!m1 || this.disposed || a.mask !== before[0] || b.mask !== before[1]) return false;
+    const one = finishMask(m1, first.abox);
+    if (!has(one, pos) || !fits(one)) return false;
+    // The second one: the middle of what is left of its shape; "not this" on the first one's parts inside its box,
+    // in its upper and its lower half (a face behind a held pet, the arms holding it), and on the point the first
+    // one was traced from.
+    const S = second.mask.data, O = one.data; const bx = second.abox;
+    const pos2 = deepest((i) => S[i] >= 128 && O[i] < 128, w, h, bx);
+    if (!pos2 || pos2.d < 3) return false;
+    const neg = [deepest((i) => O[i] >= 128, w, h, { ...bx, h: bx.h / 2 }), deepest((i) => O[i] >= 128, w, h, { ...bx, y: bx.y + bx.h / 2, h: bx.h / 2 }), pos]
+      .filter((q, k, all) => q && q.d >= 2 && !all.slice(0, k).some((r) => r && Math.hypot(r.x - q.x, r.y - q.y) < q.d));
+    let two = null;
+    const m2 = await enqueue({ img: this, type: 'segment', strokes: [...boxStrokes(second.abox, w, h), pt(pos2, 1), ...neg.map((q) => pt(q, 2))], prio: 2 });
+    if (this.disposed || a.mask !== before[0] || b.mask !== before[1]) return false;
+    if (m2) {
+      const t = finishMask(m2, second.abox);
+      if (has(t, pos2) && !neg.some((q) => has(t, q)) && fits(t) && sharedArea(t, one) < t.area * 0.25) two = t;
+    }
+    if (!two) { // what the first one's shape leaves of the second one's (without the thin rim along the first one's edge)
+      const d = new Uint8Array(S.length); for (let i = 0; i < d.length; i++) d[i] = S[i] >= 128 && O[i] < 128 ? 255 : 0;
+      const t = finishMask({ data: openMask(d, w, h, 2), w, h }, second.abox); if (!fits(t)) return false; two = t;
+    }
+    first.mask = one; second.mask = two; first.separated = second.separated = true;
+    return true;
   }
   /** Trace o again, apart from the others its shape ran into (see separate). */
   retrace(o, others) {
@@ -278,8 +374,9 @@ export class SmartImage {
     o.refining = enqueue({ img: this, type: 'segment', strokes, prio: 2 }).then((m) => {
       o.refining = null; if (!m || o.mask !== before) return o.mask;
       const fresh = finishMask(m, o.abox);
-      // Keep the new shape only if it still holds the point that is surely this one and didn't fall apart.
-      if (fresh.data[pos.y * w + pos.x] >= 128 && fresh.area >= before.area * 0.25) { o.mask = fresh; o.separated = true; }
+      // Keep the new shape only if it still holds the point that is surely this one, didn't fall apart and didn't
+      // run out into the background.
+      if (fresh.data[pos.y * w + pos.x] >= 128 && fresh.area >= before.area * 0.25 && fresh.area <= before.area * 1.25) { o.mask = fresh; o.separated = true; }
       return o.mask;
     }, () => { o.refining = null; return o.mask; });
     return o.refining;
@@ -385,6 +482,19 @@ function sameThing(k, d) {
   return v > (k.srcs.includes(d.src) ? 0.72 : 0.55) ? v : 0;
 }
 const overlaps = (a, b) => !!a && !!b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const inBox = (i, w, b) => { const x = i % w, y = (i - x) / w; return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; };
+/** Binary opening (shrink, then grow back by r pixels): takes away specks and thin rims, keeps the rest. */
+function openMask(d, w, h, r) {
+  const pass = (src, grow) => { // a (2r+1)-square min (shrink) or max (grow), one direction at a time
+    const a = new Uint8Array(src.length), b = new Uint8Array(src.length);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let v = grow ? 0 : 255; for (let k = -r; k <= r; k++) { const xx = x + k; const u = xx < 0 || xx >= w ? (grow ? 0 : 255) : src[y * w + xx]; v = grow ? Math.max(v, u) : Math.min(v, u); } a[y * w + x] = v; }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let v = grow ? 0 : 255; for (let k = -r; k <= r; k++) { const yy = y + k; const u = yy < 0 || yy >= h ? (grow ? 0 : 255) : a[yy * w + x]; v = grow ? Math.max(v, u) : Math.min(v, u); } b[y * w + x] = v; }
+    return b;
+  };
+  return pass(pass(d, false), true);
+}
+/** Two traced shapes that are nearly the same pixels. */
+function sameShape(a, b) { const s = sharedArea(a, b); return s > 0.85 * Math.min(a.area, b.area) && s > 0.7 * Math.max(a.area, b.area); }
 /** Pixels two traced shapes share. */
 function sharedArea(a, b) {
   const A = a.data, B = b.data, w = a.w; const ba = a.bounds, bb = b.bounds; if (!overlaps(ba, bb)) return 0;

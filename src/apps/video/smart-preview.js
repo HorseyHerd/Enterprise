@@ -53,7 +53,7 @@ export function createSmartPreview(E, ed) {
       const done = () => { if (st.toast) { st.toast(); st.toast = null; E.ctx.setStatus?.(''); } };
       si.analyze({ onProgress: (p, text) => { if (!st.toast) st.toast = toast(text, { ms: 0 }); E.ctx.setStatus?.(`${text} ${Math.round(p * 100)}%`); } }).then(() => {
         done();
-        if (st.si === si) { si.prefetch(); if (st.at) hover(st.at); }
+        if (st.si === si) { si.prefetch(); if (st.at) hover(st.at); si.separate().then(() => { if (st.si === si && st.at) hover(st.at); }, () => { }); }
       }, (err) => {
         done();
         if (st.si === si) { st.si = null; st.key = null; st.failed = key; setHv(null); }

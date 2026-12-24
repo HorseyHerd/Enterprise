@@ -108,10 +108,16 @@ export function smartImageFor(canvas, cacheKey) {
 export async function smartPick(source, { point = null, box = null, cacheKey = null, onProgress } = {}) {
   const si = smartImageFor(source, cacheKey);
   try { await si.analyze({ onProgress }); } catch (e) { throw Object.assign(new Error(e.message), { fallback: true }); }
-  if (box) { const o = si.objectForBox(box); return o ? si.maskFor(o, { prio: 5 }) : si.segment({ box, prio: 5 }); }
-  if (point) { const o = si.objectAt(point.x, point.y); return o ? si.maskFor(o, { prio: 5 }) : si.segment({ points: [{ x: point.x, y: point.y, positive: true }], prio: 5 }); }
+  if (box) { const o = si.objectForBox(box); return o ? si.shapeOf(o) : si.segment({ box, prio: 5 }); }
+  if (point) { const o = si.objectAt(point.x, point.y); return o ? pickedAt(si, o, point) : si.segment({ points: [{ x: point.x, y: point.y, positive: true }], prio: 5 }); }
   const subs = si.subjects(); if (!subs.length) return null;
-  return unionMasks((await Promise.all(subs.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
+  return unionMasks((await Promise.all(subs.map((o) => si.shapeOf(o)))).filter(Boolean));
+}
+/** The shape of the found one clicked, once told apart from those it overlaps (it may turn out to be one of them). */
+async function pickedAt(si, o, p) {
+  const m = await si.shapeOf(o);
+  const now = si.objectAt(p.x, p.y);
+  return now && now !== o ? (await si.shapeOf(now)) || m : m;
 }
 async function smartSelect({ image, canvas, points, box, prompt, onProgress, cacheKey, edge }) {
   const W = image.width, H = image.height;
@@ -123,18 +129,18 @@ async function smartSelect({ image, canvas, points, box, prompt, onProgress, cac
     const pos = points.filter((p) => p.positive !== false);
     const o = !box && points.length === 1 && pos.length === 1 ? si.objectAt(pos[0].x, pos[0].y) : box && !points.length ? si.objectForBox(box) : null;
     onProgress?.(0.5, 'Selecting…');
-    m = o ? await si.maskFor(o, { prio: 5 }) : await si.segment({ points, box });
+    m = o ? (box ? await si.shapeOf(o) : await pickedAt(si, o, pos[0])) : await si.segment({ points, box });
   } else if (prompt) {
     const found = si.match(prompt);
     if (!found.length) {
       if (ai.engines('vision').length) return edgeStyle(await visionSelect({ image, canvas, prompt, onProgress }), W, H, edge);
       throw new Error(`Could not find "${prompt}" in the picture. Click it instead, or add a vision AI in Settings to select by description.`);
     }
-    m = unionMasks((await Promise.all(found.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
+    m = unionMasks((await Promise.all(found.map((o) => si.shapeOf(o)))).filter(Boolean));
   } else {
     const subj = si.subjects();
     if (!subj.length) return edgeStyle((await selectObject(image, { points: [] })).mask, W, H, edge); // no person, animal or object found: the classic subject finder
-    m = unionMasks((await Promise.all(subj.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
+    m = unionMasks((await Promise.all(subj.map((o) => si.shapeOf(o)))).filter(Boolean));
   }
   if (!m || !m.area) throw new Error('Nothing was found there. Try clicking nearer the middle of it.');
   return fullMask(m, W, H, canvas, { edge });

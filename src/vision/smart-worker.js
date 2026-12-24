@@ -7,7 +7,8 @@
 // Messages in:  {type:'init', base, det: ArrayBuffer, det2: ArrayBuffer|null, seg: ArrayBuffer, prefer: 'auto'|'GPU'|'CPU'}
 //               {type:'image', key, bitmap: ImageBitmap, detect: boolean, quick?: boolean (boxes only: no cut-outs from it)}
 //               {type:'segment', id, key, strokes: [{brushMode: 1|2|3, point: [{x, y}] (0..1)}]}
-// Messages out: {type:'ready', delegate, renderer} | {type:'objects', key, objects: [{label, score, box, src: 0|1}], ms}
+// Messages out: {type:'ready', delegate, renderer} | {type:'objects', key, objects: [{label, score, box, src, cut?}], ms}
+//               (src: 0 Lite0, 1 Lite2 on the whole picture; 2 + 2i and 3 + 2i the same on square i of it, see detectAll)
 //               {type:'mask', id, key, data: ArrayBuffer (Uint8 0..255), w, h, ms} | {type:'error', id, message}
 
 // The MediaPipe loader imports its runtime with import() and expects it to set self.ModuleFactory, which it
@@ -42,14 +43,46 @@ async function init({ base, det, det2 = null, seg, prefer = 'auto' }) {
   return { delegate, renderer: renderer || 'none' };
 }
 
-function setImage({ key, bitmap, detect, quick = false }) {
-  const t0 = performance.now(); let objects = [];
-  if (detect) {
-    for (const { src, d: det } of detectors) {
-      const r = det.detect(bitmap);
-      for (const d of r.detections) objects.push({ src, label: d.categories[0]?.categoryName || 'object', score: d.categories[0]?.score || 0, box: { x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height } });
+/** What the detectors find in img; r: where img sits in the whole picture (W x H) when it is a square of it. */
+function runDetectors(img, r = null, W = 0, H = 0) {
+  const out = [];
+  for (const { src, d: det } of detectors) {
+    for (const d of det.detect(img).detections) {
+      const b = d.boundingBox, c = d.categories[0];
+      const o = { src: r ? 2 + 2 * r.i + src : src, label: c?.categoryName || 'object', score: c?.score || 0, box: { x: b.originX + (r ? r.x : 0), y: b.originY + (r ? r.y : 0), w: b.width, h: b.height } };
+      if (r) { // it runs into an edge of the square that is not an edge of the picture: it may be cut short
+        const t = Math.max(2, r.w * 0.012);
+        if ((r.x > 0 && b.originX < t) || (r.x + r.w < W && b.originX + b.width > r.w - t) || (r.y > 0 && b.originY < t) || (r.y + r.h < H && b.originY + b.height > r.h - t)) o.cut = true;
+      }
+      out.push(o);
     }
   }
+  return out;
+}
+/** Overlapping squares along the long side of a wide or tall picture (none for a squarish one). */
+function squares(W, H) {
+  const long = Math.max(W, H), short = Math.min(W, H); if (long < short * 1.2 || short < 96) return [];
+  const n = Math.min(5, Math.ceil((long - short) / (short * 0.65)) + 1); const out = [];
+  for (let i = 0; i < n; i++) { const o = Math.round((i * (long - short)) / (n - 1)); out.push(W >= H ? { i, x: o, y: 0, w: short, h: short } : { i, x: 0, y: o, w: short, h: short }); }
+  return out;
+}
+/**
+ * Each detector sees the whole picture shrunk to one small square, so in a wide or tall photo everything comes out
+ * squeezed and small, and a pet held in someone's arms or a child in front of a parent can go unseen. A closer look
+ * at overlapping squares of the picture finds them. The page joins what both looks found (see buildObjects).
+ */
+async function detectAll(bitmap) {
+  const W = bitmap.width, H = bitmap.height; const objects = runDetectors(bitmap);
+  for (const r of squares(W, H)) {
+    const crop = await createImageBitmap(bitmap, r.x, r.y, r.w, r.h);
+    try { objects.push(...runDetectors(crop, r, W, H)); } finally { crop.close?.(); }
+  }
+  return objects;
+}
+
+async function setImage({ key, bitmap, detect, quick = false }) {
+  const t0 = performance.now(); let objects = [];
+  if (detect) objects = quick ? runDetectors(bitmap) : await detectAll(bitmap);
   if (quick) { bitmap.close?.(); return { objects, ms: performance.now() - t0 }; } // boxes only (tracking video frames)
   segmenter.setImage(bitmap);
   current = { key, w: bitmap.width, h: bitmap.height };
@@ -71,7 +104,7 @@ function segment({ key, strokes }) {
 self.onmessage = async ({ data: m }) => {
   try {
     if (m.type === 'init') self.postMessage({ type: 'ready', ...(await init(m)) });
-    else if (m.type === 'image') { const r = setImage(m); self.postMessage({ type: 'objects', key: m.key, objects: r.objects, ms: r.ms }); }
+    else if (m.type === 'image') { const r = await setImage(m); self.postMessage({ type: 'objects', key: m.key, objects: r.objects, ms: r.ms }); }
     else if (m.type === 'segment') { const r = segment(m); self.postMessage({ type: 'mask', id: m.id, key: m.key, data: r.data.buffer, w: r.w, h: r.h, ms: r.ms }, [r.data.buffer]); }
   } catch (e) {
     m.bitmap?.close?.();

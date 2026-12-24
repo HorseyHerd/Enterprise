@@ -56,14 +56,15 @@ export class MaskTracker {
   /**
    * Track into the next frame. Returns {mask, confidence (0..1), dx, dy, lost}.
    * guide (identity.js, optional): keep = boxes the subject is in (null: anywhere), avoid = boxes of everyone else,
-   * members = the subject's own boxes, crossing = someone else overlaps it.
+   * members = the subject's own boxes (own: also those not confirmed lately), crossing = someone else overlaps it.
+   * move, lum (optional): the subject's motion (motion()) and this frame's brightness, when the caller found them already.
    */
-  step(img, guide = null) {
+  step(img, guide = null, move = null, lum0 = null) {
     const { w, h, n } = this; const d = img.data;
-    const lum = luminance(d, n);
+    const lum = lum0 || luminance(d, n);
     const prev = this.mask;
     // 1. Motion of the subject between frames.
-    const { dx, dy } = this.motion(this.lum, lum, prev);
+    const { dx, dy } = move || this.motion(this.lum, lum, prev);
     // Work only in the region the subject can reach (much faster when it is a fraction of the frame).
     const reach = Math.max(3, Math.round(Math.max(w, h) * 0.035));
     const r = Math.max(2, Math.round(Math.min(w, h) * 0.02));
@@ -175,7 +176,7 @@ function guideOdds(g, rx0, ry0, rw, rh) {
     const x0 = Math.max(0, Math.floor(a.x - rx0)), y0 = Math.max(0, Math.floor(a.y - ry0)), x1 = Math.min(rw, Math.ceil(a.x + a.w - rx0)), y1 = Math.min(rh, Math.ceil(a.y + a.h - ry0));
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const X = rx0 + x + 0.5, Y = ry0 + y + 0.5;
-      const mine = (g.members || []).some((b) => X >= b.x && X <= b.x + b.w && Y >= b.y && Y <= b.y + b.h);
+      const mine = (g.own || g.members || []).some((b) => X >= b.x && X <= b.x + b.w && Y >= b.y && Y <= b.y + b.h);
       G[y * rw + x] += mine ? -1.2 : -7; any = true;
     }
   }

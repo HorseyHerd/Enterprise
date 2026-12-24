@@ -28,21 +28,26 @@ export class SubjectFollower {
   /** The next frame (dets: the detector's boxes on it, or null between detections). Resolves with its 0..1 mask. */
   async step(img, dets = null) {
     const id = this.id; let g = null;
+    // How the subject moved since the frame before (the tracker follows it): its boxes move along with it, also when
+    // the camera swings around faster than they could be followed on their own.
+    const lum = luminance(img.data, this.w * this.h), move = this.tracker.motion(this.tracker.lum, lum, this.tracker.mask);
     if (id) {
       id.advance();
-      const lum = luminance(img.data, this.w * this.h); id.drift(this.lum, lum, this.tracker.mask); this.lum = lum;
+      id.drift(this.lum, lum, this.tracker.mask, move); this.lum = lum;
       g = dets ? id.observe(img, this.tracker.mask, dets) : id.guide();
     }
-    let { mask, confidence, lost } = this.tracker.step(img, g);
+    let { mask, confidence, lost } = this.tracker.step(img, g, move, lum);
     let chk = null;
     if (g) {
       chk = id.check(mask, g);
       if (chk.bleed > 0.03) { mask = id.gate(mask, g); this.tracker.setMask(mask); } // whatever spread onto someone else goes
     }
-    // Re-anchor every second or two, or at once when the shape looks wrong.
+    // Re-anchor every second or two, or at once when the shape looks wrong. A fix for something that looked wrong
+    // doesn't put off the regular one: a shape that slowly lost a part (the head) can look right and be taken.
     const wrong = lost || confidence < 0.55 || (chk && dets && (chk.bleed > 0.08 || chk.missing));
-    if (++this.since >= (this.smart ? this.fps : this.fps * 2) || wrong) {
-      this.since = 0;
+    const due = ++this.since >= (this.smart ? this.fps : this.fps * 2);
+    if (due || wrong) {
+      if (due) this.since = 0;
       const r = await this.recut(img, mask, g);
       const ok = r && this.accept(r, mask, lost, chk, g);
       if (ok) { this.tracker.reset(img, r.mask); mask = r.mask; }
@@ -74,7 +79,7 @@ export class SubjectFollower {
 
   /** Take the fresh cut-out over the tracked shape? */
   accept(r, mask, lost, chk, g) {
-    if (lost) return true;
+    if (lost || !mask.some((v) => v > 0.5)) return true; // lost, or nothing is left of the shape
     if (chk && g) {
       const c2 = this.id.check(r.mask, g);
       // The tracker lost one of them; the cut-out has it back (and doesn't take in anyone else).

@@ -438,8 +438,12 @@ export default async function create(ctx) {
   async function doAISelect(points, e, prompt, box) {
     await withDoc(async () => {
       // Smart Select: use exactly what the preview showed, when it showed something.
-      const shown = !box && !prompt && points.length === 1 ? smartShownAt(points[0]) : null;
+      let shown = !box && !prompt && points.length === 1 ? smartShownAt(points[0]) : null;
       smartHover(null);
+      // Someone holding a cat comes back as one shape at first, then is told apart: wait for that, then take
+      // what is under the click.
+      const si = shown && smart.si, o = si?.objectAt(points[0].x, points[0].y);
+      if (o && o.kind !== 'object' && o.mask === shown) { await si.shapeOf(o); const now = si.objectAt(points[0].x, points[0].y); if (now?.mask) shown = now.mask; }
       const busy = shown ? () => { } : toast('AI Select is working… (' + engineLabel() + ')', { ms: 0 });
       try {
         const edge = learn.pref('photo.selectEdges', 'natural');
@@ -475,6 +479,8 @@ export default async function create(ctx) {
         if (smart.si !== si) return;
         si.prefetch(); renderOptions();
         if (smart.last) smartHover(smart.last.p, smart.last.mods);
+        // Shapes that ran together (someone holding a cat) are told apart in the background: show the new ones.
+        si.separate().then(() => { if (smart.si === si && smart.last) smartHover(smart.last.p, smart.last.mods); }, () => { });
       }, (err) => {
         if (smart.toast) { smart.toast(); smart.toast = null; ctx.setStatus(''); }
         if (smart.si === si) { smart.si = null; smart.key = null; smart.failedKey = key; view.setHover(null); }
@@ -540,7 +546,8 @@ export default async function create(ctx) {
         await si.analyze();
         const list = si.objects.filter((o) => o.kind === kind);
         if (!list.length) { toast(kind === 'person' ? 'No people were found in this picture.' : 'No animals were found in this picture.', { kind: 'warn' }); return; }
-        const m = unionMasks((await Promise.all(list.map((o) => si.maskFor(o, { prio: 5 })))).filter(Boolean));
+        const shapes = await Promise.all(list.map((o) => si.shapeOf(o))); // told apart from the others first
+        const m = unionMasks(shapes.filter((x, i) => x && !list[i].empty));
         doc.setSelection(fullMask(m, doc.w, doc.h, doc.composite, { edge: learn.pref('photo.selectEdges', 'natural') }), kind === 'person' ? 'Select people' : 'Select animals'); renderOptions(); view.draw();
         learn.signal('photo.ai-select');
       } catch (err) { toast(err.message, { kind: 'error' }); } finally { busy(); }

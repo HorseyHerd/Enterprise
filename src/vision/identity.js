@@ -98,6 +98,30 @@ function shiftOf(a, b, w, h, box, px, py) {
   return best;
 }
 /**
+ * How the whole picture moved between two frames (brightness a → b): the camera turning, or a phone swung around.
+ * Only places with some texture count (a plain wall or a green screen matches anywhere), and not the subject (mask),
+ * which moves on its own. Returns {dx, dy, c} or null when too little of the picture has texture.
+ */
+function globalMotion(a, b, w, h, mask) {
+  const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 2500))); const pts = [];
+  for (let y = 1; y < h - 1; y += step) for (let x = 1; x < w - 1; x += step) {
+    const i = y * w + x; if (mask && mask[i] > 0.3) continue;
+    if (Math.abs(a[i + 1] - a[i - 1]) + Math.abs(a[i + w] - a[i - w]) >= 0.03) pts.push(i);
+  }
+  if (pts.length < 80) return null;
+  const R = Math.max(4, Math.round(Math.max(w, h) * 0.08));
+  const cost = (dx, dy) => {
+    let s = 0, n = 0;
+    for (const p of pts) { const x = (p % w) + dx, y = ((p / w) | 0) + dy; if (x < 0 || y < 0 || x >= w || y >= h) continue; s += Math.abs(b[y * w + x] - a[p]); n++; }
+    return n * 2 < pts.length ? 1e9 : s / n + (dx * dx + dy * dy) * 1e-5;
+  };
+  let best = { dx: 0, dy: 0, c: cost(0, 0) };
+  for (let dy = -R; dy <= R; dy += 3) for (let dx = -R; dx <= R; dx += 3) { const c = cost(dx, dy); if (c < best.c) best = { dx, dy, c }; }
+  const c0 = best;
+  for (let dy = c0.dy - 2; dy <= c0.dy + 2; dy++) for (let dx = c0.dx - 2; dx <= c0.dx + 2; dx++) { const c = cost(dx, dy); if (c < best.c) best = { dx, dy, c }; }
+  return best;
+}
+/**
  * The middle of what moves around a box (brightness a → b), leaving out the subject where it should be (its mask
  * inside its own boxes). A person the detector missed is still seen moving: their edges change from frame to frame.
  */
@@ -134,7 +158,8 @@ export class Identity {
       const share = all.sum / total, span = spanIn(mask, w, h, d);
       // The selection fills the box and reaches across it: a box around two people holds the subject too, but half of it is empty.
       if ((all.mean >= 0.3 && core.mean >= 0.45 && span >= 0.6) || (share >= 0.5 && all.mean >= 0.1 && span >= 0.5)) cand.push({ d, fill: all.mean, core: core.mean });
-      else if (living(d.kind) && core.mean < 0.3 && all.mean < 0.3) this.others.push(this.follow(d));
+      // Someone else: not a box that holds half the selection or more (one around nearly the whole picture, say).
+      else if (living(d.kind) && core.mean < 0.3 && all.mean < 0.3 && share < 0.5) this.others.push(this.follow(d));
     }
     // Boxes inside boxes: one around two or more of them (a group) gives way to theirs; of a box and one inside it,
     // the inside one is a part (an upper body) unless the outer box is much emptier (loose around the subject and
@@ -171,13 +196,20 @@ export class Identity {
   /**
    * Between detections, move the subject's boxes and those of everyone near it along with the picture (brightness of
    * the frame before → this frame), so a person the detector missed for a while is still known to be where they walked.
+   * move: how the subject moved (the tracker's motion), or null.
    */
-  drift(a, b, mask = null) {
+  drift(a, b, mask = null, move = null) {
     const { w, h } = this; const ref = this.members.map((m) => this.at(m, this.t - 1));
+    let whole; // how the whole picture moved, found when first needed
     for (const o of [...this.members, ...this.others]) {
       const B = this.at(o, this.t - 1), member = this.members.includes(o);
       if (ref.length && !member && !ref.some((r) => gap(r, B) < 1.5 * Math.max(r.w, r.h))) continue; // far away: predicted is enough
-      const r = shiftOf(a, b, w, h, B, o.vx, o.vy);
+      let r = shiftOf(a, b, w, h, B, o.vx, o.vy);
+      // A quick camera move (a phone swung around) is more than a box's own speed explains: also look where the subject
+      // went for its own boxes, and where the whole picture went for everyone else, and keep the better match.
+      if (!member && whole === undefined) whole = globalMotion(a, b, w, h, mask);
+      const alt = member ? move : whole;
+      if (alt && Math.abs(alt.dx - o.vx) + Math.abs(alt.dy - o.vy) > 2) { const r2 = shiftOf(a, b, w, h, B, alt.dx, alt.dy); if (r2 && (!r || r2.c < r.c)) r = r2; }
       let nb = r ? { ...B, x: B.x + r.dx, y: B.y + r.dy } : B;
       if (!member) {
         // A plain patch match sticks to the floor behind a person: pull the box toward what is moving there.
@@ -195,15 +227,33 @@ export class Identity {
   observe(img, mask, dets) {
     const { w, h } = this;
     const cands = []; for (const d0 of dets) { const d = onFrame(d0, w, h); if (d) cands.push({ d, used: false, look: null }); }
+    // 0. A box around two or more of them (the detector frames a group now and then) is neither the subject nor
+    //    someone else: as someone else, it would keep the selection off the subject too. (People far behind someone
+    //    close to the camera are inside their box too, but much smaller: they don't count.)
+    const units = [...this.members.filter((m) => m.miss <= 4).map((m) => this.at(m)), ...this.others.filter((o) => o.miss <= 2).map((o) => this.at(o))];
+    for (const c of cands) if (living(c.d.kind)) units.push(c.d);
+    for (const c of cands) {
+      if (!living(c.d.kind)) continue;
+      const A = area(c.d), held = [];
+      for (const u of units) if (u !== c.d && area(u) <= 0.75 * A && area(u) >= 0.08 * A && insideFrac(u, c.d) >= 0.7 && !held.some((v) => iou(u, v) > 0.4)) held.push(u);
+      if (held.length >= 2) c.used = c.group = true;
+    }
     const lookOf = (c, parts) => (c.look && c.look.length === parts ? c.look : (c.look = look(img, w, h, c.d, null, parts)));
+    // A box that takes in most of someone else's box is around them too (or only them): never a bigger box for the subject.
+    const aroundOther = (c) => this.others.some((o) => o.miss <= 2 && insideFrac(this.at(o), c.d) >= 0.6);
     // 1. The subject: each member goes to the detection that best continues it (place, size, colors, the selection).
     const pairs = [];
     for (const m of this.members) {
       const P = this.at(m); const s = Math.max(P.w, P.h, 6);
       for (const c of cands) {
-        if (!compatible(m, c.d)) continue;
+        if (c.group || !compatible(m, c.d)) continue;
         const ov = iou(P, c.d), dist = Math.hypot(midX(P) - midX(c.d), midY(P) - midY(c.d)) / s, ratio = c.d.h / Math.max(1, P.h), rw = c.d.w / Math.max(1, P.w);
-        if ((ov < 0.05 && dist > 0.9) || ratio < 0.5 || ratio > 2 || rw < 0.55 || rw > 1.8) continue; // not a box around two of them
+        // About as big as before, or bigger around where it was expected (only the head was found before, head and
+        // shoulders now that they came closer). Boxes around two of them were left out above. (A much smaller box
+        // inside is usually part of them, such as the upper body, and would cut the rest off.)
+        const sized = ratio >= 0.5 && ratio <= 2 && rw >= 0.55 && rw <= 1.8;
+        const grown = ratio >= 0.5 && rw >= 0.55 && ratio <= 2.8 && rw <= 3.2 && insideFrac(P, c.d) >= 0.75 && !(ratio * rw > 1.6 && aroundOther(c));
+        if ((ov < 0.05 && dist > 0.9) || !(sized || grown)) continue;
         const app = m.look ? likeness(m.look, lookOf(c, m.look.length)) : 0.5;
         const fill = massIn(mask, w, h, inner(c.d, 0.5, 0.6)).mean;
         const score = 0.45 * ov + 0.3 * app + 0.25 * Math.min(1, fill / Math.max(0.3, m.core0)) - 0.35 * Math.max(0, dist - 0.3) - (c.d.kind !== m.kind ? 0.05 : 0);
@@ -214,6 +264,27 @@ export class Identity {
     const matched = new Set();
     for (const p of pairs) { if (matched.has(p.m) || p.c.used) continue; matched.add(p.m); p.c.used = true; this.update(p.m, p.c.d); p.m.fresh = true; p.m.app = p.app; }
     for (const m of this.members) if (!matched.has(m)) m.miss++;
+    // 1b. One the detector keeps finding under another name or size (a face called a surfboard on the first frame, the
+    //     head before and head and shoulders now): after two rounds without a match, the box of a person or animal
+    //     around where it was expected takes over when it holds most of the selection and the selection fills a fair
+    //     part of it. A thing someone holds fills little of their box; someone known as someone else is not taken.
+    let total = 0; for (let i = 0; i < mask.length; i++) total += mask[i];
+    let renamed = false;
+    if (total >= 4) for (const m of this.members) {
+      if (matched.has(m) || m.miss < 2) continue;
+      const P = this.at(m); let best = null;
+      for (const c of cands) {
+        if (c.used || c.group || !living(c.d.kind) || (insideFrac(P, c.d) < 0.6 && iou(P, c.d) < 0.4)) continue;
+        const held = massIn(mask, w, h, c.d);
+        if (held.sum < 0.6 * total || held.mean < 0.2) continue;
+        if (aroundOther(c) || this.others.some((o) => o.miss <= 2 && iou(this.at(o), c.d) > 0.4) || this.members.some((o) => o !== m && iou(this.at(o), c.d) > 0.3)) continue;
+        if (!best || held.mean > best.fill) best = { c, fill: held.mean };
+      }
+      if (!best) continue;
+      best.c.used = true; matched.add(m); renamed = true;
+      Object.assign(m, this.follow(best.c.d, img, mask, massIn(mask, w, h, inner(best.c.d, 0.4, 0.5)).mean));
+    }
+    if (renamed) this.keepOK = this.fits(mask);
     this.members = this.members.filter((m) => m.miss <= 12); // gone for a while (left the picture): may be found again below
     // 2. Something the selection holds that no member explains, just after the start (the detector missed it on the
     //    first frame): it is part of the subject. With no members at all yet, everything held on the first sighting
@@ -226,9 +297,11 @@ export class Identity {
     }
     if (first && this.members.length) { this.count0 = this.members.length; this.keepOK = this.fits(mask); } // found late
     // 3. Everyone else: followed too, so their boxes move along between detections. While a member went unmatched, a
-    //    box the selection holds may be that member (the detector and the tracker disagree): it is not called someone else.
+    //    box the selection holds (or that holds half the selection) may be that member (the detector and the tracker
+    //    disagree): it is not called someone else.
     const allMatched = this.members.length > 0 && this.members.every((m) => m.miss === 0);
-    const rest = cands.filter((c) => !c.used && (living(c.d.kind) || this.members.some((m) => m.kind === 'object' && m.label === c.d.label)) && (allMatched || c.cover < 0.3));
+    const holds = (c) => total >= 4 && massIn(mask, w, h, c.d).sum >= 0.5 * total;
+    const rest = cands.filter((c) => !c.used && (living(c.d.kind) || this.members.some((m) => m.kind === 'object' && m.label === c.d.label)) && (allMatched || (c.cover < 0.3 && !holds(c))));
     const op = [];
     for (const o of this.others) { const P = this.at(o); for (const c of rest) { const v = iou(P, c.d); if (v > 0.15) op.push({ o, c, v }); } }
     op.sort((a, b) => b.v - a.v); const om = new Set();
@@ -254,7 +327,9 @@ export class Identity {
   /**
    * Where the subject may be and where it must not spread to, this frame:
    * keep: the members' boxes with a margin (null when they can't limit it), avoid: everyone else's boxes,
-   * members: the members' boxes, crossing: someone else overlaps the subject, near: someone else is close by.
+   * members: the members' boxes, own: those and the ones the detector hasn't confirmed for a while (they move
+   * along with the subject: what lies in them is never taken away as someone else's), crossing: someone else
+   * overlaps the subject, near: someone else is close by.
    */
   guide() {
     const mem = this.members.filter((m) => m.miss <= 4), oth = this.others.filter((o) => o.miss <= 5);
@@ -266,14 +341,14 @@ export class Identity {
       if (inter(a, b) > 0.08 * Math.min(area(a), area(b))) crossing = true;
       if (gap(a, b) < 0.6 * Math.max(a.w, b.w)) near = true;
     }
-    return { keep, avoid: ob.map((b) => grow(b, -0.06)), members: mb, crossing, near: near || crossing };
+    return { keep, avoid: ob.map((b) => grow(b, -0.06)), members: mb, own: this.members.map((m) => this.at(m)), crossing, near: near || crossing };
   }
 
   /** How a mask fits the guide: bleed = share of it on someone else; missing = a member found on this frame has almost none of it. */
   check(mask, g) {
     const { w, h } = this; let total = 0; for (let i = 0; i < mask.length; i++) total += mask[i];
     if (total < 1) return { bleed: 0, missing: this.members.some((m) => m.fresh) };
-    const mem = g.members.map((b) => grow(b, 0.04)); let out = 0;
+    const mem = (g.own || g.members).map((b) => grow(b, 0.04)); let out = 0;
     for (const a of g.avoid) {
       const x0 = Math.max(0, Math.floor(a.x)), y0 = Math.max(0, Math.floor(a.y)), x1 = Math.min(w, Math.ceil(a.x + a.w)), y1 = Math.min(h, Math.ceil(a.y + a.h));
       for (let y = y0; y < y1; y++) for (let x = x0, i = y * w + x0; x < x1; x++, i++) if (mask[i] > 0.02 && !mem.some((b) => inside(b, x + 0.5, y + 0.5))) out += mask[i];
@@ -282,18 +357,24 @@ export class Identity {
     return { bleed: Math.min(1, out / total), missing };
   }
 
-  /** The mask with everything on someone else, or far outside the subject's boxes, taken out. */
+  /**
+   * The mask with everything on someone else, or far outside the subject's boxes, taken out. Without the subject's
+   * own boxes to go by, someone else's box never takes away (nearly) all of the shape: then the guess of where they
+   * are is what went wrong (their box was moved along onto the subject between detections).
+   */
   gate(mask, g) {
     const { w, h } = this; const out = Float32Array.from(mask);
-    const mem = g.members.map((b) => grow(b, 0.04));
+    const mem = (g.own || g.members).map((b) => grow(b, 0.04));
     if (g.keep) {
       const far = g.keep.map((b) => grow(b, 0.08));
       for (let y = 0; y < h; y++) for (let x = 0, i = y * w; x < w; x++, i++) if (out[i] > 0 && !far.some((b) => inside(b, x + 0.5, y + 0.5))) out[i] = 0;
     }
+    let total = 0, gone = 0; for (let i = 0; i < out.length; i++) total += out[i];
     for (const a of g.avoid) {
       const x0 = Math.max(0, Math.floor(a.x)), y0 = Math.max(0, Math.floor(a.y)), x1 = Math.min(w, Math.ceil(a.x + a.w)), y1 = Math.min(h, Math.ceil(a.y + a.h));
-      for (let y = y0; y < y1; y++) for (let x = x0, i = y * w + x0; x < x1; x++, i++) if (out[i] > 0 && !mem.some((b) => inside(b, x + 0.5, y + 0.5))) out[i] = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0, i = y * w + x0; x < x1; x++, i++) if (out[i] > 0 && !mem.some((b) => inside(b, x + 0.5, y + 0.5))) { gone += out[i]; out[i] = 0; }
     }
+    if (!g.keep && total > 0 && gone > 0.9 * total) return Float32Array.from(mask);
     return out;
   }
 
@@ -302,14 +383,15 @@ export class Identity {
    * inside it that the cut-out must leave out. null when the members can't say (then the tracked shape's own bounds are used).
    */
   anchors(g) {
-    if (!this.keepOK || !g.members.length) return null;
+    const boxes = g.members.length ? g.members : g.own || []; // none confirmed lately (the shape was lost): the unconfirmed ones
+    if (!this.keepOK || !boxes.length) return null;
     const { w, h } = this; const groups = [];
-    for (const b of g.members.map((m) => grow(m, 0.08, 0.06))) {
+    for (const b of boxes.map((m) => grow(m, 0.08, 0.06))) {
       const hit = groups.find((x) => inter(x, b) > 0.15 * Math.min(area(x), area(b)));
       if (hit) { const x0 = Math.min(hit.x, b.x), y0 = Math.min(hit.y, b.y), x1 = Math.max(hit.x + hit.w, b.x + b.w), y1 = Math.max(hit.y + hit.h, b.y + b.h); Object.assign(hit, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }); }
       else groups.push({ ...b });
     }
-    const mem = g.members.map((b) => grow(b, 0.05));
+    const mem = boxes.map((b) => grow(b, 0.05));
     return groups.map((b0) => {
       const box = onFrame(b0, w, h); if (!box) return null;
       const points = [];
