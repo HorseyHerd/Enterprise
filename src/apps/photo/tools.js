@@ -4,6 +4,7 @@ import { createTransformTools } from './transform-tools.js';
 import { resizeMask } from '../../vision/core.js';
 import { maskOutline, outlinePath, drawAnts } from '../../vision/outline.js';
 import { magicWand } from '../../vision/segment.js';
+import { SelectionBrush } from '../../vision/selbrush.js';
 import { renderTextLayer, textBounds, cloneCanvas } from './doc.js';
 
 /* ============================ Viewport ============================ */
@@ -15,6 +16,7 @@ export class Viewport {
     this.ctx = this.canvas.getContext('2d'); this.octx = this.over.getContext('2d');
     this.zoom = 1; this.panX = 0; this.panY = 0; this.doc = null; this.overlay = null; this.hover = null;
     this.sel = null; // cached outline of the selection: {for, polys, k, path, screen, sx}
+    this.tintOn = false; this.tint = null; this.painting = false; // selection tint (Selection brush)
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(host);
     const tick = (t) => {
       if ((this.doc?.selection || this.hover?.animate) && this.host.isConnected && this.host.offsetParent && !document.hidden) this.drawOverlay(t);
@@ -65,8 +67,9 @@ export class Viewport {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this.over.width, this.over.height);
     if (!doc) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.tintOn && doc.selection) this.drawTint(ctx);
     if (this.hover) this.drawHover(ctx, this.hover, time);
-    if (doc.selection) this.drawSelection(ctx, time);
+    if (doc.selection && !this.painting) this.drawSelection(ctx, time);
     this.overlay?.(ctx, this);
   }
   /** Screen-space copy of a doc-space path (dashes and line widths stay the same at every zoom). */
@@ -85,6 +88,28 @@ export class Viewport {
       this.sel = { for: doc.selection, path: outlinePath(maskOutline(m, mw, mh), doc.w / mw, doc.h / mh) };
     }
     drawAnts(ctx, this.toScreenPath(this.sel.path, this.sel), time);
+  }
+  /** Show everything selected in light blue (while the Selection brush is out), so soft edges show too. */
+  showTint(on) { this.tintOn = on; if (!on) this.tint = null; this.drawOverlay(); }
+  drawTint(ctx) {
+    const { doc } = this; const m = doc.selection;
+    const s = Math.min(1, 1600 / Math.max(doc.w, doc.h)); const tw = Math.max(1, Math.round(doc.w * s)), th = Math.max(1, Math.round(doc.h * s));
+    let t = this.tint;
+    if (!t || t.w !== tw || t.h !== th) { const c = makeCanvas(tw, th); t = this.tint = { c, x: c.getContext('2d'), img: new ImageData(tw, th), w: tw, h: th, s, for: null }; }
+    if (t.for !== m) { t.for = m; this.paintTint({ x: 0, y: 0, w: doc.w, h: doc.h }); }
+    ctx.save(); ctx.imageSmoothingEnabled = true; ctx.drawImage(t.c, this.panX, this.panY, doc.w * this.zoom, doc.h * this.zoom); ctx.restore();
+  }
+  /** Bring part of the tint (r in picture pixels) up to date after the selection changed there. */
+  paintTint(r) {
+    const t = this.tint, { doc } = this; const m = doc?.selection; if (!t || !m || !r) return;
+    const x0 = Math.max(0, Math.floor(r.x * t.s)), y0 = Math.max(0, Math.floor(r.y * t.s)), x1 = Math.min(t.w, Math.ceil((r.x + r.w) * t.s)), y1 = Math.min(t.h, Math.ceil((r.y + r.h) * t.s));
+    if (x1 <= x0 || y1 <= y0) return;
+    const d = t.img.data, W = doc.w, H = doc.h;
+    for (let y = y0; y < y1; y++) {
+      const sy = Math.min(H - 1, Math.floor((y + 0.5) / t.s)) * W;
+      for (let x = x0; x < x1; x++) { const o = (y * t.w + x) * 4; d[o] = 64; d[o + 1] = 150; d[o + 2] = 255; d[o + 3] = m[sy + Math.min(W - 1, Math.floor((x + 0.5) / t.s))] * 105; }
+    }
+    t.x.putImageData(t.img, 0, 0, x0, y0, x1 - x0, y1 - y0);
   }
   drawHover(ctx, hv, time) {
     const { doc } = this; const z = this.zoom;
@@ -277,7 +302,18 @@ class SmudgeStroke {
 /* ============================ Tools ============================ */
 export function createTools(T) {
   // T: {doc (getter), view, fg, bg, brush:{size, hardness, opacity, flow}, ui helpers...}
-  let drag = null, aiDrag = null;
+  let drag = null, aiDrag = null, selStroke = null;
+  const selMode = (alt) => { const m = T.selBrush.mode; return m === 'edges' ? 'edges' : alt ? (m === 'add' ? 'remove' : 'add') : m; };
+  // Selection brush: work out what was painted once per frame, then commit the whole stroke as one step.
+  const selFrame = () => { const st = selStroke; if (!st) return; st.raf = 0; const r = st.brush.apply(); if (r) T.view.paintTint(r); T.view.drawOverlay(); };
+  const selEnd = () => {
+    const st = selStroke; if (!st) return; selStroke = null; cancelAnimationFrame(st.raf);
+    const doc = T.doc; const r = st.brush.end(); if (r) T.view.paintTint(r);
+    doc.selection = st.before; T.view.painting = false;
+    let any = false; for (let i = 0; i < st.mask.length; i++) if (st.mask[i] > 0.004) { any = true; break; }
+    doc.setSelection(any ? st.mask : null, { add: 'Selection brush: add', remove: 'Selection brush: remove', edges: 'Selection brush: soft edges' }[st.mode]);
+    T.view.draw();
+  };
   const selectTool = (shape) => ({
     down(e, p) { drag = { a: p, b: p, e }; },
     move(e, p) { if (drag) { drag.b = p; T.view.draw(); } },
@@ -365,6 +401,41 @@ export function createTools(T) {
         const a = v.toScreen(Math.min(aiDrag.a.x, aiDrag.b.x), Math.min(aiDrag.a.y, aiDrag.b.y)), b = v.toScreen(Math.max(aiDrag.a.x, aiDrag.b.x), Math.max(aiDrag.a.y, aiDrag.b.y));
         ctx.save(); ctx.fillStyle = 'rgba(64,150,255,.10)'; ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
         ctx.strokeStyle = 'rgba(64,150,255,.95)'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]); ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y); ctx.restore();
+      },
+    },
+    selbrush: {
+      name: 'Selection brush', icon: 'selection-brush', key: 'shift+a', cursor: 'none', tip: 'Selection brush (Shift+A): paint to add to the selection or take away from it. Edges snap to the picture. Alt does the opposite; [ and ] change the size.',
+      enter() { T.view.showTint(true); },
+      leave() { selEnd(); T.view.showTint(false); T.dropCompositeImage?.(); },
+      down(e, p) {
+        if (e.button !== 0 || selStroke) return;
+        const doc = T.doc; const mode = selMode(e.altKey);
+        if (mode !== 'add' && !doc.selection) { T.toast(mode === 'edges' ? 'Select something first (AI Select is quickest), then paint along its edge.' : 'Nothing is selected yet. Paint with Add to select something.', 'warn'); return; }
+        const before = doc.selection; const mask = before ? before.slice() : new Float32Array(doc.w * doc.h);
+        selStroke = { before, mask, mode, raf: 0, brush: new SelectionBrush(T.compositeImage(), mask, { mode, radius: T.selBrush.size / 2, snap: T.selBrush.snap, hardness: T.selBrush.hardness }) };
+        doc.selection = mask; T.view.painting = true; T.cursor = p;
+        selStroke.brush.add(p.x, p.y); selFrame();
+      },
+      move(e, p) {
+        T.cursor = p; T.selAlt = e.altKey;
+        if (selStroke) { selStroke.brush.add(p.x, p.y); selStroke.raf ||= requestAnimationFrame(selFrame); } else T.view.drawOverlay();
+      },
+      up() { selEnd(); },
+      abort() { selEnd(); },
+      overlay(ctx, v) {
+        if (!T.cursor) return; const s = v.toScreen(T.cursor.x, T.cursor.y); const r = Math.max(2, (T.selBrush.size / 2) * v.zoom);
+        const mode = selStroke ? selStroke.mode : selMode(T.selAlt); const k = Math.min(6, Math.max(3, r * 0.3));
+        ctx.save(); ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 2.5; ctx.stroke();
+        ctx.strokeStyle = mode === 'remove' ? '#ff9b9b' : '#a9d0ff'; ctx.lineWidth = 1.2; if (mode === 'edges') ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
+        const sign = () => {
+          ctx.beginPath();
+          if (mode === 'edges') ctx.arc(s.x, s.y, k * 0.6, 0, Math.PI * 2);
+          else { ctx.moveTo(s.x - k, s.y); ctx.lineTo(s.x + k, s.y); if (mode === 'add') { ctx.moveTo(s.x, s.y - k); ctx.lineTo(s.x, s.y + k); } }
+          ctx.stroke();
+        };
+        ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 3.5; sign(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; sign();
+        ctx.restore();
       },
     },
     crop: {

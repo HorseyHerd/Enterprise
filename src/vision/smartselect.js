@@ -1,19 +1,21 @@
 // Smart Select: finds the people, animals and objects in a picture and cuts out exactly the one you point at,
 // on this computer. Shared by Enterprise Photo, Video and Effects.
 //
-// How it works: when you pick AI Select, the picture goes to a background worker (smart-worker.js) where a
-// detector (EfficientDet-Lite0) finds people, animals and objects in about a tenth of a second, and an
-// interactive segmenter (MediaPipe "magic touch" v2) traces each one. Hovering shows what you'd select;
+// How it works: when you pick AI Select, the picture goes to a background worker (smart-worker.js) where two
+// detectors (EfficientDet-Lite0 and Lite2) find people, animals and objects, and an interactive segmenter
+// (MediaPipe "magic touch" v2) traces each one. When two people or animals touch or overlap, each is traced again
+// with a hint of which one is which, so selecting one doesn't take the other. Hovering shows what you'd select;
 // clicking selects it. Clicking anything else (sky, a wall, a shirt) traces that instead.
-// Models download once (about 38 MB) from Google's model storage and stay cached.
+// Models download once (about 46 MB) from Google's model storage and stay cached.
 import { resizeMask, guidedFilterColor, feather } from './core.js';
 import { maskOutline, maskBounds } from './outline.js';
 
 const MODELS = {
   det: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
+  det2: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite',
   seg: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task',
 };
-export const SMART_DOWNLOAD_MB = 38;
+export const SMART_DOWNLOAD_MB = 46;
 const CACHE = 'enterprise-models-v1';
 const BASE = new URL('../../vendor/mediapipe', import.meta.url).href;
 
@@ -67,15 +69,20 @@ export function smartReady({ onProgress } = {}) {
     pool.starting = (async () => {
       if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') throw new Error('Smart Select needs a newer system browser engine. Right-click AI Select to choose another AI.');
       // Progress is only reported while downloading (the first time); cached models load silently.
-      const got = { det: 0, seg: 0 }, total = { det: 7.3e6, seg: 30.5e6 };
-      const report = () => onProgress?.(Math.min(0.99, (got.det + got.seg) / (total.det + total.seg)), `Downloading Smart Select (${SMART_DOWNLOAD_MB} MB, first time only)…`);
-      const [det, seg] = await Promise.all([
-        fetchModel(MODELS.det, (g, t) => { got.det = g; if (t) total.det = t; report(); }),
-        fetchModel(MODELS.seg, (g, t) => { got.seg = g; if (t) total.seg = t; report(); }),
+      const got = {}, total = {};
+      const report = () => {
+        const ks = Object.keys(got); const g = ks.reduce((a, k) => a + got[k], 0), t = ks.reduce((a, k) => a + Math.max(total[k], got[k]), 0);
+        onProgress?.(Math.min(0.99, g / (t || 1)), `Downloading Smart Select (${Math.max(1, Math.round(t / 1e6))} MB, first time only)…`);
+      };
+      const load = (k, size) => fetchModel(MODELS[k], (g, t) => { got[k] = g; total[k] = t || size; report(); });
+      const [det, det2, seg] = await Promise.all([
+        load('det', 7.3e6),
+        load('det2', 7.5e6).catch(() => null), // the second detector helps but isn't required (offline: try again next time)
+        load('seg', 30.5e6),
       ]);
       const e = new Engine(0);
       let info;
-      try { info = await e.call({ type: 'init', base: BASE, det, seg, prefer: 'auto' }); } catch (err) { e.terminate(); throw err; }
+      try { info = await e.call({ type: 'init', base: BASE, det, det2, seg, prefer: 'auto' }, [det, ...(det2 ? [det2] : [])]); } catch (err) { e.terminate(); throw err; }
       e.ready = true; pool.engines.push(e); pool.delegate = info.delegate; pool.renderer = info.renderer;
       // On the CPU each cut-out takes a few seconds; a second and third worker trace several things at once.
       const cores = navigator.hardwareConcurrency || 4;
@@ -182,12 +189,25 @@ export class SmartImage {
   }
   buildObjects(raw) {
     const { w, h, s } = this; const minArea = w * h * 0.0006;
-    let list = raw.map((d) => ({ ...d, kind: kindOf(d.label) }))
+    const list = raw.map((d) => ({ ...d, src: d.src || 0, kind: kindOf(d.label) }))
       .filter((d) => d.score >= (d.kind === 'object' ? 0.42 : 0.28) && d.box.w * d.box.h >= minArea);
-    // The detector sometimes reports one animal twice under different names: keep the surer one.
     list.sort((a, b) => b.score - a.score);
-    const kept = [];
-    for (const d of list) if (!kept.some((k) => (k.kind === d.kind || (k.kind !== 'object' && d.kind !== 'object')) && iou(k.box, d.box) > 0.72)) kept.push(d);
+    // Both detectors usually report the same things: merge those into one (the box between theirs, the surer name).
+    // A detector also sometimes reports one animal twice under different names: keep the surer one.
+    let kept = [];
+    for (const d of list) {
+      let twin = null, best = 0;
+      for (const k of kept) { const v = sameThing(k, d); if (v > best) { best = v; twin = k; } }
+      if (!twin) { kept.push({ ...d, srcs: [d.src] }); continue; }
+      if (!twin.srcs.includes(d.src)) {
+        const a = twin.score, b = d.score, f = (k) => (twin.box[k] * a + d.box[k] * b) / (a + b);
+        const x0 = f('x'), y0 = f('y'); twin.box = { x: x0, y: y0, w: (twin.box.x + twin.box.w) * a / (a + b) + (d.box.x + d.box.w) * b / (a + b) - x0, h: (twin.box.y + twin.box.h) * a / (a + b) + (d.box.y + d.box.h) * b / (a + b) - y0 };
+        twin.srcs.push(d.src); twin.score = Math.min(0.99, twin.score + d.score * 0.1);
+      }
+    }
+    // A second box for part of one person or animal (just the upper body, say) lines up with the whole one on three
+    // sides: drop it. Two individuals, one in front of the other, don't line up like that.
+    kept = kept.filter((d) => !kept.some((k) => k !== d && k.kind === d.kind && k.box.w * k.box.h > d.box.w * d.box.h * 1.3 && k.score >= d.score * 0.8 && insideFrac(d.box, k.box) > 0.9 && alignedSides(d.box, k.box) >= 3));
     const counts = {};
     return kept.slice(0, 30).map((d, i) => {
       const name = d.kind === 'person' ? 'Person' : d.kind === 'animal' ? (d.score >= 0.6 ? cap(d.label) : 'Animal') : cap(d.label);
@@ -199,9 +219,65 @@ export class SmartImage {
   prefetch() {
     const order = [...this.objects].sort((a, b) => rank(b) - rank(a));
     order.forEach((o, i) => this.maskFor(o, { prio: i < 4 ? 2 : 1 }).catch(() => { }));
+    this.separate().catch(() => { });
+  }
+  /**
+   * People and animals standing close together often come back as one shape (two people side by side, a rider
+   * and the horse, someone holding a dog). Where two traced shapes overlap, trace each again with a point on the
+   * part that is surely it and a point on the other one marked "not this".
+   */
+  separate() {
+    if (this._sep) return this._sep;
+    const living = this.objects.filter((o) => o.kind !== 'object');
+    // Each one is checked as soon as it and the ones whose boxes touch its box are traced (not after everything is).
+    this._sep = Promise.allSettled(living.map(async (o) => {
+      const near = living.filter((p) => p !== o && overlaps(p.abox, o.abox)); if (!near.length) return;
+      await Promise.allSettled([o, ...near].map((p) => this.maskFor(p, { prio: 1 })));
+      if (this.disposed || !o.mask || o.empty) return;
+      const others = [];
+      for (const p of near) {
+        if (!p.mask || p.empty || !overlaps(o.mask.bounds, p.mask.bounds)) continue;
+        const shared = sharedArea(o.mask, p.mask);
+        // Nearly the same shape twice: one individual found twice. Keep the surer one.
+        if (o.kind === p.kind && shared > 0.72 * (o.mask.area + p.mask.area - shared)) { const drop = o.score >= p.score ? p : o; drop.empty = true; if (drop === o) return; continue; }
+        if (shared > 0.1 * Math.min(o.mask.area, p.mask.area)) others.push(p);
+      }
+      if (others.length) await this.retrace(o, others);
+    }));
+    return this._sep;
+  }
+  /** Trace o again, apart from the others its shape ran into (see separate). */
+  retrace(o, others) {
+    const { w, h } = this; const M = o.mask.data; const before = o.mask;
+    // Surely this one: the middle of the part of its shape no other shape claims (or of its whole shape).
+    let pos = deepest((i) => M[i] >= 128 && !others.some((p) => p.mask.data[i] >= 128), w, h, o.mask.bounds);
+    const ownPart = !!pos && pos.d >= 2;
+    if (!ownPart) pos = deepest((i) => M[i] >= 128, w, h, o.mask.bounds);
+    if (!pos) return Promise.resolve(o.mask);
+    const neg = [];
+    for (const p of others) {
+      const P = p.mask.data; const shared = sharedArea(o.mask, p.mask);
+      // Surely the other one: the middle of its part inside this one's box that this shape left out…
+      let q = deepest((i) => P[i] >= 128 && M[i] < 128, w, h, clipBox(p.mask.bounds, o.abox));
+      // …or, when this shape swallowed a smaller one whole (a rider, a dog in someone's arms), the middle of that one.
+      if ((!q || q.d < 3) && ownPart && shared > 0.6 * p.mask.area && p.mask.area < 0.9 * o.mask.area) q = deepest((i) => P[i] >= 128, w, h, p.mask.bounds);
+      if (q && q.d >= 2 && Math.hypot(q.x - pos.x, q.y - pos.y) > (q.d + pos.d) * 0.5) neg.push(q);
+    }
+    if (!neg.length) return Promise.resolve(o.mask);
+    const pt = (q, mode) => ({ brushMode: mode, point: [{ x: clamp01((q.x + 0.5) / w), y: clamp01((q.y + 0.5) / h) }] });
+    const strokes = [...boxStrokes(o.abox, w, h), pt(pos, 1), ...neg.sort((a, b) => b.d - a.d).slice(0, 3).map((q) => pt(q, 2))];
+    o.refining = enqueue({ img: this, type: 'segment', strokes, prio: 2 }).then((m) => {
+      o.refining = null; if (!m || o.mask !== before) return o.mask;
+      const fresh = finishMask(m, o.abox);
+      // Keep the new shape only if it still holds the point that is surely this one and didn't fall apart.
+      if (fresh.data[pos.y * w + pos.x] >= 128 && fresh.area >= before.area * 0.25) { o.mask = fresh; o.separated = true; }
+      return o.mask;
+    }, () => { o.refining = null; return o.mask; });
+    return o.refining;
   }
   /** The exact shape of a found object: {data (0..255), w, h, area, bounds}. */
   maskFor(o, { prio = 2 } = {}) {
+    if (o.refining) return o.refining;
     if (o.mask) return Promise.resolve(o.mask);
     if (o.pending) { if (o.job && prio > o.job.prio) { o.job.prio = prio; pump(); } return o.pending; }
     const job = { img: this, type: 'segment', strokes: boxStrokes(o.abox, this.w, this.h), prio };
@@ -227,12 +303,34 @@ export class SmartImage {
    * Trace whatever is at the given points (source pixels; positive: false marks what to leave out),
    * optionally inside a box. hover: true drops it as soon as a newer hover arrives (resolves null).
    */
-  segment({ points = [], box = null, hover = false, prio = hover ? 3 : 4 } = {}) {
+  segment({ points = [], box = null, hover = false, prio = hover ? 3 : 4, avoid = true } = {}) {
     const strokes = [];
     if (box) strokes.push(...boxStrokes({ x: box.x * this.s, y: box.y * this.s, w: box.w * this.s, h: box.h * this.s }, this.w, this.h, 0));
     for (const p of points) strokes.push({ brushMode: p.positive === false ? 2 : 1, point: [{ x: clamp01(p.x / this.W), y: clamp01(p.y / this.H) }] });
+    // A click on something the detectors missed, right next to a person or animal they found (someone standing
+    // close behind another, say): tell the tracer the found ones are not it, so it doesn't spill into them.
+    if (avoid && !box && points.length === 1 && points[0].positive !== false) {
+      for (const q of this.avoidPoints(points[0].x * this.s, points[0].y * this.s)) strokes.push({ brushMode: 2, point: [{ x: clamp01((q.x + 0.5) / this.w), y: clamp01((q.y + 0.5) / this.h) }] });
+    }
     if (!strokes.length) return Promise.resolve(null);
     return enqueue({ img: this, type: 'segment', strokes, prio, hover }).then((m) => (m ? finishMask(m, box ? { x: box.x * this.s, y: box.y * this.s, w: box.w * this.s, h: box.h * this.s } : null) : null));
+  }
+  /** Middle points of traced people and animals near (x, y) (analysis pixels) that are clearly not what is there. */
+  avoidPoints(x, y) {
+    const { w, h } = this; x = Math.min(w - 1, Math.max(0, Math.round(x))); y = Math.min(h - 1, Math.max(0, Math.round(y)));
+    const r = Math.max(3, Math.round(Math.max(w, h) * 0.03)); const out = [];
+    for (const o of this.objects) {
+      if (o.kind === 'object' || !o.mask || o.empty) continue;
+      const b = o.abox, mx = b.w * 0.25, my = b.h * 0.25;
+      if (x < b.x - mx || x > b.x + b.w + mx || y < b.y - my || y > b.y + b.h + my) continue; // not nearby
+      // On it, or just beside its edge (maybe a hand it missed): leave it to the tracer.
+      let near = false; const d = o.mask.data;
+      for (let yy = Math.max(0, y - r); yy <= Math.min(h - 1, y + r) && !near; yy += 2) for (let xx = Math.max(0, x - r); xx <= Math.min(w - 1, x + r); xx += 2) if (d[yy * w + xx] >= 128) { near = true; break; }
+      if (near) continue;
+      const c = (o.core ||= { mask: null, p: null }); if (c.mask !== o.mask) { c.mask = o.mask; c.p = deepest((i) => d[i] >= 128, w, h, o.mask.bounds); }
+      if (c.p) out.push({ ...c.p, dist: Math.hypot(c.p.x - x, c.p.y - y) });
+    }
+    return out.sort((a, b) => a.dist - b.dist).slice(0, 3);
   }
   /** The found object a drawn box (source pixels) was drawn around, if any. */
   objectForBox(box) {
@@ -250,8 +348,14 @@ export class SmartImage {
   }
   /** The main subjects: people and animals that are not tiny next to the biggest one, else the biggest object. */
   subjects() {
-    const living = this.objects.filter((o) => o.kind !== 'object');
-    if (living.length) { const big = Math.max(...living.map((o) => o.box.w * o.box.h)); return living.filter((o) => o.box.w * o.box.h >= big * 0.18); }
+    const living = this.objects.filter((o) => o.kind !== 'object' && !o.empty);
+    if (living.length) {
+      const area = (o) => o.box.w * o.box.h; const big = Math.max(...living.map(area));
+      const main = living.filter((o) => area(o) >= big * 0.18);
+      // A pet or a child right next to one of them belongs in the picture too, even when much smaller.
+      const near = (a, b) => { const gx = Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w), 0), gy = Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h), 0); return Math.max(gx, gy) <= Math.max(a.w, a.h, b.w, b.h) * 0.06; };
+      return [...main, ...living.filter((o) => !main.includes(o) && area(o) >= big * 0.03 && main.some((m) => near(m.box, o.box)))];
+    }
     const objs = [...this.objects].sort((a, b) => b.score * b.box.w * b.box.h - a.score * a.box.w * a.box.h);
     return objs.slice(0, 1);
   }
@@ -260,7 +364,52 @@ export class SmartImage {
 
 const rank = (o) => (o.kind === 'object' ? 0 : 2) + o.score + Math.min(1, (o.abox.w * o.abox.h) / 40000);
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
-function iou(a, b) { const x0 = Math.max(a.x, b.x), y0 = Math.max(a.y, b.y), x1 = Math.min(a.x + a.w, b.x + b.w), y1 = Math.min(a.y + a.h, b.y + b.h); const i = Math.max(0, x1 - x0) * Math.max(0, y1 - y0); return i / (a.w * a.h + b.w * b.h - i || 1); }
+const interArea = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+function iou(a, b) { const i = interArea(a, b); return i / (a.w * a.h + b.w * b.h - i || 1); }
+const insideFrac = (a, b) => interArea(a, b) / (a.w * a.h || 1); // how much of box a lies inside box b
+/** How many sides of box a line up with the same side of box b (within 6% of b's size). */
+function alignedSides(a, b) { const tx = b.w * 0.06, ty = b.h * 0.06; return (Math.abs(a.x - b.x) < tx) + (Math.abs(a.x + a.w - b.x - b.w) < tx) + (Math.abs(a.y - b.y) < ty) + (Math.abs(a.y + a.h - b.y - b.h) < ty); }
+/** Two detections of the same thing: the same kind (any two animals count) and boxes that mostly agree. Returns their overlap, or 0. */
+function sameThing(k, d) {
+  const v = iou(k.box, d.box);
+  if (k.kind !== d.kind && !(k.kind === 'animal' && d.kind === 'animal')) return k.kind !== 'object' && d.kind !== 'object' && v > 0.85 ? v : 0;
+  return v > (k.srcs.includes(d.src) ? 0.72 : 0.55) ? v : 0;
+}
+const overlaps = (a, b) => !!a && !!b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+/** Pixels two traced shapes share. */
+function sharedArea(a, b) {
+  const A = a.data, B = b.data, w = a.w; const ba = a.bounds, bb = b.bounds; if (!overlaps(ba, bb)) return 0;
+  const x0 = Math.max(ba.x, bb.x), y0 = Math.max(ba.y, bb.y), x1 = Math.min(ba.x + ba.w, bb.x + bb.w), y1 = Math.min(ba.y + ba.h, bb.y + bb.h); let n = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0, i = y * w + x0; x < x1; x++, i++) if (A[i] >= 128 && B[i] >= 128) n++;
+  return n;
+}
+/** The part of box a inside box b (null when they don't meet). */
+function clipBox(a, b) { if (!overlaps(a, b)) return null; const x0 = Math.max(a.x, b.x), y0 = Math.max(a.y, b.y); return { x: x0, y: y0, w: Math.min(a.x + a.w, b.x + b.w) - x0, h: Math.min(a.y + a.h, b.y + b.h) - y0 }; }
+/**
+ * The point deepest inside a region (farthest from its edge, and from the edge of the box searched), found with a
+ * chamfer distance transform over that box. test(i) says whether pixel i (of a w-wide picture) is in the region.
+ * Returns {x, y, d} (d: distance to the edge in pixels) or null when the region is empty there.
+ */
+function deepest(test, w, h, bb) {
+  if (!bb) return null;
+  const x0 = Math.max(0, Math.floor(bb.x)), y0 = Math.max(0, Math.floor(bb.y)), x1 = Math.min(w - 1, Math.ceil(bb.x + bb.w) - 1), y1 = Math.min(h - 1, Math.ceil(bb.y + bb.h) - 1);
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1; if (bw < 1 || bh < 1) return null;
+  const d = new Float32Array(bw * bh); const D = Math.SQRT2;
+  for (let y = 0; y < bh; y++) for (let x = 0, i = y * bw, j = (y0 + y) * w + x0; x < bw; x++, i++, j++) d[i] = test(j) ? 1e9 : 0;
+  for (let y = 0; y < bh; y++) for (let x = 0, i = y * bw; x < bw; x++, i++) {
+    if (!d[i]) continue;
+    let v = d[i]; const l = x > 0, u = y > 0, r = x < bw - 1;
+    v = Math.min(v, (l ? d[i - 1] : 0) + 1, (u ? d[i - bw] : 0) + 1, (l && u ? d[i - bw - 1] : 0) + D, (r && u ? d[i - bw + 1] : 0) + D); d[i] = v;
+  }
+  let best = -1, bi = -1;
+  for (let y = bh - 1; y >= 0; y--) for (let x = bw - 1, i = y * bw + bw - 1; x >= 0; x--, i--) {
+    if (!d[i]) continue;
+    let v = d[i]; const l = x > 0, dn = y < bh - 1, r = x < bw - 1;
+    v = Math.min(v, (r ? d[i + 1] : 0) + 1, (dn ? d[i + bw] : 0) + 1, (r && dn ? d[i + bw + 1] : 0) + D, (l && dn ? d[i + bw - 1] : 0) + D); d[i] = v;
+    if (v > best) { best = v; bi = i; }
+  }
+  return bi < 0 ? null : { x: x0 + (bi % bw), y: y0 + Math.floor(bi / bw), d: best };
+}
 /** A box prompt: a closed lasso around the box (a little padding, inside the picture), in 0..1 coordinates. */
 function boxStrokes(b, w, h, pad = 0.03) {
   const px = b.w * pad, py = b.h * pad;

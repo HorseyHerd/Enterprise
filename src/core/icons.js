@@ -32,6 +32,8 @@ const CUSTOM = {
   bold: '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7z"/><path d="M7 12h7a3.5 3.5 0 0 1 0 7H7z"/>',
   'flip-horizontal-2': '<path d="m3 7 5 5-5 5V7"/><path d="m21 7-5 5 5 5V7"/><path d="M12 20v2"/><path d="M12 14v2"/><path d="M12 8v2"/><path d="M12 2v2"/>',
   'flip-vertical-2': '<path d="m17 3-5 5-5-5h10"/><path d="m17 21-5-5-5 5h10"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/>',
+  // A dashed selection edge with a round brush tip that adds to it.
+  'selection-brush': '<path d="M4 13V8a4 4 0 0 1 4-4h5" stroke-dasharray="2.6 2.4"/><circle cx="15" cy="15" r="6"/><path d="M15 12.2v5.6M12.2 15h5.6"/>',
   'ai-select': '<path d="M4 7V5a1 1 0 0 1 1-1h2"/><path d="M17 4h2a1 1 0 0 1 1 1v2"/><path d="M20 17v2a1 1 0 0 1-1 1h-2"/><path d="M7 20H5a1 1 0 0 1-1-1v-2"/><circle cx="12" cy="9" r="2.5"/><path d="M7.5 17c.8-2.4 2.4-3.5 4.5-3.5s3.7 1.1 4.5 3.5"/><path d="M19.5 1.5l.5 1.2 1.2.5-1.2.5-.5 1.2-.5-1.2-1.2-.5 1.2-.5z"/>',
   enterprise: '<path d="M4 6.5 12 2l8 4.5v11L12 22l-8-4.5z"/><path d="M9 8.2v7.6M9 8.2h6.3M9 12h5M9 15.8h6.3"/>',
   sphere: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><path d="M12 3a12 12 0 0 1 0 18"/>',

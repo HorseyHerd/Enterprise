@@ -20,7 +20,7 @@ import { learn } from '../../core/learn.js';
 import { ai } from '../../ai/ai.js';
 import { CSS } from './photo-css.js';
 
-const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
+const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'selbrush', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
 const isPSD = (f) => /\.psd$/i.test(f?.name || '') || f?.type === 'image/vnd.adobe.photoshop';
 
 export default async function create(ctx) {
@@ -58,6 +58,7 @@ export default async function create(ctx) {
     fg: '#ffffff', bg: '#000000',
     brush: { size: 40, hardness: 0.7, opacity: 1, flow: 1 },
     wandTolerance: 28, wandContiguous: true, wandAllLayers: true,
+    selBrush: { size: 60, mode: 'add', snap: true, hardness: 0.75 }, selAlt: false,
     cropRect: null, cropAspect: 0, cloneSource: null, cloneOffset: null, cloneAligned: true, cloneSampleAll: true,
     shapeKind: 'rectangle', shapeStroke: 0, shapeRadius: 0, cursor: null,
     tfKeep: true, warpN: 4, liquifyMode: 'push', liquifySize: 120, liquifyStrength: 0.6,
@@ -82,6 +83,9 @@ export default async function create(ctx) {
     /** Where paint goes: the active layer's pixels, or its mask. */
     paintTarget: () => { const l = doc.active; const m = !!l.mask && (doc.maskEdit || l.type === 'adjust'); return { layer: l, canvas: m ? l.mask : l.canvas, mask: m }; },
     runAISelect: (points, e, prompt, box) => doAISelect(points, e, prompt, box),
+    // The flattened picture as pixels, kept while the Selection brush is out (it reads it on every stroke).
+    compositeImage: () => { const k = doc.id + ':' + doc.pixelVersion; if (T._ci?.k !== k) T._ci = { k, img: compositeData() }; return T._ci.img; },
+    dropCompositeImage: () => { T._ci = null; },
     smartHover: (p, e) => smartHover(p, e),
     healFrom: (mc) => healWith(mc),
     editText: (l, isNew) => editText(l, isNew),
@@ -99,7 +103,7 @@ export default async function create(ctx) {
   });
   view.canvas.addEventListener('pointermove', (e) => { if (!doc) return; const t = spaceHand || (pointerDown && e.buttons === 4) ? 'hand' : tool; tools[t].move?.(e, view.toDoc(e)); });
   view.canvas.addEventListener('pointerup', (e) => { if (!doc) return; pointerDown = false; doc.interactive = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); sharpen(); });
-  view.canvas.addEventListener('pointercancel', () => { pointerDown = false; if (doc) { doc.interactive = false; sharpen(); } });
+  view.canvas.addEventListener('pointercancel', () => { pointerDown = false; if (doc) { doc.interactive = false; tools[tool].abort?.(); sharpen(); } });
   view.canvas.addEventListener('pointerleave', () => { T.cursor = null; if (tool === 'aiselect') smartHover(null); view.draw(); });
   view.canvas.addEventListener('wheel', (e) => {
     if (!doc) return; e.preventDefault(); const r = view.canvas.getBoundingClientRect();
@@ -119,8 +123,8 @@ export default async function create(ctx) {
     if (e.key === 'Enter' && tools[tool].apply) { tools[tool].apply(); return; }
     if (e.key === 'Escape' && tools[tool].cancel) { tools[tool].cancel(); return; }
     if (mod(e) || e.altKey) return;
-    if (e.key === '[') { if (tool === 'liquify') T.liquifySize = Math.max(10, Math.round(T.liquifySize * 0.85)); else T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
-    if (e.key === ']') { if (tool === 'liquify') T.liquifySize = Math.min(2000, Math.round(T.liquifySize * 1.18 + 1)); else T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
+    if (e.key === '[') { if (tool === 'liquify') T.liquifySize = Math.max(10, Math.round(T.liquifySize * 0.85)); else if (tool === 'selbrush') T.selBrush.size = Math.max(2, Math.round(T.selBrush.size * 0.85)); else T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
+    if (e.key === ']') { if (tool === 'liquify') T.liquifySize = Math.min(2000, Math.round(T.liquifySize * 1.18 + 1)); else if (tool === 'selbrush') T.selBrush.size = Math.min(2000, Math.round(T.selBrush.size * 1.18 + 1)); else T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
     if (e.key === 'Enter' && tool === 'crop' && T.cropRect) { applyCrop(); return; }
     if (e.key === 'Escape') { if (tool === 'crop') { T.cropRect = null; view.draw(); } return; }
     if (e.key === 'x') { [T.fg, T.bg] = [T.bg, T.fg]; renderTools(); return; }
@@ -131,7 +135,11 @@ export default async function create(ctx) {
   };
   window.addEventListener('keydown', onKey);
   window.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceHand = false; view.canvas.style.cursor = tools[tool].cursor || 'default'; } });
-  const modsChanged = (e) => { if ((e.key === 'Alt' || e.key === 'Shift') && tool === 'aiselect' && smart.last && shell.current === 'photo') { if (e.key === 'Alt') e.preventDefault(); smartHover(smart.last.p, e); } };
+  const modsChanged = (e) => {
+    if (shell.current !== 'photo' || (e.key !== 'Alt' && e.key !== 'Shift')) return;
+    if (tool === 'aiselect' && smart.last) { if (e.key === 'Alt') e.preventDefault(); smartHover(smart.last.p, e); }
+    if (tool === 'selbrush' && e.key === 'Alt') { e.preventDefault(); T.selAlt = e.type === 'keydown'; view.drawOverlay(); }
+  };
   window.addEventListener('keydown', modsChanged); window.addEventListener('keyup', modsChanged);
   window.addEventListener('paste', async (e) => {
     if (shell.current !== 'photo' || isTyping(e)) return;
@@ -181,6 +189,23 @@ export default async function create(ctx) {
           h('div.opt-prompt', textInput({ placeholder: 'Or type what to select…', onEnter: (v) => v.trim() && doAISelect([], null, v.trim()) })),
           ...selectionActions());
         [...optionsBar.childNodes].forEach((n) => { if (n.nodeType === 3) n.remove(); });
+        break;
+      }
+      case 'selbrush': {
+        const sb = T.selBrush; const setSize = (v) => { sb.size = v; view.drawOverlay(); };
+        optionsBar.append(...[
+          segmented({ options: [
+            { value: 'add', label: 'Add', icon: 'plus', title: 'Paint over what to add. The edges snap to the picture.' },
+            { value: 'remove', label: 'Remove', icon: 'minus', title: 'Paint over what to take away. The edges snap to the picture.' },
+            { value: 'edges', label: 'Soft edges', icon: 'feather', title: 'Paint along hair, fur or a blurry edge so it blends in naturally.' }], value: sb.mode, onChange: (v) => { sb.mode = v; renderOptions(); view.drawOverlay(); } }),
+          h('span.opt-label', 'Size'), num({ value: sb.size, min: 2, max: 2000, width: 60, onChange: setSize }),
+          slider({ min: 2, max: 500, value: Math.min(500, sb.size), onInput: setSize, cls: 'opt-slider' }).el,
+          sb.mode === 'edges' ? null : toggle({ label: 'Snap to edges', value: sb.snap, onChange: (v) => { sb.snap = v; renderOptions(); } }),
+          sb.mode === 'edges' || sb.snap ? null : h('span.opt-label', 'Hardness'),
+          sb.mode === 'edges' || sb.snap ? null : slider({ min: 0, max: 100, value: Math.round(sb.hardness * 100), unit: '%', onInput: (v) => (sb.hardness = v / 100), cls: 'opt-slider sm' }).el,
+          doc?.selection && doc.selection.length ? null : h('span.opt-hint', sb.mode === 'edges' ? 'Select something first, then paint along its edge.' : 'Paint over something to select it. The edges snap to the picture.'),
+          doc?.selection ? h('span.opt-hint', { edges: 'Paint along hair or fur.', add: 'Hold Alt to remove.', remove: 'Hold Alt to add.' }[sb.mode]) : null,
+          ...selectionActions()].filter(Boolean));
         break;
       }
       case 'marquee': case 'ellipse': case 'lasso': optionsBar.append(h('span.opt-hint', 'Drag to select. Shift adds, Alt subtracts.'), ...selectionActions()); break;
@@ -270,6 +295,7 @@ export default async function create(ctx) {
   function selectionActions() {
     if (!doc?.selection) return [];
     return [sep(),
+      tool === 'selbrush' ? null : button({ label: 'Touch up', icon: 'selection-brush', size: 'sm', title: 'Add to it, take away from it or soften its edges with the Selection brush (Shift+A)', onClick: () => setTool('selbrush') }),
       button({ label: 'Invert', icon: 'repeat', size: 'sm', onClick: invertSelection }),
       button({ label: 'Refine', icon: 'sliders-horizontal', size: 'sm', onClick: (e) => refineMenu(e.currentTarget) }),
       button({ label: 'Remove background', icon: 'eraser', size: 'sm', onClick: () => keepSelectionOnly() }),
@@ -422,7 +448,7 @@ export default async function create(ctx) {
         let m = mask;
         if (doc.selection && e && (e.shiftKey || e.altKey)) { const s = doc.selection; m = new Float32Array(mask.length); for (let i = 0; i < m.length; i++) m[i] = e.altKey ? Math.max(0, s[i] - mask[i]) : Math.max(s[i], mask[i]); }
         doc.setSelection(m, 'AI Select'); renderOptions(); view.draw();
-        ctx.setStatus('Selected. Try Remove background, Blur background or Generative fill.');
+        ctx.setStatus('Selected. Touch it up with the Selection brush (Shift+A), or try Remove background, Blur background or Generative fill.');
         learn.signal('photo.ai-select');
       } catch (err) { toast(err.message, { kind: 'error' }); }
       finally { busy(); }
