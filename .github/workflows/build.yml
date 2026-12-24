@@ -1,5 +1,4 @@
-# Builds Enterprise for Windows, macOS and Linux (installers), Android (an APK) and the web (the web app that iPhones
-# and iPads install from Safari, also a zip of it).
+# Builds Enterprise for Windows, macOS and Linux (installers) and Android (an APK).
 #
 # Publish a release (everything attached to a public GitHub Release):
 #  - Actions tab -> "Build apps" -> Run workflow -> type a version like 1.2.0 -> Run workflow, or
@@ -8,12 +7,10 @@
 # A version with a dash (2.0.0-dev, 2.1.0-beta.1) is published as a pre-release.
 # Leave the version empty when running it by hand to only build (files kept as run artifacts for 90 days).
 #
-# Optional:
-#  - The web app goes online with GitHub Pages when Settings > Pages > Source is set to "GitHub Actions".
-#  - Android releases are signed with your own key when these repository secrets are set:
-#    ANDROID_KEYSTORE_BASE64 (the keystore file in base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
-#    ANDROID_KEY_PASSWORD. Without them each build is signed with a one-time key, so installing a newer build means
-#    uninstalling the old one first.
+# Optional: Android releases are signed with your own key when these repository secrets are set:
+#   ANDROID_KEYSTORE_BASE64 (the keystore file in base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
+#   ANDROID_KEY_PASSWORD. Without them each build is signed with a one-time key, so installing a newer build means
+#   uninstalling the old one first.
 name: Build apps
 
 on:
@@ -83,7 +80,7 @@ jobs:
             release/*.deb
 
   mobile:
-    name: Android and web
+    name: Android
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -111,16 +108,8 @@ jobs:
           if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then echo "::error::The version must look like 1.2.0 (got '$RELEASE_VERSION')"; exit 1; fi
           npm pkg set version="$v"
 
-      - name: Build the web app
-        run: |
-          node tools/build-web.mjs
-          v=$(node -p "require('./package.json').version")
-          mkdir -p dist && (cd www && zip -qr "../dist/Enterprise-$v-web.zip" .)
-
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: www
-          retention-days: 30   # long enough to re-run the pages job after turning GitHub Pages on
+      - name: Gather the app's files
+        run: node tools/build-web.mjs
 
       - name: Build the Android app
         env:
@@ -130,7 +119,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          rm -f www/sw.js   # the offline copy is for the web app; the Android app has its files on the phone
+          rm -f www/sw.js   # the offline copy is for a web version; the Android app has its files on the phone
           npx cap sync android
           export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/enterprise.jks"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
@@ -159,17 +148,15 @@ jobs:
           grep -iE "^package:|sdkVersion|uses-permission:" "$RUNNER_TEMP/badging.txt"
           if grep -q "application-debuggable" "$RUNNER_TEMP/badging.txt"; then echo "::error::The APK must not be debuggable"; exit 1; fi
           "$bt/apksigner" verify --print-certs "$apk" | head -3
-          unzip -l "$apk" | grep -q "assets/public/index.html" || { echo "::error::The web files are missing from the APK"; exit 1; }
-          unzip -l "$apk" | grep -q "assets/public/sw.js" && { echo "::error::The offline copy (sw.js) is for the web app only"; exit 1; } || true
+          unzip -l "$apk" | grep -q "assets/public/index.html" || { echo "::error::The app's files are missing from the APK"; exit 1; }
+          unzip -l "$apk" | grep -q "assets/public/sw.js" && { echo "::error::sw.js (the offline copy for a web version) must not be in the Android app"; exit 1; } || true
           unzip -p "$apk" assets/capacitor.plugins.json
 
       - uses: actions/upload-artifact@v6
         with:
           name: enterprise-mobile
           if-no-files-found: error
-          path: |
-            dist/*.apk
-            dist/*.zip
+          path: dist/*.apk
 
   release:
     # Only when a version was given, and only when every platform built.
@@ -219,30 +206,3 @@ jobs:
               # workflow files on the default branch have changed since, so the build must start from the latest.
               echo "::error::GitHub refused to create the release. If .github/workflows changed on the default branch after this run started, run the workflow again (it then builds the latest commit)."; exit 1; }
           fi
-
-  pages:
-    # Puts the web app online when GitHub Pages is set to deploy from GitHub Actions (Settings > Pages).
-    name: Web app online
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
-    needs: release
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Check GitHub Pages
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          t=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || true)
-          if [ "$t" = "workflow" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "::notice title=Web app::Not put online: GitHub Pages is not set up. To put it online, set Settings > Pages > Source to GitHub Actions, then re-run this job (within 30 days of the build). The web app is also in the release as a zip."; fi
-
-      - name: Put the web app online
-        if: steps.check.outputs.enabled == 'true'
-        id: deployment
-        uses: actions/deploy-pages@v5

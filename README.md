@@ -1,10 +1,10 @@
 # Enterprise
 
-An all-in-one creative and productivity suite for **Windows, macOS and Linux**, with a developer build for **Android, iPhone and iPad**. Nineteen apps share one project, so you can jump between them and everything comes with you. AI is built in to *help* — it suggests, selects, drafts and explains — while you stay in control. It runs on your own computer, with no usage limits, and you can bring your own keys from AI companies if you want.
+An all-in-one creative and productivity suite for **Windows, macOS and Linux**, with a developer build for **Android** phones and tablets. Nineteen apps share one project, so you can jump between them and everything comes with you. AI is built in to *help* — it suggests, selects, drafts and explains — while you stay in control. It runs on your own computer, with no usage limits, and you can bring your own keys from AI companies if you want.
 
 ![Enterprise icon](assets/icon-256.png)
 
-**Download:** get the installer for Windows, macOS or Linux from the [Releases page](https://github.com/HorseyHerd/Enterprise/releases). Phones and tablets: see [Phones, tablets and the web](#phones-tablets-and-the-web).
+**Download:** get the installer for Windows, macOS or Linux from the [Releases page](https://github.com/HorseyHerd/Enterprise/releases). Phones and tablets: see [Phones and tablets](#phones-and-tablets).
 
 ## The apps
 
@@ -99,7 +99,7 @@ npm run test:floorplan   # Floor Plan: walls, rooms, doors, furniture, the check
 npm run test:learn    # Learn: every question type, the makers, sample courses, progress, sharing formats, the web page and live classes
 npm run test:music    # Music: every instrument plays, keys and spelling, rhythm, tabs and fingering charts, and printing parts
 npm run test:print    # the desktop app's PDF printing, in Electron (on Linux without a display: xvfb-run -a npm run test:print)
-npm run test:mobile   # every app on a phone, a phone held sideways and a tablet; add --web to check the web app too (build it first)
+npm run test:mobile   # every app on a phone, a phone held sideways and a tablet
 ```
 
 ```bash
@@ -124,23 +124,22 @@ Each platform is best built on that platform. The included GitHub Actions workfl
 
 1. Open the **Actions** tab on GitHub and choose **Build apps**.
 2. Click **Run workflow**, type a version like `1.2.0`, and click **Run workflow**.
-3. About 10 minutes later the release appears on the Releases page, with the Android app and the web app too (only if every platform built). A version with a dash, like `2.0.0-dev`, is published as a pre-release.
+3. About 10 minutes later the release appears on the Releases page, with the Android app too (only if every platform built). A version with a dash, like `2.0.0-dev`, is published as a pre-release.
 
 Pushing a tag like `v1.2.0`, or creating a release with a new tag on the GitHub website, does the same. Leave the version empty to build the installers without publishing them (they are kept on the run page for 90 days). Builds are unsigned; add your signing certificates to the workflow secrets to sign (and notarize on macOS) so users don't see security warnings. Installers bundle CPU and Vulkan/Metal builds of llama.cpp; the much larger CUDA builds are left out to keep downloads around 200 MB.
 
-## Phones, tablets and the web
+## Phones and tablets
 
 Version 2.0.0-dev is the first developer build for phones and tablets: a preview for testing, published as a pre-release. Every app is there, laid out for the screen: on phones a tab bar with Home, your recent apps and **Apps** (all of them), a **⋯** menu with the app's menus, and side panels that slide in from buttons in the top bar; on tablets, panels slide in when there isn't room for them beside the work. Long-press opens right-click menus; 3D, Engine and Diagrams also take pinch and two-finger gestures, and the other canvases zoom with their zoom controls for now. Android's Back button closes what is open, then goes Home.
 
 - **Android:** install `Enterprise-…-android.apk` from the [Releases page](https://github.com/HorseyHerd/Enterprise/releases) (Android 8 or newer, with an up-to-date Android System WebView). Exports and PDFs are saved where you choose with Android's own save screen.
-- **iPhone and iPad:** open [horseyherd.github.io/Enterprise](https://horseyherd.github.io/Enterprise/) in Safari, tap **Share**, then **Add to Home Screen**. It opens full screen from its icon and works offline after the first visit. Keep it on the Home Screen: Safari may clear a website's data after weeks without a visit, but not a Home Screen app's.
-- **Any browser:** the same web app runs in Chrome, Edge, Firefox and Safari on computers too, and `Enterprise-…-web.zip` from a release can be put on any HTTPS web server.
+- **iPhone and iPad:** not available yet.
 
 Your work stays on the device. Use **Export project file** in the project menu to back it up or move it to another device. A few things need the desktop app: Enterprise's own local AI models (on phones, add a key from an AI provider), running and building code in languages other than JavaScript and Python, Enterprise Server, and the Terminal. Phones are slower than computers for long video exports and detailed 3D.
 
 **Android signing.** Without signing secrets, each Android build is signed with a key made for that build alone and then thrown away, so nobody can publish a fake update that takes over the app and its saved keys. The catch: Android won't install a newer build over it, so export your work and uninstall before updating. To sign every build with your own key (and update in place), add these repository secrets: `ANDROID_KEYSTORE_BASE64` (the keystore file in base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep that keystore safe: updates must be signed with the same key.
 
-**Building them yourself.** `node tools/build-web.mjs` puts the web app in `www/`. The Android app is a [Capacitor](https://capacitorjs.com) project in `android/`: with Node.js 24, JDK 21 and the Android SDK, run `npx cap sync android`, then `./gradlew assembleRelease` in `android/`. The workflow does both, and also publishes the web app to GitHub Pages when the repository's Settings → Pages → Source is set to **GitHub Actions**.
+**Building it yourself.** The Android app is a [Capacitor](https://capacitorjs.com) project in `android/`. With Node.js 24, JDK 21 and the Android SDK: `node tools/build-web.mjs` gathers the app's files in `www/` (delete `www/sw.js`, which only a web version uses), then run `npx cap sync android`, then `./gradlew assembleRelease` in `android/`. The workflow does all of this.
 
 ## Multiplayer and servers
 
@@ -169,7 +168,7 @@ src/ai/    Providers, agent loop, chat UI, offline assistant, media (images, spe
 src/vision/ On-device vision: segmentation, inpainting, adjustments
 src/apps/  One folder or file per app (three/ holds 3D + Engine: scene model, physics, game runtime, visual scripting)
 vendor/    Bundled third-party libraries (three.js, Rapier, CodeMirror, Blockly, Anthropic SDK, Mediabunny, PDF.js, pdf-lib, fonts, icons) and their licenses
-tools/     Vendoring, checks, tests and the web app build (build-web.mjs; sw.js is its offline copy)
+tools/     Vendoring, checks, tests, and build-web.mjs, which gathers the app's files for the Android app
 ```
 
 ## Known limits
