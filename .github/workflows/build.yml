@@ -214,7 +214,10 @@ jobs:
               --target "$GITHUB_SHA" \
               --title "Enterprise $tag" \
               --notes-file "$notes" \
-              --generate-notes "${pre[@]}"
+              --generate-notes "${pre[@]}" || {
+              # The release's tag points at the commit this run built. GitHub refuses that to this job when the
+              # workflow files on the default branch have changed since, so the build must start from the latest.
+              echo "::error::GitHub refused to create the release. If .github/workflows changed on the default branch after this run started, run the workflow again (it then builds the latest commit)."; exit 1; }
           fi
 
   pages:
