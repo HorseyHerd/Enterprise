@@ -71,7 +71,7 @@ jobs:
           # Unsigned builds. Add signing secrets (CSC_LINK, CSC_KEY_PASSWORD, APPLE_ID, ...) to sign and notarize.
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: enterprise-${{ matrix.os }}
           if-no-files-found: error
@@ -129,6 +129,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          rm -f www/sw.js   # the offline copy is for the web app; the Android app has its files on the phone
           npx cap sync android
           export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/enterprise.jks"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
@@ -150,7 +151,18 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "dist/Enterprise-$v-android.apk"
           ls -l dist
 
-      - uses: actions/upload-artifact@v5
+      - name: Check the Android app
+        run: |
+          apk=$(ls dist/*.apk); bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -E "^package:|sdkVersion|uses-permission:" "$RUNNER_TEMP/badging.txt"
+          if grep -q "application-debuggable" "$RUNNER_TEMP/badging.txt"; then echo "::error::The APK must not be debuggable"; exit 1; fi
+          "$bt/apksigner" verify --print-certs "$apk" | head -3
+          unzip -l "$apk" | grep -q "assets/public/index.html" || { echo "::error::The web files are missing from the APK"; exit 1; }
+          unzip -l "$apk" | grep -q "assets/public/sw.js" && { echo "::error::The offline copy (sw.js) is for the web app only"; exit 1; } || true
+          unzip -p "$apk" assets/capacitor.plugins.json
+
+      - uses: actions/upload-artifact@v6
         with:
           name: enterprise-mobile
           if-no-files-found: error
@@ -168,7 +180,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           pattern: enterprise-*

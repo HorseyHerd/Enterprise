@@ -6,26 +6,26 @@ import { button, iconBtn, num, select, dropdown, contextMenu, toast, sep, popove
 import * as A from './anim.js';
 
 const CSS = `
-.tl { display: flex; flex-direction: column; min-height: 0; background: var(--bg-1); flex: none; position: relative; }
-.tl-grip { height: 5px; margin-top: -3px; cursor: row-resize; position: relative; z-index: 3; flex: none; }
-.tl.collapsed .tl-grip { display: none; }
-.tl-head { display: flex; align-items: center; gap: 3px; row-gap: 4px; padding: 5px 8px; flex-wrap: wrap; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); container-type: inline-size; flex: none; }
-.tl.collapsed .tl-head { border-bottom: 0; }
-.tl-head .sep { height: 18px; margin: 0 3px; }
-.tl-head input.num { width: 52px !important; }
-.tl-head select { height: 26px; font-size: 12px; width: auto; min-width: 0; flex: none; padding-right: 22px; }
-.tl-time { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--text-2); min-width: 54px; padding: 0 4px; white-space: nowrap; }
-.tl-lbl { font-size: 12px; color: var(--text-3); padding: 0 2px 0 4px; }
-.tl-body { position: relative; flex: 1; min-height: 40px; }
-.tl-body canvas { position: absolute; inset: 0; display: block; outline: none; }
-.tl.collapsed .tl-body { display: none; }
-.tl.embedded { flex: 1; height: auto !important; }
-.tl.embedded .tl-head { border-top: 0; }
-.tl .btn.tl-rec.active { background: #e5484d; color: #fff; border-color: #e5484d; }
-.tl .btn.tl-play { min-width: 32px; justify-content: center; }
-@container (max-width: 1060px) { .tl-head .tl-minor.tl-m1 > span { display: none; } .tl-head .tl-minor.tl-m1 { padding-left: 7px; padding-right: 7px; } .tl-head .tl-time { display: none; } }
-@container (max-width: 760px) { .tl-head .tl-minor > span { display: none; } .tl-head .tl-minor { padding-left: 7px; padding-right: 7px; } }
-@container (max-width: 600px) { .tl-head .tl-set > span { display: none; } }
+.atl { display: flex; flex-direction: column; min-height: 0; background: var(--bg-1); flex: none; position: relative; }
+.atl-grip { height: 5px; margin-top: -3px; cursor: row-resize; position: relative; z-index: 3; flex: none; }
+.atl.collapsed .atl-grip { display: none; }
+.atl-head { display: flex; align-items: center; gap: 3px; row-gap: 4px; padding: 5px 8px; flex-wrap: wrap; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); container-type: inline-size; flex: none; }
+.atl.collapsed .atl-head { border-bottom: 0; }
+.atl-head .sep { height: 18px; margin: 0 3px; }
+.atl-head input.num { width: 52px !important; }
+.atl-head select { height: 26px; font-size: 12px; width: auto; min-width: 0; flex: none; padding-right: 22px; }
+.atl-time { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--text-2); min-width: 54px; padding: 0 4px; white-space: nowrap; }
+.atl-lbl { font-size: 12px; color: var(--text-3); padding: 0 2px 0 4px; }
+.atl-body { position: relative; flex: 1; min-height: 40px; }
+.atl-body canvas { position: absolute; inset: 0; display: block; outline: none; }
+.atl.collapsed .atl-body { display: none; }
+.atl.embedded { flex: 1; height: auto !important; }
+.atl.embedded .atl-head { border-top: 0; }
+.atl .btn.atl-rec.active { background: #e5484d; color: #fff; border-color: #e5484d; }
+.atl .btn.atl-play { min-width: 32px; justify-content: center; }
+@container (max-width: 1060px) { .atl-head .atl-minor.atl-m1 > span { display: none; } .atl-head .atl-minor.atl-m1 { padding-left: 7px; padding-right: 7px; } .atl-head .atl-time { display: none; } }
+@container (max-width: 760px) { .atl-head .atl-minor > span { display: none; } .atl-head .atl-minor { padding-left: 7px; padding-right: 7px; } }
+@container (max-width: 600px) { .atl-head .atl-set > span { display: none; } }
 `;
 const NAME_W = 176, RULER_H = 26, ROW_H = 24, PAD = 14, HIT = 6;
 const EASE_COLOR = { smooth: '#d5dae3', linear: '#7fb2ff', in: '#8fe0a0', out: '#8fe0a0', inout: '#8fe0a0', back: '#cfa2ff', bounce: '#cfa2ff', elastic: '#cfa2ff', step: '#ffa46b' };
@@ -47,11 +47,11 @@ export function createTimeline(E, { embedded = false } = {}) {
   const store = () => { if (embedded) return; try { localStorage.setItem(LS, JSON.stringify({ collapsed, height })); } catch { } };
 
   /* ---------- Header ---------- */
-  const playBtn = button({ icon: 'play', title: 'Play (Space)', size: 'sm', variant: 'subtle', cls: 'tl-play', onClick: () => toggle() });
+  const playBtn = button({ icon: 'play', title: 'Play (Space)', size: 'sm', variant: 'subtle', cls: 'atl-play', onClick: () => toggle() });
   const frameIn = num({ value: 0, min: 0, step: 1, width: 52, title: 'Frame', onChange: (v) => setTime(v / S().fps) });
-  const timeLbl = h('span.tl-time');
-  const autoBtn = button({ icon: 'circle-dot', label: 'Auto key', title: 'Auto key: every change you make becomes a key at this time', size: 'sm', variant: 'ghost', cls: 'tl-rec tl-minor tl-m1', onClick: () => setAuto(!auto) });
-  const setBtn = button({ icon: 'timer', label: '5 s · 30 fps', title: 'Length, frame rate and looping', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', cls: 'tl-set', onClick: (e) => openSettings(e.currentTarget) });
+  const timeLbl = h('span.atl-time');
+  const autoBtn = button({ icon: 'circle-dot', label: 'Auto key', title: 'Auto key: every change you make becomes a key at this time', size: 'sm', variant: 'ghost', cls: 'atl-rec atl-minor atl-m1', onClick: () => setAuto(!auto) });
+  const setBtn = button({ icon: 'timer', label: '5 s · 30 fps', title: 'Length, frame rate and looping', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', cls: 'atl-set', onClick: (e) => openSettings(e.currentTarget) });
   function openSettings(anchor) {
     const st = S();
     const lenN = num({ value: st.length, min: 0.5, max: 600, step: 0.5, width: 80, title: 'Length of the animation in seconds', onChange: (v) => setSetting({ length: v }, 'Animation length') });
@@ -59,29 +59,29 @@ export function createTimeline(E, { embedded = false } = {}) {
     popover(anchor, h('div.stack', { style: 'padding:12px;gap:10px' }, h('b', 'Animation'),
       field('Length (seconds)', lenN), field('Frame rate', fpsS),
       h('label.row.small', toggle({ value: !!st.loop, onChange: (v) => setSetting({ loop: v }, 'Loop') }), 'Loop: start again at the end'),
-      h('div.small.muted', 'Keys past the end make it longer by themselves. Games use the same length and looping.')), { width: 270, cls: 'tl-pop' });
+      h('div.small.muted', 'Keys past the end make it longer by themselves. Games use the same length and looping.')), { width: 270, cls: 'atl-pop' });
   }
   const foldBtn = iconBtn('chevron-up', 'Show the keys', () => setCollapsed(!collapsed), { size: 'sm' });
-  const head = h('div.tl-head',
+  const head = h('div.atl-head',
     iconBtn('skip-back', 'Go to the start (Home)', () => setTime(0), { size: 'sm' }),
     iconBtn('step-back', 'Previous key (Down arrow)', () => jumpKey(-1), { size: 'sm' }),
     playBtn,
     iconBtn('step-forward', 'Next key (Up arrow)', () => jumpKey(1), { size: 'sm' }),
     iconBtn('skip-forward', 'Go to the end (End)', () => setTime(S().length), { size: 'sm' }),
     frameIn, timeLbl,
-    button({ icon: 'diamond', label: 'Key', title: 'Save the selected objects’ position, rotation and size at this time (K)', size: 'sm', variant: 'subtle', cls: 'tl-minor tl-m1', onClick: () => E.keySelected() }),
+    button({ icon: 'diamond', label: 'Key', title: 'Save the selected objects’ position, rotation and size at this time (K)', size: 'sm', variant: 'subtle', cls: 'atl-minor atl-m1', onClick: () => E.keySelected() }),
     autoBtn,
-    button({ icon: 'sparkles', label: 'Motion', title: 'Ready-made motions for the selected object', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', cls: 'tl-minor', onClick: (e) => dropdown(e.currentTarget, motionMenu(), { minWidth: 230 }) }),
-    button({ icon: 'video', label: 'Camera', title: 'Film the animation through a camera', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', cls: 'tl-minor', onClick: (e) => dropdown(e.currentTarget, cameraMenu(), { minWidth: 250 }) }),
+    button({ icon: 'sparkles', label: 'Motion', title: 'Ready-made motions for the selected object', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', cls: 'atl-minor', onClick: (e) => dropdown(e.currentTarget, motionMenu(), { minWidth: 230 }) }),
+    button({ icon: 'video', label: 'Camera', title: 'Film the animation through a camera', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', cls: 'atl-minor', onClick: (e) => dropdown(e.currentTarget, cameraMenu(), { minWidth: 250 }) }),
     setBtn,
     h('div', { style: 'flex:1' }),
-    button({ icon: 'clapperboard', label: 'Render video', title: 'Make a video of the animation', size: 'sm', variant: 'ghost', cls: 'tl-minor', onClick: () => E.renderAnimationDialog() }),
+    button({ icon: 'clapperboard', label: 'Render video', title: 'Make a video of the animation', size: 'sm', variant: 'ghost', cls: 'atl-minor', onClick: () => E.renderAnimationDialog() }),
     embedded ? null : foldBtn);
 
   /* ---------- Canvas ---------- */
-  const canvas = h('canvas', { tabindex: 0 }); const body = h('div.tl-body', canvas); const g = canvas.getContext('2d');
-  const grip = h('div.tl-grip', { title: 'Drag to resize' });
-  const el = h('div.tl' + (embedded ? '.embedded' : ''), embedded ? null : grip, head, body);
+  const canvas = h('canvas', { tabindex: 0 }); const body = h('div.atl-body', canvas); const g = canvas.getContext('2d');
+  const grip = h('div.atl-grip', { title: 'Drag to resize' });
+  const el = h('div.atl' + (embedded ? '.embedded' : ''), embedded ? null : grip, head, body);
   grip.addEventListener('pointerdown', (e) => {
     const y0 = e.clientY, h0 = el.getBoundingClientRect().height; grip.setPointerCapture(e.pointerId);
     const mv = (ev) => { height = clamp(h0 - (ev.clientY - y0), 110, innerHeight * 0.7); el.style.height = height + 'px'; };
@@ -318,7 +318,7 @@ export function createTimeline(E, { embedded = false } = {}) {
     if (label) E.edit(label, () => { doc.anim = next; }, { soft: true }); else { doc.anim = next; E.keysChanged(); }
     view = null; paintSettings(); draw();
   }
-  function paintSettings() { const st = S(); const lbl = setBtn.querySelector('span'); if (lbl) lbl.textContent = `${+st.length.toFixed(2)} s · ${st.fps} fps${st.loop ? '' : ' · once'}`; setBtn.classList.toggle('tl-once', !st.loop); }
+  function paintSettings() { const st = S(); const lbl = setBtn.querySelector('span'); if (lbl) lbl.textContent = `${+st.length.toFixed(2)} s · ${st.fps} fps${st.loop ? '' : ' · once'}`; setBtn.classList.toggle('atl-once', !st.loop); }
   function setCollapsed(v) { if (embedded) v = false; collapsed = !!v; el.classList.toggle('collapsed', collapsed); el.style.height = collapsed ? '' : height + 'px'; foldBtn.replaceChildren(icon(collapsed ? 'chevron-up' : 'chevron-down', 15)); foldBtn.title = collapsed ? 'Show the keys' : 'Hide the keys'; store(); if (!collapsed) requestAnimationFrame(resize); }
 
   /* ---------- Keyboard (from the scene editor while the 3D view or the timeline is in use) ---------- */

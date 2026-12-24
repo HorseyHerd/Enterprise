@@ -17,8 +17,10 @@ const CSS = `
 .dz-rail button.on::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
 .dz-panel { width: 300px; flex: none; background: var(--bg-1); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .dz-panel.hidden { display: none; }
-/* Phones: the panel opens over the page from the rail, and closes again once something is added or a template is used. */
+/* Phones, tablets and mid-size windows: the panel opens over the page from the rail, and closes again once something is
+   added or a template is used, so the page keeps its room. */
 @media (max-width: 760px) and (min-height: 501px) { .dz-rail { width: 56px; } .dz-rail button { font-size: 9.5px; } .dz-panel { position: absolute; left: 56px; top: 0; bottom: 0; z-index: 30; width: min(320px, calc(100vw - 72px)); box-shadow: var(--shadow); } }
+@media (min-width: 761px) and (max-width: 1100px) { .dz-panel { position: absolute; left: 68px; top: 0; bottom: 0; z-index: 30; width: 320px; box-shadow: var(--shadow); } }
 .dz-panel-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; }
 .dz-h { font-size: 11.5px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: .05em; display: flex; align-items: center; gap: 6px; }
 .dz-h .grow { flex: 1; }
@@ -106,11 +108,12 @@ export const shapeDefaults = (kind) => SHAPE_DEFAULTS[kind] || {};
 export function createPanels(D) {
   injectCSS('design-panels', CSS);
   const TABS = [['templates', 'layout-template', 'Templates'], ['elements', 'shapes', 'Elements'], ['text', 'type', 'Text'], ['photos', 'image', 'Photos'], ['colors', 'palette', 'Colors'], ['layers', 'layers', 'Layers']];
-  let tab = 'templates', open = !device.phone;
+  const overlay = () => device.phone || device.medium; // the panel covers the page instead of sitting beside it
+  let tab = 'templates', open = !overlay();
   const rail = h('nav.dz-rail', TABS.map(([id, ic, label]) => h('button', { type: 'button', dataset: { tab: id }, onclick: () => show(id, true) }, icon(ic, 20), label)));
   const body = h('div.dz-panel-body');
   const panel = h('div.dz-panel' + (open ? '' : '.hidden'), body);
-  const closeOnPhone = () => { if (device.phone && open) show(tab, true); };
+  const closeOnPhone = () => { if (overlay() && open) show(tab, true); };
   const draggable = (node, spec) => { node.draggable = true; node.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-enterprise-design', JSON.stringify(spec)); e.dataTransfer.effectAllowed = 'copy'; }); return node; };
   const add = (spec) => { D.addElement(spec); closeOnPhone(); };
 

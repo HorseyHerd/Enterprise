@@ -144,19 +144,26 @@ export const shell = {
 
 /* Phones: an app's side panels (.app-side, or any element marked data-drawer="left|right|bottom") slide in over the
    app from a button in the app bar. data-drawer-label and data-drawer-icon name the button; data-drawer="off" keeps a
-   panel where it is. The list follows the app as it changes (a start screen turning into an editor, say). */
+   panel where it is. The list follows the app as it changes (a start screen turning into an editor, say).
+   Tablets and mid-size windows: when an app shows panels on both sides, the left ones slide in the same way (marked
+   .as-drawer) and the right ones stay. */
 let drawer = null; // { panel, scrim, btn, backDone }
 let drawerPanels = [], drawerWatch = null, drawerTimer = 0;
 function scanDrawers() {
   const view = els.host.querySelector('.app-view.active');
-  const panels = !view || !device.phone ? [] : [...view.querySelectorAll('.app-side, [data-drawer]')]
+  const mode = !view ? null : device.phone ? 'phone' : device.medium ? 'medium' : null;
+  const sideOf = (p) => p.dataset.drawer || (p.classList.contains('right') ? 'right' : 'left');
+  let panels = !mode ? [] : [...view.querySelectorAll('.app-side, [data-drawer]')]
     .filter((p) => p.dataset.drawer !== 'off' && !p.parentElement.closest('.app-side, [data-drawer]:not([data-drawer="off"])') && getComputedStyle(p).display !== 'none');
+  if (mode === 'medium') panels = panels.some((p) => sideOf(p) === 'right') ? panels.filter((p) => sideOf(p) === 'left') : [];
+  for (const p of els.host.querySelectorAll('.as-drawer')) if (mode !== 'medium' || !panels.includes(p)) p.classList.remove('as-drawer');
+  if (mode === 'medium') for (const p of panels) p.classList.add('as-drawer');
   if (drawer && !panels.includes(drawer.panel)) closeDrawer();
   if (panels.length !== drawerPanels.length || panels.some((p, i) => p !== drawerPanels[i])) {
     drawerPanels = panels;
     clear(els.drawerBtns);
     for (const p of panels) {
-      const side = p.dataset.drawer || (p.classList.contains('right') ? 'right' : 'left');
+      const side = sideOf(p);
       const label = p.dataset.drawerLabel || (side === 'left' ? 'Panel' : side === 'bottom' ? 'More' : 'Properties');
       const b = iconBtn(p.dataset.drawerIcon || 'panel-' + side, label, () => toggleDrawer(p, b), { size: 'sm', cls: 'appbar-drawer' + (drawer?.panel === p ? ' active' : '') });
       if (drawer?.panel === p) drawer.btn = b;
@@ -164,7 +171,7 @@ function scanDrawers() {
     }
   }
   drawerWatch?.disconnect(); drawerWatch = null;
-  if (view && device.phone) {
+  if (view && mode) {
     drawerWatch = new MutationObserver(() => { clearTimeout(drawerTimer); drawerTimer = setTimeout(scanDrawers, 200); });
     drawerWatch.observe(view, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'data-drawer'] });
   }

@@ -14,13 +14,21 @@ export const EDITOR_CSS = `
 .ed-overlay { position: absolute; inset: 0; touch-action: none; }
 .ed-empty { position: absolute; inset: 0; display: grid; place-items: center; background: #050608; color: #c9ced8; }
 .ed-empty .empty-title { color: #fff; } .ed-empty .empty-text { color: #9aa1ad; }
-.ed-transport { display: flex; align-items: center; gap: 4px; padding: 6px 10px; background: var(--bg-1); border-top: 1px solid var(--line); flex: none; }
+.ed-transport { display: flex; align-items: center; gap: 4px; padding: 6px 10px; background: var(--bg-1); border-top: 1px solid var(--line); flex: none; container: ed-transport / inline-size; overflow-x: auto; scrollbar-width: none; }
+.ed-transport > * { flex-shrink: 0; }
+/* Narrow previews (phones, tablets with panels open): the length and the scopes button go first, so the time never
+   runs into the buttons next to it; anything that still doesn't fit scrolls sideways. */
+@container ed-transport (max-width: 560px) { .ed-dur { display: none; } .ed-timebox { margin-left: 4px; } .ed-transport .ed-scopes-btn { display: none; } }
+@container ed-transport (max-width: 440px) { .ed-transport .ed-skip { display: none; } .ed-transport .ed-quality { width: 114px; } .ed-transport .ed-timebox { margin-left: 2px; } }
+@media (max-width: 760px) { .ed-transport { gap: 1px; padding-left: 6px; padding-right: 6px; } }
 .ed-play { width: 36px !important; height: 32px; border-radius: 8px; }
-.ed-timebox { display: flex; align-items: baseline; gap: 6px; margin-left: 10px; font-family: var(--mono); }
+.ed-timebox { display: flex; align-items: baseline; gap: 6px; margin-left: 10px; font-family: var(--mono); flex: none; white-space: nowrap; }
 .ed-time { font-size: 14px; font-weight: 600; color: var(--text); }
 .ed-dur { font-size: 12px; color: var(--text-3); }
 .ed-quality { width: 140px; height: 28px; font-size: 12px; }
 .ed-timeline { height: 260px; flex: none; border-top: 1px solid var(--line); min-height: 140px; }
+/* Short screens (phones held sideways): the timeline gives the preview more of the height. */
+@media (max-height: 500px) { .ed-timeline { max-height: 36vh; min-height: 96px; } .ed-upper { min-height: 150px; } .ed-transport { padding-top: 3px; padding-bottom: 3px; } }
 .ed-media { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
 .ed-media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
 .ed-tile { border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--bg-2); cursor: grab; }

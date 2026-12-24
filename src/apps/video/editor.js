@@ -40,14 +40,14 @@ export async function createEditor(ctx, mode) {
   const durEl = h('span.ed-dur', '/ 0:00:00');
   const quality = select({ options: [{ value: '1', label: 'Full quality' }, { value: '0.5', label: 'Half (smooth)' }, { value: '0.25', label: 'Quarter (fastest)' }], value: '0.5', onChange: (v) => { engine.applySize(+v); fitPreview(); engine.requestRender(); }, cls: 'ed-quality', title: 'Preview quality' });
   const scopes = createScopes(E);
-  const scopesBtn = iconBtn('activity', 'Scopes: waveform, RGB parade, vectorscope and histogram', () => scopes.toggle(), { size: 'sm' });
+  const scopesBtn = iconBtn('activity', 'Scopes: waveform, RGB parade, vectorscope and histogram', () => scopes.toggle(), { size: 'sm', cls: 'ed-scopes-btn' });
   scopes.onToggle = (on) => { scopesBtn.classList.toggle('active', on); };
   const loopBtn = iconBtn('repeat', 'Loop playback (between the In and Out points when they are set)', () => { engine.loop = !engine.loop; loopBtn.classList.toggle('active', engine.loop); }, { size: 'sm' });
   const transport = h('div.ed-transport',
-    iconBtn('skip-back', 'Go to start (Home)', () => engine.seek(0), { size: 'sm' }),
+    iconBtn('skip-back', 'Go to start (Home)', () => engine.seek(0), { size: 'sm', cls: 'ed-skip' }),
     iconBtn('chevron-left', 'Previous frame (←)', () => step(-1), { size: 'sm' }), playBtn,
     iconBtn('chevron-right', 'Next frame (→)', () => step(1), { size: 'sm' }),
-    iconBtn('skip-forward', 'Go to end (End)', () => engine.seek(engine.duration()), { size: 'sm' }),
+    iconBtn('skip-forward', 'Go to end (End)', () => engine.seek(engine.duration()), { size: 'sm', cls: 'ed-skip' }),
     h('div.ed-timebox', timeEl, durEl), h('div.spacer'), loopBtn, scopesBtn, quality,
     iconBtn('camera', 'Save this frame to the media library', () => saveFrame(), { size: 'sm' }),
     iconBtn('maximize', 'Full-screen preview', () => previewArea.requestFullscreen?.(), { size: 'sm' }));

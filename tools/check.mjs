@@ -19,5 +19,21 @@ for (const f of files.filter((f) => f.includes(path.sep + 'src' + path.sep))) {
   }
 }
 for (const [name, defs] of sheets) if (defs.size > 1) { bad++; console.error(`✗ two different stylesheets are both named '${name}' (${[...defs.values()].join(', ')}); give each its own name`); }
+// Every stylesheet stays loaded once its app has opened, so two apps (or an app and a shared part) styling the same
+// class name change each other's layout. Checks the stylesheets kept in constants named like CSS (const CSS = `...`).
+const classOwners = new Map();
+for (const f of files.filter((f) => f.includes(path.sep + 'src' + path.sep))) {
+  const rel = path.relative(path.join(root, 'src'), f).split(path.sep);
+  const owner = rel[0] === 'apps' && rel.length > 2 ? 'apps/' + rel[1] : rel.join('/');
+  const s = fs.readFileSync(f, 'utf8');
+  for (const m of s.matchAll(/\b[A-Z_]*CSS[A-Z_]*\s*=\s*`([^`]*)`/g)) {
+    const css = m[1].replace(/\$\{[^}]*\}/g, '0').replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const r of css.matchAll(/(?:^|[{}])\s*([^{}@]+)\{/g)) for (const sel of r[1].split(',')) {
+      const c = sel.trim().match(/^\.([A-Za-z][\w-]*)/)?.[1]; if (!c) continue;
+      if (!classOwners.has(c)) classOwners.set(c, new Set()); classOwners.get(c).add(owner);
+    }
+  }
+}
+for (const [c, owners] of classOwners) if (owners.size > 1) { bad++; console.error(`✗ the class .${c} is styled by more than one part (${[...owners].join(', ')}); give each its own name`); }
 console.log(bad ? `${bad} problem(s) found` : `All ${files.length} files parse and all apps are present.`);
 process.exit(bad ? 1 : 0);

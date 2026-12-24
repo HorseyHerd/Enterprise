@@ -108,36 +108,36 @@ export async function embeddedFontCSS(families) {
 export function fontPicker({ value = 'Inter', onChange, ui, title = 'Font', width = 170, cls = '' }) {
   registerFonts();
   const { h, popover, icon } = ui;
-  const label = h('span.fp-name', value);
-  const btn = h('button', { type: 'button', class: 'select fp-btn ' + cls, title, style: { width: width + 'px', fontFamily: fontStack(value) } }, label, icon('chevron-down', 14));
+  const label = h('span.fpick-name', value);
+  const btn = h('button', { type: 'button', class: 'select fpick-btn ' + cls, title, style: { width: width + 'px', fontFamily: fontStack(value) } }, label, icon('chevron-down', 14));
   const set = (v) => { value = v; label.textContent = v; btn.style.fontFamily = fontStack(v); };
   btn.onclick = () => {
     const search = h('input.input', { placeholder: 'Search fonts', spellcheck: false });
-    const list = h('div.fp-list');
+    const list = h('div.fpick-list');
     const draw = () => {
       list.replaceChildren(); const q = search.value.trim().toLowerCase();
       for (const [cat, name] of FONT_CATEGORIES) {
         const fs = ALL_FONTS.filter((f) => f.cat === cat && (!q || f.family.toLowerCase().includes(q) || name.toLowerCase().includes(q)));
         if (!fs.length) continue;
-        list.append(h('div.fp-head', name));
-        for (const f of fs) list.append(h('button', { type: 'button', class: 'fp-item' + (f.family === value ? ' on' : ''), style: { fontFamily: fontStack(f.family) }, onclick: () => { set(f.family); p.close(); onChange?.(f.family); } }, f.family));
+        list.append(h('div.fpick-head', name));
+        for (const f of fs) list.append(h('button', { type: 'button', class: 'fpick-item' + (f.family === value ? ' on' : ''), style: { fontFamily: fontStack(f.family) }, onclick: () => { set(f.family); p.close(); onChange?.(f.family); } }, f.family));
       }
       if (!list.children.length) list.append(h('div.muted', { style: { padding: '8px' } }, 'No font matches “' + search.value + '”.'));
     };
     search.oninput = draw; draw();
-    const p = popover(btn, h('div.fp', search, list), { width: 260 });
-    setTimeout(() => { search.focus(); list.querySelector('.fp-item.on')?.scrollIntoView({ block: 'center' }); }, 0);
-    search.onkeydown = (e) => { if (e.key === 'Enter') { list.querySelector('.fp-item')?.click(); } else if (e.key === 'Escape') p.close(); };
+    const p = popover(btn, h('div.fpick', search, list), { width: 260 });
+    setTimeout(() => { search.focus(); list.querySelector('.fpick-item.on')?.scrollIntoView({ block: 'center' }); }, 0);
+    search.onkeydown = (e) => { if (e.key === 'Enter') { list.querySelector('.fpick-item')?.click(); } else if (e.key === 'Escape') p.close(); };
   };
   btn.setValue = set;
   return btn;
 }
 export const FONT_PICKER_CSS = `
-.fp-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; font-size: 13px; }
-.fp-btn .fp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fp { display: flex; flex-direction: column; gap: 8px; }
-.fp-list { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; }
-.fp-head { font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .05em; padding: 8px 6px 4px; font-family: Inter, sans-serif; }
-.fp-item { border: 0; background: transparent; color: var(--text); text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 17px; cursor: pointer; }
-.fp-item:hover { background: var(--bg-3); } .fp-item.on { background: var(--accent-bg, rgba(79,134,255,.18)); color: var(--accent); }
+.fpick-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; font-size: 13px; }
+.fpick-btn .fpick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fpick { display: flex; flex-direction: column; gap: 8px; }
+.fpick-list { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; }
+.fpick-head { font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .05em; padding: 8px 6px 4px; font-family: Inter, sans-serif; }
+.fpick-item { border: 0; background: transparent; color: var(--text); text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 17px; cursor: pointer; }
+.fpick-item:hover { background: var(--bg-3); } .fpick-item.on { background: var(--accent-bg, rgba(79,134,255,.18)); color: var(--accent); }
 `;

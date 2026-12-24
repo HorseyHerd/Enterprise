@@ -163,7 +163,8 @@ export default async function create(ctx) {
   let build = null, runInput = null;
   runIn.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key !== 'Enter') return; const v = runIn.value; runIn.value = ''; runInput?.(v); });
   const outPanel = h('div.code-bottom', outTabs, h('div.code-out-body', outBox, buildHost, termBox));
-  const runTarget = select({ options: [{ value: 'auto', label: 'Run: automatic' }, { value: 'browser', label: 'Run JS in sandbox' }, { value: 'node', label: 'Run JS with Node.js' }], value: st.runTarget, onChange: (v) => (st.runTarget = v), cls: 'code-target' });
+  // Node.js and the Terminal come with the desktop app's local service; the web and Android apps run code in the page.
+  const runTarget = select({ options: [{ value: 'auto', label: 'Run: automatic' }, { value: 'browser', label: 'Run JS in sandbox' }, ...(platform.service ? [{ value: 'node', label: 'Run JS with Node.js' }] : [])], value: !platform.service && st.runTarget === 'node' ? 'auto' : st.runTarget, onChange: (v) => (st.runTarget = v), cls: 'code-target' });
   const statusEl = h('div.code-status');
   const cmdsBtn = button({ icon: 'book-open', label: 'Commands', size: 'sm', title: 'Commands for this language: read, search and insert them (F1)', onClick: () => showCommands(cmds.el.style.display === 'none') });
   const side = h('aside.app-side.code-side',
@@ -210,6 +211,7 @@ export default async function create(ctx) {
   /** Put a command into the Terminal's input line, ready to run with Enter. */
   function putInTerminal(cmd) {
     const lines = cmd.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    if (!platform.service) { navigator.clipboard?.writeText(lines.join('\n')).catch(() => { }); toast('Copied the command. The Terminal is in the Enterprise desktop app for Windows, macOS and Linux.', { ms: 4000 }); return; }
     showOut('terminal'); renderOutTabs();
     termIn.value = lines.join(' && '); termIn.focus(); termIn.setSelectionRange(termIn.value.length, termIn.value.length);
     toast('Check the command, then press Enter in the Terminal to run it.', { ms: 3000 });
@@ -240,7 +242,7 @@ export default async function create(ctx) {
     if (v === 'terminal') termIn.focus(); if (v === 'build') build?.refreshIdle();
   }
   const renderOutTabs = () => {
-    const items = [{ value: 'output', label: 'Output', icon: 'terminal' }, ...(platform.build?.available ? [{ value: 'build', label: 'Build', icon: 'hammer' }] : []), { value: 'terminal', label: 'Terminal', icon: 'command' }];
+    const items = [{ value: 'output', label: 'Output', icon: 'terminal' }, ...(platform.build?.available ? [{ value: 'build', label: 'Build', icon: 'hammer' }] : []), ...(platform.service ? [{ value: 'terminal', label: 'Terminal', icon: 'command' }] : [])];
     const t = tabs({ items, value: outTab, onChange: (v) => showOut(v) });
     const c = build?.counts();
     if (c && (c.errors || c.warnings || c.running)) [...t.children].find((b) => b._v === 'build')?.append(h('span', { class: 'code-tab-badge' + (c.running ? ' busy' : c.errors ? ' err' : ' warn') }, c.running ? '…' : String(c.errors || c.warnings)));
@@ -351,7 +353,7 @@ export default async function create(ctx) {
     if (current) st.files[current] = view.state.doc.toString();
     if (st.folder && dirty.size) await saveAll();
     showOut('output'); renderOutTabs();
-    const target = st.runTarget; const file = current;
+    const target = !platform.service && st.runTarget === 'node' ? 'auto' : st.runTarget; const file = current;
     if ((isWeb() && (!file || /\.(html?|css|js|mjs)$/.test(file)) && target !== 'node') || (file && /\.html?$/.test(file))) return runWeb();
     if (!file) { toast('Open a file to run.'); return; }
     const L = langFromPath(file);

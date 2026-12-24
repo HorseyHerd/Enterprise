@@ -4,6 +4,8 @@
 //   is-compact     a narrow screen or window: app menus and the project move into the ⋯ button
 //   is-phone       an upright phone (or a narrow, tall window): one app fills the screen, apps switch from a bar at the bottom
 //   is-short       a phone on its side: no status bar
+//   is-medium      a tablet or a mid-size window (761 to 1100 pixels wide): apps with panels on both sides slide the
+//                  left one in from the app bar, so the work in the middle keeps its room
 //   is-native      the Android app;  is-standalone  installed from the browser as a web app
 //   is-ios, is-android
 // The same conditions are media queries in base.css, so the layout never waits for this script.
@@ -15,6 +17,7 @@ const mq = {
   compact: matchMedia('(max-width: 760px)'),
   phone: matchMedia('(max-width: 760px) and (min-height: 501px)'),
   short: matchMedia('(max-height: 500px)'),
+  medium: matchMedia('(min-width: 761px) and (max-width: 1100px)'),
   standalone: matchMedia('(display-mode: standalone)'),
 };
 const ua = navigator.userAgent;
@@ -24,6 +27,7 @@ export const device = {
   get compact() { return mq.compact.matches; },
   get phone() { return mq.phone.matches; },
   get short() { return mq.short.matches; },
+  get medium() { return mq.medium.matches; },
   get tablet() { return mq.coarse.matches && !mq.compact.matches; },
   native: !!window.Capacitor?.isNativePlatform?.(),
   ios: /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1),
@@ -41,7 +45,7 @@ const listeners = new Set();
 const overlays = [];
 
 function mark() {
-  const on = { 'is-touch': device.touch, 'is-compact': device.compact, 'is-phone': device.phone, 'is-short': device.short, 'is-native': device.native, 'is-standalone': device.standalone, 'is-ios': device.ios, 'is-android': device.android };
+  const on = { 'is-touch': device.touch, 'is-compact': device.compact, 'is-phone': device.phone, 'is-short': device.short, 'is-medium': device.medium, 'is-native': device.native, 'is-standalone': device.standalone, 'is-ios': device.ios, 'is-android': device.android };
   for (const [cls, v] of Object.entries(on)) root.classList.toggle(cls, !!v);
 }
 mark();

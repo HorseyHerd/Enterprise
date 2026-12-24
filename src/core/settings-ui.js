@@ -65,14 +65,17 @@ const PAGES = {
     field('AI changes', segmented({ options: [{ value: 'suggest', label: 'Suggest, I approve' }, { value: 'apply', label: 'Apply directly (undoable)' }], value: settings.get('ai.helpStyle'), onChange: (v) => settings.set('ai.helpStyle', v) })),
     ...learnSettings(),
     h('h3', 'Projects'),
-    field('Autosave', toggle({ value: settings.get('autosave'), onChange: (v) => settings.set('autosave', v) }), { hint: 'Your work is saved to this computer as you go.' }),
+    field('Autosave', toggle({ value: settings.get('autosave'), onChange: (v) => settings.set('autosave', v) }), { hint: `Your work is saved to ${platform.service ? 'this computer' : 'this device'} as you go.` }),
   ],
   multiplayer: () => {
     const url = textInput({ value: settings.get('net.relayUrl') || '', placeholder: 'ws://my-server.example.com:7700/ws', onChange: (v) => settings.set('net.relayUrl', v.trim()) });
     return [
       h('h3', 'How multiplayer works'),
-      h('p.muted', 'Games made in Enterprise Engine and live collaboration connect through a relay. On this computer and your local network, Enterprise uses its built-in service automatically. To play over the internet, run the relay on any server and paste its address here.'),
-      field('Internet relay address', url, { inline: false, hint: 'Leave empty to use this computer. Run a relay with: node server/enterprise-server.js --relay --port 7700' }),
+      h('p.muted', platform.service
+        ? 'Games made in Enterprise Engine and live collaboration connect through a relay. On this computer and your local network, Enterprise uses its built-in service automatically. To play over the internet, run the relay on any server and paste its address here.'
+        // The web and Android apps have no built-in service, and a secure page may only open secure (wss://) connections.
+        : 'Games made in Enterprise Engine and live collaboration connect through a relay. Without one they connect between windows on this device. To play with other devices, run the relay on a server and paste its address here: from the web and Android apps it must be a secure wss:// address.'),
+      field('Internet relay address', url, { inline: false, hint: `Leave empty to use ${platform.service ? 'this computer' : 'this device'}. Run a relay with: node server/enterprise-server.js --relay --port 7700` }),
       h('div.row', button({ label: 'Test connection', icon: 'plug', onClick: async () => {
         try { const hub = await platform.net.join('connection-test', { name: 'Tester' }); toast('Connected using ' + hub.kind, { kind: 'ok' }); hub.leave(); } catch (e) { toast('Could not connect: ' + e.message, { kind: 'error' }); }
       } })),
@@ -88,7 +91,9 @@ const PAGES = {
     });
     return [
       h('h3', 'Storage'), info,
-      h('p.muted', 'Projects and media are stored in Enterprise’s data folder on this computer. Use Export project to save a portable .enterprise file you can back up or move to another computer.'),
+      h('p.muted', platform.service
+        ? 'Projects and media are stored in Enterprise’s data folder on this computer. Use Export project file to save a portable .enterprise file you can back up or move to another computer.'
+        : `Projects and media are stored ${platform.native ? 'in the app' : 'in this browser'} on this device${platform.native ? '' : ', and removing the browser’s data for this site removes them'}. Use Export project file (in the project menu) to save a portable .enterprise file you can back up or open on another device.`),
       h('h3', 'Reset'),
       h('div.row', button({ label: 'Reset settings', icon: 'rotate-ccw', onClick: async () => { if (await confirmDialog({ title: 'Reset all settings?', message: 'Theme, AI keys and preferences will be cleared. Projects are kept.', okLabel: 'Reset', danger: true })) { settings.reset(); toast('Settings reset'); } } })),
     ];

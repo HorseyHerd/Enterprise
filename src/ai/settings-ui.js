@@ -13,15 +13,15 @@ export function renderAISettings(root) {
     h('h3', 'Enterprise Local AI'),
     h('p.muted', 'Run open AI models directly on this computer with llama.cpp. Private, free and without limits, and they work offline after a one-time download. Models are made by their listed authors and keep their own licenses.'),
     localSection(),
-    h('h3', 'Also found on this computer'),
+    h('h3', `Also found on ${platform.service ? 'this computer' : 'this device'}`),
     detectedSection(),
     h('h3', 'Bring your own key'),
-    h('p.muted', 'Keys are stored only on this computer and sent only to the provider they belong to.'),
+    h('p.muted', `Keys are stored only on ${platform.service ? 'this computer' : 'this device'} and sent only to the provider they belong to.`),
     cloudSection(),
     h('h3', 'Which model does what'),
     defaultsSection(),
     h('h3', 'On-device vision and audio models'),
-    h('p.muted', 'Downloaded automatically the first time you use them (internet needed once), then they run on this computer.'),
+    h('p.muted', `Downloaded automatically the first time you use them (internet needed once), then they run on ${platform.service ? 'this computer' : 'this device'}.`),
     h('div.stack', Object.values(ML_MODELS).map((m) => h('div.info-row', h('span', m.name, h('span.dim', '  by ' + m.by + ' · ' + m.license)), h('span.muted', m.size)))),
   );
 }
@@ -29,7 +29,7 @@ export function renderAISettings(root) {
 /* ---------- Local models ---------- */
 function localSection() {
   const wrap = h('div.stack');
-  if (!platform.service) { wrap.append(h('div.ai-note', icon('info', 16), h('span', 'Local AI runs inside the Enterprise desktop app. Start Enterprise with the desktop app to use it.'))); return wrap; }
+  if (!platform.service) { wrap.append(h('div.ai-note', icon('info', 16), h('span', 'These models run in the Enterprise desktop app for Windows, macOS and Linux. Here, add a key from an AI provider below; the on-device vision and audio tools work without one.'))); return wrap; }
   let timer;
   const draw = async () => {
     let st;

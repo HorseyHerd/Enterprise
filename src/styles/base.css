@@ -328,8 +328,8 @@ html.is-ios.is-standalone[data-theme="light"] body::after { content: ""; positio
   .appbar-ai { width: 28px; padding: 0; } .appbar-ai span { display: none; }
   .app-side { width: 220px; }
   /* Toolbars keep to one row and scroll sideways instead of wrapping onto three or four rows. */
-  .app-toolbar, .wr-toolbar, .au-toolbar, .sh-toolbar, .se-toolbar, .pr-toolbar, .tl-head { flex-wrap: nowrap !important; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-  .app-toolbar > *, .wr-toolbar > *, .au-toolbar > *, .sh-toolbar > *, .se-toolbar > *, .pr-toolbar > *, .tl-head > * { flex-shrink: 0; }
+  .app-toolbar, .wr-toolbar, .au-toolbar, .sh-toolbar, .se-toolbar, .pr-toolbar, .atl-head { flex-wrap: nowrap !important; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .app-toolbar > *, .wr-toolbar > *, .au-toolbar > *, .sh-toolbar > *, .se-toolbar > *, .pr-toolbar > *, .atl-head > * { flex-shrink: 0; }
   .app-toolbar::-webkit-scrollbar, .wr-toolbar::-webkit-scrollbar, .au-toolbar::-webkit-scrollbar, .sh-toolbar::-webkit-scrollbar, .se-toolbar::-webkit-scrollbar, .pr-toolbar::-webkit-scrollbar { display: none; }
   .popover { max-width: calc(100vw - 16px); }
   .modal-backdrop { place-items: end center; padding: env(safe-area-inset-top) 0 0; }
@@ -361,6 +361,16 @@ html.is-ios.is-standalone[data-theme="light"] body::after { content: ""; positio
   [data-drawer="bottom"] { top: auto !important; left: 0; right: 0; width: 100% !important; height: min(62%, 460px) !important; transform: translateY(104%); border-radius: 14px 14px 0 0; }
   .drawer-open { transform: none !important; visibility: visible; transition: transform .22s ease, visibility 0s; }
   .drawer-scrim { position: absolute; inset: 0; z-index: 39; background: rgba(5, 6, 8, .42); animation: fade .15s; }
+}
+/* Tablets and mid-size windows: the left panel of an app with panels on both sides slides in (see scanDrawers). */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .appbar-drawers { display: flex; gap: 2px; }
+  .as-drawer { position: absolute !important; top: 0; bottom: 0; left: 0; right: auto; z-index: 40; width: min(330px, 70vw) !important; min-width: 0 !important; max-width: none !important; height: auto !important; margin: 0 !important; background: var(--bg-1); box-shadow: var(--shadow); visibility: hidden; transform: translateX(-104%); transition: transform .22s ease, visibility 0s .22s; }
+  .as-drawer.drawer-open { transform: none !important; visibility: visible; transition: transform .22s ease, visibility 0s; }
+  .drawer-scrim { position: absolute; inset: 0; z-index: 39; background: rgba(5, 6, 8, .32); animation: fade .15s; }
+  /* Grids keep a column for the panel unless told otherwise. */
+  .se:has(> .as-drawer) { grid-template-columns: minmax(0, 1fr) 270px; }
+  .ln-ed:has(> .as-drawer) { grid-template-columns: minmax(0, 1fr) 300px; }
 }
 /* Phones on their side: every pixel of height counts. */
 @media (max-height: 500px) { :root { --appbar-h: 40px; } .statusbar { display: none; } }

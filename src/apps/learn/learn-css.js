@@ -372,6 +372,12 @@ export const CSS = `
   .ln-edside { display: none; }
   .ln-wrap { padding: 16px 16px 40px; }
 }
+/* Tablets and mid-size windows: the lesson tools stay beside the question and the lesson list slides in instead
+   (the shell marks it .as-drawer). */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .ln-ed .ln-edside { display: flex; }
+  .ln-ed:has(> .as-drawer) { grid-template-columns: minmax(0, 1fr) 280px; }
+}
 @container ln (max-width: 640px) {
   .ln-ed { grid-template-columns: minmax(0, 1fr); }
   .ln-ol { display: none; }

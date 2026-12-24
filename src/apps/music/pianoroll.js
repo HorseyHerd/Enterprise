@@ -7,15 +7,15 @@ import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById, homeNote } from './inst
 import { midiName, isBlack, inScale, snapToScale, keyName, diatonicChords, PROGRESSIONS, progressionChords, voiceChord, pc } from './theory.js';
 
 const CSS = `
-.pr { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
-.pr-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }
-.pr-head .select { width: auto; height: 28px; font-size: 12.5px; }
-.pr-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: text; }
-.pr-hint { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; text-align: right; }
-.pr-body { flex: 1; min-height: 0; position: relative; }
-.pr-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
-.pr .btn.rec-on { background: #e5484d; color: #fff; border-color: transparent; }
-.pr-oct { font: 600 11.5px var(--mono); color: var(--text-2); padding: 0 4px; white-space: nowrap; }
+.proll { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
+.proll-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }
+.proll-head .select { width: auto; height: 28px; font-size: 12.5px; }
+.proll-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: text; }
+.proll-hint { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; text-align: right; }
+.proll-body { flex: 1; min-height: 0; position: relative; }
+.proll-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.proll .btn.rec-on { background: #e5484d; color: #fff; border-color: transparent; }
+.proll-oct { font: 600 11.5px var(--mono); color: var(--text-2); padding: 0 4px; white-space: nowrap; }
 `;
 const KEYMAP = { a: 0, w: 1, s: 2, e: 3, d: 4, f: 5, t: 6, g: 7, y: 8, h: 9, u: 10, j: 11, k: 12, o: 13, l: 14, p: 15, ';': 16, "'": 17 };
 const LOW = 21, HIGH = 108, KW = 64, RH = 22, VH = 46;
@@ -46,8 +46,8 @@ export function createPianoRoll(api) {
   const clip = () => S()?.clips.find((c) => c.id === clipId) || null;
   const trackOf = (c) => S()?.tracks.find((t) => t.id === c?.track) || null;
 
-  const cv = h('canvas.pr-canvas'); const body = h('div.pr-body', cv); const head = h('div.pr-head');
-  const root = h('div.pr', { tabindex: 0 }, head, body);
+  const cv = h('canvas.proll-canvas'); const body = h('div.proll-body', cv); const head = h('div.proll-head');
+  const root = h('div.proll', { tabindex: 0 }, head, body);
   new ResizeObserver(() => draw()).observe(body);
 
   /* ---------- Geometry ---------- */
@@ -71,7 +71,7 @@ export function createPianoRoll(api) {
   function renderHead() {
     const c = clip(), t = trackOf(c); clear(head); if (!c || !t) return;
     const inst = instrumentById(t.instrument);
-    const title = h('div.pr-title', { title: 'Double-click to rename', ondblclick: async () => { const n = await ask({ title: 'Rename clip', value: c.name }); if (n?.trim()) { api.checkpoint('Rename clip'); c.name = n.trim(); api.changed(); renderHead(); } } }, icon(inst.icon, 15), h('span', c.name || 'Melody'));
+    const title = h('div.proll-title', { title: 'Double-click to rename', ondblclick: async () => { const n = await ask({ title: 'Rename clip', value: c.name }); if (n?.trim()) { api.checkpoint('Rename clip'); c.name = n.trim(); api.changed(); renderHead(); } } }, icon(inst.icon, 15), h('span', c.name || 'Melody'));
     const instSel = select({ title: 'Instrument for this track', value: inst.id, options: INSTRUMENT_GROUPS.map((g) => ({ group: g, options: INSTRUMENTS.filter((i) => i.group === g).map((i) => ({ value: i.id, label: i.name })) })), onChange: (v) => { api.setInstrument(t, v); renderHead(); root.focus({ preventScroll: true }); } });
     const lenSel = select({ title: 'How long this clip’s pattern is (it repeats if you stretch the clip)', value: String(c.beats / 4), options: [1, 2, 4, 8, 16, 32].map((b) => ({ value: String(b), label: `${b} bar${b > 1 ? 's' : ''}` })), onChange: (v) => { api.checkpoint('Clip length'); api.setLength(c, +v * 4, true); api.changed(); draw(); root.focus({ preventScroll: true }); } });
     const gridSel = select({ title: 'Notes snap to this grid', value: String(st.grid), options: GRIDS.map((g) => ({ value: String(g.v), label: g.label })), onChange: (v) => { st.grid = +v; draw(); root.focus({ preventScroll: true }); } });
@@ -80,9 +80,9 @@ export function createPianoRoll(api) {
     head.append(title, instSel, lenSel, gridSel,
       button({ icon: 'piano', label: 'Chords', size: 'sm', iconRight: 'chevron-down', title: 'Add chords from the song’s key', onClick: (e) => dropdown(e.currentTarget, chordMenu(), { minWidth: 270 }) }),
       button({ icon: 'wand-sparkles', label: 'Notes', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, notesMenu(), { minWidth: 260 }) }),
-      keysBtn, h('span.pr-oct', { title: 'Octave played by the computer keys (Z and X change it)' }, midiName(st.base)),
+      keysBtn, h('span.proll-oct', { title: 'Octave played by the computer keys (Z and X change it)' }, midiName(st.base)),
       recBtn, button({ icon: api.isPlaying() ? 'square' : 'play', size: 'sm', variant: 'ghost', title: 'Play this clip (Space plays the whole song)', onClick: () => { if (api.isPlaying()) api.stopPlay(); else api.playClip(c); setTimeout(renderHead, 50); } }),
-      h('div.pr-hint', 'Click to add a note · drag to move · drag its end to stretch · double-click to delete · Shift-drag to select'),
+      h('div.proll-hint', 'Click to add a note · drag to move · drag its end to stretch · double-click to delete · Shift-drag to select'),
       iconBtn('x', 'Close the piano roll', () => close(), { size: 'sm' }));
   }
 
