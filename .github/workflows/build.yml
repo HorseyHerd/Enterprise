@@ -156,7 +156,7 @@ jobs:
         run: |
           apk=$(ls dist/*.apk); bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$bt/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -E "^package:|sdkVersion|uses-permission:" "$RUNNER_TEMP/badging.txt"
+          grep -iE "^package:|sdkVersion|uses-permission:" "$RUNNER_TEMP/badging.txt"
           if grep -q "application-debuggable" "$RUNNER_TEMP/badging.txt"; then echo "::error::The APK must not be debuggable"; exit 1; fi
           "$bt/apksigner" verify --print-certs "$apk" | head -3
           unzip -l "$apk" | grep -q "assets/public/index.html" || { echo "::error::The web files are missing from the APK"; exit 1; }
