@@ -1,6 +1,7 @@
 // Phones and tablets: opens every app at phone, phone-held-sideways and tablet sizes with touch, and fails on errors,
 // on anything that sticks out past the edge of the screen, and when the phone controls don't work: the tab bar, the
-// Apps sheet, the ⋯ menu, side panels as drawers and the back button.
+// Apps sheet, the ⋯ menu, side panels as drawers and the back button. Music is also played with real finger gestures
+// (swipes, taps, long presses, pinches): a swipe scrolls and never moves a clip or adds a note.
 // With --web it also checks the web app made by `node tools/build-web.mjs` (run that first): it installs (manifest,
 // icons, offline copy), opens offline, and runs without the desktop service.
 // Usage: node tools/test-mobile.mjs [--apps home,ai,...] [--sizes phone,sideways,tablet] [--web] [--shots dir]
@@ -33,6 +34,75 @@ const IGNORE = /favicon|net::ERR_|Failed to load resource|11434|1234/;
 
 const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'] });
 const srv = await startServer({ port: 0, injectToken: true, log: () => { } });
+
+/** Real finger input (pointerType "touch", native scrolling, touch-action applies), sent the way a touch screen sends it. */
+async function fingers(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i, radiusX: 4, radiusY: 4, force: 1 })) });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const move = async (from, to, steps, ms) => { for (let i = 1; i <= steps; i++) { await send('touchMove', from.map(([x, y], k) => [x + (to[k][0] - x) * i / steps, y + (to[k][1] - y) * i / steps])); await wait(ms / steps); } };
+  return {
+    async tap(x, y) { await send('touchStart', [[x, y]]); await wait(40); await send('touchEnd', []); await wait(60); },
+    async doubleTap(x, y) { await this.tap(x, y); await wait(90); await this.tap(x, y); },
+    async press(x, y, ms = 800) { await send('touchStart', [[x, y]]); await wait(ms); await send('touchEnd', []); await wait(80); },
+    async swipe(x0, y0, x1, y1, { hold = 0 } = {}) { await send('touchStart', [[x0, y0]]); if (hold) await wait(hold); await move([[x0, y0]], [[x1, y1]], 12, 250); await send('touchEnd', []); await wait(80); },
+    async pinch(cx, cy, d0, d1) { const a = [[cx - d0 / 2, cy], [cx + d0 / 2, cy]]; await send('touchStart', a); await move(a, [[cx - d1 / 2, cy], [cx + d1 / 2, cy]], 10, 250); await send('touchEnd', []); await wait(80); },
+  };
+}
+
+/** Music with fingers: the gestures people use on a phone (and the layouts on the other sizes). */
+async function musicChecks(page, size) {
+  const T = await fingers(page); const wait = (ms) => page.waitForTimeout(ms);
+  const box = (sel) => page.evaluate((sel) => { const e = [...document.querySelectorAll('.app-view.active ' + sel)].find((x) => x.getBoundingClientRect().width > 0); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; }, sel);
+  const song = () => page.evaluate(async () => { const { project } = await import('./src/core/project.js'); const st = project.data('audio', () => ({})); return JSON.parse(JSON.stringify(st.sessions.find((x) => x.id === st.active))); });
+  const dock = () => page.evaluate(() => { const d = document.querySelector('.app-view.active .au-dock'); return d.style.display === 'none' ? 0 : Math.round(d.getBoundingClientRect().height); });
+  const room = () => page.evaluate(() => { const v = document.querySelector('.app-view.active'); return v.querySelector('.au').clientHeight - v.querySelector('.au-toolbar').offsetHeight; });
+  const sel = () => page.evaluate(() => document.querySelector('.app-view.active .au-clip.sel')?.dataset.clip || null);
+  const back = () => page.evaluate(async () => (await import('./src/core/device.js')).device.back());
+  await page.evaluate(() => { location.hash = 'audio'; }); await wait(1000);
+  await page.evaluate(() => [...document.querySelectorAll('.app-view.active .au-empty button')].find((b) => /Song starter/.test(b.textContent))?.click()); await wait(500);
+  await page.evaluate(() => [...document.querySelectorAll('.modal button')].find((b) => /Create song/.test(b.textContent))?.click()); await wait(4000);
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  const S = await song(); const ch = S.clips.find((c) => c.type === 'notes');
+  check(!!ch, `${size} music: the song starter makes a song`); if (!ch) return;
+  const wide = page.viewportSize().width > 760; // tablets keep the computer's toolbar, which may take two rows
+  const tb = await box('.au-toolbar'); check(tb.h <= (wide ? 90 : 56), `${size} music: the toolbar is ${wide ? 'at most two rows' : 'one row'} (${Math.round(tb.h)}px)`);
+  const sc = await box('.au-scroll'); check(sc.h > 150 && sc.w >= 250, `${size} music: the tracks have room (${Math.round(sc.w)}×${Math.round(sc.h)})`);
+  if (size === 'tablet') { check(await page.locator('.app-view.active .au-side.as-drawer').count() === 1, 'tablet music: the track settings slide in instead of taking room'); return; }
+  let cb = await box(`.au-clip[data-clip="${ch.id}"]`); const lane = (x) => Math.max(cb.l, sc.l) + x;
+  await T.swipe(Math.min(cb.r, sc.r) - 20, cb.y, lane(20), cb.y); await wait(600);
+  const left = await page.evaluate(() => document.querySelector('.app-view.active .au-scroll').scrollLeft);
+  check(left > 50 && (await song()).clips.find((c) => c.id === ch.id).start === ch.start && !(await sel()), `${size} music: a swipe across a clip scrolls and leaves the clip where it was`);
+  await page.evaluate(() => { document.querySelector('.app-view.active .au-scroll').scrollLeft = 0; }); await wait(200);
+  cb = await box(`.au-clip[data-clip="${ch.id}"]`); await T.tap(lane(40), cb.y); await wait(400);
+  check((await sel()) === ch.id && !!(await box('.au-clipbar.on')), `${size} music: tapping a clip selects it and shows its buttons`);
+  await T.swipe(lane(40), cb.y, lane(170), cb.y); const moved = (await song()).clips.find((c) => c.id === ch.id).start;
+  check(moved > ch.start, `${size} music: a selected clip drags to a new time`);
+  await page.locator('.appbar-undo, .appbar button[aria-label="Undo"]').first().click(); await wait(300);
+  check((await song()).clips.find((c) => c.id === ch.id).start === ch.start, `${size} music: Undo in the app bar puts the clip back`);
+  await page.locator('.app-view.active .au-clipbar button[aria-label="Done"]').click().catch(() => { }); await wait(300);
+  const beat = S.clips.find((c) => c.type !== 'notes'); const bb = await box(`.au-clip[data-clip="${beat.id}"]`);
+  await T.press(Math.max(bb.l, sc.l) + 40, bb.y, 800); await wait(300);
+  check(await page.locator('.menu-sheet, .menu').count() > 0 && (await song()).clips.find((c) => c.id === beat.id).start === beat.start, `${size} music: holding a clip opens its menu and does not move it`);
+  await back(); await wait(300);
+  if (await page.locator('.app-view.active .au-clipbar.on').count()) { await page.locator('.app-view.active .au-clipbar button[aria-label="Done"]').click(); await wait(300); }
+  await T.pinch(sc.x, Math.min((await box('.au-lanes')).b, sc.b) - 20, 60, 200); await wait(500);
+  check(await page.evaluate(() => document.querySelector('.app-view.active .au-lanes').getBoundingClientRect().width) > 2500, `${size} music: two fingers on the tracks zoom in`);
+  await page.evaluate(() => { const v = document.querySelector('.app-view.active'); v.querySelector('.au-scroll').scrollLeft = 0; }); await wait(300);
+  cb = await box(`.au-clip[data-clip="${ch.id}"]`); await T.doubleTap(lane(40), cb.y); await wait(800);
+  const d = await dock(), R = await room();
+  check(d > 0 && (size === 'sideways' ? d >= R - 2 : d / R > 0.5 && d / R < 0.75), `${size} music: double-tapping a clip opens the piano roll (${d} of ${R}px)`);
+  const grip = await box('.au-grip'); check(grip?.h >= 20, `${size} music: the piano roll's handle is easy to grab (${grip && Math.round(grip.h)}px)`);
+  if (size === 'phone') { await T.swipe(grip.x, grip.y, grip.x, grip.y - 120); check((await dock()) > d + 90, 'phone music: dragging the handle up makes the piano roll taller'); }
+  const cv = await box('.proll-canvas'); const notes = async () => (await song()).clips.find((c) => c.id === ch.id).notes.length; const n0 = await notes();
+  await T.swipe(cv.x + 40, cv.t + cv.h * 0.55, cv.x + 40, cv.t + cv.h * 0.3); await T.swipe(cv.x + 120, cv.t + cv.h * 0.45, cv.x - 60, cv.t + cv.h * 0.45); await wait(700);
+  await T.pinch(cv.x + 30, cv.t + cv.h * 0.45, 60, 200); await wait(300);
+  check((await notes()) === n0, `${size} music: swiping and pinching the piano roll add no notes`);
+  for (let i = 0; i < 4; i++) await T.swipe(cv.x - 30, cv.t + cv.h * 0.3, cv.x - 30, cv.t + cv.h * 0.85); // up to the high notes, where the chords aren't
+  await wait(900); await T.tap(cv.x + 30, cv.t + cv.h * 0.4); await wait(300);
+  check((await notes()) === n0 + 1, `${size} music: tapping an empty spot in the piano roll adds a note`);
+  check(await back() && (await dock()) === 0, `${size} music: Back closes the piano roll`);
+}
 
 /** Elements of the open app that reach past the screen's sides without being inside something that scrolls or clips. */
 const overflowing = () => {
@@ -109,6 +179,7 @@ for (const size of SIZES) {
     check(closedDrawer && !(await page.locator('.app-view.active .drawer-open').count()), 'phone: Back closes the drawer');
     check(await back() === false, 'phone: with nothing open, Back is left to the app (Home, then leaving)');
   }
+  if (APPS.includes('audio')) await musicChecks(page, size);
   if (size === 'tablet') {
     await page.evaluate(() => { location.hash = '3d'; }); await page.waitForTimeout(1500);
     const r = await page.evaluate(() => {

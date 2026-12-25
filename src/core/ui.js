@@ -164,11 +164,11 @@ function showMenuSheet(items, { onClose, title } = {}) {
   closeMenus();
   const sheet = h('div.menu.menu-sheet', { role: 'menu', tabindex: -1 });
   // A tap on the dimmed backdrop only closes the sheet: it closes on click, so the tap never reaches what is underneath.
-  const backdrop = h('div.menu-sheet-backdrop', { onclick: (e) => { if (e.target === backdrop) { e.stopPropagation(); closeMenus(); } } }, sheet);
+  const backdrop = h('div.menu-sheet-backdrop', { onclick: (e) => { if (e.target === backdrop && !strayClick(e)) { e.stopPropagation(); closeMenus(); } } }, sheet);
   const trail = [];
   const render = (list, heading) => {
     clear(sheet);
-    if (trail.length) sheet.append(h('div.menu-item.menu-back', { role: 'menuitem', tabindex: -1, onclick: (e) => { e.stopPropagation(); const prev = trail.pop(); render(prev.list, prev.heading); } }, h('span.menu-check', icon('chevron-left', 16)), h('span.menu-label', heading)));
+    if (trail.length) sheet.append(h('div.menu-item.menu-back', { role: 'menuitem', tabindex: -1, onclick: (e) => { e.stopPropagation(); if (strayClick(e)) return; const prev = trail.pop(); render(prev.list, prev.heading); } }, h('span.menu-check', icon('chevron-left', 16)), h('span.menu-label', heading)));
     else if (heading) sheet.append(h('div.menu-header', heading));
     for (const it of list) {
       if (!it) continue;
@@ -176,7 +176,7 @@ function showMenuSheet(items, { onClose, title } = {}) {
       if (it.header) { sheet.append(h('div.menu-header', it.header)); continue; }
       const row = menuRow(it);
       row.addEventListener('click', (e) => {
-        e.stopPropagation(); if (it.disabled) return;
+        e.stopPropagation(); if (it.disabled || strayClick(e)) return;
         if (it.submenu) { trail.push({ list, heading }); render(typeof it.submenu === 'function' ? it.submenu() : it.submenu, it.label); sheet.scrollTop = 0; return; }
         closeMenus(); onClose?.(); it.onClick?.(e);
       });
@@ -211,7 +211,7 @@ export function showMenu(x, y, items, { parent = null, minWidth = 200, onClose, 
       showMenu(r.right - 4, r.top - 5, typeof it.submenu === 'function' ? it.submenu() : it.submenu, { parent: el, minWidth: it.subWidth || 180 });
     };
     row.addEventListener('mouseenter', () => { setActive(rows.indexOf(row)); if (it.submenu) openSub(); else { const idx = openMenus.indexOf(el); openMenus.slice(idx + 1).forEach((m) => m.remove()); openMenus.length = idx + 1; } });
-    row.addEventListener('click', (e) => { e.stopPropagation(); if (it.disabled) return; if (it.submenu) { openSub(); return; } closeMenus(); onClose?.(); it.onClick?.(e); });
+    row.addEventListener('click', (e) => { e.stopPropagation(); if (it.disabled || strayClick(e)) return; if (it.submenu) { openSub(); return; } closeMenus(); onClose?.(); it.onClick?.(e); });
     row._it = it; row._openSub = openSub; rows.push(row); el.appendChild(row);
   }
   const setActive = (i) => { rows.forEach((r, j) => r.classList.toggle('active', j === i)); active = i; };
@@ -239,7 +239,11 @@ export function dropdown(anchor, items, opts = {}) {
   const r = anchor.getBoundingClientRect();
   return showMenu(opts.alignRight ? r.right - (opts.minWidth || 200) : r.left, r.bottom + 4, items, opts);
 }
-document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu, .menu-sheet-backdrop')) closeMenus(); }, true);
+let downInMenu = false;
+document.addEventListener('pointerdown', (e) => { downInMenu = !!e.target.closest?.('.menu, .menu-sheet-backdrop'); if (!downInMenu) closeMenus(); }, true);
+/** A click from a press that began before the menu opened (lifting the finger after a long press opened it, say)
+    neither chooses an item nor closes the menu. Keyboard and scripted clicks (detail 0) always count. */
+function strayClick(e) { return e.detail > 0 && !downInMenu; }
 window.addEventListener('blur', closeMenus);
 // A phone keyboard or a browser bar coming and going changes only the height: menus stay open for that.
 let menuW = innerWidth;

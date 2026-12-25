@@ -367,6 +367,7 @@ html.is-ios.is-standalone[data-theme="light"] body::after { content: ""; positio
   .appbar-drawers { display: flex; gap: 2px; }
   .as-drawer { position: absolute !important; top: 0; bottom: 0; left: 0; right: auto; z-index: 40; width: min(330px, 70vw) !important; min-width: 0 !important; max-width: none !important; height: auto !important; margin: 0 !important; background: var(--bg-1); box-shadow: var(--shadow); visibility: hidden; transform: translateX(-104%); transition: transform .22s ease, visibility 0s .22s; }
   .as-drawer.drawer-open { transform: none !important; visibility: visible; transition: transform .22s ease, visibility 0s; }
+  .as-drawer.as-drawer-right { left: auto; right: 0; transform: translateX(104%); }
   .drawer-scrim { position: absolute; inset: 0; z-index: 39; background: rgba(5, 6, 8, .32); animation: fade .15s; }
   /* Grids keep a column for the panel unless told otherwise. */
   .se:has(> .as-drawer) { grid-template-columns: minmax(0, 1fr) 270px; }

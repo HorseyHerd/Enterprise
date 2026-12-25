@@ -2,20 +2,36 @@
 // the computer keyboard or a MIDI keyboard, and record what you play.
 import { h, clear, clamp, mod, isTyping, injectCSS, drag } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
-import { button, iconBtn, select, dropdown, contextMenu, ask } from '../../core/ui.js';
+import { button, iconBtn, select, dropdown, contextMenu, showMenu, ask } from '../../core/ui.js';
 import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById, homeNote } from './instruments.js';
 import { midiName, isBlack, inScale, snapToScale, keyName, diatonicChords, PROGRESSIONS, progressionChords, voiceChord, pc } from './theory.js';
 
 const CSS = `
 .proll { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
-.proll-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }
+.proll-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; }
+.proll-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .proll-head .select { width: auto; height: 28px; font-size: 12.5px; }
 .proll-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: text; }
 .proll-hint { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; text-align: right; }
 .proll-body { flex: 1; min-height: 0; position: relative; }
-.proll-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.proll-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; -webkit-user-select: none; user-select: none; }
 .proll .btn.rec-on { background: #e5484d; color: #fff; border-color: transparent; }
 .proll-oct { font: 600 11.5px var(--mono); color: var(--text-2); padding: 0 4px; white-space: nowrap; }
+.proll-touch { display: none !important; }
+.is-touch .proll-hint { display: none; }
+.is-touch .proll-touch { display: inline-flex !important; }
+.is-touch .proll-keys { display: none !important; }
+/* Phones and phones on their side: one row of tools that scrolls sideways; close stays in reach. */
+@media (max-width: 760px), (max-height: 500px) {
+  .proll-head { padding: 4px 6px; gap: 4px; }
+  .proll-tools { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .proll-tools::-webkit-scrollbar { display: none; }
+  .proll-tools > * { flex-shrink: 0; }
+  .proll-hint { display: none; }
+  .proll-title { max-width: 130px; }
+  /* What a phone needs most comes first: record and play, then chords and note tools, then the settings. */
+  .proll-tools > * { order: 5; } .proll-tools > .proll-title { order: 0; } .proll-tools > .proll-o1 { order: 1; } .proll-tools > .proll-o3 { order: 3; }
+}
 `;
 const KEYMAP = { a: 0, w: 1, s: 2, e: 3, d: 4, f: 5, t: 6, g: 7, y: 8, h: 9, u: 10, j: 11, k: 12, o: 13, l: 14, p: 15, ';': 16, "'": 17 };
 const LOW = 21, HIGH = 108, KW = 64, RH = 22, VH = 46;
@@ -39,7 +55,9 @@ export function chordPattern(notes, t0, beats, rhythm = 'block') {
 
 export function createPianoRoll(api) {
   injectCSS('music-roll', CSS);
-  const st = { rowH: 13, beatW: 44, sx: 0, sy: 0, grid: 0.25, len: 1, cursor: 0, rhythm: 'block', sevenths: false, typing: true, base: 60, lock: false, recording: false };
+  // Fingers need taller rows than a mouse does.
+  const coarse = matchMedia('(pointer: coarse)');
+  const st = { rowH: coarse.matches ? 20 : 13, beatW: 44, sx: 0, sy: 0, grid: 0.25, len: 1, cursor: 0, rhythm: 'block', sevenths: false, typing: true, base: 60, lock: false, recording: false, selectMode: false };
   let clipId = null, band = null, dpr = 1, cw = 0, ch = 0, playBeat = null, clipboard = [];
   const sel = new Set(), held = new Map();
   const S = () => api.session();
@@ -59,11 +77,14 @@ export function createPianoRoll(api) {
   const pruneSel = () => { const all = new Set(notes()); for (const n of [...sel]) if (!all.has(n)) sel.delete(n); };
   const targets = () => (sel.size ? [...sel] : notes());
 
-  function noteAt(x, y) {
-    const b = fromX(x), m = fromY(y); const ns = notes();
-    for (let i = ns.length - 1; i >= 0; i--) { const n = ns[i]; if (n.p === m && b >= n.t && b <= n.t + n.d + 4 / st.beatW) return n; }
-    return null;
+  /** The note under a point. tol (pixels) also finds a note a fingertip almost covered. */
+  function noteAt(x, y, tol = 0) {
+    const ns = notes();
+    const hit = (yy, tx) => { const b = fromX(x), m = fromY(yy); for (let i = ns.length - 1; i >= 0; i--) { const n = ns[i]; if (n.p === m && b >= n.t - tx / st.beatW && b <= n.t + n.d + (4 + tx) / st.beatW) return n; } return null; };
+    return hit(y, 0) || (tol ? hit(y, tol) || hit(y - tol, tol) || hit(y + tol, tol) : null);
   }
+  /** Where dragging stretches a note instead of moving it: its last few pixels, more of it for a finger. */
+  const stretchZone = (n, touch) => { const w = n.d * st.beatW; if (w <= (touch ? 24 : 10)) return Infinity; return toX(n.t + n.d) - (touch ? clamp(w * 0.34, 8, 22) : 7); };
   const edit = (label, fn) => { api.checkpoint(label); fn(); pruneSel(); api.changed(); draw(); };
   const ensureLength = (beats) => { const c = clip(); if (!c || beats <= c.beats) return; const nb = Math.ceil(beats / 4) * 4; api.setLength(c, nb); };
 
@@ -76,14 +97,20 @@ export function createPianoRoll(api) {
     const lenSel = select({ title: 'How long this clip’s pattern is (it repeats if you stretch the clip)', value: String(c.beats / 4), options: [1, 2, 4, 8, 16, 32].map((b) => ({ value: String(b), label: `${b} bar${b > 1 ? 's' : ''}` })), onChange: (v) => { api.checkpoint('Clip length'); api.setLength(c, +v * 4, true); api.changed(); draw(); root.focus({ preventScroll: true }); } });
     const gridSel = select({ title: 'Notes snap to this grid', value: String(st.grid), options: GRIDS.map((g) => ({ value: String(g.v), label: g.label })), onChange: (v) => { st.grid = +v; draw(); root.focus({ preventScroll: true }); } });
     const recBtn = button({ icon: 'circle-dot', label: st.recording ? 'Stop recording' : 'Record notes', size: 'sm', cls: st.recording ? 'rec-on' : '', title: 'Record what you play on the computer keys or a MIDI keyboard (R)', onClick: () => toggleRecord() });
-    const keysBtn = button({ icon: 'keyboard-music', size: 'sm', variant: st.typing ? 'subtle' : 'ghost', active: st.typing, title: 'Play with your computer keys: A S D F G H J K are white keys, W E T Y U O P are black keys, Z and X change octave', onClick: () => { st.typing = !st.typing; renderHead(); root.focus({ preventScroll: true }); } });
-    head.append(title, instSel, lenSel, gridSel,
-      button({ icon: 'piano', label: 'Chords', size: 'sm', iconRight: 'chevron-down', title: 'Add chords from the song’s key', onClick: (e) => dropdown(e.currentTarget, chordMenu(), { minWidth: 270 }) }),
-      button({ icon: 'wand-sparkles', label: 'Notes', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, notesMenu(), { minWidth: 260 }) }),
-      keysBtn, h('span.proll-oct', { title: 'Octave played by the computer keys (Z and X change it)' }, midiName(st.base)),
-      recBtn, button({ icon: api.isPlaying() ? 'square' : 'play', size: 'sm', variant: 'ghost', title: 'Play this clip (Space plays the whole song)', onClick: () => { if (api.isPlaying()) api.stopPlay(); else api.playClip(c); setTimeout(renderHead, 50); } }),
-      h('div.proll-hint', 'Click to add a note · drag to move · drag its end to stretch · double-click to delete · Shift-drag to select'),
-      iconBtn('x', 'Close the piano roll', () => close(), { size: 'sm' }));
+    const keysBtn = button({ icon: 'keyboard-music', size: 'sm', cls: 'proll-keys', variant: st.typing ? 'subtle' : 'ghost', active: st.typing, title: 'Play with your computer keys: A S D F G H J K are white keys, W E T Y U O P are black keys, Z and X change octave', onClick: () => { st.typing = !st.typing; renderHead(); root.focus({ preventScroll: true }); } });
+    // On a touch screen one finger scrolls; this turns a drag on empty space into a selection box instead.
+    const selBtn = button({ icon: 'square-dashed-mouse-pointer', label: 'Select', size: 'sm', cls: 'proll-touch proll-o3', variant: st.selectMode ? 'subtle' : 'ghost', active: st.selectMode, title: 'Drag across notes to select them (tap it again to go back to adding notes)', onClick: () => { st.selectMode = !st.selectMode; renderHead(); } });
+    recBtn.classList.add('proll-o1');
+    const tools = h('div.proll-tools', title, instSel, lenSel, gridSel,
+      button({ icon: 'piano', label: 'Chords', size: 'sm', iconRight: 'chevron-down', cls: 'proll-o3', title: 'Add chords from the song’s key', onClick: (e) => dropdown(e.currentTarget, chordMenu(), { minWidth: 270 }) }),
+      button({ icon: 'wand-sparkles', label: 'Notes', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', cls: 'proll-o3', onClick: (e) => dropdown(e.currentTarget, notesMenu(), { minWidth: 260 }) }),
+      selBtn, keysBtn, h('span.proll-oct.proll-keys', { title: 'Octave played by the computer keys (Z and X change it)' }, midiName(st.base)),
+      recBtn, button({ icon: api.isPlaying() ? 'square' : 'play', size: 'sm', variant: 'ghost', cls: 'proll-o1', title: 'Play this clip (Space plays the whole song)', onClick: () => { if (api.isPlaying()) api.stopPlay(); else api.playClip(c); setTimeout(renderHead, 50); } }),
+      h('div.proll-hint', coarse.matches ? 'Tap to add a note · drag a note to move it · drag its end to stretch · swipe to scroll · pinch to zoom · hold for more'
+        : 'Click to add a note · drag to move · drag its end to stretch · double-click to delete · Shift-drag to select'));
+    head.append(tools);
+    if (api.toggleSize) head.append(iconBtn(api.isBig?.() ? 'minimize-2' : 'maximize-2', api.isBig?.() ? 'Make the piano roll smaller' : 'Make the piano roll fill the screen', () => { api.toggleSize(); renderHead(); }, { size: 'sm' }));
+    head.append(iconBtn('x', 'Close the piano roll', () => close(), { size: 'sm' }));
   }
 
   /* ---------- Chords ---------- */
@@ -150,7 +177,47 @@ export function createPianoRoll(api) {
   }
 
   /* ---------- Pointer ---------- */
+  // Mouse and pen: click adds a note, drag moves it (or stretches it from its end), double-click deletes,
+  // Shift-drag selects, the wheel scrolls and Ctrl + wheel zooms. Fingers are handled further down.
+  let lastType = 'mouse', menuAt = 0;
+  const previewNote = (c, p, v, ms) => { const t = trackOf(c); if (!t) return () => { }; const pv = api.preview(t.id, p, v); let done = false; const stop = () => { if (!done) { done = true; pv?.stop?.(api.now()); } }; setTimeout(stop, ms); return stop; };
+  /** Adds a note under the pointer, as long as the note added or stretched last. */
+  function addNote(x, y) {
+    const c = clip(); if (!c) return null;
+    let m = fromY(y); if (st.lock) m = snapToScale(m, api.key());
+    const t = Math.max(0, floorB(fromX(x))); const nn = { p: clamp(m, LOW, HIGH), t, d: st.len, v: 0.8 };
+    api.checkpoint('Add note'); c.notes.push(nn); sel.clear(); sel.add(nn); st.cursor = t + st.len;
+    return { n: nn, stop: previewNote(c, nn.p, 0.8, 400) };
+  }
+  /** Moves a note and the others selected with it (or stretches them when `resize`). */
+  function noteDrag(c, n, x, y, resize, copy) {
+    const group = [...sel].map((s) => ({ s, t: s.t, p: s.p, d: s.d })), g0 = group.find((o) => o.s === n);
+    let moved = false, lastP = n.p; const b0 = fromX(x), m0 = fromY(y);
+    return {
+      move(px, py) {
+        if (!moved) { api.checkpoint(resize ? 'Stretch notes' : 'Move notes'); moved = true; if (copy && !resize) for (const o of group) c.notes.push({ ...o.s }); }
+        const db = fromX(px) - b0;
+        if (resize) { const end = Math.max(g0.t + (st.grid || 0.0625), snapB(g0.t + g0.d + db)); const dd = end - (g0.t + g0.d); for (const o of group) o.s.d = Math.max(st.grid || 0.0625, o.d + dd); st.len = n.d; }
+        else {
+          const dt = Math.max(-Math.min(...group.map((o) => o.t)), snapB(g0.t + db) - g0.t), dm = fromY(py) - m0;
+          for (const o of group) { o.s.t = o.t + dt; o.s.p = clamp(o.p + dm, LOW, HIGH); if (st.lock) o.s.p = snapToScale(o.s.p, api.key()); }
+          if (n.p !== lastP) { lastP = n.p; previewNote(c, n.p, n.v, 180); }
+        }
+        draw();
+      },
+      end() { if (moved) { ensureLength(Math.max(...group.map((o) => o.s.t + o.s.d))); api.changed(); } draw(); },
+    };
+  }
+  function startBand(x, y) { band = { x0: x, y0: y, x1: x, y1: y }; draw(); }
+  function endBand() {
+    if (!band) return;
+    const bx0 = fromX(Math.min(band.x0, band.x1)), bx1 = fromX(Math.max(band.x0, band.x1)), m1 = fromY(Math.min(band.y0, band.y1)), m0 = fromY(Math.max(band.y0, band.y1));
+    for (const nn of notes()) if (nn.p >= m0 && nn.p <= m1 && nn.t + nn.d >= bx0 && nn.t <= bx1) sel.add(nn);
+    band = null; draw();
+  }
   cv.addEventListener('pointerdown', (e) => {
+    lastType = e.pointerType;
+    if (e.pointerType === 'touch') { touchDown(e); return; }
     if (e.button !== 0) return; root.focus({ preventScroll: true });
     const c = clip(); if (!c) return; const { x, y } = local(e);
     if (x < KW && y > RH && y < ch - VH) { // on-screen keyboard
@@ -166,61 +233,54 @@ export function createPianoRoll(api) {
     if (n) {
       if (e.shiftKey) { sel.has(n) ? sel.delete(n) : sel.add(n); draw(); return; }
       if (!sel.has(n)) { sel.clear(); sel.add(n); }
-      const resize = x > toX(n.t + n.d) - 7 && n.d * st.beatW > 10;
-      const group = [...sel].map((s) => ({ s, t: s.t, p: s.p, d: s.d })), g0 = group.find((o) => o.s === n);
-      const pv = api.preview(trackOf(c).id, n.p, n.v); setTimeout(() => pv?.stop?.(api.now()), 220);
-      let moved = false, lastP = n.p; const b0 = fromX(x), m0 = fromY(y);
-      drag(e, (dx, dy, ev) => {
-        if (!moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-        if (!moved) { api.checkpoint(resize ? 'Stretch notes' : 'Move notes'); moved = true; if (e.altKey && !resize) for (const o of group) c.notes.push({ ...o.s }); }
-        const p = local(ev); const db = fromX(p.x) - b0;
-        if (resize) { const end = Math.max(g0.t + (st.grid || 0.0625), snapB(g0.t + g0.d + db)); const dd = end - (g0.t + g0.d); for (const o of group) o.s.d = Math.max(st.grid || 0.0625, o.d + dd); st.len = n.d; }
-        else {
-          const dt = Math.max(-Math.min(...group.map((o) => o.t)), snapB(g0.t + db) - g0.t), dm = fromY(p.y) - m0;
-          for (const o of group) { o.s.t = o.t + dt; o.s.p = clamp(o.p + dm, LOW, HIGH); if (st.lock) o.s.p = snapToScale(o.s.p, api.key()); }
-          if (n.p !== lastP) { lastP = n.p; const h2 = api.preview(trackOf(c).id, n.p, n.v); setTimeout(() => h2?.stop?.(api.now()), 180); }
-        }
-        draw();
-      }, () => { if (moved) { ensureLength(Math.max(...group.map((o) => o.s.t + o.s.d))); api.changed(); } draw(); });
+      previewNote(c, n.p, n.v, 220);
+      const d = noteDrag(c, n, x, y, x > stretchZone(n, false), e.altKey); let started = false;
+      drag(e, (dx, dy, ev) => { if (!started && Math.abs(dx) < 3 && Math.abs(dy) < 3) return; started = true; const p = local(ev); d.move(p.x, p.y); }, () => d.end());
       return;
     }
-    if (e.shiftKey) { // rubber-band selection
-      const a = { x, y }; band = { x0: x, y0: y, x1: x, y1: y };
-      drag(e, (dx, dy) => { band.x1 = a.x + dx; band.y1 = a.y + dy; draw(); }, () => {
-        const bx0 = fromX(Math.min(band.x0, band.x1)), bx1 = fromX(Math.max(band.x0, band.x1)), m1 = fromY(Math.min(band.y0, band.y1)), m0 = fromY(Math.max(band.y0, band.y1));
-        for (const nn of notes()) if (nn.p >= m0 && nn.p <= m1 && nn.t + nn.d >= bx0 && nn.t <= bx1) sel.add(nn); band = null; draw();
-      });
-      return;
-    }
+    if (e.shiftKey) { startBand(x, y); drag(e, (dx, dy) => { band.x1 = x + dx; band.y1 = y + dy; draw(); }, () => endBand()); return; } // rubber-band selection
     // Draw a new note; dragging sets its length.
-    let m = fromY(y); if (st.lock) m = snapToScale(m, api.key());
-    const t = Math.max(0, floorB(fromX(x))); const nn = { p: clamp(m, LOW, HIGH), t, d: st.len, v: 0.8 };
-    api.checkpoint('Add note'); c.notes.push(nn); sel.clear(); sel.add(nn); st.cursor = t + st.len;
-    const pv = api.preview(trackOf(c).id, nn.p, 0.8); let stopped = false; const stopPv = () => { if (!stopped) { stopped = true; pv?.stop?.(api.now()); } }; setTimeout(stopPv, 400);
-    drag(e, (dx, dy, ev) => { const p = local(ev); const end = Math.max(t + (st.grid || 0.0625), snapB(fromX(p.x))); if (Math.abs(dx) > 3) { nn.d = end - t; st.len = nn.d; } draw(); }, () => { stopPv(); st.cursor = nn.t + nn.d; ensureLength(nn.t + nn.d); api.changed(); draw(); });
+    const made = addNote(x, y); if (!made) return; const nn = made.n, t = nn.t;
+    drag(e, (dx, dy, ev) => { const p = local(ev); const end = Math.max(t + (st.grid || 0.0625), snapB(fromX(p.x))); if (Math.abs(dx) > 3) { nn.d = end - t; st.len = nn.d; } draw(); }, () => { made.stop(); st.cursor = nn.t + nn.d; ensureLength(nn.t + nn.d); api.changed(); draw(); });
     draw();
   });
-  cv.addEventListener('dblclick', (e) => { const { x, y } = local(e); const n = noteAt(x, y); if (!n) return; sel.delete(n); edit('Delete note', () => { const c = clip(); c.notes = c.notes.filter((o) => o !== n); }); });
-  cv.addEventListener('contextmenu', (e) => {
-    const { x, y } = local(e); const n = noteAt(x, y); const at = Math.max(0, floorB(fromX(x)));
-    if (n) { if (!sel.has(n)) { sel.clear(); sel.add(n); draw(); } contextMenu(e, [
-      { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: duplicateSel }, { label: 'Copy', icon: 'copy', shortcut: 'Ctrl+C', onClick: copySel },
-      { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSel },
-      { label: 'Loudness', icon: 'volume-2', submenu: [['Soft', 0.45], ['Medium', 0.7], ['Loud', 0.95]].map(([l, v]) => ({ label: l, onClick: () => edit('Note loudness', () => { for (const s of sel) s.v = v; }) })) },
-      { label: 'Transpose', icon: 'arrow-up-down', submenu: [[1, 'Up a half step'], [-1, 'Down a half step'], [12, 'Up an octave'], [-12, 'Down an octave']].map(([d, l]) => ({ label: l, onClick: () => transpose(d) })) },
-      '-', { label: 'Delete', icon: 'trash-2', danger: true, shortcut: 'Del', onClick: deleteSel }]); return; }
+  cv.addEventListener('dblclick', (e) => { if (lastType === 'touch') return; const { x, y } = local(e); const n = noteAt(x, y); if (!n) return; sel.delete(n); edit('Delete note', () => { const c = clip(); c.notes = c.notes.filter((o) => o !== n); }); });
+  /** The menu for a note (or the selected notes), or for an empty spot. */
+  function openMenu(cx, cy, x, y, n) {
+    const at = Math.max(0, floorB(fromX(x))); const touch = lastType === 'touch';
+    if (n) {
+      if (!sel.has(n)) { sel.clear(); sel.add(n); draw(); }
+      showMenu(cx, cy, [
+        { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: duplicateSel }, { label: 'Copy', icon: 'copy', shortcut: 'Ctrl+C', onClick: copySel },
+        touch && { label: st.selectMode ? 'Stop selecting' : 'Select more notes', icon: 'square-dashed-mouse-pointer', onClick: () => { st.selectMode = !st.selectMode; renderHead(); } },
+        { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSel },
+        { label: 'Loudness', icon: 'volume-2', submenu: [['Soft', 0.45], ['Medium', 0.7], ['Loud', 0.95]].map(([l, v]) => ({ label: l, onClick: () => edit('Note loudness', () => { for (const s of sel) s.v = v; }) })) },
+        { label: 'Transpose', icon: 'arrow-up-down', submenu: [[1, 'Up a half step'], [-1, 'Down a half step'], [12, 'Up an octave'], [-12, 'Down an octave']].map(([d, l]) => ({ label: l, onClick: () => transpose(d) })) },
+        '-', { label: sel.size > 1 ? `Delete ${sel.size} notes` : 'Delete', icon: 'trash-2', danger: true, shortcut: 'Del', onClick: deleteSel }]);
+      return;
+    }
     const k = api.key();
-    contextMenu(e, [{ label: 'Paste here', icon: 'clipboard', disabled: !clipboard.length, onClick: () => paste(at) },
+    showMenu(cx, cy, [{ label: 'Paste here', icon: 'clipboard', disabled: !clipboard.length, onClick: () => paste(at) },
       { label: 'Add a chord here', icon: 'piano', submenu: diatonicChords(k, st.sevenths).map((d) => ({ label: d.name, hint: d.roman, onClick: () => insertChords([d], at) })) },
+      touch && { label: st.selectMode ? 'Stop selecting' : 'Select notes (drag a box)', icon: 'square-dashed-mouse-pointer', onClick: () => { st.selectMode = !st.selectMode; renderHead(); } },
       { label: 'Select all', shortcut: 'Ctrl+A', onClick: () => { for (const nn of notes()) sel.add(nn); draw(); } },
-      { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', disabled: !notes().length, onClick: invertSel }]);
-  });
-  function velocityDrag(e, x0) {
-    const c = clip(); let started = false; const top = ch - VH + 8, hgt = VH - 12;
-    const apply = (x, y) => { const b = fromX(x); const v = clamp(1 - (y - top) / hgt, 0.05, 1); const pool = sel.size ? [...sel] : notes(); let hit = pool.filter((n) => b >= n.t && b <= n.t + Math.max(n.d, 6 / st.beatW)); if (!hit.length) hit = notes().filter((n) => b >= n.t && b <= n.t + Math.max(n.d, 6 / st.beatW)); if (!hit.length) return; if (!started) { api.checkpoint('Note loudness'); started = true; } for (const n of hit) n.v = Math.round(v * 100) / 100; draw(); };
-    const { y } = local(e); apply(x0, y);
-    drag(e, (dx, dy, ev) => { const p = local(ev); apply(p.x, p.y); }, () => { if (started) api.changed(); });
+      { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', disabled: !notes().length, onClick: invertSel },
+      touch && sel.size > 0 && { label: `Delete ${sel.size} selected note${sel.size > 1 ? 's' : ''}`, icon: 'trash-2', danger: true, onClick: deleteSel }]);
   }
+  cv.addEventListener('contextmenu', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (lastType === 'touch' || performance.now() - menuAt < 1500) return; // a finger's long press opens the menu itself
+    const { x, y } = local(e); openMenu(e.clientX, e.clientY, x, y, noteAt(x, y));
+  });
+  /** Sets the loudness of the notes under the pointer in the loudness lane. */
+  function velocityEditor() {
+    let started = false; const top = ch - VH + 8, hgt = VH - 12;
+    return {
+      apply(x, y) { const b = fromX(x); const v = clamp(1 - (y - top) / hgt, 0.05, 1); const pool = sel.size ? [...sel] : notes(); let hit = pool.filter((n) => b >= n.t && b <= n.t + Math.max(n.d, 6 / st.beatW)); if (!hit.length) hit = notes().filter((n) => b >= n.t && b <= n.t + Math.max(n.d, 6 / st.beatW)); if (!hit.length) return; if (!started) { api.checkpoint('Note loudness'); started = true; } for (const n of hit) n.v = Math.round(v * 100) / 100; draw(); },
+      end() { if (started) api.changed(); },
+    };
+  }
+  function velocityDrag(e, x0) { const v = velocityEditor(); v.apply(x0, local(e).y); drag(e, (dx, dy, ev) => { const p = local(ev); v.apply(p.x, p.y); }, () => v.end()); }
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) { const { x } = local(e); const b = fromX(x); st.beatW = clamp(st.beatW * (e.deltaY < 0 ? 1.15 : 1 / 1.15), 8, 260); st.sx = Math.max(0, KW + b * st.beatW - x); }
@@ -229,11 +289,117 @@ export function createPianoRoll(api) {
     draw();
   }, { passive: false });
   cv.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') { touchMove(e); return; }
     if (e.buttons) return; const { x, y } = local(e); let cur = 'default';
     if (x < KW && y > RH) cur = 'pointer'; else if (y < RH) cur = 'col-resize'; else if (y > ch - VH) cur = 'ns-resize';
-    else { const n = noteAt(x, y); cur = n ? (x > toX(n.t + n.d) - 7 && n.d * st.beatW > 10 ? 'ew-resize' : 'grab') : 'crosshair'; }
+    else { const n = noteAt(x, y); cur = n ? (x > stretchZone(n, false) ? 'ew-resize' : 'grab') : 'crosshair'; }
     cv.style.cursor = cur;
   });
+
+  /* ---------- Touch ---------- */
+  // Tap adds a note; drag a note to move it, or its end to stretch it; tap a note twice to delete it.
+  // Swipe empty space to scroll, pinch to zoom (sideways for time, up and down for pitch), hold for a menu.
+  // Each finger on the keyboard plays its own key, so chords work. "Select" turns swipes into a selection box.
+  const SLOP = 9, HOLD = 450;
+  const fingers = new Map(); // pointerId → what that finger is doing
+  let pinch = null, fling = 0, lastTap = { n: null, t: 0 };
+  cv.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch') touchUp(e); });
+  cv.addEventListener('pointercancel', (e) => { if (e.pointerType === 'touch') touchUp(e); });
+  function touchDown(e) {
+    const c = clip(); if (!c) return; root.focus({ preventScroll: true });
+    cancelAnimationFrame(fling); fling = 0;
+    try { cv.setPointerCapture(e.pointerId); } catch { }
+    const { x, y } = local(e), now = performance.now();
+    if (x < KW && y > RH && y < ch - VH) {
+      const g = { kind: 'keys', id: 't' + e.pointerId, m: clamp(fromY(y), LOW, HIGH) }; fingers.set(e.pointerId, g);
+      noteOn(g.id, g.m, clamp(0.45 + (x / KW) * 0.55, 0.3, 1)); return;
+    }
+    const grid = [...fingers.entries()].filter(([, g]) => g.kind !== 'keys' && g.kind !== 'ignore');
+    if (grid.length >= 2 || grid.some(([, g]) => g.kind === 'move' || g.kind === 'band' || g.kind === 'velocity')) { fingers.set(e.pointerId, { kind: 'ignore' }); return; }
+    if (grid.length === 1) { // a second finger: pinch to zoom, move both to scroll
+      const [oid, og] = grid[0]; clearTimeout(og.timer); og.kind = 'pinch';
+      fingers.set(e.pointerId, { kind: 'pinch', x, y }); startPinch(oid, e.pointerId); return;
+    }
+    const g = { kind: 'pending', x0: x, y0: y, x, y, sx0: st.sx, sy0: st.sy, hist: [{ x, y, t: now }], zone: y < RH ? 'ruler' : y > ch - VH ? 'velocity' : 'grid' };
+    fingers.set(e.pointerId, g);
+    if (g.zone === 'velocity') { g.kind = 'velocity'; g.vel = velocityEditor(); g.vel.apply(x, y); return; }
+    if (g.zone === 'grid') {
+      const n = noteAt(x, y, 6);
+      if (n) { g.n = n; g.resize = x > stretchZone(n, true); if (!st.selectMode && !sel.has(n)) { sel.clear(); sel.add(n); } previewNote(c, n.p, n.v, 220); draw(); }
+    }
+    g.timer = setTimeout(() => holdMenu(e.pointerId), HOLD);
+  }
+  function touchMove(e) {
+    const g = fingers.get(e.pointerId); if (!g) return;
+    const { x, y } = local(e); g.x = x; g.y = y;
+    if (g.kind === 'keys') { const m2 = clamp(fromY(y), LOW, HIGH); if (x < KW + 24 && m2 !== g.m) { noteOff(g.id); g.m = m2; noteOn(g.id, m2); } return; }
+    if (g.kind === 'pinch') { doPinch(); return; }
+    if (g.kind === 'velocity') { g.vel.apply(x, y); return; }
+    if (g.kind === 'ignore' || g.menu) return;
+    g.hist.push({ x, y, t: performance.now() }); if (g.hist.length > 8) g.hist.shift();
+    if (g.kind === 'pending') {
+      if (Math.hypot(x - g.x0, y - g.y0) < SLOP) return;
+      clearTimeout(g.timer);
+      if (g.n) { if (!sel.has(g.n)) { sel.clear(); sel.add(g.n); } g.kind = 'move'; g.drag = noteDrag(clip(), g.n, g.x0, g.y0, g.resize, false); }
+      else if (g.zone === 'grid' && st.selectMode) { g.kind = 'band'; startBand(g.x0, g.y0); }
+      else g.kind = 'pan';
+    }
+    if (g.kind === 'pan') { st.sx = Math.max(0, g.sx0 - (x - g.x0)); if (g.zone !== 'ruler') st.sy = g.sy0 - (y - g.y0); draw(); }
+    else if (g.kind === 'move') g.drag.move(x, y);
+    else if (g.kind === 'band') { band.x1 = x; band.y1 = y; draw(); }
+  }
+  function touchUp(e) {
+    const g = fingers.get(e.pointerId); if (!g) return; fingers.delete(e.pointerId); clearTimeout(g.timer);
+    const cancelled = e.type === 'pointercancel';
+    if (g.kind === 'keys') { noteOff(g.id); return; }
+    if (g.kind === 'pinch') { // the finger still down scrolls on from where it is
+      pinch = null; const now = performance.now();
+      for (const o of fingers.values()) if (o.kind === 'pinch') Object.assign(o, { kind: 'pan', zone: 'grid', x0: o.x, y0: o.y, sx0: st.sx, sy0: st.sy, hist: [{ x: o.x, y: o.y, t: now }] });
+      return;
+    }
+    if (g.kind === 'velocity') { g.vel.end(); return; }
+    if (g.kind === 'move') { g.drag.end(); return; }
+    if (g.kind === 'band') { endBand(); return; }
+    if (g.kind === 'pan') { if (!cancelled) startFling(g); return; }
+    if (g.kind !== 'pending' || g.menu || cancelled) return;
+    const c = clip(); if (!c) return; const now = performance.now(); // a tap
+    if (g.zone === 'ruler') { st.cursor = Math.max(0, floorB(fromX(g.x0))); api.seekBeat(c, st.cursor); draw(); return; }
+    if (g.n) {
+      if (st.selectMode) { sel.has(g.n) ? sel.delete(g.n) : sel.add(g.n); draw(); return; }
+      if (lastTap.n === g.n && now - lastTap.t < 400) { const n = g.n; lastTap = { n: null, t: 0 }; sel.delete(n); edit('Delete note', () => { c.notes = c.notes.filter((o) => o !== n); }); return; }
+      lastTap = { n: g.n, t: now }; return;
+    }
+    if (st.selectMode) { sel.clear(); draw(); return; }
+    const made = addNote(g.x0, g.y0); if (!made) return;
+    lastTap = { n: made.n, t: now }; ensureLength(made.n.t + made.n.d); api.changed(); draw();
+  }
+  function holdMenu(pid) {
+    const g = fingers.get(pid); if (!g || g.kind !== 'pending') return;
+    g.menu = true; menuAt = performance.now(); if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(10);
+    const r = cv.getBoundingClientRect(); openMenu(r.left + g.x0, r.top + g.y0, g.x0, g.y0, g.n);
+  }
+  function startPinch(a, b) {
+    const A = fingers.get(a), B = fingers.get(b); const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    pinch = { a, b, dx0: Math.abs(A.x - B.x), dy0: Math.abs(A.y - B.y), bw0: st.beatW, rh0: st.rowH, beat: fromX(mx), row: (my - RH + st.sy) / st.rowH };
+  }
+  function doPinch() {
+    const A = fingers.get(pinch?.a), B = fingers.get(pinch?.b); if (!A || !B) return;
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    if (pinch.dx0 > 40) st.beatW = clamp(pinch.bw0 * Math.abs(A.x - B.x) / pinch.dx0, 8, 260);
+    if (pinch.dy0 > 40) st.rowH = clamp(pinch.rh0 * Math.abs(A.y - B.y) / pinch.dy0, 9, 44);
+    st.sx = Math.max(0, KW + pinch.beat * st.beatW - mx); st.sy = RH + pinch.row * st.rowH - my; draw();
+  }
+  function startFling(g) {
+    const now = performance.now(); const pts = g.hist.filter((p) => now - p.t < 110); if (pts.length < 2) return;
+    const a = pts[0], b = pts[pts.length - 1], dt = b.t - a.t; if (dt <= 0) return;
+    let vx = (b.x - a.x) / dt, vy = g.zone === 'ruler' ? 0 : (b.y - a.y) / dt; if (Math.hypot(vx, vy) < 0.3) return;
+    let last = now;
+    const step = (t) => {
+      const d = Math.min(40, t - last); last = t; st.sx = Math.max(0, st.sx - vx * d); st.sy -= vy * d; const k = Math.pow(0.995, d); vx *= k; vy *= k; draw();
+      fling = Math.hypot(vx, vy) > 0.02 && root.isConnected ? requestAnimationFrame(step) : 0;
+    };
+    fling = requestAnimationFrame(step);
+  }
 
   /* ---------- Keys ---------- */
   root.addEventListener('keydown', (e) => {
@@ -268,7 +434,7 @@ export function createPianoRoll(api) {
     const W = body.clientWidth, H = body.clientHeight; if (!W || !H) return;
     const d = Math.min(2, devicePixelRatio || 1); if (W !== cw || H !== ch || d !== dpr) { cw = W; ch = H; dpr = d; cv.width = W * d; cv.height = H * d; }
     readCss(); const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
-    const gw = W - KW, gh = H - RH - VH; const key = api.key(); const t = trackOf(c); const color = t?.color || '#ec4899';
+    const gw = W - KW, gh = H - RH - VH; const key = api.key(); const t = trackOf(c); const color = t?.color || '#ec4899'; const touch = coarse.matches;
     st.sy = clamp(st.sy, 0, Math.max(0, (HIGH - LOW + 1) * st.rowH - gh)); st.sx = Math.max(0, st.sx);
     // rows
     x.save(); x.beginPath(); x.rect(KW, RH, gw, gh); x.clip();
@@ -291,8 +457,17 @@ export function createPianoRoll(api) {
     for (const n of notes()) {
       const nx = toX(n.t), ny = toY(n.p), nw = Math.max(3, n.d * st.beatW - 1); if (nx > W || nx + nw < KW || ny > RH + gh || ny + st.rowH < RH) continue;
       x.globalAlpha = 0.5 + 0.5 * n.v; x.fillStyle = color; roundRect(x, nx, ny + 1, nw, st.rowH - 2, 3); x.fill(); x.globalAlpha = 1;
-      if (sel.has(n)) { x.strokeStyle = '#fff'; x.lineWidth = 1.5; roundRect(x, nx + 0.5, ny + 1.5, nw - 1, st.rowH - 3, 3); x.stroke(); }
+      if (sel.has(n)) {
+        x.strokeStyle = '#fff'; x.lineWidth = 1.5; roundRect(x, nx + 0.5, ny + 1.5, nw - 1, st.rowH - 3, 3); x.stroke();
+        if (touch && nw > 24) { x.fillStyle = 'rgba(255,255,255,.9)'; const gy = ny + st.rowH * 0.28, gh2 = st.rowH * 0.44; x.fillRect(nx + nw - 8, gy, 1.5, gh2); x.fillRect(nx + nw - 5, gy, 1.5, gh2); } // grip: drag here to stretch
+      }
       if (nw > 30 && st.rowH >= 11) { x.fillStyle = 'rgba(255,255,255,.92)'; x.fillText(midiName(n.p), nx + 4, ny + st.rowH / 2); }
+    }
+    if (touch && !notes().length) { // the gestures, while the clip is empty (the header has no room for them on a touch screen)
+      x.fillStyle = css['--text-3']; x.font = '500 12.5px Inter, sans-serif'; x.textAlign = 'center'; const cy = RH + gh / 2;
+      const lines = gw > 560 ? ['Tap to add a note · swipe to scroll · pinch to zoom', 'Drag a note to move it · drag its end to make it longer · hold for more'] : ['Tap to add a note · hold for more', 'Drag a note to move it, or its end to stretch it', 'Swipe to scroll · pinch to zoom'];
+      lines.forEach((t, i) => x.fillText(t, KW + gw / 2, cy + (i - (lines.length - 1) / 2) * 19));
+      x.textAlign = 'left'; x.font = '600 9.5px Inter, sans-serif';
     }
     if (band) { x.fillStyle = css['--accent']; x.strokeStyle = css['--accent']; x.lineWidth = 1; const bx = Math.min(band.x0, band.x1), by = Math.min(band.y0, band.y1); x.globalAlpha = 0.15; x.fillRect(bx, by, Math.abs(band.x1 - band.x0), Math.abs(band.y1 - band.y0)); x.globalAlpha = 1; x.strokeRect(bx + 0.5, by + 0.5, Math.abs(band.x1 - band.x0), Math.abs(band.y1 - band.y0)); }
     if (playBeat != null) { const px = toX(playBeat); if (px >= KW) { x.fillStyle = '#ff4d5e'; x.fillRect(Math.round(px), RH, 2, gh); } }

@@ -146,7 +146,7 @@ export const shell = {
    app from a button in the app bar. data-drawer-label and data-drawer-icon name the button; data-drawer="off" keeps a
    panel where it is. The list follows the app as it changes (a start screen turning into an editor, say).
    Tablets and mid-size windows: when an app shows panels on both sides, the left ones slide in the same way (marked
-   .as-drawer) and the right ones stay. */
+   .as-drawer) and the right ones stay; a panel marked data-drawer-medium slides in there too, whichever side it is on. */
 let drawer = null; // { panel, scrim, btn, backDone }
 let drawerPanels = [], drawerWatch = null, drawerTimer = 0;
 function scanDrawers() {
@@ -155,9 +155,10 @@ function scanDrawers() {
   const sideOf = (p) => p.dataset.drawer || (p.classList.contains('right') ? 'right' : 'left');
   let panels = !mode ? [] : [...view.querySelectorAll('.app-side, [data-drawer]')]
     .filter((p) => p.dataset.drawer !== 'off' && !p.parentElement.closest('.app-side, [data-drawer]:not([data-drawer="off"])') && getComputedStyle(p).display !== 'none');
-  if (mode === 'medium') panels = panels.some((p) => sideOf(p) === 'right') ? panels.filter((p) => sideOf(p) === 'left') : [];
-  for (const p of els.host.querySelectorAll('.as-drawer')) if (mode !== 'medium' || !panels.includes(p)) p.classList.remove('as-drawer');
-  if (mode === 'medium') for (const p of panels) p.classList.add('as-drawer');
+  // Medium: the left panel of an app with panels on both sides, and any panel marked data-drawer-medium.
+  if (mode === 'medium') { const both = panels.some((p) => sideOf(p) === 'right'); panels = panels.filter((p) => p.dataset.drawerMedium != null || (both && sideOf(p) === 'left')); }
+  for (const p of els.host.querySelectorAll('.as-drawer')) if (mode !== 'medium' || !panels.includes(p)) p.classList.remove('as-drawer', 'as-drawer-right');
+  if (mode === 'medium') for (const p of panels) { p.classList.add('as-drawer'); p.classList.toggle('as-drawer-right', sideOf(p) === 'right'); }
   if (drawer && !panels.includes(drawer.panel)) closeDrawer();
   if (panels.length !== drawerPanels.length || panels.some((p, i) => p !== drawerPanels[i])) {
     drawerPanels = panels;

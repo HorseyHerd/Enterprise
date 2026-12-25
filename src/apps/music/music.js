@@ -4,8 +4,9 @@
 // computer: the instruments are synthesized here, and pitch tracking and tuning run in a background worker.
 import { h, clear, injectCSS, uid, clamp, fmtTime, isTyping, mod } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
-import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, slider, toggle, sep, progress, popover } from '../../core/ui.js';
+import { button, iconBtn, select, dropdown, contextMenu, showMenu, modal, ask, confirmDialog, toast, slider, toggle, sep, progress, popover } from '../../core/ui.js';
 import { JsonHistory, restoreInto } from '../../core/history.js';
+import { device } from '../../core/device.js';
 import { ai } from '../../ai/ai.js';
 import { learn } from '../../core/learn.js';
 import { INSTRUMENTS, INSTRUMENT_GROUPS, instrumentById, homeNote, playNote, prepareNotes, needsRender, noteTail, KITS, kitById, playDrum, click, loadLimiter, masterLimit } from './instruments.js';
@@ -21,8 +22,46 @@ const CSS = `
 .au-time .bb { font-size: 11px; color: var(--text-3); }
 .au-rec { color: #e5484d !important; } .au-rec.on { background: #e5484d !important; color: #fff !important; animation: auPulse 1s infinite; }
 @keyframes auPulse { 50% { opacity: .65; } }
-.au-body { flex: 1; display: grid; grid-template-columns: 200px minmax(0, 1fr) 270px; min-height: 0; }
-@media (max-width: 760px) and (min-height: 501px) { .au-body { grid-template-columns: 124px minmax(0, 1fr); } .au-head { padding: 6px 8px; } }
+.au-body { --au-heads: 200px; position: relative; flex: 1; display: grid; grid-template-columns: var(--au-heads) minmax(0, 1fr) 270px; min-height: 0; }
+/* Tablets and phones on their side: the track settings slide in from the app bar (see scanDrawers in shell.js). */
+.au-body:has(> .au-side.as-drawer) { grid-template-columns: var(--au-heads) minmax(0, 1fr); }
+@media (max-width: 760px) and (min-height: 501px) { .au-body { --au-heads: 124px; grid-template-columns: var(--au-heads) minmax(0, 1fr); } .au-head { padding: 6px 8px; } }
+@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) { .au-body { --au-heads: 170px; } }
+@media (max-height: 500px) {
+  .au-body { --au-heads: 150px; } .au-head { padding: 6px 8px; }
+  .au-toolbar { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 4px 8px; }
+  .au-toolbar > * { flex-shrink: 0; } .au-toolbar::-webkit-scrollbar { display: none; }
+}
+/* Touch screens: buttons for the selected clip, under the tracks. */
+.au-clipbar { display: none; position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 8; gap: 2px; padding: 4px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--line-2); box-shadow: var(--shadow); max-width: calc(100% - 16px); overflow-x: auto; scrollbar-width: none; }
+.au-clipbar.on { display: flex; } .au-clipbar > * { flex-shrink: 0; } .au-clipbar::-webkit-scrollbar { display: none; }
+@media (max-width: 760px) { .au-clipbar { gap: 0; padding: 3px; } .au-clipbar .btn { flex-direction: column; gap: 2px; height: 50px; min-width: 56px; padding: 3px 6px; font-size: 11px; font-weight: 500; } }
+/* Notices rise above the clip buttons while they show. */
+html:has(.app-view.active .au-clipbar.on) .toasts { transform: translateY(-58px); transition: transform .15s; }
+.is-touch .au-scroll { touch-action: pan-x pan-y; }
+.is-touch .au-undo { display: none; }
+.is-touch .au-ms button { width: 30px; height: 28px; font-size: 11px; border-radius: 7px; }
+/* Phones: the track colour becomes a bar down the left edge and M and S stay small to look at (but not to tap), so the name has room. */
+@media (max-width: 599px) {
+  .au-head { position: relative; padding-left: 11px !important; }
+  .au-head-top > span:first-child { position: absolute; left: 0; top: 0; bottom: 0; width: 4px !important; height: auto !important; border-radius: 0 !important; }
+  .is-touch .au-ms button { width: 24px; height: 24px; position: relative; }
+  .is-touch .au-ms button::after { content: ""; position: absolute; inset: -8px -2px; }
+}
+/* A clip moves only once it is selected (or picked up with a long press), so a swipe across it scrolls. */
+.is-touch .au-clip .edge, .is-touch .au-clip .fade { display: none; }
+.is-touch .au-clip.sel { touch-action: none; }
+.is-touch .au-clip.sel .edge { display: block; width: 26px; touch-action: none; }
+.is-touch .au-clip.sel.narrow .edge { width: 14px; }
+.is-touch .au-clip.sel .edge::after { content: ""; position: absolute; top: 50%; width: 5px; height: 24px; margin-top: -12px; border-radius: 3px; background: rgba(255,255,255,.95); box-shadow: 0 0 0 1px rgba(0,0,0,.3); }
+.is-touch .au-clip.sel .edge.l::after { left: 5px; } .is-touch .au-clip.sel .edge.r::after { right: 5px; }
+.is-touch .au-clip.sel .fade { display: block; width: 22px; height: 22px; margin-left: -6px; top: auto; bottom: 3px; touch-action: none; }
+.is-touch .au-clip.au-lifted { box-shadow: 0 10px 24px rgba(0,0,0,.45); transform: translateY(-3px); z-index: 5; }
+@media (max-width: 760px) {
+  .au-toolbar .au-song, .au-toolbar .au-song + .sep { display: none; }
+  .au-toolbar .au-rec span { display: none; }
+  .au-time { min-width: 0; padding: 4px 8px; font-size: 14px; gap: 6px; }
+}
 .au-heads { background: var(--bg-1); border-right: 1px solid var(--line); overflow: hidden; }
 .au-head { height: 84px; border-bottom: 1px solid var(--line); padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
 .au-head.on { background: rgba(var(--accent-rgb), .1); }
@@ -59,11 +98,31 @@ const CSS = `
 .au-inst-grid button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .au-inst-grid button.on { border-color: var(--accent); color: var(--text); background: rgba(var(--accent-rgb), .12); }
 .au-dock { flex: none; position: relative; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); background: var(--bg-1); }
-.au-grip { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 6; }
+.au-grip { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 6; touch-action: none; }
+.au-grip-bar { display: none; }
+/* Touch screens: a handle you can see and get a finger on. Drag it up or down, tap it for full screen and back,
+   pull it down to close the panel. */
+.is-touch .au-grip { position: relative; top: 0; height: 24px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; border-bottom: 1px solid var(--line); background: var(--bg-1); }
+.is-touch .au-grip-bar { display: block; width: 46px; height: 5px; border-radius: 3px; background: var(--text-3); opacity: .75; pointer-events: none; }
+.is-touch .au-resizing .au-grip-bar { background: var(--accent); opacity: 1; }
 .au-beat { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 10px; min-height: 0; flex: 1; }
-.au-beat-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.au-beat-head { display: flex; align-items: center; gap: 8px; }
+.au-beat-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .au-beat-head .select { width: auto; height: 28px; font-size: 12.5px; }
 .au-beat-scroll { overflow-y: auto; min-height: 0; flex: 1; }
+/* Phones: the beat maker's controls make one row that scrolls sideways, Preview and Add to song first. */
+@media (max-width: 760px), (max-height: 500px) {
+  .au-beat { padding: 6px 8px 8px; gap: 6px; }
+  .au-beat-head { gap: 4px; }
+  .au-beat-tools { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; gap: 6px; }
+  .au-beat-tools::-webkit-scrollbar { display: none; }
+  .au-beat-tools > * { flex-shrink: 0; order: 5; } .au-beat-tools > .spacer { display: none; }
+  .au-beat-tools > b { order: 0; } .au-beat-tools > .au-o1 { order: 1; }
+}
+/* Touch screens: steps a fingertip can hit. */
+.is-touch .au-grid { gap: 3px; }
+.is-touch .au-step { height: 34px; border-radius: 5px; }
+@media (max-width: 760px) { .au-grid { grid-template-columns: 58px repeat(16, minmax(0, 1fr)); gap: 2px; } .au-grid .lbl { font-size: 10.5px; } .is-touch .au-step { border-radius: 4px; } }
 .au-grid { display: grid; grid-template-columns: 96px repeat(16, minmax(0, 1fr)); gap: 3px; align-items: center; }
 .au-grid .lbl.sepr { margin-top: 6px; }
 .au-grid .lbl { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -207,7 +266,13 @@ export default async function create(ctx) {
   let st = project.data('audio', () => ({ sessions: [], active: null }));
   let instGroup = { track: null, group: null };
   let S = null, pps = 60, playhead = 0, playing = null, starting = false, ticking = false, selClip = null, selTrack = null, recording = null, dock = null, beatPlay = null, live = null, playToken = 0;
-  let dockH = clamp(+localStorage.getItem('music.dockH') || 300, 160, 900);
+  let dockH = clamp(+localStorage.getItem('music.dockH') || 300, 160, 900), dockBig = false, dockBack = null;
+  // Touch: when a finger last came down, when a long press last opened a menu, and when two fingers last touched.
+  let lastTouchDown = -1e9, heldAt = -1e9, multiTouchAt = -1e9, lastClipTap = { id: null, t: 0 }, lastLaneTap = { lane: null, t: 0, x: 0 };
+  const HOLD = 420;
+  const buzz = () => { if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(10); };
+  /** A contextmenu event from a finger: Music opens its own menu on a long press, so this one is ignored. */
+  const fromTouch = (e) => e.pointerType === 'touch' || (!e.pointerType && performance.now() - lastTouchDown < 2000) || performance.now() - heldAt < 1500;
   const buffers = new Map(), decoded = new Map(), peaks = new Map(); let actx = null;
   const AC = () => { if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); loadLimiter(actx); } return actx; };
   const spb = () => 60 / (S?.bpm || 100);
@@ -223,11 +288,12 @@ export default async function create(ctx) {
   const timeText = h('span', '0:00.0'), barText = h('span.bb', '1.1'); const timeEl = h('div.au-time', { title: 'Time, and bar.beat' }, barText, timeText);
   const recBtn = button({ icon: 'mic', label: 'Record', size: 'sm', cls: 'au-rec', title: 'Record from the microphone (R)', onClick: () => (recording ? stopRecording() : startRecording()) });
   const playBtn = button({ icon: 'play', title: 'Play (Space)', size: 'sm', variant: 'primary', onClick: () => (playing || starting ? pause() : play()) });
-  const sessionBtn = h('button.chip', { type: 'button', onclick: (e) => dropdown(e.currentTarget, sessionMenu(), { minWidth: 240 }) });
+  const sessionBtn = h('button.chip.au-song', { type: 'button', onclick: (e) => dropdown(e.currentTarget, sessionMenu(), { minWidth: 240 }) });
   const tempoBtn = h('button.chip', { type: 'button', dataset: { tip: 'Tempo: how fast the song is' }, onclick: (e) => tempoPopover(e.currentTarget) });
   const keyBtn = h('button.chip', { type: 'button', dataset: { tip: 'Key: chords, scales and autotune follow it' }, onclick: (e) => keyPopover(e.currentTarget) });
   const metroBtn = iconBtn('timer', 'Metronome: a click on every beat', () => toggleMetronome(), { size: 'sm' });
-  const toolbar = h('div.au-toolbar', sessionBtn, sep(), iconBtn('undo-2', 'Undo', () => history.undo(), { size: 'sm' }), iconBtn('redo-2', 'Redo', () => history.redo(), { size: 'sm' }), sep(),
+  const undoSep = sep(); undoSep.classList.add('au-undo'); // touch screens have undo and redo in the app bar
+  const toolbar = h('div.au-toolbar', sessionBtn, sep(), iconBtn('undo-2', 'Undo', () => history.undo(), { size: 'sm', cls: 'au-undo' }), iconBtn('redo-2', 'Redo', () => history.redo(), { size: 'sm', cls: 'au-undo' }), undoSep,
     recBtn, playBtn, iconBtn('square', 'Stop', () => stop(), { size: 'sm' }), iconBtn('skip-back', 'Back to start (Home)', () => seek(0), { size: 'sm' }), timeEl, tempoBtn, keyBtn, metroBtn, sep(),
     button({ icon: 'plus', label: 'Track', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', title: 'Add an instrument or an audio track', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 250 }) }),
     button({ icon: 'upload', label: 'Import', size: 'sm', variant: 'ghost', title: 'Import audio or MIDI files', onClick: () => importFiles() }),
@@ -236,21 +302,113 @@ export default async function create(ctx) {
     h('div.spacer'), button({ icon: 'download', label: 'Export', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, exportMenu(), { alignRight: true, minWidth: 250 }) }));
   const zoomBtns = [iconBtn('zoom-out', 'Zoom out (Ctrl + scroll)', () => zoom(1 / 1.5), { size: 'sm' }), iconBtn('zoom-in', 'Zoom in (Ctrl + scroll)', () => zoom(1.5), { size: 'sm' })];
   const heads = h('div.au-heads'); const lanes = h('div.au-lanes'); const ruler = h('canvas.au-ruler'); const playheadEl = h('div.au-playhead');
-  const scroll = h('div.au-scroll', ruler, lanes, playheadEl); const side = h('aside.au-side', { dataset: { drawer: 'right', drawerLabel: 'Track settings', drawerIcon: 'sliders-horizontal' } });
+  const scroll = h('div.au-scroll', ruler, lanes, playheadEl); const side = h('aside.au-side', { dataset: { drawer: 'right', drawerMedium: '1', drawerLabel: 'Track settings', drawerIcon: 'sliders-horizontal' } });
   const empty = h('div.au-empty', h('div', 'Press Record, import a file, add an instrument, or make a beat.'),
     h('div.row', button({ icon: 'wand-sparkles', label: 'Song starter', variant: 'primary', onClick: () => songStarter() }), button({ icon: 'piano', label: 'Add an instrument', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 250 }) })));
   scroll.append(empty);
-  const grip = h('div.au-grip', { title: 'Drag to resize' }); const dockEl = h('div.au-dock', { style: 'display:none' }); const beatEl = h('div.au-beat');
-  const el = h('div.au', toolbar, h('div.au-body', heads, scroll, side), dockEl);
+  const grip = h('div.au-grip', { title: 'Drag to resize', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': 'Drag to make the panel taller or shorter' }, h('span.au-grip-bar'));
+  const dockEl = h('div.au-dock', { style: 'display:none' }); const beatEl = h('div.au-beat');
+  const clipBar = h('div.au-clipbar', { role: 'toolbar', 'aria-label': 'Selected clip' });
+  const el = h('div.au', toolbar, h('div.au-body', heads, scroll, side, clipBar), dockEl);
+  el.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') lastTouchDown = performance.now(); }, true);
   scroll.addEventListener('scroll', () => { heads.scrollTop = scroll.scrollTop; drawRuler(); });
-  scroll.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; if (e.target === scroll || e.target === lanes || e.target.classList.contains('au-lane') || e.target === ruler) { const r = lanes.getBoundingClientRect(); seek(Math.max(0, (e.clientX - r.left) / pps)); if (e.target.classList.contains('au-lane')) { selTrack = e.target.dataset.track; selClip = null; renderSide(); renderHeads(); markSel(); } } });
+  scroll.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') { if (e.target === scroll || e.target === lanes || e.target.classList.contains('au-lane') || e.target === ruler) laneTouch(e); return; } if (e.button !== 0) return; if (e.target === scroll || e.target === lanes || e.target.classList.contains('au-lane') || e.target === ruler) { const r = lanes.getBoundingClientRect(); seek(Math.max(0, (e.clientX - r.left) / pps)); if (e.target.classList.contains('au-lane')) { selTrack = e.target.dataset.track; selClip = null; renderSide(); renderHeads(); markSel(); } } });
   scroll.addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2); } }, { passive: false });
+  const timeAt = (clientX) => Math.max(0, (clientX - lanes.getBoundingClientRect().left) / pps);
+  /* Touch on the tracks: tap to move the red line (and pick the track), double-tap an instrument track to start a
+     melody there, hold for the track's menu. A swipe scrolls; two fingers pinch to zoom. */
+  function laneTouch(e) {
+    const pid = e.pointerId, x0 = e.clientX, y0 = e.clientY, t0 = performance.now(); let gone = false;
+    const lane = e.target.classList.contains('au-lane') ? e.target : null;
+    const done = () => { clearTimeout(timer); window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', cc); };
+    const timer = setTimeout(() => {
+      if (gone || !lane || multiTouchAt > t0) return; gone = true; heldAt = performance.now(); buzz();
+      const t = S.tracks.find((x) => x.id === lane.dataset.track); if (t) showMenu(x0, y0, laneMenu(t, timeAt(x0)));
+    }, HOLD);
+    const mv = (ev) => { if (ev.pointerId === pid && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) { gone = true; done(); } };
+    const cc = (ev) => { if (ev.pointerId === pid) { gone = true; done(); } };
+    const up = (ev) => {
+      if (ev.pointerId !== pid) return; done(); if (gone || multiTouchAt > t0) return;
+      const at = timeAt(x0); seek(at); if (!lane) return;
+      selTrack = lane.dataset.track; selClip = null; renderSide(); renderHeads(); markSel();
+      const t = S.tracks.find((x) => x.id === lane.dataset.track); const now = performance.now();
+      if (t?.kind === 'instrument' && lastLaneTap.lane === t.id && now - lastLaneTap.t < 400 && Math.abs(lastLaneTap.x - x0) < 40) { lastLaneTap = { lane: null, t: 0, x: 0 }; newClipOn(t, barFloor(at)); }
+      else lastLaneTap = { lane: t?.id, t: now, x: x0 };
+    };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', cc);
+  }
+  function laneMenu(t, at) {
+    const items = trackMenu(t);
+    return t.kind === 'instrument' ? [{ label: 'New melody clip here', icon: 'plus', onClick: () => newClipOn(t, barFloor(at)) }, '-', ...items.filter((i) => i?.label !== 'New melody clip')] : items;
+  }
+  /* Two fingers on the tracks zoom in time. The tracks are redrawn as the zoom changes, which takes the element
+     under each finger out of the page; its touch events keep going to it, so the listeners go on those elements. */
+  let lanePinch = null, pinchRaf = 0;
+  scroll.addEventListener('touchstart', (e) => {
+    if (e.touches.length < 2 || lanePinch) return; multiTouchAt = performance.now();
+    const [a, b] = e.touches; const mid = (a.clientX + b.clientX) / 2;
+    lanePinch = { d0: Math.max(30, Math.abs(a.clientX - b.clientX)), pps0: pps, t: timeAt(mid), next: pps, off: mid - scroll.getBoundingClientRect().left, targets: [...new Set([...e.touches].map((x) => x.target))] };
+    for (const t of lanePinch.targets) { t.addEventListener('touchmove', pinchMove, { passive: false }); t.addEventListener('touchend', pinchEnd); t.addEventListener('touchcancel', pinchEnd); }
+  }, { passive: true });
+  function pinchMove(e) {
+    const p = lanePinch; if (!p || e.touches.length < 2) return; if (e.cancelable) e.preventDefault(); if (p.last === e) return; p.last = e;
+    const [a, b] = e.touches; const mid = (a.clientX + b.clientX) / 2;
+    p.next = clamp(p.pps0 * Math.max(30, Math.abs(a.clientX - b.clientX)) / p.d0, 5, 600); p.off = mid - scroll.getBoundingClientRect().left;
+    if (!pinchRaf) pinchRaf = requestAnimationFrame(() => { pinchRaf = 0; const q = lanePinch; if (!q || Math.abs(q.next - pps) < 0.01) return; pps = q.next; renderLanes(); scroll.scrollLeft = q.t * pps - q.off; });
+  }
+  function pinchEnd(e) {
+    const p = lanePinch; if (!p || (e.type === 'touchend' && e.touches.length >= 2)) return; lanePinch = null;
+    for (const t of p.targets) { t.removeEventListener('touchmove', pinchMove); t.removeEventListener('touchend', pinchEnd); t.removeEventListener('touchcancel', pinchEnd); }
+  }
+  /* The panel at the bottom (piano roll or beat maker). With a mouse it keeps the height it was dragged to. On touch
+     screens its height is a share of the room below the toolbar (a phone on its side gives it all of it), it fills
+     the screen with a tap on its handle or the expand button, and pulling it down closes it. */
+  const touchUI = () => device.touch || device.phone || device.short;
+  const dockRoom = () => Math.max(120, el.clientHeight - toolbar.offsetHeight);
+  const fracKey = () => (device.short ? 'music.dockFracShort' : 'music.dockFrac');
+  const dockFrac = () => { const v = +localStorage.getItem(fracKey()); return v > 0 && v <= 1 ? v : device.short ? 1 : device.phone ? 0.62 : 0.5; };
+  function dockHeight() {
+    if (!el.clientHeight) return dockH;
+    if (dockBig) return dockRoom();
+    if (!touchUI()) return clamp(dockH, 160, Math.max(200, el.clientHeight - 180));
+    const room = dockRoom(); return clamp(Math.round(room * dockFrac()), Math.min(150, room), room);
+  }
+  const dockIsBig = () => !!dock && dockEl.offsetHeight >= dockRoom() - 4;
+  function toggleDockSize() {
+    if (!dock) return;
+    if (dockIsBig()) { dockBig = false; if (touchUI() && dockFrac() > 0.85) localStorage.setItem(fracKey(), '0.6'); else if (!touchUI() && dockH > el.clientHeight - 200) dockH = 300; }
+    else dockBig = true;
+    renderDock(); if (dock === 'roll') roll.renderHead(); requestAnimationFrame(drawRuler);
+  }
+  function closeDock() { if (dock === 'roll') roll.close(); else if (dock === 'beat') toggleBeat(false); }
   grip.addEventListener('pointerdown', (e) => {
-    e.preventDefault(); const y0 = e.clientY, h0 = dockH; grip.setPointerCapture(e.pointerId);
-    const mv = (ev) => { dockH = clamp(h0 - (ev.clientY - y0), 160, Math.max(200, el.clientHeight - 180)); dockEl.style.height = dockH + 'px'; if (dock === 'roll') roll.draw(); };
-    const up = () => { grip.removeEventListener('pointermove', mv); grip.removeEventListener('pointerup', up); localStorage.setItem('music.dockH', String(Math.round(dockH))); drawRuler(); };
-    grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up);
+    if (e.button !== 0) return; e.preventDefault();
+    const pid = e.pointerId, y0 = e.clientY, h0 = dockEl.offsetHeight, touch = touchUI(), room = dockRoom(); let moved = false;
+    try { grip.setPointerCapture(pid); } catch { }
+    dockEl.classList.add('au-resizing');
+    const mv = (ev) => {
+      if (ev.pointerId !== pid) return; const dy = ev.clientY - y0; if (!moved && Math.abs(dy) < 5) return; moved = true;
+      dockEl.style.height = (touch ? clamp(h0 - dy, 64, room) : clamp(h0 - dy, 160, Math.max(200, el.clientHeight - 180))) + 'px';
+      if (dock === 'roll') roll.draw();
+    };
+    const up = (ev) => {
+      if (ev.pointerId !== pid) return;
+      grip.removeEventListener('pointermove', mv); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up); dockEl.classList.remove('au-resizing');
+      const hh = dockEl.offsetHeight;
+      if (!touch) { if (moved) { dockH = hh; dockBig = false; localStorage.setItem('music.dockH', String(Math.round(dockH))); drawRuler(); if (dock === 'roll') roll.renderHead(); } return; }
+      if (!moved) { if (ev.type === 'pointerup') toggleDockSize(); return; } // a tap on the handle
+      if (hh < 130 && h0 - hh > 40) { closeDock(); return; } // pulled down: close
+      dockBig = hh >= room - 40; if (!dockBig) localStorage.setItem(fracKey(), (hh / room).toFixed(3));
+      renderDock(); if (dock === 'roll') roll.renderHead(); requestAnimationFrame(drawRuler);
+    };
+    grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
   });
+  grip.addEventListener('dblclick', () => { if (!touchUI()) toggleDockSize(); });
+  // Turning a phone or tablet, or resizing the window, keeps the panel's share of the screen.
+  new ResizeObserver(() => {
+    if (!dock || dockEl.style.display === 'none' || dockEl.classList.contains('au-resizing')) return;
+    const hh = dockHeight() + 'px'; if (dockEl.style.height !== hh) { dockEl.style.height = hh; if (dock === 'roll') requestAnimationFrame(() => roll.draw()); requestAnimationFrame(drawRuler); }
+  }).observe(el);
 
   /* ---------- Sessions ---------- */
   const emptyRows = () => Array.from({ length: 8 }, () => Array(16).fill(false));
@@ -327,7 +485,7 @@ export default async function create(ctx) {
     clear(sessionBtn).append(icon('music', 14), h('span', S.name), icon('chevron-down', 12));
     clear(tempoBtn).append(icon('gauge', 14), h('span', `${S.bpm} BPM`)); clear(keyBtn).append(icon('music-2', 14), h('span', keyName(S.key)));
     metroBtn.classList.toggle('active', !!S.metronome);
-    renderHeads(); renderLanes(); renderSide(); renderDock(); updateTime();
+    renderHeads(); renderLanes(); renderSide(); renderDock(); renderClipBar(); updateTime();
     if (dock === 'roll') roll.refresh();
     ctx.setStatus(`${S.name} · ${keyName(S.key)} · ${S.bpm} BPM · ${S.tracks.length} tracks · ${S.clips.length} clips`);
   }
@@ -338,11 +496,20 @@ export default async function create(ctx) {
       const inst = t.kind === 'instrument' ? instrumentById(t.instrument) : null;
       const sub = inst ? h('div.au-head-sub.inst', { title: 'Change the instrument', onclick: (e) => { e.stopPropagation(); dropdown(e.currentTarget, instrumentMenu(t), { minWidth: 200 }); } }, icon(inst.icon, 13), h('span', inst.name), icon('chevron-down', 11))
         : h('div.au-head-sub', icon('audio-waveform', 13), h('span', FX_PRESETS[t.fx?.preset]?.label || 'Custom effect'));
-      heads.append(h('div', { class: 'au-head' + (t.id === selTrack ? ' on' : ''), dataset: { track: t.id }, onclick: () => { selTrack = t.id; selClip = null; for (const x of heads.querySelectorAll('.au-head')) x.classList.toggle('on', x.dataset.track === t.id); renderSide(); markSel(); }, oncontextmenu: (e) => contextMenu(e, trackMenu(t)), ondblclick: async (e) => { if (e.target.closest('.au-ms,input,.au-head-sub')) return; const n = await ask({ title: 'Rename track', value: t.name }); if (n?.trim()) edit('Rename track', () => { t.name = n.trim(); }); } },
+      heads.append(h('div', { class: 'au-head' + (t.id === selTrack ? ' on' : ''), dataset: { track: t.id }, onclick: () => { selTrack = t.id; selClip = null; for (const x of heads.querySelectorAll('.au-head')) x.classList.toggle('on', x.dataset.track === t.id); renderSide(); markSel(); }, oncontextmenu: (e) => { if (fromTouch(e)) { e.preventDefault(); return; } contextMenu(e, trackMenu(t)); }, onpointerdown: (e) => holdForMenu(e, () => trackMenu(t)), ondblclick: async (e) => { if (e.target.closest('.au-ms,input,.au-head-sub')) return; const n = await ask({ title: 'Rename track', value: t.name }); if (n?.trim()) edit('Rename track', () => { t.name = n.trim(); }); } },
         h('div.au-head-top', h('span', { style: `width:10px;height:10px;border-radius:3px;flex:none;background:${t.color}` }), h('span.nm', t.name), h('div.au-ms', h('button', { class: 'm' + (t.mute ? ' on' : ''), title: 'Mute', onclick: (e) => { e.stopPropagation(); edit('Mute', () => { t.mute = !t.mute; }); applyLive(); } }, 'M'), h('button', { class: 's' + (t.solo ? ' on' : ''), title: 'Solo', onclick: (e) => { e.stopPropagation(); edit('Solo', () => { t.solo = !t.solo; }); applyLive(); } }, 'S'))),
         sub, vol));
     }
     heads.scrollTop = scroll.scrollTop;
+  }
+  /** Touch: holding a finger still on something opens its menu (what a right-click opens with a mouse). */
+  function holdForMenu(e, items) {
+    if (e.pointerType !== 'touch') return;
+    const pid = e.pointerId, x0 = e.clientX, y0 = e.clientY, t0 = performance.now();
+    const done = () => { clearTimeout(timer); window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', done); window.removeEventListener('pointercancel', done); };
+    const mv = (ev) => { if (ev.pointerId === pid && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) done(); };
+    const timer = setTimeout(() => { done(); if (multiTouchAt > t0) return; heldAt = performance.now(); buzz(); showMenu(x0, y0, items()); }, HOLD);
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', done); window.addEventListener('pointercancel', done);
   }
   const instrumentMenu = (t) => INSTRUMENT_GROUPS.map((g) => { const list = INSTRUMENTS.filter((i) => i.group === g); return { label: g, icon: list[0].icon, checked: list.some((i) => i.id === t.instrument), subWidth: 210, submenu: list.map((i) => ({ label: i.name, icon: i.icon, checked: t.instrument === i.id, onClick: () => { setInstrument(t, i.id); demo(t.id, i); } })) }; });
   function trackMenu(t) {
@@ -365,9 +532,9 @@ export default async function create(ctx) {
       const lane = h('div.au-lane', { dataset: { track: t.id } });
       lane.addEventListener('dragover', (e) => e.preventDefault());
       lane.addEventListener('drop', async (e) => { e.preventDefault(); const r = lanes.getBoundingClientRect(); const at = Math.max(0, (e.clientX - r.left) / pps); for (const f of [...e.dataTransfer.files]) { if (/\.midi?$/i.test(f.name)) await importMidi(f); else if (f.type.startsWith('audio/') || f.type.startsWith('video/')) await addFile(f, t.id, at); } });
-      if (t.kind === 'instrument') lane.addEventListener('dblclick', (e) => { if (e.target !== lane) return; const r = lanes.getBoundingClientRect(); newClipOn(t, barFloor((e.clientX - r.left) / pps)); });
+      if (t.kind === 'instrument') lane.addEventListener('dblclick', (e) => { if (e.target !== lane || performance.now() - lastTouchDown < 1000) return; const r = lanes.getBoundingClientRect(); newClipOn(t, barFloor((e.clientX - r.left) / pps)); });
       const clips = S.clips.filter((x) => x.track === t.id);
-      if (t.kind === 'instrument' && !clips.length) lane.append(h('div.au-lane-hint', 'Double-click here to write a melody or chords'));
+      if (t.kind === 'instrument' && !clips.length) lane.append(h('div.au-lane-hint', device.touch ? 'Double-tap here to write a melody or chords' : 'Double-click here to write a melody or chords'));
       for (const c of clips) lane.append(clipEl(c, t));
       lanes.append(lane);
     }
@@ -377,11 +544,11 @@ export default async function create(ctx) {
     const w = Math.max(6, c.duration * pps); const cv = h('canvas'); const notes = isNotes(c);
     const kids = [h('div.cn', (notes ? '♪ ' : '') + (c.name || 'Clip')), cv, h('div.edge.l'), h('div.edge.r')];
     if (!notes) kids.push(h('div.fade', { style: { left: (c.fadeIn || 0) * pps - 5 + 'px' }, dataset: { f: 'in' } }), h('div.fade', { style: { left: w - (c.fadeOut || 0) * pps - 5 + 'px' }, dataset: { f: 'out' } }));
-    const el2 = h('div', { class: 'au-clip' + (notes ? ' notes' : '') + (c.id === selClip ? ' sel' : ''), dataset: { clip: c.id, tip: notes ? 'Double-click to edit the notes' : '' }, style: { left: c.start * pps + 'px', width: w + 'px', background: t.color } }, ...kids);
+    const el2 = h('div', { class: 'au-clip' + (notes ? ' notes' : '') + (c.id === selClip ? ' sel' : '') + (w < 90 ? ' narrow' : ''), dataset: { clip: c.id, tip: notes ? 'Double-click to edit the notes' : '' }, style: { left: c.start * pps + 'px', width: w + 'px', background: t.color } }, ...kids);
     requestAnimationFrame(() => (notes ? drawNotes(cv, c, w) : drawWave(cv, c, w)));
     el2.addEventListener('pointerdown', (e) => clipPointer(e, c, el2));
-    el2.addEventListener('contextmenu', (e) => { selClip = c.id; selTrack = c.track; markSel(); renderSide(); contextMenu(e, clipMenu(c)); });
-    el2.addEventListener('dblclick', (e) => { e.stopPropagation(); if (notes) openRoll(c.id); else seek(c.start); });
+    el2.addEventListener('contextmenu', (e) => { if (fromTouch(e)) { e.preventDefault(); e.stopPropagation(); return; } selClip = c.id; selTrack = c.track; markSel(); renderSide(); contextMenu(e, clipMenu(c)); });
+    el2.addEventListener('dblclick', (e) => { e.stopPropagation(); if (performance.now() - lastTouchDown < 1000) return; if (notes) openRoll(c.id); else seek(c.start); });
     return el2;
   }
   function drawWave(cv, c, w) {
@@ -400,7 +567,7 @@ export default async function create(ctx) {
     const sp = spb(), L = c.beats * sp; if (L <= 0) return;
     x.fillStyle = 'rgba(255,255,255,.35)'; for (let k = 1; k < 999; k++) { const px = (k * L - c.offset) * pps; if (px >= w) break; if (px > 1) x.fillRect(Math.round(px), 0, 1, 56); }
     const ns = c.notes.filter((n) => n.t < c.beats);
-    if (!ns.length) { x.fillStyle = 'rgba(255,255,255,.7)'; x.font = '11px Inter, sans-serif'; x.fillText(w > 150 ? 'Double-click to add notes' : '', 6, 30); return; }
+    if (!ns.length) { x.fillStyle = 'rgba(255,255,255,.7)'; x.font = '11px Inter, sans-serif'; x.fillText(w > 150 ? (device.touch ? 'Double-tap to add notes' : 'Double-click to add notes') : '', 6, 30); return; }
     let lo = Math.min(...ns.map((n) => n.p)), hi = Math.max(...ns.map((n) => n.p)); if (hi - lo < 12) { const m = (hi + lo) / 2; lo = Math.floor(m - 6); hi = Math.ceil(m + 6); }
     const rowH = 50 / (hi - lo + 1); x.fillStyle = 'rgba(255,255,255,.92)';
     for (let k = Math.max(0, Math.floor(c.offset / L)); k * L - c.offset < c.duration; k++) for (const n of ns) {
@@ -422,37 +589,92 @@ export default async function create(ctx) {
     const t = Math.max(0, playhead); timeText.textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}.${Math.floor((t % 1) * 10)}`;
     if (playhead < -0.01) { barText.textContent = 'count-in'; return; } const b = t / spb() + 1e-6; barText.textContent = `${Math.floor(b / 4) + 1}.${Math.floor(b % 4) + 1}`;
   }
-  function markSel() { for (const n of lanes.querySelectorAll('.au-clip')) n.classList.toggle('sel', n.dataset.clip === selClip); }
+  function markSel() { for (const n of lanes.querySelectorAll('.au-clip')) n.classList.toggle('sel', n.dataset.clip === selClip); renderClipBar(); }
+  /** Touch screens: buttons for the selected clip under the tracks (a mouse has right-click and the keyboard). */
+  function renderClipBar() {
+    const c = touchUI() && S && !dock ? clipById(selClip) : null; clipBar.classList.toggle('on', !!c); clear(clipBar); if (!c) return; // hidden while the piano roll or beat maker is open
+    const b = (ic, label, fn, variant = 'ghost') => button({ icon: ic, label, size: 'sm', variant, onClick: fn });
+    clipBar.append(isNotes(c) ? b('piano', 'Edit notes', () => openRoll(c.id), 'subtle') : b('audio-lines', 'Autotune', () => autotuneClip(c), 'subtle'),
+      b('scissors', 'Split', () => { if (playhead > c.start + 0.01 && playhead < c.start + c.duration - 0.01) split(c); else toast('Tap the ruler above the clip to put the red line where it should be split.', { ms: 3500 }); }),
+      b('copy', 'Duplicate', () => { let d; edit('Duplicate clip', () => { d = copyClip(c, { start: c.start + c.duration }); S.clips.push(d); }); selClip = d.id; markSel(); }),
+      b('trash-2', 'Delete', () => deleteClip(c)),
+      b('ellipsis', 'More', (e) => dropdown(e.currentTarget, clipMenu(c), { minWidth: 250 })),
+      b('check', 'Done', () => { selClip = null; markSel(); renderSide(); }));
+  }
   function zoom(f) { const center = (scroll.scrollLeft + scroll.clientWidth / 2) / pps; pps = clamp(pps * f, 5, 600); renderLanes(); scroll.scrollLeft = center * pps - scroll.clientWidth / 2; }
 
   /* ---------- Clip editing ---------- */
   const copyClip = (c, patch = {}) => ({ ...JSON.parse(JSON.stringify(c)), id: uid('clp'), ...patch });
-  function clipPointer(e, c, node) {
-    if (e.button !== 0) return; e.stopPropagation(); selClip = c.id; selTrack = c.track; markSel(); renderSide(); renderHeads();
+  const clipKind = (target) => target.classList.contains('edge') ? (target.classList.contains('l') ? 'left' : 'right') : target.classList.contains('fade') ? 'fade-' + target.dataset.f : 'move';
+  function selectClip(c) { selClip = c.id; selTrack = c.track; markSel(); renderSide(); renderHeads(); }
+  /** Moving, trimming or fading a clip as the pointer moves from (sx, sy). */
+  function clipDragger(c, node, kind, sx, sy, { copy = false, free = () => false } = {}) {
     const notes = isNotes(c); const sp = spb();
-    const kind = e.target.classList.contains('edge') ? (e.target.classList.contains('l') ? 'left' : 'right') : e.target.classList.contains('fade') ? 'fade-' + e.target.dataset.f : 'move';
-    const o = { ...c }; const sx = e.clientX, sy = e.clientY; let moved = false;
+    const o = { ...c }; let moved = false;
     let srcDur = notes ? Infinity : o.offset + o.duration; if (!notes) bufferFor(c.assetId).then((b) => { if (b) srcDur = b.duration; });
     const others = S.clips.filter((x) => x.id !== c.id).flatMap((x) => [x.start, x.start + x.duration]).concat([Math.max(0, playhead), 0]);
     const snap = (t) => {
-      if (e.shiftKey) return t; if (notes) return Math.round(t / sp) * sp; // instrument clips sit on the beat grid (hold Shift for free moves)
+      if (free()) return t; if (notes) return Math.round(t / sp) * sp; // instrument clips sit on the beat grid (hold Shift for free moves)
       for (const v of others) if (Math.abs(v - t) * pps < 8) return v; const g = Math.round(t / sp) * sp; return Math.abs(g - t) * pps < 6 ? g : t;
     };
     const refind = () => { node = lanes.querySelector(`.au-clip[data-clip="${c.id}"]`) || node; };
-    const mv = (ev) => {
-      const dt = (ev.clientX - sx) / pps; if (!moved && Math.abs(ev.clientX - sx) < 3 && Math.abs(ev.clientY - sy) < 3) return;
-      if (!moved) { history.checkpoint('Edit clip', { merge: false }); moved = true; if (e.altKey && kind === 'move') { S.clips.push(copyClip(c)); renderLanes(); refind(); } }
-      if (kind === 'move') {
-        c.start = Math.max(0, snap(o.start + dt)); if (!notes) { const snapEnd = snap(c.start + c.duration); if (snapEnd !== c.start + c.duration) c.start = Math.max(0, snapEnd - c.duration); }
-        const laneEl = document.elementsFromPoint(ev.clientX, ev.clientY).find((x) => x.classList?.contains('au-lane')); if (laneEl && laneEl.dataset.track !== c.track) { c.track = laneEl.dataset.track; renderLanes(); refind(); return; }
-        node.style.left = c.start * pps + 'px';
-      } else if (kind === 'left') { const d = clamp(snap(o.start + dt) - o.start, -o.offset, o.duration - 0.05); c.start = o.start + d; c.offset = o.offset + d; c.duration = o.duration - d; node.style.left = c.start * pps + 'px'; node.style.width = c.duration * pps + 'px'; }
-      else if (kind === 'right') { c.duration = clamp(snap(o.start + o.duration + dt) - o.start, notes ? sp : 0.05, srcDur - o.offset); node.style.width = c.duration * pps + 'px'; }
-      else if (kind === 'fade-in') { c.fadeIn = clamp((o.fadeIn || 0) + dt, 0, c.duration / 2); renderLanes(); refind(); }
-      else if (kind === 'fade-out') { c.fadeOut = clamp((o.fadeOut || 0) - dt, 0, c.duration / 2); renderLanes(); refind(); }
+    return {
+      get moved() { return moved; },
+      move(ev) {
+        const dt = (ev.clientX - sx) / pps; if (!moved && Math.abs(ev.clientX - sx) < 3 && Math.abs(ev.clientY - sy) < 3) return;
+        if (!moved) { history.checkpoint('Edit clip', { merge: false }); moved = true; if (copy && kind === 'move') { S.clips.push(copyClip(c)); renderLanes(); refind(); } }
+        if (kind === 'move') {
+          c.start = Math.max(0, snap(o.start + dt)); if (!notes) { const snapEnd = snap(c.start + c.duration); if (snapEnd !== c.start + c.duration) c.start = Math.max(0, snapEnd - c.duration); }
+          const laneEl = document.elementsFromPoint(ev.clientX, ev.clientY).find((x) => x.classList?.contains('au-lane')); if (laneEl && laneEl.dataset.track !== c.track) { c.track = laneEl.dataset.track; renderLanes(); refind(); node.classList.add('au-lifted'); return; }
+          node.style.left = c.start * pps + 'px';
+        } else if (kind === 'left') { const d = clamp(snap(o.start + dt) - o.start, -o.offset, o.duration - 0.05); c.start = o.start + d; c.offset = o.offset + d; c.duration = o.duration - d; node.style.left = c.start * pps + 'px'; node.style.width = c.duration * pps + 'px'; }
+        else if (kind === 'right') { c.duration = clamp(snap(o.start + o.duration + dt) - o.start, notes ? sp : 0.05, srcDur - o.offset); node.style.width = c.duration * pps + 'px'; }
+        else if (kind === 'fade-in') { c.fadeIn = clamp((o.fadeIn || 0) + dt, 0, c.duration / 2); renderLanes(); refind(); }
+        else if (kind === 'fade-out') { c.fadeOut = clamp((o.fadeOut || 0) - dt, 0, c.duration / 2); renderLanes(); refind(); }
+      },
+      end() { if (moved) { project.touch('audio'); renderLanes(); if (dock === 'roll') roll.draw(); restart(); } },
     };
-    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); if (moved) { project.touch('audio'); renderLanes(); if (dock === 'roll') roll.draw(); restart(); } };
+  }
+  function clipPointer(e, c, node) {
+    if (e.pointerType === 'touch') { clipTouch(e, c, node); return; }
+    if (e.button !== 0) return; e.stopPropagation(); selectClip(c);
+    const d = clipDragger(c, node, clipKind(e.target), e.clientX, e.clientY, { copy: e.altKey, free: () => e.shiftKey });
+    const mv = (ev) => d.move(ev);
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); d.end(); };
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  }
+  /* A finger on a clip. A swipe across a clip scrolls the tracks and never moves the clip. A tap selects it (its
+     handles and the buttons under the tracks appear); a selected clip moves, trims or fades as soon as the finger
+     moves. Holding a clip picks it up: move the finger to move it, or let go for its menu. Tap it twice to open it. */
+  function clipTouch(e, c, node) {
+    e.stopPropagation();
+    const pid = e.pointerId, sx = e.clientX, sy = e.clientY, t0 = performance.now(), wasSel = selClip === c.id;
+    const kind = wasSel ? clipKind(e.target) : 'move';
+    let armed = wasSel, held = false, gone = false, d = null;
+    const live = () => lanes.querySelector(`.au-clip[data-clip="${c.id}"]`) || node;
+    // Once the clip is picked up, the finger moves the clip, not the page.
+    const block = (ev) => { if (armed && !gone && ev.cancelable) ev.preventDefault(); };
+    node.addEventListener('touchmove', block, { passive: false });
+    const timer = setTimeout(() => { if (gone || multiTouchAt > t0 || d?.moved) return; armed = true; held = true; heldAt = performance.now(); buzz(); if (selClip !== c.id) selectClip(c); live().classList.add('au-lifted'); }, HOLD);
+    const finish = () => { clearTimeout(timer); window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', cancel); node.removeEventListener('touchmove', block); live().classList.remove('au-lifted'); };
+    const mv = (ev) => {
+      if (ev.pointerId !== pid || gone) return;
+      if (multiTouchAt > t0) { gone = true; finish(); d?.end(); return; } // a second finger: that is a pinch
+      const far = Math.hypot(ev.clientX - sx, ev.clientY - sy) > 8;
+      if (!armed) { if (far) { gone = true; finish(); } return; } // a swipe: the page scrolls, the clip stays put
+      if (!d) { if (!far) return; clearTimeout(timer); d = clipDragger(c, live(), kind, sx, sy); }
+      d.move(ev);
+    };
+    const up = (ev) => {
+      if (ev.pointerId !== pid) return; finish(); if (gone) return;
+      if (d?.moved) { d.end(); return; }
+      if (held) { showMenu(sx, sy, clipMenu(c)); return; } // held still, then let go: the clip's menu
+      const now = performance.now();
+      if (wasSel && lastClipTap.id === c.id && now - lastClipTap.t < 400) { lastClipTap = { id: null, t: 0 }; if (isNotes(c)) openRoll(c.id); else seek(c.start); return; }
+      lastClipTap = { id: c.id, t: now }; if (!wasSel) selectClip(c);
+    };
+    const cancel = (ev) => { if (ev.pointerId !== pid) return; finish(); d?.end(); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', cancel);
   }
   function clipMenu(c) {
     const inside = playhead > c.start && playhead < c.start + c.duration;
@@ -512,7 +734,9 @@ export default async function create(ctx) {
         slider({ label: 'Echo', min: 0, max: 0.8, step: 0.05, value: fx.echo || 0, format: pct, onInput: (v) => setFx({ echo: v, echoTime: fx.echoTime || 0.3 }) }).el,
         slider({ label: 'Left / right', min: -1, max: 1, step: 0.05, value: t.pan || 0, onInput: (v) => { history.checkpoint('Pan', { merge: true }); t.pan = v; project.touch('audio'); applyLive(); } }).el));
     }
-    side.append(h('div.au-sec', h('div.au-sec-h', 'Tips'), h('div.small.muted', 'Space plays and pauses. Double-click an instrument clip to write notes; play them with your computer keys or a MIDI keyboard. S splits the selected clip at the red line. Drag clip edges to trim (instrument clips repeat when you stretch them), the white dots to fade, Alt-drag to copy. Ctrl + scroll zooms.')));
+    side.append(h('div.au-sec', h('div.au-sec-h', 'Tips'), h('div.small.muted', device.touch
+      ? 'Tap a clip to select it: drag it to move it, drag its white handles to trim (instrument clips repeat when you stretch them), and use the buttons under the tracks to edit, split, copy or delete it. Double-tap an instrument clip to write notes, and tap the piano keys to try them. Hold a clip or a track for more. Tap the ruler to move the red line; pinch to zoom. Drag the bar above the piano roll to make it taller.'
+      : 'Space plays and pauses. Double-click an instrument clip to write notes; play them with your computer keys or a MIDI keyboard. S splits the selected clip at the red line. Drag clip edges to trim (instrument clips repeat when you stretch them), the white dots to fade, Alt-drag to copy. Ctrl + scroll zooms.')));
   }
   function setInstrument(t, id) {
     const inst = instrumentById(id); const tid = t.id; const cur = S.tracks.find((x) => x.id === tid); if (!cur || cur.instrument === inst.id) return;
@@ -734,6 +958,7 @@ export default async function create(ctx) {
     beatNow: (c) => beatNow(c),
     seekBeat: (c, beat) => seek(clamp(c.start + beat * spb() - (c.offset || 0), c.start, c.start + c.duration)),
     addBass: (c) => addBass(c), editKey: (anchor) => keyPopover(anchor),
+    toggleSize: () => toggleDockSize(), isBig: () => dockIsBig(),
     close: () => { if (dock === 'roll') { dock = null; renderDock(); } },
   });
   function openRoll(id) {
@@ -742,8 +967,10 @@ export default async function create(ctx) {
     const t = trackOf(c); if (t) warmInstrument(t.instrument);
   }
   function renderDock() {
-    if (!S || !dock) { if (dockEl.style.display !== 'none') { dockEl.style.display = 'none'; clear(dockEl); requestAnimationFrame(drawRuler); } return; }
-    dockEl.style.display = ''; dockEl.style.height = dockH + 'px';
+    renderClipBar();
+    if (!S || !dock) { dockBack?.(); dockBack = null; dockBig = false; if (dockEl.style.display !== 'none') { dockEl.style.display = 'none'; clear(dockEl); requestAnimationFrame(drawRuler); } return; }
+    dockEl.style.display = ''; dockEl.style.height = dockHeight() + 'px';
+    if (!dockBack && shell.current === 'audio') dockBack = device.overlay(() => { dockBack = null; closeDock(); }); // the Android back button closes the panel
     const want = dock === 'roll' ? roll.el : beatEl; if (dockEl.lastChild !== want) { clear(dockEl).append(grip, want); requestAnimationFrame(drawRuler); }
     if (dock === 'beat') renderBeat(); else requestAnimationFrame(() => roll.draw());
   }
@@ -935,17 +1162,19 @@ export default async function create(ctx) {
     kit.rows.forEach((d, i) => row(d, b.steps[i], 'drum', i)); rows.forEach((m, i) => row('♪ ' + midiName(m), b.notes[i], 'note', i));
     grid.children[kit.rows.length * 17]?.classList.add('sepr');
     const swingLbl = h('span.small', { style: 'width:30px' }, Math.round((b.swing || 0) * 200) + '%');
-    beatEl.append(h('div.au-beat-head', h('b', { style: 'white-space:nowrap' }, 'Beat maker'),
+    beatEl.append(h('div.au-beat-head', h('div.au-beat-tools', h('b', { style: 'white-space:nowrap' }, 'Beat maker'),
       button({ icon: 'wand-sparkles', label: 'Style', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', title: 'Start from a ready-made beat', onClick: (e) => dropdown(e.currentTarget, Object.entries(BEAT_STYLES).map(([id, s]) => ({ label: s.name, hint: `${s.bpm} BPM`, onClick: () => { applyBeatStyle(id, { tempo: !S.clips.length }); renderBeat(); } })), { minWidth: 200 }) }),
       select({ title: 'Drum kit', value: b.kit, options: KITS.map((k) => ({ value: k.id, label: k.name })), onChange: (v) => { b.kit = v; project.touch('audio'); renderBeat(); } }),
       select({ title: 'Sound of the ♪ rows', value: b.inst, options: INSTRUMENT_GROUPS.map((g) => ({ group: g, options: INSTRUMENTS.filter((i) => i.group === g).map((i) => ({ value: i.id, label: i.name })) })), onChange: (v) => { b.inst = v; project.touch('audio'); idleRender(rows.map((m) => [v, m])); } }),
       h('div.spacer'),
       h('button.chip', { type: 'button', dataset: { tip: 'Tempo of the whole song' }, onclick: (e) => tempoPopover(e.currentTarget) }, icon('gauge', 14), h('span', S.bpm + ' BPM')),
       h('span.small', { title: 'Delays every second 16th note for a bouncy, human feel' }, 'Swing'), h('input', { type: 'range', min: 0, max: 0.5, step: 0.02, value: b.swing || 0, style: 'width:70px', oninput: (e) => { b.swing = +e.target.value; swingLbl.textContent = Math.round(b.swing * 200) + '%'; project.touch('audio'); } }), swingLbl,
-      button({ icon: beatPlay ? 'square' : 'play', label: beatPlay ? 'Stop' : 'Preview', size: 'sm', onClick: () => (beatPlay ? stopBeat() : startBeat()) }),
+      button({ icon: beatPlay ? 'square' : 'play', label: beatPlay ? 'Stop' : 'Preview', size: 'sm', cls: 'au-o1', onClick: () => (beatPlay ? stopBeat() : startBeat()) }),
       button({ label: 'Random', icon: 'dices', size: 'sm', variant: 'ghost', title: 'Random groove', onClick: () => { randomGroove(b); renderBeat(); } }), button({ label: 'Clear', size: 'sm', variant: 'ghost', onClick: () => { b.steps.forEach((r) => r.fill(false)); b.notes.forEach((r) => r.fill(false)); project.touch('audio'); renderBeat(); } }),
       select({ title: 'How many bars to add', options: [1, 2, 4, 8].map((n) => ({ value: String(n), label: `${n} bar${n > 1 ? 's' : ''}` })), value: String(b.bars || 4), onChange: (v) => { b.bars = +v; project.touch('audio'); } }),
-      button({ label: 'Add to song', icon: 'plus', size: 'sm', variant: 'primary', onClick: () => bounceBeat() }), iconBtn('x', 'Close', () => toggleBeat(false), { size: 'sm' })), h('div.au-beat-scroll', grid));
+      button({ label: 'Add to song', icon: 'plus', size: 'sm', variant: 'primary', cls: 'au-o1', onClick: () => bounceBeat() })),
+      iconBtn(dockIsBig() ? 'minimize-2' : 'maximize-2', dockIsBig() ? 'Make the beat maker smaller' : 'Make the beat maker fill the screen', () => toggleDockSize(), { size: 'sm' }),
+      iconBtn('x', 'Close', () => toggleBeat(false), { size: 'sm' })), h('div.au-beat-scroll', grid));
   }
   function applyBeatStyle(id, { tempo } = {}) {
     const s = BEAT_STYLES[id]; if (!s) return; const b = S.beat;
@@ -995,10 +1224,11 @@ export default async function create(ctx) {
     let prev = null, t = 0; for (const ch of prog) { const v = voiceChord(ch.root, ch.type, prev); prev = v; c.notes.push(...chordPattern(v, t, 4, sty.rhythm)); t += 4; }
     S.clips.push(c); addBass(c, { inst: sty.bass, quiet: true });
     applyBeatStyle(sty.beat); S.beat.bars = 8; S.beat.inst = 'pluck';
-    selTrack = chordsT.id; selClip = c.id; playhead = 0; project.touch('audio'); render();
+    // On touch screens nothing starts selected, so the first swipe across the new song scrolls it.
+    selTrack = chordsT.id; selClip = device.touch ? null : c.id; playhead = 0; project.touch('audio'); render();
     await bounceBeat({ at: 0, quiet: true });
     const voice = S.tracks.find((x) => x.name === 'Voice'); if (voice) { S.tracks = S.tracks.filter((x) => x !== voice).concat(voice); render(); }
-    warmSoon(); toast(`${sty.name} song ready: ${prog.map((p) => p.name).join(' – ')} in ${keyName(S.key)}. Press Space to listen.`, { kind: 'ok', ms: 6000 });
+    warmSoon(); toast(`${sty.name} song ready: ${prog.map((p) => p.name).join(' – ')} in ${keyName(S.key)}. ${device.touch ? 'Tap play to listen.' : 'Press Space to listen.'}`, { kind: 'ok', ms: 6000 });
     return { chords: prog.map((p) => p.name), key: keyName(S.key), bpm: S.bpm };
   }
 
@@ -1138,7 +1368,7 @@ export default async function create(ctx) {
   return {
     el,
     onShow: () => { render(); setupMidi(); },
-    onHide: () => { stop(); stopBeat(); if (recording) stopRecording(); for (const m of [...midiHeld.keys()]) noteIn(m, 0, false); },
+    onHide: () => { stop(); stopBeat(); if (recording) stopRecording(); for (const m of [...midiHeld.keys()]) noteIn(m, 0, false); dockBack?.(); dockBack = null; },
     onProject: () => { stop(); stopBeat(); dropLive(); if (dock === 'roll') roll.close(); dock = null; st = project.data('audio', () => ({ sessions: [], active: null })); buffers.clear(); decoded.clear(); peaks.clear(); if (!st.sessions.length) newSession(); else openSession(st.active || st.sessions[0].id); },
     undo: () => history.undo(), redo: () => history.redo(),
     invertSelection: () => {
@@ -1148,7 +1378,7 @@ export default async function create(ctx) {
     acceptFiles: async (files) => { const au = files.filter((f) => f.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac|aac|opus|mid|midi)$/i.test(f.name)); if (!au.length) return false; if (!S) newSession(); for (const f of au) { if (/\.midi?$/i.test(f.name)) await importMidi(f); else await addFile(f, selTrack); } return true; },
     receive: async (p) => { if (p.kind === 'asset' && p.assetId) await addAsset(p.assetId); else if (p.kind === 'audio' && p.blob) { const a = await project.assets.add(p.blob, { name: p.name || 'Audio', type: 'audio' }); await addAsset(a.id); } else if (p.kind === 'starter') songStarter(); else if (p.kind === 'beat') toggleBeat(true); },
     sendTargets: () => S?.clips.length ? [{ app: 'video', label: 'Send the mix to the Video timeline', run: () => exportMenu()[1].onClick() }] : [],
-    menus: () => [{ label: 'File', items: [{ label: 'New song', icon: 'plus', onClick: () => newSession('Untitled song') }, { label: 'Song starter…', icon: 'wand-sparkles', onClick: () => songStarter() }, { label: 'Import audio or MIDI…', icon: 'upload', onClick: importFiles }, '-', ...exportMenu()] }, { label: 'Add', items: addMenu() }, { label: 'Tools', items: smartMenu() }],
+    menus: () => [{ label: 'File', items: [{ label: 'Songs', icon: 'music', subWidth: 240, submenu: () => sessionMenu() }, { label: 'New song', icon: 'plus', onClick: () => newSession('Untitled song') }, { label: 'Song starter…', icon: 'wand-sparkles', onClick: () => songStarter() }, { label: 'Import audio or MIDI…', icon: 'upload', onClick: importFiles }, '-', ...exportMenu()] }, { label: 'Add', items: [...addMenu(), { label: 'Beat maker', icon: 'drum', onClick: () => toggleBeat(true) }] }, { label: 'Tools', items: smartMenu() }],
     commands: [
       { id: 'audio.record', title: 'Start or stop recording', icon: 'mic', run: () => (recording ? stopRecording() : startRecording()) },
       { id: 'audio.beat', title: 'Open the beat maker', icon: 'drum', run: () => toggleBeat(true) },
