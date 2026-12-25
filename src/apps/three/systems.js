@@ -67,11 +67,12 @@ export function resetSystems(g) {
 }
 /** Scene settings that start the game: lives, a time limit, winning when everything is collected. */
 export function applyGameSettings(g, settings = {}) {
+  if (g._carry) settings = { ...settings, lives: 0 }; // a new level: the lives carry on from the last one
   if (settings.saveBest) { g.sys.best = Math.max(0, +g.saveData?.best || 0); g.gameApi().score = g._score; } // shows “Score · Best” and remembers the best between plays
   const api = g.gameApi();
   if (settings.lives > 0) api.lives = Math.round(settings.lives);
   if (settings.timeLimit > 0) { g.sys.timeLeft = settings.timeLimit; drawTimer(g); }
-  if (settings.winWhenCollected) api.on('allCollected', () => api.win(settings.winMessage || 'You got them all!'));
+  if (settings.winWhenCollected) api.on('allCollected', () => (api.hasNextLevel ? api.nextLevel() : api.win(settings.winMessage || 'You got them all!'))); // with levels: the next one
 }
 
 /* ---------------- Health and damage ---------------- */

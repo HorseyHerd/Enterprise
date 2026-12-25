@@ -73,6 +73,8 @@ export const NODE_TYPES = {
   'act.setVar': { cat: 'Actions', label: 'Set variable', fields: [{ id: 'name', type: 'text', default: 'count' }], ins: [ex('in'), { id: 'value', kind: 'any', label: 'value', default: 0 }], outs: [ex()] },
   'act.changeVar': { cat: 'Actions', label: 'Change variable by', fields: [{ id: 'name', type: 'text', default: 'count' }], ins: [ex('in'), n('amount', 'amount', 1)], outs: [ex()] },
   'act.win': { cat: 'Actions', label: 'Win the game', ins: [ex('in'), t('text', 'message', 'You win!')], outs: [] },
+  'game.nextLevel': { cat: 'Game', label: 'Go to the next level', ins: [ex('in')], outs: [] },
+  'game.goTo': { cat: 'Game', label: 'Go to scene', ins: [ex('in'), t('scene', 'scene', 'Level 2')], outs: [] },
   'act.lose': { cat: 'Actions', label: 'Game over', ins: [ex('in'), t('text', 'message', 'Game over')], outs: [] },
   'act.camera': { cat: 'Actions', label: 'Camera follows this', ins: [ex('in')], outs: [ex()] },
   'act.shake': { cat: 'Actions', label: 'Shake the camera', ins: [ex('in'), n('amount', 'amount', 0.3)], outs: [ex()] },
@@ -113,6 +115,7 @@ export const NODE_TYPES = {
   'val.random': { cat: 'Values', label: 'Random number', ins: [n('min', 'min', 0), n('max', 'max', 10)], outs: [{ id: 'value', kind: 'number', label: '' }] },
   'val.var': { cat: 'Values', label: 'Variable', fields: [{ id: 'name', type: 'text', default: 'count' }], outs: [{ id: 'value', kind: 'any', label: '' }] },
   'val.score': { cat: 'Values', label: 'Score', outs: [{ id: 'value', kind: 'number', label: '' }] },
+  'val.level': { cat: 'Values', label: 'Level number', outs: [{ id: 'value', kind: 'number', label: '' }] },
   'val.time': { cat: 'Values', label: 'Game time', outs: [{ id: 'value', kind: 'number', label: 'seconds' }] },
   'val.tileAt': { cat: 'Values', label: '2D: tile at', fields: [{ id: 'where', type: 'select', options: TILE_PLACES, default: 'below this object' }], ins: [n('x', 'x'), n('y', 'y')], outs: [{ id: 'value', kind: 'text', label: 'its name (empty: none)' }] },
   'val.position': { cat: 'Values', label: 'My position', outs: [n('x', 'x'), n('y', 'y'), n('z', 'z')] },
@@ -176,6 +179,7 @@ export function compileGraph(graph) {
       case 'val.tileAt': return `(scene.tileNameAt(${tileXY(v, E)}) || '')`;
       case 'val.var': return `(game.state[${lit(v.name)}] ?? 0)`;
       case 'val.score': return 'game.score';
+      case 'val.level': return 'game.level';
       case 'val.time': return 'time.elapsed';
       case 'val.position': return `self.position.${p === 'y' ? 'y' : p === 'z' ? 'z' : 'x'}`;
       case 'val.distance': return '(scene.player && scene.player !== self ? self.distanceTo(scene.player) : 9999)';
@@ -229,6 +233,8 @@ export function compileGraph(graph) {
       case 'act.setVar': code = `game.state[${lit(v.name || 'count')}] = ${E('value')};`; break;
       case 'act.changeVar': code = `game.state[${lit(v.name || 'count')}] = (Number(game.state[${lit(v.name || 'count')}]) || 0) + ${E('amount')};`; break;
       case 'act.win': code = `game.win(String(${E('text')}));`; break;
+      case 'game.nextLevel': code = 'game.nextLevel();'; break;
+      case 'game.goTo': code = `game.goTo(String(${E('scene')}));`; break;
       case 'act.lose': code = `game.over(String(${E('text')}));`; break;
       case 'act.camera': code = 'camera.follow(self);'; break;
       case 'act.shake': code = `camera.shake(${E('amount')}, 0.3);`; break;

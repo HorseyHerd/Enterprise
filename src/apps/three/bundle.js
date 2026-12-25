@@ -37,17 +37,22 @@ const PAGE_CSS = 'html,body{margin:0;height:100%;overflow:hidden;background:#000
 const safe = (code) => code.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
 
 /** A complete game in one HTML page. bridge: talk to Enterprise (Play window) through postMessage. */
-export async function gameHTML(scene, { assets = [], getBlob, title, bridge = false, save = null, prefs = null } = {}) {
+export async function gameHTML(scene, { assets = [], getBlob, title, bridge = false, save = null, prefs = null, levels = null, scenes = null, titleScreen = null } = {}) {
+  // A game with levels carries every scene it can go to (each once), the order of its levels and its title screen.
+  const docs = [scene, ...(levels || []), ...(scenes || [])].filter((d, i, a) => d?.objects && a.findIndex((x) => x?.id === d.id) === i);
   const [three, rapier, runtime] = await Promise.all([getText(vendor('three-game.js')), getText(new URL('../../../vendor/rapier/rapier-game.js', import.meta.url).href), runtimeScript()]);
   const map = {};
-  for (const id of usedAssets(scene, assets)) { const a = assets.find((x) => x.id === id); const blob = await getBlob(id); if (blob) map[id] = { url: await blobToDataURL(blob), name: a?.name || id }; }
+  for (const id of new Set(docs.flatMap((d) => usedAssets(d, assets)))) { const a = assets.find((x) => x.id === id); const blob = await getBlob(id); if (blob) map[id] = { url: await blobToDataURL(blob), name: a?.name || id }; }
   const data = { scene, assets: map, bridge };
+  if (docs.length > 1) data.scenes = docs.slice(1);
+  if (levels?.length > 1) data.levelIds = levels.map((d) => d.id);
+  if (titleScreen?.on) data.title = { on: true, text: String(titleScreen.text || '').slice(0, 120), subtitle: String(titleScreen.subtitle || '').slice(0, 200) };
   if (bridge && save) data.save = save; // saved progress while testing inside Enterprise
   if (bridge && prefs) data.prefs = prefs; // the tester's own control and graphics settings
-  if (scene.objects.some((o) => o.geometry?.kind === 'text')) data.fontURL = 'data:application/json;base64,' + utf8b64(await getText(vendor('helvetiker_bold.typeface.json')));
+  if (docs.some((d) => d.objects.some((o) => o.geometry?.kind === 'text'))) data.fontURL = 'data:application/json;base64,' + utf8b64(await getText(vendor('helvetiker_bold.typeface.json')));
   const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title || scene.name)}</title>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title || (titleScreen?.on && titleScreen.text) || scene.name)}</title>
 <!-- Made with Enterprise Engine. three.js is MIT licensed (https://threejs.org). Rapier physics is Apache-2.0 licensed (https://rapier.rs). -->
 <style>${PAGE_CSS}</style></head>
 <body><div id="game"></div>

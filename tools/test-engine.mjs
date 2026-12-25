@@ -3,7 +3,7 @@
 // looks, time of day, shadows that follow the player, water, particle effects, sun rays, haze, sharpening, background blur),
 // controllers of every brand (pause menu, setup wizard, rumble, players), the on-screen controller and the Controls panel,
 // imported animations, the editor layouts, and 2D games (flat physics, sprites, tile maps, the 2D player, importing art).
-// Usage: node tools/test-engine.mjs [--shots dir] [--only 2d,stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,animation,layouts]
+// Usage: node tools/test-engine.mjs [--shots dir] [--only 2d,levels,stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,animation,layouts]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -1589,6 +1589,140 @@ if (want('2d')) {
   const touch = await E2(async () => { const C = await import('/src/apps/three/controls.js'); const B = await import('/src/apps/three/build.js'); const plan = (view) => { const s = B.newScene('T'); s.settings.game2d = { on: true, view }; s.objects.push(B.newRecord('sprite', { art: 'hero', name: 'Hero' })); return C.touchPlan ? C.touchPlan(s) : null; }; return { side: plan('side'), top: plan('top') }; });
   const names = (pl) => JSON.stringify(pl || {});
   check(/jump/i.test(names(touch.side)) && !/jump/i.test(names(touch.top)), 'on phones the 2D side view gets a jump button, the top view does not', touch);
+}
+
+if (want('levels')) {
+  // Levels and a title screen: the title waits for the player; a Goal leads on to the next level (the score, lives and game.state
+  // carry on, keys stay behind); collecting everything can also lead on; the last level's Goal wins; game.goTo opens a scene by
+  // name; a Goal can name the scene it leads to; Restart goes back to the start. In the editor: the Levels panel, the AI tools,
+  // taking a level out, deleting one, and exporting the whole game from its first level.
+  const openGame = async (html, ready) => {
+    const p = await browser.newPage({ viewport: { width: 800, height: 450 } });
+    const logs = []; p.on('pageerror', (e) => logs.push('PAGEERROR ' + e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/favicon|ERR_FILE|Failed to load/.test(m.text())) logs.push(m.text()); });
+    await p.setContent(html); await p.waitForFunction(ready, null, { timeout: 30000 });
+    p.logs = logs; return p;
+  };
+  const lv = (p) => p.evaluate(() => { const g = window.game, a = g.gameApi(); return { level: a.level, name: a.levelName, levels: a.levels, next: a.hasNextLevel, score: a.score, lives: a.lives, state: { ...a.state }, key: a.has('Gold key'), ended: g.ended, panel: g.endPanel?.textContent || '', title: !!g.titleEl, frame: g.time.frame, hero: g.sceneApi().find('Hero') ? +g.sceneApi().find('Hero').position.x.toFixed(2) : null, hud: [...document.querySelectorAll('.eg-text')].map((e) => e.textContent).join(' | ') }; });
+  const onto = (p, name) => p.evaluate((n) => { const g = window.game, s = g.sceneApi(); const t = s.find(n), h = s.find('Hero'); h.position.set(t.position.x, t.position.y, 0); h.body?.velocity.set(0, 0, 0); }, name);
+  const tap = (p, k) => p.evaluate(async (k) => { dispatchEvent(new KeyboardEvent('keydown', { key: k })); await new Promise((r) => setTimeout(r, 120)); dispatchEvent(new KeyboardEvent('keyup', { key: k })); }, k);
+  const waitLevel = (p, test) => p.waitForFunction(test, null, { timeout: 8000, polling: 30 }).then(() => true, () => false);
+
+  const made = await page.evaluate(async () => {
+    const B = await import('/src/apps/three/build.js'); const G = await import('/src/apps/three/bundle.js'); const N = await import('/src/apps/three/nodes-core.js');
+    const level = (name, settings, extra) => {
+      const s = B.newScene(name); s.settings.game2d = { on: true, view: 'side' }; Object.assign(s.settings, settings || {}); s.objects = s.objects.filter((o) => o.name !== 'Ground');
+      const cells = {}; for (let x = -12; x < 30; x++) cells[`${x},-1`] = 0;
+      const add = (kind, o, more) => { const r = B.newRecord(kind, o); Object.assign(r, more || {}); s.objects.push(r); return r; };
+      add('tilemap', { name: 'Tiles', cells }); add('sprite', { art: 'hero', name: 'Hero', position: [0, 0.5, 0] });
+      extra?.(add); return s;
+    };
+    const graph = (blocks, links) => { const by = {}; const nodes = blocks.map(([k, type, values], i) => { const nd = N.newNode(type, i * 200, 0); Object.assign(nd.values, values || {}); by[k] = nd; return nd; }); return { nodes, links: links.map((l) => { const [a, b] = l.split('>'); return { id: 'l' + a + b, from: [by[a].id, 'next'], to: [by[b].id, 'in'] }; }) }; };
+    const blocks = graph([['k', 'event.key', { key: 'n' }], ['nx', 'game.nextLevel']], ['k>nx']); const c1 = N.compileGraph(blocks);
+    const c2 = N.compileGraph(graph([['k', 'event.key', { key: 'b' }], ['go', 'game.goTo', { scene: 'Boss room' }]], ['k>go']));
+    const c3 = N.compileGraph({ nodes: [Object.assign(N.newNode('act.setVar', 0, 0), { id: 'sv' }), Object.assign(N.newNode('val.level', 0, 100), { id: 'vl' }), Object.assign(N.newNode('event.start', 0, -100), { id: 'st' })], links: [{ id: 'a', from: ['st', 'next'], to: ['sv', 'in'] }, { id: 'b', from: ['vl', 'value'], to: ['sv', 'value'] }] });
+    const L1 = level('Level 1', { lives: 3 }, (add) => {
+      add('sprite', { art: 'flag', name: 'Flag', position: [8, 1, 0] });
+      add('empty', { name: 'Rules', position: [0, 6, 0] }, { scripts: [{ id: 'scr_r', name: 'Script', code: "function start() { game.state.visits = (game.state.visits || 0) + 1; }\nfunction update() { if (input.pressed('k')) game.goTo('Secret'); }\n" }], graphCode: c1.code });
+    });
+    const L2 = level('Level 2', { lives: 9, winWhenCollected: true }, (add) => { add('sprite', { art: 'coin', name: 'Coin', position: [4, 0.6, 0] }); add('sprite', { art: 'flag', name: 'Far flag', position: [25, 1, 0] }); });
+    const L3 = level('Boss room', {}, (add) => { add('sprite', { art: 'flag', name: 'Flag', position: [8, 1, 0] }, { behaviors: [{ type: 'goal', message: 'The end!' }] }); });
+    const S = level('Secret', {}, (add) => { add('sprite', { art: 'flag', name: 'Door', position: [8, 1, 0] }, { behaviors: [{ type: 'goal', scene: 'boss ROOM' }] }); });
+    const html = await G.gameHTML(L1, { levels: [L1, L2, L3], scenes: [S], titleScreen: { on: true, text: 'Slime Quest', subtitle: 'Three short levels' }, assets: [], getBlob: async () => null });
+    return { html, codes: [c1.code, c2.code, c3.code], warnings: [...c1.warnings, ...c2.warnings, ...c3.warnings] };
+  });
+  check(!made.warnings.length && /game\.nextLevel\(\)/.test(made.codes[0]) && /game\.goTo\(String\("Boss room"\)\)/.test(made.codes[1]) && /game\.level/.test(made.codes[2]), 'the level blocks (go to the next level, go to scene, level number) compile', made.codes);
+  const p = await openGame(made.html, () => !!window.game?.titleEl);
+  await p.waitForTimeout(400);
+  const t0 = await p.evaluate(() => ({ h1: document.querySelector('.eg-title h1')?.textContent, sub: document.querySelector('.eg-title .sub')?.textContent, how: document.querySelector('.eg-title .how')?.textContent, frame: window.game.time.frame, page: document.title, z: getComputedStyle(document.querySelector('.eg-title')).zIndex }));
+  await shot(p, 'levels-title.png');
+  check(t0.h1 === 'Slime Quest' && t0.sub === 'Three short levels' && /Enter or Space/.test(t0.how) && t0.frame === 0 && t0.page === 'Slime Quest' && +t0.z > 5, 'a title screen shows before the game, which waits for the player', t0);
+  await tap(p, 'Enter');
+  await p.waitForFunction(() => !window.game.titleEl && window.game.time.frame > 5, null, { timeout: 8000 });
+  const s1 = await lv(p);
+  check(s1.level === 1 && s1.name === 'Level 1' && JSON.stringify(s1.levels) === '["Level 1","Level 2","Boss room"]' && s1.next && s1.lives === 3 && s1.state.visits === 1, 'Enter starts the game on level 1, which knows its levels', s1);
+  await p.evaluate(() => { const a = window.game.gameApi(); a.score = 7; a.give('Gold key'); a.state.carried = 'yes'; });
+  await onto(p, 'Flag');
+  await p.waitForFunction(() => window.game._lv, null, { timeout: 5000, polling: 20 });
+  await p.waitForTimeout(200);
+  const fade = await p.evaluate(() => ({ text: window.game._fadeEl?.textContent, op: window.game._fadeEl?.style.opacity, z: getComputedStyle(window.game._fadeEl).zIndex }));
+  await shot(p, 'levels-fade.png');
+  const reached2 = await waitLevel(p, () => window.game.gameApi().level === 2 && !window.game._lv);
+  const s2 = await lv(p);
+  check(fade.text === 'Level 2' && fade.op === '1' && +fade.z > 5, 'reaching the Goal fades to the next level, showing its name', fade);
+  check(reached2 && s2.name === 'Level 2' && s2.score === 7 && s2.lives === 3 && s2.state.carried === 'yes' && s2.state.visits === 1 && !s2.key && s2.hero === 0 && /Score: 7/.test(s2.hud) && /♥ 3/.test(s2.hud), 'on level 2 the score, lives and game.state carried on (not level 2’s own 9 lives), keys stayed behind, and the player starts at its start', s2);
+  await onto(p, 'Coin');
+  const reached3 = await waitLevel(p, () => window.game.gameApi().level === 3 && !window.game._lv);
+  const s3 = await lv(p);
+  check(reached3 && s3.name === 'Boss room' && !s3.next && s3.score > 7, 'collecting everything on a level set to win that way leads on to the next level instead', s3);
+  await onto(p, 'Flag');
+  await p.waitForFunction(() => window.game.ended, null, { timeout: 5000 });
+  const s4 = await lv(p);
+  check(s4.ended && /The end!/.test(s4.panel) && s4.level === 3, 'the last level’s Goal wins the game, with its message', s4);
+  await p.evaluate(() => window.game.restart()); await p.waitForTimeout(300);
+  const s5 = await lv(p);
+  check(s5.level === 1 && s5.score === 0 && s5.lives === 3 && !s5.title && !s5.ended && s5.state.visits === 1 && !s5.state.carried, 'Play again goes back to level 1 with a fresh score and lives (no title screen in between)', s5);
+  await tap(p, 'n');
+  const viaBlock = await waitLevel(p, () => window.game.gameApi().level === 2 && !window.game._lv);
+  check(viaBlock, 'the "go to the next level" block moves on to level 2', await lv(p));
+  await p.evaluate(() => window.game.restart()); await p.waitForTimeout(300);
+  await tap(p, 'k');
+  const secret = await waitLevel(p, () => window.game.gameApi().levelName === 'Secret' && !window.game._lv);
+  const s6 = await lv(p);
+  const bad = await p.evaluate(() => window.game.gameApi().goTo('Nope'));
+  check(secret && s6.level === 0 && !s6.next && bad === false && p.logs.some((l) => /no scene called “Nope”/.test(l)), 'game.goTo opens a scene by name (not one of the levels: level 0), and an unknown name is reported', { s6, bad, logs: p.logs });
+  await onto(p, 'Door');
+  const named = await waitLevel(p, () => window.game.gameApi().levelName === 'Boss room' && !window.game._lv);
+  const fin = await p.evaluate(() => { const a = window.game.gameApi(); a.nextLevel(); return { ended: window.game.ended, panel: window.game.endPanel?.textContent || '' }; });
+  check(named && fin.ended && /finished the game/.test(fin.panel), 'a Goal set to a scene goes there (any capitals), and game.nextLevel() on the last level wins', { named, fin });
+  const logs = p.logs.filter((l) => !/no scene called “Nope”/.test(l));
+  check(!logs.length, 'levels: no errors', logs); await p.close();
+
+  // the editor: AI tools add levels and a title screen, the Levels panel lists them, a level can be taken out or deleted, and the export starts at the first level
+  const E3 = (fn, arg) => page.evaluate(fn, arg);
+  await page.keyboard.press('Escape');
+  await E3(async () => { const { shell } = await import('/src/core/shell.js'); window.__en = () => shell.instance('engine'); localStorage.setItem('enterprise.engine.layoutChosen', '1'); });
+  await page.waitForTimeout(300);
+  await E3(async () => { const E = window.__en().editor; E.addScene(); E.edit('Rename scene', () => { E.doc.name = 'World 1'; }); });
+  const ai3 = (name, a) => E3(async ([n, a]) => { const t = window.__en().aiTools().find((x) => x.name === n); return t ? JSON.parse(JSON.stringify(await t.run(a || {}))) : { error: 'no tool ' + n }; }, [name, a]);
+  await ai3('set_2d_mode', { mode: 'side' }); await ai3('paint_tiles', { tile: 'Grass', rect: { x: -10, y: -1, width: 30, height: 1 } });
+  await ai3('add_sprite', { art: 'hero' }); await ai3('add_sprite', { art: 'flag', x: 12 });
+  const a1 = await ai3('add_level', { how: 'copy' });
+  const a2 = await ai3('add_level', { how: 'empty', name: 'Boss room' });
+  const bossObjs = await E3(() => { const E = window.__en().editor; return { name: E.doc.name, objs: E.doc.objects.map((o) => o.name), g2: !!E.doc.settings.game2d?.on }; });
+  const a3 = await ai3('set_title_screen', { title: 'Slime Quest', subtitle: 'Three short levels' });
+  const a4 = await ai3('add_level', { how: 'World 1' });
+  check(a1.ok && a1.level === 'World 2' && a1.number === 2 && a2.ok && a2.level === 'Boss room' && a2.number === 3 && JSON.stringify(a2.levels) === '["World 1","World 2","Boss room"]', 'AI: add_level adds the next level (a copy, then an empty one) after the open scene', { a1, a2 });
+  check(bossObjs.name === 'Boss room' && bossObjs.objs.includes('Hero') && bossObjs.g2, 'an empty level keeps the player and the 2D view', bossObjs);
+  check(a3.ok && a3.scene === 'World 1' && a3.title?.on && a3.title.text === 'Slime Quest' && a4.error && /already/.test(a4.error), 'AI: set_title_screen puts the title on the first level; a level cannot be added twice', { a3, a4 });
+  const panel = await E3(async () => { const E = window.__en().editor; E.select(null); E.refresh(); await new Promise((r) => setTimeout(r, 250)); document.querySelector('.en-lvs')?.scrollIntoView({ block: 'center' }); document.querySelectorAll('.toast').forEach((t) => t.remove()); return { rows: [...document.querySelectorAll('.en-lv')].map((r) => r.querySelector('.en-lv-name')?.textContent), on: document.querySelector('.en-lv.on .en-lv-name')?.textContent, title: [...document.querySelectorAll('label.row.small')].some((l) => /Title screen/.test(l.textContent)), names: window.__en().levelNames() }; });
+  await shot(page, 'levels-editor.png');
+  check(JSON.stringify(panel.rows) === '["World 1","World 2","Boss room"]' && panel.on === 'Boss room' && panel.title && panel.names.length === 3, 'the scene settings list the levels in order, the open one marked, with a title screen switch', panel);
+  const ex = await E3(async () => {
+    const E = window.__en().editor; const w1 = E.scenes.find((s) => s.name === 'World 1'); const B = await import('/src/apps/three/build.js');
+    const sec = B.newScene('Secret room'); E.scenes.push(sec);
+    const holder = B.newRecord('empty', { name: 'Door script' }); holder.scripts = [{ id: 'scr_d', name: 'Script', code: "function update() { if (input.pressed('k')) game.goTo('Secret room'); }" }]; w1.objects.push(holder);
+    const { doc, html } = await window.__en().exportGame(); const data = JSON.parse(html.match(/window\.__GAME__ = (.*?);<\/script>/s)[1]);
+    return { html, start: doc.name, open: E.doc.name, levelIds: data.levelIds?.length, scenes: (data.scenes || []).map((s) => s.name).sort(), title: data.title, page: /<title>Slime Quest<\/title>/.test(html) };
+  });
+  check(ex.start === 'World 1' && ex.open === 'Boss room' && ex.levelIds === 3 && JSON.stringify(ex.scenes) === '["Boss room","Secret room","World 2"]' && ex.title?.text === 'Slime Quest' && ex.page, 'exporting the game starts at its first level and carries every level, the scenes scripts go to and the title screen', { ...ex, html: undefined });
+  const q = await openGame(ex.html, () => !!window.game?.titleEl);
+  await q.waitForTimeout(400); await tap(q, ' ');
+  await q.waitForFunction(() => !window.game.titleEl && window.game.time.frame > 3, null, { timeout: 8000 });
+  const qs = await lv(q);
+  check(JSON.stringify(qs.levels) === '["World 1","World 2","Boss room"]' && qs.level === 1 && !q.logs.length, 'the exported game plays from its title screen (Space starts it) into level 1 of 3', { qs, logs: q.logs }); await q.close();
+  const cut = await E3(async () => {
+    const en = window.__en(), E = en.editor; const row = [...document.querySelectorAll('.en-lv')].find((r) => r.querySelector('.en-lv-name')?.textContent === 'World 2');
+    row.querySelector('button[aria-label^="Take it out"]').click(); await new Promise((r) => setTimeout(r, 200));
+    const afterUnlink = { names: en.levelNames(), kept: E.scenes.some((s) => s.name === 'World 2') };
+    E.openScene(E.scenes.find((s) => s.name === 'World 1').id); const back = await en.aiTools().find((x) => x.name === 'add_level').run({ how: 'World 2' });
+    const relinked = en.levelNames();
+    const del = E.sceneMenu().find((x) => x.label === 'Delete scene'); const pr = del.onClick(); await new Promise((r) => setTimeout(r, 300));
+    [...document.querySelectorAll('.modal button')].find((b) => b.textContent.trim() === 'Delete')?.click(); await pr; await new Promise((r) => setTimeout(r, 200));
+    E.openScene(E.scenes.find((s) => s.name === 'World 1').id);
+    return { afterUnlink, back: back.ok, relinked, afterDelete: en.levelNames(), gone: !E.scenes.some((s) => s.name === 'World 2') };
+  });
+  check(JSON.stringify(cut.afterUnlink.names) === '["World 1","Boss room"]' && cut.afterUnlink.kept && cut.back && JSON.stringify(cut.relinked) === '["World 1","World 2","Boss room"]', 'a level can be taken out of the levels (the scene stays) and put back', cut);
+  check(cut.gone && JSON.stringify(cut.afterDelete) === '["World 1","Boss room"]', 'deleting a level joins the level before it to the one after it', cut);
 }
 
 check(!errors.length, 'the editor page had no errors', errors.slice(0, 5));

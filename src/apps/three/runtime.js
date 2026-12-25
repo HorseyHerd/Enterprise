@@ -22,7 +22,7 @@ export const BEHAVIORS = {
   topdown: { label: 'Player: top-down movement', icon: 'gamepad-2', params: { speed: 6, height: 14 } },
   player2d: { label: 'Player: 2D (run and jump, or walk around in a top view)', badge: 'Player', icon: 'footprints', params: { speed: 6, jump: 3.2, doubleJump: false, camera: 'follow' }, options: { camera: ['follow', 'fixed'] }, labels: { speed: 'Speed', jump: 'Jump height (m)', doubleJump: 'Double jump', camera: 'Camera' } },
   collectible: { label: 'Collectible (adds points)', icon: 'coins', params: { points: 1, sound: 'coin' } },
-  goal: { label: 'Goal (player wins)', icon: 'trophy', params: { message: 'You win!' } },
+  goal: { label: 'Goal (next level, or the player wins)', badge: 'Goal', icon: 'trophy', params: { message: 'You win!', scene: '' }, labels: { message: 'Message when the game is won', scene: 'Go to scene (empty: the next level)' } },
   hazard: { label: 'Hazard (hurts the player)', icon: 'skull', params: { message: 'Ouch! Try again.', damage: 1 }, labels: { message: 'Message (without health)', damage: 'Damage (with health)' } },
   chase: { label: 'Chase the player', badge: 'Chases', icon: 'ghost', params: { speed: 2.5, range: 14 } },
   patrol: { label: 'Move back and forth', badge: 'Patrol', icon: 'move-horizontal', params: { axis: 'x', distance: 4, speed: 2 }, options: { axis: ['x', 'y', 'z'] } },
@@ -148,6 +148,13 @@ const STYLE = `
 .eg-panel button { font: 600 16px Inter, system-ui, sans-serif; padding: 10px 22px; border-radius: 10px; border: 0; background: #4f86ff; color: #fff; cursor: pointer; margin: 0 4px; }
 .eg-hint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); font: 500 14px Inter, system-ui, sans-serif; color: rgba(255,255,255,.75); background: rgba(0,0,0,.35); padding: 6px 12px; border-radius: 8px; pointer-events: none; transition: opacity .6s; }
 .eg-hint.top { bottom: auto; top: calc(12px + env(safe-area-inset-top, 0px)); max-width: calc(100% - 140px); text-align: center; }
+.eg-fade { position: absolute; inset: 0; z-index: 9; display: grid; place-items: center; background: #05060a; opacity: 0; transition: opacity .35s ease; pointer-events: none; font: 800 34px Inter, system-ui, sans-serif; color: #fff; text-align: center; padding: 0 5%; }
+.eg-title { position: absolute; inset: 0; z-index: 8; display: grid; place-items: center; background: linear-gradient(180deg, rgba(5,6,10,.2), rgba(5,6,10,.7)); pointer-events: auto; text-align: center; color: #fff; font-family: Inter, system-ui, sans-serif; padding: 0 6%; }
+.eg-title h1 { margin: 0 0 8px; font-size: clamp(34px, 8vw, 76px); font-weight: 900; letter-spacing: -.02em; line-height: 1.05; text-shadow: 0 4px 24px rgba(0,0,0,.6); overflow-wrap: anywhere; }
+.eg-title .sub { margin: 0 0 26px; font-size: clamp(15px, 2.6vw, 22px); font-weight: 600; opacity: .9; text-shadow: 0 2px 10px rgba(0,0,0,.6); }
+.eg-title button { font: 700 20px Inter, system-ui, sans-serif; padding: 14px 46px; border-radius: 14px; border: 0; background: #4f86ff; color: #fff; cursor: pointer; box-shadow: 0 10px 30px rgba(79,134,255,.45); }
+.eg-title button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.eg-title .best { margin: 18px 0 0; font-weight: 700; opacity: .88; } .eg-title .how { margin: 10px 0 0; font-size: 14px; font-weight: 500; opacity: .72; }
 .eg-cross { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: rgba(255,255,255,.85); box-shadow: 0 0 0 2px rgba(0,0,0,.35); pointer-events: none; }
 `;
 
@@ -365,6 +372,8 @@ export class Game {
   constructor(root, data, { host } = {}) {
     this.root = root; this.data = data; this.host = host || null; this.mixers = new Set(); this.flips = new Set(); this.extraUpdates = [];
     this.sceneId = data.scene.id; this.settings = { ...data.scene.settings };
+    this.allScenes = [data.scene, ...(Array.isArray(data.scenes) ? data.scenes : [])]; // every scene game.goTo can open
+    this.levels = (Array.isArray(data.levelIds) ? data.levelIds : []).map((id) => this.allScenes.find((s) => s.id === id)).filter(Boolean); if (!this.levels.length) this.levels = [data.scene]; // the levels, in order
     this.saveKey = 'enterprise-game:' + (data.scene.id || data.scene.name || 'game'); this.saveData = this.readSave();
     if (!document.getElementById('eg-style')) { const st = document.createElement('style'); st.id = 'eg-style'; st.textContent = STYLE; document.head.append(st); }
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
@@ -419,13 +428,16 @@ export class Game {
 
   async start() {
     const doc = this.data.scene;
-    if (doc.objects.some((o) => o.geometry?.kind === 'text')) await loadFont(this.data.fontURL || './font.json');
+    if (this.allScenes.some((d) => d.objects.some((o) => o.geometry?.kind === 'text'))) await loadFont(this.data.fontURL || './font.json');
     await loadPhysics();
     this.build(JSON.parse(JSON.stringify(doc)));
     this.resize(); this._last = performance.now();
     const loop = (t) => { this._raf = requestAnimationFrame(loop); const dt = Math.min(0.05, (t - this._last) / 1000); this._last = t; this.frame(dt); };
     this._raf = requestAnimationFrame(loop);
     this.host?.send({ type: 'ready' });
+    if (this.data.title?.on) this.showTitle(this.data.title); else this.showHint();
+  }
+  showHint() {
     const hint = document.createElement('div'); hint.className = 'eg-hint' + (this.input.touch ? ' top' : ''); hint.textContent = this.hintText(); if (hint.textContent) { this.root.append(hint); setTimeout(() => (hint.style.opacity = '0'), 4500); setTimeout(() => hint.remove(), 5200); }
   }
   /**
@@ -619,6 +631,13 @@ export class Game {
       get lives() { return g._lives; }, set lives(v) { g._lives = v; g.ui.text('__lives', '♥ ' + v, { right: 16, y: 14 }); if (v <= 0) g.gameApi().over('Out of lives!'); },
       state: g.state,
       over: (msg = 'Game over') => g.end(false, msg), win: (msg = 'You win!') => g.end(true, msg),
+      /** Levels: this level's number (1 for the first; 0 when this scene is not one of the levels), its name, and every level's name. */
+      get level() { return g.levelIndex() + 1; }, get levelName() { return g.doc?.name || ''; }, get levels() { return g.levels.map((s) => s.name); },
+      get hasNextLevel() { return !!g.nextLevelDoc(); },
+      /** Goes to the next level (the score, lives and game.state carry on). After the last level the player wins. */
+      nextLevel: (msg) => { const d = g.nextLevelDoc(); if (d) return g.goTo(d); g.end(true, msg || 'You finished the game!'); return false; },
+      /** Goes to another scene of the game, by its name or a level number. */
+      goTo: (which) => g.goTo(which),
       restart: () => g.restart(), pause: () => { g.paused = true; }, resume: () => { g.paused = false; },
       get paused() { return g.paused; },
       emit: (evt, data) => { for (const fn of g.listeners.get(evt) || []) try { fn(data); } catch (e) { g.reportError(e, evt); } },
@@ -901,7 +920,57 @@ export class Game {
       this.host?.send({ type: 'log', level: 'info', text: `Graphics quality lowered to ${QUALITY[this.qualityName].label} to keep the game smooth.` });
     } else { a.slow = 0; if (fps >= 57 && this.renderScale < 1 && ++a.fast >= 3) { a.fast = 0; this.setRenderScale(this.renderScale + 0.1); } }
   }
+  /** Which level this scene is (0 for the first), or -1 when it is not one of the game's levels. */
+  levelIndex() { const id = this.doc?.id; return this.levels.findIndex((s) => s.id === id); }
+  nextLevelDoc() { const i = this.levelIndex(); return i >= 0 ? this.levels[i + 1] || null : null; }
+  /** Goes to another scene of the game (by name, level number or the scene itself), fading out and in. */
+  goTo(which) {
+    if (this._lv) return true; if (this.ended) return false; // already on the way
+    let doc = null;
+    if (which && typeof which === 'object') doc = this.allScenes.find((s) => s.id === which.id) || null;
+    else if (typeof which === 'number' || /^\s*\d+\s*$/.test(String(which ?? ''))) doc = this.levels[Math.round(+which) - 1] || null;
+    else { const w = String(which ?? '').trim().toLowerCase(); doc = this.allScenes.find((s) => s.id === which || (s.name || '').trim().toLowerCase() === w) || null; }
+    if (!doc) { this.reportError(new Error(`There is no scene called “${which}” in this game. It has: ${this.allScenes.map((s) => s.name).join(', ')}`), 'game.goTo'); return false; }
+    if (!this._fadeEl) { this._fadeEl = document.createElement('div'); this._fadeEl.className = 'eg-fade'; }
+    const f = this._fadeEl; f.style.transition = 'none'; f.style.opacity = '0'; f.textContent = doc.name || ''; if (!f.isConnected) this.root.append(f);
+    void f.offsetWidth; f.style.transition = ''; f.style.opacity = '1';
+    this._lv = { doc, t0: performance.now(), built: false }; return true;
+  }
+  /** Builds another scene in place of this one. The score, lives and game.state carry on; keys and items stay in the level they were found in. */
+  changeLevel(doc) {
+    const base = this.data.scene.settings || {}; const keep = { score: this._score, lives: this._lives };
+    this.settings = { ...doc.settings }; for (const k of ['controls', 'touchControls', 'playerName', 'relayUrl', 'saveBest']) if (base[k] !== undefined) this.settings[k] = base[k]; else delete this.settings[k]; // the game's own settings stay
+    this.endPanel?.remove(); this.endPanel = null; this.ended = false;
+    this.listeners.clear(); this.audio.stopAll(); this.ui.clear(); this.env?.dispose();
+    this.scene.traverse((m) => { if (m.isMesh) { m.geometry?.dispose?.(); } });
+    this._sceneApi = this._gameApi = this._camApi = null; this.time.elapsed = 0; this.time.frame = 0; this.look = undefined; this._focusEnt = undefined;
+    const debug = !!this.debugMesh; this.debugMesh = null;
+    this._carry = keep.lives != null; try { this.build(JSON.parse(JSON.stringify(doc))); } finally { this._carry = false; }
+    const api = this.gameApi(); if (keep.score || this.sys?.best != null) api.score = keep.score; if (keep.lives != null) api.lives = keep.lives;
+    if (debug) this.setDebug(true);
+    const n = this.levelIndex(); this.host?.send({ type: 'log', level: 'info', text: (n >= 0 ? `Level ${n + 1}: ` : 'Scene: ') + (doc.name || '') });
+  }
+  showTitle(t) {
+    const el = document.createElement('div'); el.className = 'eg-title';
+    el.innerHTML = '<div><h1></h1><p class="sub"></p><button type="button">Play</button><p class="best"></p><p class="how"></p></div>';
+    el.querySelector('h1').textContent = t.text || this.data.scene.name || 'Game';
+    const sub = el.querySelector('.sub'); if (t.subtitle) sub.textContent = t.subtitle; else sub.remove();
+    const best = el.querySelector('.best'); if (this.settings.saveBest && +this.saveData?.best > 0) best.textContent = 'Best score: ' + this.saveData.best; else best.remove();
+    const btn = el.querySelector('button'); btn.onclick = () => this.closeTitle();
+    this.root.append(el); this.titleEl = el; this._titleAt = performance.now(); this.titleHow(); setTimeout(() => btn.focus({ preventScroll: true }), 0);
+    this.host?.send({ type: 'log', level: 'info', text: 'Title screen' });
+  }
+  /** How to start, for the device in use (a controller shows its own confirm button). */
+  titleHow() {
+    this._titleDev = this.input.device; const how = this.titleEl?.querySelector('.how'); if (!how) return;
+    how.textContent = this.input.device === 'controller' ? `Press ${this.input.confirmLabel()} to start` : this.input.touch ? 'Tap Play to start' : 'Press Enter or Space to start';
+  }
+  closeTitle() {
+    if (!this.titleEl) return; this.titleEl.remove(); this.titleEl = null; this.audio.unlock(); this.canvas.focus({ preventScroll: true });
+    this.host?.send({ type: 'log', level: 'info', text: 'Play' }); this.showHint();
+  }
   restart() {
+    this._lv = null; if (this._fadeEl) { this._fadeEl.style.transition = 'none'; this._fadeEl.style.opacity = '0'; } this.settings = { ...this.data.scene.settings };
     this.endPanel?.remove(); this.endPanel = null; this.ended = false; this.paused = false; this._score = 0; this._lives = null; for (const k of Object.keys(this.state)) delete this.state[k];
     this.listeners.clear(); this.audio.stopAll(); this.ui.clear(); this.env?.dispose();
     this.scene.traverse((m) => { if (m.isMesh) { m.geometry?.dispose?.(); } });
@@ -912,6 +981,17 @@ export class Game {
   }
   frame(dtReal) {
     this.input._poll(dtReal);
+    if (this.titleEl) { // the title screen: the level shows behind it, waiting for the player
+      const nv = this.input.nav(); if (this._titleDev !== this.input.device) this.titleHow();
+      if (performance.now() - this._titleAt > 300 && (nv.ok || nv.start)) this.closeTitle();
+      this.input._endFrame(); this.updateCamera(dtReal); this.renderer.info.reset(); this.pipeline.render(dtReal); return;
+    }
+    if (this._lv) { // changing level: dark, then the next level, then light again
+      const t = performance.now() - this._lv.t0;
+      if (!this._lv.built && t >= 380) { this._lv.built = true; try { this.changeLevel(this._lv.doc); } catch (e) { this.reportError(e, 'Level'); } this._fadeEl.style.opacity = '0'; }
+      if (t >= 760) this._lv = null;
+      else if (!this._lv.built) { this.input._endFrame(); this.renderer.info.reset(); this.pipeline.render(0); return; }
+    }
     if (this.menu?.tick(dtReal) || this.touchUI?.editing) { this.input._endFrame(); this.renderer.info.reset(); this.pipeline.render(0); return; } // paused behind the menu
     if (this.ended && this.endPanel && performance.now() - this._endedAt > 800 && (this.input.pressed('enter') || this.input.pressed('space'))) { this.input._endFrame(); this.restart(); return; } // Start, A, Enter or Space plays again
     const step = this.paused && this._step; if (step) this._step = false; // the editor's Step button: one frame while paused
@@ -1102,7 +1182,7 @@ function makeBehavior(g, self, b) {
       };
     }
     case 'collectible': return { _label: 'Collectible', onTrigger(other) { if (!isPlayer(other) || self._got) return; self._got = true; game().score = game().score + (+p.points || 1); if (p.sound) g.audio.play(p.sound); self.destroy(); if (!g.entities.some((e) => e.alive && (e.rec.behaviors || []).some((x) => x.type === 'collectible'))) g.gameApi().emit('allCollected'); } };
-    case 'goal': return { _label: 'Goal', onTrigger(other) { if (isPlayer(other)) game().win(p.message); }, onCollision(other) { if (isPlayer(other)) game().win(p.message); } };
+    case 'goal': { let done = false; const reach = (other) => { if (done || !isPlayer(other)) return; done = true; const api = game(); if (String(p.scene || '').trim()) { if (!api.goTo(String(p.scene).trim())) api.win(p.message); } else if (api.hasNextLevel) api.nextLevel(); else api.win(p.message); }; return { _label: 'Goal', onTrigger: reach, onCollision: reach }; } // the next level, or the win on the last one
     case 'hazard': return {
       _label: 'Hazard',
       onCollision(other) { if (isPlayer(other)) hurtPlayer(g, other, +p.damage || 1, self, p.message); }, onTrigger(other) { this.onCollision(other); },

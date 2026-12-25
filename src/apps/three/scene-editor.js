@@ -233,7 +233,7 @@ export function createSceneEditor(ctx, opts = {}) {
       { label: 'New scene…', icon: 'plus', onClick: templatePicker },
       { label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename scene', value: doc.name }); if (n?.trim()) edit('Rename scene', () => { doc.name = n.trim(); }); } },
       { label: 'Duplicate scene', icon: 'copy', onClick: () => { const c = JSON.parse(JSON.stringify(doc)); c.id = 'scn_' + Math.random().toString(36).slice(2, 10); c.name += ' copy'; st.scenes.unshift(c); openScene(c.id); } },
-      { label: 'Delete scene', icon: 'trash-2', danger: true, disabled: st.scenes.length < 2, onClick: async () => { if (await confirmDialog({ title: `Delete “${doc.name}”?`, message: 'This removes the scene from this project.', okLabel: 'Delete', danger: true })) { st.scenes = st.scenes.filter((s) => s !== doc); project.touch('scenes'); doc = null; openScene(st.scenes[0]?.id); } } }];
+      { label: 'Delete scene', icon: 'trash-2', danger: true, disabled: st.scenes.length < 2, onClick: async () => { if (await confirmDialog({ title: `Delete “${doc.name}”?`, message: 'This removes the scene from this project.', okLabel: 'Delete', danger: true })) { const prev = st.scenes.find((s) => s !== doc && s.settings?.next === doc.id); if (prev) { if (doc.settings?.next && doc.settings.next !== prev.id) prev.settings.next = doc.settings.next; else delete prev.settings.next; } st.scenes = st.scenes.filter((s) => s !== doc); project.touch('scenes'); doc = null; openScene(st.scenes[0]?.id); } } }];
   }
   function templatePicker() {
     const primary = mode === 'engine' ? GAME_TEMPLATES : SCENE_TEMPLATES, other = mode === 'engine' ? SCENE_TEMPLATES : GAME_TEMPLATES;

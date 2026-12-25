@@ -5,7 +5,7 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, dropdown, modal, ask, confirmDialog, toast, slider, toggle, textInput, field, sep, tabs, num, segmented } from '../../core/ui.js';
 import { bus } from '../../core/bus.js';
 import { createSceneEditor } from './scene-editor.js';
-import { newRecord, PRIMITIVES, geometryCacheKey, ENV_PRESETS } from './build.js';
+import { newRecord, newScene, PRIMITIVES, geometryCacheKey, ENV_PRESETS } from './build.js';
 import { BEHAVIORS } from './runtime.js';
 import { BEHAVIOR_GROUPS } from './systems.js';
 import { QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
@@ -110,6 +110,8 @@ audio    audio.sfx('coin' | 'jump' | 'hit' | 'explosion' | 'laser' | 'powerup' |
 game     game.score  game.lives  game.state (shared variables)  game.win(message)  game.over(message)
          game.restart()  game.pause()  game.resume()  game.emit(event, data)  game.on(event, fn)  game.quality ('auto', 'low', 'medium', 'high', 'ultra')
          game.save('level', 3)  game.load('level', 1)  game.clearSave()   saved progress that is still there next time
+         game.nextLevel()  game.goTo('Boss room')  game.level (1 for the first)  game.levelName  game.levels  game.hasNextLevel
+         (levels: Scene settings ▸ Levels; the score, lives and game.state carry on to the next level)
 net      net.syncPlayer(entity)  net.send(type, data)  net.on(type, (data, from) => ...)
          net.players  net.id  net.onJoin(fn)  net.onLeave(fn)
 helpers  vec3(x, y, z)  random(min, max)  random([a, b, c])  log(...)  await wait(seconds)  THREE`;
@@ -168,6 +170,12 @@ const CSS = `
 .en-perf { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--bg-2); font-size: 13px; line-height: 1.45; } .en-perf > .ico { color: var(--ok, #3ecf8e); flex: none; } .en-perf.warn > .ico { color: var(--warn, #f5a524); }
 .en-playbar .en-quality { height: 28px; font-size: 12px; background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
 .en-stats { position: absolute; top: 44px; right: 8px; max-width: calc(100% - 16px); z-index: 6; font: 600 11px var(--mono); color: rgba(255,255,255,.7); background: rgba(0,0,0,.4); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
+.en-lvs { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.en-lv { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 6px; border-radius: 7px; min-height: 30px; }
+.en-lv.on { background: var(--bg-3); }
+.en-lv-n { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font: 700 11px var(--font); background: var(--bg-4, var(--bg-3)); color: var(--text-2); }
+.en-lv.on .en-lv-n { background: var(--accent); color: #fff; }
+.en-lv-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 .en-ref { font: 12px/1.55 var(--mono); white-space: pre; overflow: auto; max-height: 60vh; background: var(--bg-3); padding: 12px; border-radius: 8px; }
 `;
 
@@ -192,7 +200,7 @@ export default async function create(ctx) {
   const isDark = () => document.documentElement.dataset.theme !== 'light';
   const themeC = new CM.Compartment();
   const themeExt = () => isDark() ? [CM.oneDark] : [CM.syntaxHighlighting(CM.defaultHighlightStyle, { fallback: true }), CM.EditorView.theme({ '&': { backgroundColor: '#ffffff' }, '.cm-gutters': { backgroundColor: '#f6f7f9', borderRight: '1px solid #e3e6eb' } })];
-  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'setPose(', 'stopAnimation()', 'animations', 'animation', 'animationSpeed', 'autoAnimate', 'clone(', 'destroy()', 'has(', 'every(', 'after(', 'flipX', 'flipY', 'frame', 'tileAt(', 'tileNameAt(', 'setTile('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity', 'tileAt(', 'tileNameAt(', 'solidAt(', 'setTile('], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt(', 'zoom'], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on(', 'is2D', 'view2D'], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
+  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'setPose(', 'stopAnimation()', 'animations', 'animation', 'animationSpeed', 'autoAnimate', 'clone(', 'destroy()', 'has(', 'every(', 'after(', 'flipX', 'flipY', 'frame', 'tileAt(', 'tileNameAt(', 'setTile('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity', 'tileAt(', 'tileNameAt(', 'solidAt(', 'setTile('], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt(', 'zoom'], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on(', 'is2D', 'view2D', 'nextLevel()', 'goTo(', 'level', 'levelName', 'levels', 'hasNextLevel'], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
   const apiComplete = (c) => {
     const m = c.matchBefore(/(\w+)\.(\w*)$/);
     if (m) { const [obj, part] = m.text.split('.'); const words = API_WORDS[obj]; if (!words) return null; return { from: m.from + obj.length + 1, options: words.map((w) => ({ label: w, type: w.endsWith(')') || w.endsWith('(') ? 'method' : 'property' })), validFor: /^\w*$/ }; }
@@ -422,7 +430,7 @@ export default async function create(ctx) {
       h('div.row', button({ icon: 'gauge', label: 'Check performance', size: 'sm', onClick: () => showPerformance() })),
       h('div.small.muted', 'Press Play to see the finished look. On slower computers, Automatic quality turns effects down to keep the game smooth.'));
     const controls = controlsSection(doc, { sec, set, previewFamily: ctlPreview, onPreview: (f) => { ctlPreview = f; } });
-    return [dims, graphics, controls, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
+    return [dims, levelsSection(doc, sec), graphics, controls, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
       h('div.se-grid2', field('Lives', num({ value: s.lives || 0, min: 0, max: 99, step: 1, title: '0 = no lives: the first catch ends the game (or goes back to a checkpoint)', onChange: (v) => set({ lives: v > 0 ? Math.round(v) : undefined }, 'Lives') })),
         field('Time limit (s)', num({ value: s.timeLimit || 0, min: 0, max: 3600, step: 5, title: '0 = no time limit', onChange: (v) => set({ timeLimit: v > 0 ? v : undefined }, 'Time limit') }))),
       h('label.row.small', toggle({ value: !!s.winWhenCollected, onChange: (v) => set({ winWhenCollected: v || undefined }, 'Win when collected') }), 'Win when everything is collected'),
@@ -454,8 +462,89 @@ export default async function create(ctx) {
   L.apply();
 
   /* ---------- Play ---------- */
-  function compiledScene() {
-    const doc = JSON.parse(JSON.stringify(E.doc));
+  /* ---------- Levels: scenes joined in order (settings.next), and a title screen on the first ---------- */
+  const sceneById = (id) => (id ? (E.scenes || []).find((s) => s.id === id) || null : null);
+  const prevLevel = (d) => (E.scenes || []).find((s) => s !== d && s.settings?.next === d.id) || null;
+  function firstLevel(d) { const seen = new Set([d.id]); let f = d; for (let p = prevLevel(f); p && !seen.has(p.id); p = prevLevel(p)) { seen.add(p.id); f = p; } return f; }
+  function levelChain(d) { const out = []; const seen = new Set(); for (let x = firstLevel(d); x && !seen.has(x.id); x = sceneById(x.settings?.next)) { seen.add(x.id); out.push(x); } return out; }
+  /** The scenes a game can reach: its levels, and scenes named by a Goal, a "Go to scene" block or game.goTo('…') in a script. */
+  function reachableScenes(start) {
+    const chain = levelChain(start); const found = new Map([[start.id, start], ...chain.map((d) => [d.id, d])]); const queue = [...found.values()];
+    const byName = (n) => { const w = String(n || '').trim().toLowerCase(); return (E.scenes || []).find((s) => (s.name || '').trim().toLowerCase() === w) || null; };
+    while (queue.length) {
+      const d = queue.shift(); const names = [];
+      for (const r of d.objects || []) {
+        for (const b of r.behaviors || []) if (b.type === 'goal' && String(b.scene || '').trim()) names.push(b.scene);
+        for (const nd of r.graph?.nodes || []) if (nd.type === 'game.goTo') names.push(nd.values?.scene ?? 'Level 2');
+        for (const sc of r.scripts || []) for (const m of String(sc.code || '').matchAll(/goTo\(\s*(['"`])([^'"`\n]{1,80})\1/g)) names.push(m[2]);
+      }
+      for (const n of names) { const s = byName(n); if (s && !found.has(s.id)) { found.set(s.id, s); queue.push(s); } }
+    }
+    return { levels: chain, scenes: [...found.values()] };
+  }
+  /** What a game needs besides the scene it starts in: its levels, the scenes it can go to and (starting from the first level) its title screen. */
+  function gamePack(start) {
+    const { levels, scenes } = reachableScenes(start); const first = levels[0];
+    return { levels: levels.length > 1 ? levels.map((d) => compiledScene(d)) : null, scenes: scenes.filter((d) => d !== start).map((d) => compiledScene(d)), titleScreen: start === first && first.settings?.title?.on ? first.settings.title : null };
+  }
+  function nextLevelName(name) {
+    const names = new Set((E.scenes || []).map((s) => s.name)); const m = /^(.*?)(\d+)\s*$/.exec(name || '');
+    const base = m ? m[1] : (name || 'Level') + ' '; let n = m ? +m[2] + 1 : 2; while (names.has(base + n)) n++; return base + n;
+  }
+  /** Adds a level after `after`: a copy of it, an empty one (with its player and look), or a scene made before. */
+  function addLevel(after, how = 'copy', name = '') {
+    const scenes = E.scenes; let lv;
+    if (how === 'copy') { lv = JSON.parse(JSON.stringify(after)); lv.id = 'scn_' + Math.random().toString(36).slice(2, 10); lv.name = nextLevelName(after.name); delete lv.thumb; delete lv.settings.title; delete lv.settings.next; }
+    else if (how === 'empty') {
+      lv = newScene(nextLevelName(after.name));
+      for (const k of ['game2d', 'env', 'background', 'controls', 'quality', 'look', 'vignette', 'gravity', 'fog', 'timeOfDay', 'lives']) if (after.settings?.[k] !== undefined) lv.settings[k] = JSON.parse(JSON.stringify(after.settings[k]));
+      const players = (after.objects || []).filter((r) => !r.parent && (r.behaviors || []).some((b) => ['player', 'topdown', 'player2d', 'car'].includes(b.type)));
+      for (const r of players) { const c = JSON.parse(JSON.stringify(r)); c.id = 'obj_' + Math.random().toString(36).slice(2, 10); lv.objects.push(c); }
+      if (lv.settings.game2d?.on) flatGround(lv);
+      if (after.camera) lv.camera = JSON.parse(JSON.stringify(after.camera));
+    } else {
+      lv = how; const prev = prevLevel(lv); // a scene made before: out of wherever it was, into this game
+      if (prev) { if (lv.settings.next && lv.settings.next !== prev.id) prev.settings.next = lv.settings.next; else delete prev.settings.next; }
+      delete lv.settings.next;
+    }
+    lv.settings ||= {}; if (name && String(name).trim()) lv.name = String(name).trim().slice(0, 60);
+    if (after.settings?.next && after.settings.next !== lv.id) lv.settings.next = after.settings.next;
+    if (how === 'copy' || how === 'empty') scenes.splice(Math.max(0, scenes.indexOf(after)) + 1, 0, lv);
+    const link = () => { after.settings.next = lv.id; };
+    if (after === E.doc) E.edit('Add a level', link); else link();
+    project.touch('scenes'); E.openScene(lv.id);
+    toast(`“${lv.name}” comes after “${after.name}”: reaching a Goal there brings the player here.`, { ms: 4200 });
+    return lv;
+  }
+  /** Takes a scene out of the game's levels (the scene itself stays in the project). */
+  function unlinkLevel(d) {
+    const prev = prevLevel(d); const next = d.settings?.next;
+    const fix = (x, v) => { const apply = () => { if (v) x.settings.next = v; else delete x.settings.next; }; if (x === E.doc) E.edit('Levels', apply); else apply(); };
+    if (prev) fix(prev, next); if (next) fix(d, null); project.touch('scenes'); E.refresh();
+  }
+  function setTitle(first, o) {
+    const t = { ...(first.settings.title || {}), ...o }; for (const k of Object.keys(t)) if (t[k] === undefined || t[k] === '') delete t[k];
+    const apply = () => { if (Object.keys(t).length) first.settings.title = t; else delete first.settings.title; };
+    if (first === E.doc) E.edit('Title screen', apply); else { apply(); project.touch('scenes'); } E.refresh();
+  }
+  function levelsSection(doc, sec) {
+    const chain = levelChain(doc); const first = chain[0] || doc; const t = first.settings?.title || {};
+    const others = (E.scenes || []).filter((s) => !chain.includes(s));
+    const menu = [{ label: 'A copy of this level', icon: 'copy', onClick: () => addLevel(doc, 'copy') }, { label: 'An empty level (with the player)', icon: 'file-plus', onClick: () => addLevel(doc, 'empty') },
+      ...(others.length ? ['-', { header: 'A scene you made before' }, ...others.map((s) => ({ label: s.name || 'Scene', icon: 'box', onClick: () => addLevel(doc, s) }))] : [])];
+    return sec('Levels',
+      chain.length > 1 ? h('div.en-lvs', chain.map((d, i) => h('div.en-lv' + (d === doc ? '.on' : ''), h('span.en-lv-n', String(i + 1)), h('span.en-lv-name', { title: d.name }, d.name || 'Scene'),
+        d === doc ? h('span.small.muted', 'open') : iconBtn('folder-open', `Open “${d.name}”`, () => E.openScene(d.id), { size: 'sm' }),
+        iconBtn('unlink', 'Take it out of the levels (the scene stays in the project)', () => unlinkLevel(d), { size: 'sm' }))))
+        : h('div.small.muted', 'One level so far. Add the next one, and reaching a Goal takes the player there.'),
+      h('div.row', button({ label: 'Add the next level', icon: 'plus', size: 'sm', onClick: (e) => dropdown(e.currentTarget, menu, { minWidth: 240 }) })),
+      h('label.row.small', toggle({ value: !!t.on, onChange: (v) => setTitle(first, { on: v || undefined }) }), chain.length > 1 && first !== doc ? `Title screen before “${first.name}”` : 'Title screen when the game starts'),
+      t.on ? field('Title', textInput({ value: t.text || first.name || '', onChange: (v) => setTitle(first, { text: v.trim() || undefined }) })) : null,
+      t.on ? field('Subtitle', textInput({ value: t.subtitle || '', placeholder: 'A line under the title', onChange: (v) => setTitle(first, { subtitle: v.trim() || undefined }) })) : null,
+      h('div.small.muted', chain.length > 1 ? 'A Goal leads to the next level; on the last one the player wins. The score, lives and game.state carry on, and keys stay in their level. Play starts from the open level; a saved game starts from the first.' : 'Scripts and blocks can also open any scene by name: game.goTo(\'Boss room\').'));
+  }
+  function compiledScene(d = E.doc) {
+    const doc = JSON.parse(JSON.stringify(d));
     for (const r of doc.objects) { if (r.graph?.nodes?.length) { const c = compileGraph(r.graph); r.graphCode = c.empty ? null : c.code; } delete r.graph; }
     doc.settings = { ...doc.settings, playerName: doc.settings.playerName || settings.get('net.name') || 'Player' }; delete doc.thumb;
     return doc;
@@ -463,7 +552,7 @@ export default async function create(ctx) {
   async function play({ players = 1 } = {}) {
     if (playing) stop(); if (!E.doc) return; E.timeline?.pause(); if (L && L.workspace !== 'view') L.setWorkspace('view'); // the game shows where the 3D view is
     const busy = toast('Starting your game…', { ms: 0 });
-    let html; try { html = await gameHTML(compiledScene(), { assets: project.assets.list().concat((project.current.assets || []).filter((a) => a.internal)), getBlob: (id) => project.assets.blob(id), bridge: true, save: readGameSave(), prefs: readPlayerPrefs() }); } catch (e) { busy(); toast('Could not start: ' + e.message, { kind: 'error' }); return; }
+    let html; try { html = await gameHTML(compiledScene(), { ...gamePack(E.doc), assets: project.assets.list().concat((project.current.assets || []).filter((a) => a.internal)), getBlob: (id) => project.assets.blob(id), bridge: true, save: readGameSave(), prefs: readPlayerPrefs() }); } catch (e) { busy(); toast('Could not start: ' + e.message, { kind: 'error' }); return; }
     busy(); logs = []; log('info', `▶ ${E.doc.name} started${players > 1 ? ' with 2 players' : ''}`);
     const wrap = h('div.en-play'); const stats = h('div.en-stats');
     const frames = Array.from({ length: players }, (_, i) => { const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); f.setAttribute('allow', 'fullscreen; gamepad; autoplay'); f.title = 'Game' + (players > 1 ? ' player ' + (i + 1) : ''); f.srcdoc = html; wrap.append(f); return f; });
@@ -520,7 +609,7 @@ export default async function create(ctx) {
   }
 
   /* ---------- Export ---------- */
-  async function exportHTML() { const doc = compiledScene(); const html = await gameHTML(doc, { assets: project.assets.list(), getBlob: (id) => project.assets.blob(id), bridge: false }); return { doc, html }; }
+  async function exportHTML() { const first = firstLevel(E.doc); const doc = compiledScene(first); const html = await gameHTML(doc, { ...gamePack(first), assets: project.assets.list(), getBlob: (id) => project.assets.blob(id), bridge: false }); return { doc, html }; }
   function exportMenu() {
     return [{ header: 'Share your game' },
       { label: 'Save as a web game (.html)', icon: 'globe', hint: 'one file, runs in any browser', onClick: async () => { const { doc, html } = await exportHTML(); await platform.download(new Blob([html], { type: 'text/html' }), doc.name.replace(/[^\w\- ]+/g, '') + '.html'); toast('Saved. Double-click the file to play, or upload it to any website.', { kind: 'ok', ms: 4000 }); } },
@@ -657,6 +746,21 @@ export default async function create(ctx) {
           E.edit('AI: paint tiles', () => { const cells = { ...(r.tilemap.cells || {}) }; for (const [x, y] of list) { const k = `${x},${y}`; if (t < 0) delete cells[k]; else cells[k] = t; } r.tilemap = { ...r.tilemap, cells }; });
           return { ok: true, map: r.name, changed: list.length, tiles: Object.keys(r.tilemap.cells).length, tile: clear ? 'cleared' : tileName(r.tilemap, t) };
         }, ['tile']),
+      T('add_level', 'Add a level', 'Add the next level after the open scene and open it. how: "copy" (a copy of this level to change: usually best), "empty" (just the player, the ground and the look) or the name of a scene made before. Reaching a Goal moves the player on to the next level; on the last level the player wins. name: optional.',
+        { how: { type: 'string' }, name: { type: 'string' } },
+        async (a) => {
+          const how = String(a.how || 'copy').trim(); let mode = how.toLowerCase();
+          if (!['copy', 'empty'].includes(mode)) { const s = (E.scenes || []).find((x) => (x.name || '').trim().toLowerCase() === mode); if (!s) return { error: `how: copy, empty or a scene's name. Scenes: ${(E.scenes || []).map((x) => x.name).join(', ')}` }; if (levelChain(E.doc).includes(s)) return { error: `“${s.name}” is already one of this game's levels` }; mode = s; }
+          const lv = addLevel(E.doc, mode, a.name);
+          return { ok: true, level: lv.name, number: levelChain(lv).indexOf(lv) + 1, levels: levelChain(lv).map((d) => d.name), note: 'The new level is open: change it with the other tools. Make sure the level before it has a Goal.' };
+        }, []),
+      T('set_title_screen', 'Title screen', 'Show a title screen before the game starts (on its first level), with a Play button. on: true or false. title: the big text (default: the scene name). subtitle: a line under it.',
+        { on: { type: 'boolean' }, title: { type: 'string' }, subtitle: { type: 'string' } },
+        async (a) => {
+          const first = firstLevel(E.doc); const o = { on: a.on === false ? undefined : true };
+          if (a.title != null) o.text = String(a.title).trim().slice(0, 120) || undefined; if (a.subtitle != null) o.subtitle = String(a.subtitle).trim().slice(0, 200) || undefined;
+          setTitle(first, o); return { ok: true, scene: first.name, title: first.settings.title || null };
+        }, []),
       T('set_physics', 'Change physics', 'Set how an object collides. body: auto, static (solid scenery), dynamic (falls, tumbles, can be pushed), kinematic (moved by scripts, pushes others), trigger (area, not solid), none. Optional mass, bounciness (0-1), friction (0-1), gravity (scale: 1 normal, 0 floats), shape (auto, box, sphere, capsule, cylinder, hull = wrapped around it, mesh = exact, for scenery), upright (true: never tips over).', { object: { type: 'string' }, body: { type: 'string' }, mass: { type: 'number' }, bounciness: { type: 'number' }, friction: { type: 'number' }, gravity: { type: 'number' }, shape: { type: 'string' }, upright: { type: 'boolean' } },
         async (a) => { const r = E.findRec(a.object); if (!r) return { error: 'Not found' }; E.edit('AI: physics', () => { const p = { ...(r.physics || {}) }; for (const k of ['body', 'mass', 'bounciness', 'friction', 'gravity', 'shape', 'upright']) if (a[k] != null) p[k] = a[k]; r.physics = p; }); return { ok: true }; }, ['object']),
       T('connect_objects', 'Connect with a joint', 'Tie an object to another object or to the world with a physics joint. type: hinge (doors, wheels, flaps; axis x|y|z, optional limits [min, max] in degrees and motor in degrees per second), ball (swings any way), rope (length), spring (length, stiffness, damping), fixed (glued on), slider (axis, limits in meters, motor), or none to remove it. to: the other object name; leave it out to hold it in place in the world. point: center, top, bottom, left, right, front or back of the object. The object is made to fall with physics.', { object: { type: 'string' }, type: { type: 'string' }, to: { type: 'string' }, point: { type: 'string' }, axis: { type: 'string' }, limits: { type: 'array', items: { type: 'number' } }, motor: { type: 'number' }, length: { type: 'number' }, stiffness: { type: 'number' }, damping: { type: 'number' } },
@@ -683,6 +787,7 @@ export default async function create(ctx) {
     editor: E, // the scene editor (selection, objects)
     layout: L, assets, // the editor layout and the Assets panel
     showPane: (tab) => showPane(tab), get playing() { return !!playing; }, togglePause: () => togglePause(), step: () => stepFrame(),
+    exportGame: () => exportHTML(), levelNames: () => (E.doc ? levelChain(E.doc).map((d) => d.name) : []), // the whole game as one web page, and the open scene's levels
     acceptFiles: (files) => E.acceptFiles(files),
     receive: async (p) => {
       if (p.kind === 'script' && p.code) { let r = E.selected; if (!r) { r = E.addObject(newRecord('empty', { name: p.name || 'Script holder' }), { ground: false }); } const s = { id: 'scr_' + Math.random().toString(36).slice(2, 8), name: p.name || 'Script', code: p.code }; E.edit('Add script', () => { r.scripts = [...(r.scripts || []), s]; }); E.select(r.id); activeScript = s.id; showPane('script'); }
@@ -708,7 +813,7 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for game ideas, behaviors or scripts…',
     aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Turn this into a 2D pixel-art platformer', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
-    aiGuide: `You help people make games in Enterprise Engine. If someone wants the editor to look or work like Unity, Unreal or Godot, use set_editor_layout. For a 2D game (platformer, pixel art, top-down adventure), set_2d_mode first, then paint_tiles for the ground and walls and add_sprite for the hero, coins, enemies, goal and scenery (the starter art already behaves: the hero runs and jumps, slimes can be stomped, coins are collected, the flag wins); in 2D, x is across the screen, y is up it and z is only the layer. For an imported model with animations, list_clips shows its clips and set_model_animation picks what plays (animateByMovement makes a walking character stand, walk, run and jump by itself). Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art), haze, sun rays, background blur and graphics quality. Controllers of every brand and on-screen controls on phones work without setup; set_controls changes keys and buttons, adds the game's own actions (scripts read them with input.action) and turns the pause menu on or off. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
+    aiGuide: `You help people make games in Enterprise Engine. If someone wants the editor to look or work like Unity, Unreal or Godot, use set_editor_layout. For a 2D game (platformer, pixel art, top-down adventure), set_2d_mode first, then paint_tiles for the ground and walls and add_sprite for the hero, coins, enemies, goal and scenery (the starter art already behaves: the hero runs and jumps, slimes can be stomped, coins are collected, the flag wins); in 2D, x is across the screen, y is up it and z is only the layer. For an imported model with animations, list_clips shows its clips and set_model_animation picks what plays (animateByMovement makes a walking character stand, walk, run and jump by itself). Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art), haze, sun rays, background blur and graphics quality. Controllers of every brand and on-screen controls on phones work without setup; set_controls changes keys and buttons, adds the game's own actions (scripts read them with input.action) and turns the pause menu on or off. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected. For a game with several levels, add_level adds the next one after the open scene (a copy of the current level is a good start: then change it) and each level needs a Goal to move on (the last level's Goal wins the game); set_title_screen shows a title with a Play button before the first level.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
     getContext: () => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript) || r?.scripts?.[0]; const errs = logs.filter((l) => l.level === 'error').slice(-5).map((l) => l.text); return `${E.sceneSummary()}${s ? `\n\nOpen script "${s.name}" on ${r.name}:\n\`\`\`js\n${s.code.slice(0, 4000)}\n\`\`\`` : ''}${errs.length ? '\n\nRecent errors:\n' + errs.join('\n') : ''}`; },
     aiTools: () => [...E.baseTools(), ...engineTools()],
   };
