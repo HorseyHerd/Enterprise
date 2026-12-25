@@ -159,7 +159,7 @@ export const actionId = (label) => slug(label) || 'action';
  */
 export function resolveActions(controls = {}) {
   const own = Array.isArray(controls?.actions) ? controls.actions.filter((a) => a && typeof a.id === 'string' && a.id) : [];
-  const out = DEFAULT_ACTIONS.map((d) => { const o = own.find((a) => a.id === d.id); return { ...d, builtIn: true, ...(o ? clean(o) : {}) }; });
+  const out = DEFAULT_ACTIONS.map((d) => { const o = own.find((a) => a.id === d.id); return { ...d, builtIn: true, ...(o ? clean(o) : {}), ...(o?.label && o.label !== d.label ? { renamed: true } : {}) }; });
   for (const o of own) if (!DEFAULT_ACTIONS.some((d) => d.id === o.id)) out.push({ ...clean(o), builtIn: false });
   if (controls?.pauseMenu === false) { const m = out.find((a) => a.id === 'menu'); if (m) { m.keys = []; m.pad = []; } out.push({ id: '__startEnter', label: 'Start', keys: ['enter'], pad: ['start'], hidden: true, builtIn: true }); }
   return out;
@@ -173,6 +173,22 @@ function clean(a) {
   if (a.toggle != null) o.toggle = !!a.toggle;
   return o;
 }
+/**
+ * The actions a game uses, named as they are in it (a car's Jump is its brake), for hints, the pause menu, the
+ * on-screen controls and the editor's controls preview. The first entry, { move: true }, stands for moving.
+ */
+export function actionsInUse(doc, actions, { pauseMenu = true } = {}) {
+  const b = new Set((doc?.objects || []).flatMap((o) => (o.behaviors || []).map((x) => x.type)));
+  const car = b.has('car') && !b.has('player'), follow = b.has('player') || b.has('car');
+  const want = { jump: b.has('player') || b.has('car'), run: b.has('player'), shoot: b.has('shooter'), reset: b.has('car'), turnLeft: follow, turnRight: follow, menu: pauseMenu };
+  const names = car ? { jump: 'Brake', reset: 'Flip back over' } : {};
+  const out = []; if (b.has('player') || b.has('topdown') || b.has('car')) out.push({ id: '__move', move: true, label: car ? 'Drive and steer' : 'Move' });
+  for (const a of actions) if ((a.builtIn ? want[a.id] : true) && !a.hidden) out.push({ ...a, label: a.builtIn && names[a.id] && !a.renamed ? names[a.id] : a.label });
+  return out;
+}
+/** Where each controller button sits, for people choosing one: the same spot on every brand. */
+export const BUTTON_PLACES = { a: 'Bottom button', b: 'Right button', x: 'Left button', y: 'Top button', lb: 'Left shoulder', rb: 'Right shoulder', lt: 'Left trigger', rt: 'Right trigger', select: 'Small left button', start: 'Small right button', ls: 'Left stick (press)', rs: 'Right stick (press)', up: 'D-pad up', down: 'D-pad down', left: 'D-pad left', right: 'D-pad right' };
+
 /** For each controller button, the keys it presses (so every behavior and script that reads keys works). */
 export function padKeyMap(actions) {
   const map = {}; for (const b of PAD_BUTTONS) map[b] = new Set();

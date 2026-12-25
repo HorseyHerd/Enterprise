@@ -39,7 +39,7 @@ export function touchPlan(doc, actions = null) {
   const types = new Set((doc.objects || []).flatMap((o) => (o.behaviors || []).map((b) => b.type)));
   const act = (id) => actions?.find((a) => a.id === id);
   const posOf = (id, fallback) => { const p = act(id)?.pad?.find((b) => FACE.includes(b)); return p || fallback; };
-  const mk = (id, label, o = {}) => ({ id, keys: act(id)?.keys || o.keys || [], label: (act(id) && !act(id).builtIn ? act(id).label : null) || label, pos: posOf(id, o.pos), ...o });
+  const mk = (id, label, o = {}) => ({ ...o, id, keys: act(id)?.keys || o.keys || [], label: (act(id) && (!act(id).builtIn || act(id).renamed) ? act(id).label : null) || label, pos: posOf(id, o.pos) });
   const buttons = [];
   if (types.has('player')) buttons.push(mk('jump', 'Jump', { keys: ['space'], pos: 'a' }));
   if (types.has('car')) buttons.push(mk('jump', 'Brake', { keys: ['space'], pos: 'a' }));

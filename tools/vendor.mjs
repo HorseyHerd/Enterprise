@@ -156,6 +156,7 @@ export { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 export { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 export { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 export { RenderPixelatedPass } from 'three/examples/jsm/postprocessing/RenderPixelatedPass.js';
+export { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
 export { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 export { TeapotGeometry } from 'three/examples/jsm/geometries/TeapotGeometry.js';
 export { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js';

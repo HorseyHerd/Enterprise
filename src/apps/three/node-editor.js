@@ -31,7 +31,7 @@ const CSS = `
 `;
 const KIND_COLOR = { number: '#4fb3ff', text: '#f0a35a', boolean: '#e5484d', object: '#a78bfa', any: '#9aa1ab' };
 
-export function createNodeEditor({ onChange }) {
+export function createNodeEditor({ onChange, actions = () => [] }) {
   injectCSS('node-editor', CSS);
   let graph = { nodes: [], links: [] }; let view = { x: 40, y: 30, z: 1 }; let sel = null; const nodeEls = new Map();
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.classList.add('ne-links');
@@ -72,7 +72,15 @@ export function createNodeEditor({ onChange }) {
     const body = h('div.ne-body');
     for (const f of d.fields || []) {
       let input;
-      if (f.type === 'select') { input = h('select', { onchange: () => { node.values[f.id] = input.value; emit(); } }, (f.options || []).map((o) => h('option', { value: o }, o))); input.value = node.values[f.id] ?? f.default; }
+      if (f.type === 'select' || f.type === 'action') {
+        // An action list holds the game's own actions too (Scene settings ▸ Controls), so a block can use "Use" or "Dash".
+        let opts = f.type === 'action' ? actions().map((a) => ({ value: a.id, label: a.label })) : f.options || [];
+        if (f.type === 'action' && !opts.length) opts = f.options || [];
+        const cur = node.values[f.id] ?? f.default;
+        if (cur && !opts.some((o) => (o.value ?? o) === cur)) opts = [...opts, { value: cur, label: cur }]; // an action that was removed since
+        input = h('select', { onchange: () => { node.values[f.id] = input.value; emit(); } }, opts.map((o) => typeof o === 'object' ? h('option', { value: o.value }, o.label) : h('option', { value: o }, o)));
+        input.value = cur;
+      }
       else if (f.type === 'number') input = h('input', { type: 'number', value: node.values[f.id] ?? f.default, step: 'any', onchange: () => { node.values[f.id] = Number(input.value); emit(); } });
       else if (f.type === 'color') input = h('input', { type: 'color', value: node.values[f.id] ?? f.default, oninput: () => { node.values[f.id] = input.value; emit(); } });
       else input = h('input', { type: 'text', value: node.values[f.id] ?? f.default, placeholder: f.placeholder || '', onchange: () => { node.values[f.id] = input.value; emit(); } });

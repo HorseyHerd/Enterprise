@@ -276,6 +276,36 @@ export const ENV_PRESETS = {
   color: { label: 'Plain color', background: '#1d2026', env: 'room', envIntensity: 0.6, exposure: 1 },
 };
 export const DEFAULT_SETTINGS = { env: 'studio', background: null, exposure: 1, bloom: 0, shadows: true, fog: null, gravity: -9.81, relayUrl: '', playerName: 'Player' };
+/** How bright light is turned into screen colors. Filmic is the classic movie look; Soft film keeps bright colors; Neutral changes colors least. */
+export const TONE_MAPPINGS = {
+  filmic: { label: 'Filmic', value: THREE.ACESFilmicToneMapping },
+  soft: { label: 'Soft film', value: THREE.AgXToneMapping },
+  neutral: { label: 'Neutral', value: THREE.NeutralToneMapping },
+};
+/** Haze (0–1) when a scene with a sky does not choose: a little, so far-off things fade into the sky like outdoors. */
+export const AUTO_HAZE = 0.3;
+const HAZE_DENSITY = 0.012; // fog density at haze 1
+
+/**
+ * The color of the sky along the horizon, measured by drawing the sky in a ring of small views (in linear light,
+ * so it can be brighter than white). Haze fades far-off things into this color, so they meet the sky without a seam.
+ */
+function horizonColor(renderer, skyScene) {
+  try {
+    if (!renderer.capabilities.isWebGL2 || !renderer.extensions.has('EXT_color_buffer_float')) return null;
+    const W = 8, H = 2, rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.FloatType, depthBuffer: false });
+    const cam = new THREE.PerspectiveCamera(6, 7, 1, 20000); const px = new Float32Array(W * H * 4); let r = 0, g = 0, b = 0, n = 0;
+    const prev = renderer.getRenderTarget(), tm = renderer.toneMapping;
+    for (let i = 0; i < 7; i++) {
+      cam.rotation.set(0.035, (i / 7) * Math.PI * 2, 0, 'YXZ'); cam.updateMatrixWorld();
+      renderer.setRenderTarget(rt); renderer.render(skyScene, cam); renderer.readRenderTargetPixels(rt, 0, 0, W, H, px);
+      for (let k = 0; k < W * H; k++) { const x = px[k * 4], y = px[k * 4 + 1], z = px[k * 4 + 2]; if (Number.isFinite(x + y + z)) { r += x; g += y; b += z; n++; } }
+    }
+    renderer.setRenderTarget(prev); renderer.toneMapping = tm; rt.dispose();
+    if (!n || r + g + b < 1e-4) return null;
+    return new THREE.Color(r / n, g / n, b / n);
+  } catch { return null; }
+}
 
 /** Where the sun is at a time of day (hours, 0–24): it rises in the east at 6, is highest at noon and sets at 18. */
 export function sunAt(hours) {
@@ -291,6 +321,34 @@ function skyFor(elevation) {
 }
 
 /**
+ * The sun itself, a bright disc with a soft halo: the blurred sky image used as the background loses it. It is drawn
+ * first and writes no depth, so everything in the world covers it, and it stays at the same spot in the sky however
+ * far the camera travels.
+ */
+function makeSunDisc() {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { color: { value: new THREE.Color(1, 0.95, 0.85) }, power: { value: 12 } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'uniform vec3 color; uniform float power; varying vec2 vUv; void main() { float r = length(vUv); float core = smoothstep(0.27, 0.22, r); float halo = pow(max(0.0, 1.0 - r), 3.0); gl_FragColor = vec4(color * (core * power + halo * 1.2), 1.0); }',
+    blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, fog: false, toneMapped: true,
+  });
+  const disc = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+  disc.frustumCulled = false; disc.renderOrder = -1000; disc.castShadow = disc.receiveShadow = false; disc.raycast = () => {}; // clicks go through the sky
+  disc.userData.envHelper = true; disc.userData.sunDisc = true; disc.userData.dir = new THREE.Vector3(0, 1, 0);
+  const tmp = new THREE.Vector3();
+  disc.onBeforeRender = (r, sc, cam) => { // follow the camera: the sun is infinitely far away
+    const d = cam.far * 0.5; cam.getWorldPosition(tmp); disc.position.copy(tmp).addScaledVector(disc.userData.dir, d);
+    disc.scale.setScalar(d * 0.11); disc.quaternion.copy(cam.quaternion); disc.updateMatrixWorld(); disc.modelViewMatrix.multiplyMatrices(cam.matrixWorldInverse, disc.matrixWorld);
+  };
+  return disc;
+}
+const SUN_WARM = new THREE.Color(1, 0.55, 0.28), SUN_WHITE = new THREE.Color(1, 0.95, 0.86);
+function placeSun(disc, sun) {
+  if (!disc) return; disc.userData.dir.copy(sun.dir); disc.visible = sun.elevation > -2;
+  const k = smooth(-1, 14, sun.elevation); disc.material.uniforms.color.value.copy(SUN_WARM).lerp(SUN_WHITE, k).multiplyScalar(0.35 + 0.65 * smooth(-2, 4, sun.elevation));
+}
+
+/**
  * Applies environment settings to a scene. Returns { settings, sun: { dir, elevation }, setTime(hours), dispose() }.
  * A sky environment with settings.timeOfDay (hours) puts the sun where it is at that time; setTime moves it later.
  */
@@ -302,7 +360,9 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
   const timed = !!pre.sky && typeof s.timeOfDay === 'number' && isFinite(s.timeOfDay) && !s.background;
   const sun = { dir: new THREE.Vector3(0, 1, 0), elevation: 45, hours: timed ? s.timeOfDay : null };
   let envTex = null, sky = null, envScene = null, stars = null, look = null;
-  const fogD = s.fog ?? pre.fog;
+  // Fog: a scene's own fog wins; then its haze setting; then the preset's fog; skies with nothing set get a light haze.
+  const hazeD = (h) => THREE.MathUtils.clamp(+h || 0, 0, 1) * HAZE_DENSITY;
+  const fogD = s.fog ?? (s.haze != null ? hazeD(s.haze) : pre.fog ?? (pre.sky && !s.background ? hazeD(AUTO_HAZE) : null));
   if (pre.sky) {
     sky = new Sky(); sky.scale.setScalar(4500); const u = sky.material.uniforms; u.mieCoefficient.value = 0.005; u.mieDirectionalG.value = 0.8;
     envScene = new THREE.Scene(); envScene.add(sky);
@@ -317,8 +377,14 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
     if (pre.env === 'room') { const room = new RoomEnvironment(); envTex = pmrem.fromScene(room, 0.04).texture; disposables.push(envTex); room.dispose?.(); }
   }
   if (s.background && pre.sky) scene.background = new THREE.Color(s.background); // a custom color replaces the sky
+  let disc = null;
+  if (pre.sky && !s.background && s.sunDisc !== false) { disc = makeSunDisc(); placeSun(disc, sun); scene.add(disc); added.push(disc); disposables.push(disc.geometry, disc.material); }
   scene.environment = envTex; scene.environmentIntensity = look ? look.envIntensity : pre.envIntensity ?? 1;
-  if (fogD) scene.fog = new THREE.FogExp2(look && !pre.fogColor ? look.fogColor : new THREE.Color(pre.fogColor || s.background || '#888'), fogD);
+  let horizon = null; const measureSky = () => (horizon = envScene && !s.background ? horizonColor(renderer, envScene) : null);
+  if (fogD) {
+    if (pre.sky && !s.background && !pre.fogColor) measureSky(); // haze the color of the sky's own horizon
+    scene.fog = new THREE.FogExp2(horizon || (look && !pre.fogColor ? look.fogColor : pre.sky && !pre.fogColor && !s.background ? skyFor(pre.sky.elevation).fogColor : new THREE.Color(pre.fogColor || s.background || '#888')), fogD);
+  }
   if (pre.stars || timed) {
     const N = 2500, pos = new Float32Array(N * 3); const rnd = mulberry32(5);
     for (let i = 0; i < N; i++) { const v = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1).normalize().multiplyScalar(900); pos.set([v.x, s.env === 'night' || timed ? Math.abs(v.y) : v.y, v.z], i * 3); }
@@ -326,7 +392,7 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
     stars = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, fog: false, transparent: timed, opacity: timed ? look.stars : 1, depthWrite: false }));
     stars.userData.envHelper = true; stars.visible = !timed || look.stars > 0.01; scene.add(stars); added.push(stars); disposables.push(g, stars.material);
   }
-  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = (s.exposure ?? 1) * (look ? look.exposure : pre.exposure ?? 1);
+  renderer.toneMapping = (TONE_MAPPINGS[s.toneMapping] || TONE_MAPPINGS.filmic).value; renderer.toneMappingExposure = (s.exposure ?? 1) * (look ? look.exposure : pre.exposure ?? 1);
   renderer.shadowMap.enabled = s.shadows !== false; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   return {
     settings: s, sun, timed, canTime: !!pre.sky && !s.background,
@@ -340,7 +406,8 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
       sun.dir.setFromSphericalCoords(1, (90 - elevation) * DEG, azimuth * DEG); sun.elevation = elevation; u.sunPosition.value.copy(sun.dir);
       const old = envTex; envTex = pmrem.fromScene(envScene).texture; scene.background = envTex; scene.environment = envTex; old?.dispose();
       scene.environmentIntensity = look.envIntensity; renderer.toneMappingExposure = (s.exposure ?? 1) * look.exposure;
-      if (scene.fog && !pre.fogColor) scene.fog.color.copy(look.fogColor);
+      if (scene.fog && !pre.fogColor) scene.fog.color.copy(measureSky() || look.fogColor);
+      placeSun(disc, sun);
       if (stars) { stars.material.opacity = look.stars; stars.visible = look.stars > 0.01; }
       return true;
     },

@@ -1,7 +1,8 @@
 // Tests Enterprise Engine games: real physics (stacking, tumbling, rolling, players, moving platforms, triggers, joints,
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
-// looks, time of day, shadows that follow the player, water, particle effects).
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,camera,save]
+// looks, time of day, shadows that follow the player, water, particle effects, sun rays, haze, sharpening, background blur),
+// controllers of every brand (pause menu, setup wizard, rumble, players), the on-screen controller and the Controls panel.
+// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -317,7 +318,7 @@ if (want('quality')) {
   for (const q of ['medium', 'high', 'ultra']) {
     await p.G((q) => window.game.setQuality(q), q); await p.waitForTimeout(400);
     const r = await p.G(() => ({ q: window.game.qualityName, passes: window.game.pipeline.passes, map: window.game.scene.getObjectByProperty('isDirectionalLight', true)?.shadow.mapSize.x, soft: window.game.renderer.shadowMap.type }));
-    const okPasses = q === 'medium' ? r.passes.join() === 'smaa' : r.passes.join() === 'ao,smaa';
+    const okPasses = q === 'medium' ? r.passes.join() === 'smaa,sharpen' : r.passes.join() === 'ao,rays,smaa,sharpen'; // rays: the daylight sky has a sun
     check(r.q === q && okPasses, `${q} quality: ${r.passes.join(', ')}`, r);
     if (q === 'ultra') check(r.map === 4096 && r.soft === 2, 'Ultra uses bigger, soft shadow maps', r);
     await shot(p, `q-${q}.png`);
@@ -814,6 +815,326 @@ if (want('perf-check')) {
   });
   check(r.rows?.[0]?.includes('triangles') && r.rows.some((x) => /light bulbs cast shadows/.test(x)), 'Check performance counts triangles and flags shadow-casting light bulbs', r);
   check(r.bulbs?.length >= 4 && r.bulbs.every((x) => x === false) && !r.after.some((x) => /light bulbs cast shadows/.test(x)), 'its quick fix turns their shadows off', r);
+}
+
+
+/* ---------------- Controllers: every brand, Nintendo letters, pause menu, setup wizard, rumble, players, phones ---------------- */
+if (want('pads')) {
+async function runPad(src, { vp = { width: 800, height: 480 }, touch = false, settings = {} } = {}) {
+  const html = await page.evaluate(async ({ src, settings }) => { const B = await import('/src/apps/three/build.js'); const G = await import('/src/apps/three/bundle.js'); const s = B.newScene('Pad test'); Object.assign(s.settings, settings); const R = (k, o = {}) => { const r = B.newRecord(k, o); Object.assign(r, o.extra || {}); return r; }; new Function('B', 'R', 's', src)(B, R, s); return G.gameHTML(s, { assets: [], getBlob: async () => null }); }, { src, settings });
+  const ctx = await browser.newContext({ viewport: vp, hasTouch: touch, isMobile: touch });
+  const p = await ctx.newPage(); p.logs = []; p.on('pageerror', (e) => p.logs.push('PAGEERROR ' + e.message)); p.on('console', (m) => { if (m.type() === 'error') p.logs.push(m.text()); });
+  const fakes = () => {
+    const btn = () => ({ pressed: false, value: 0, touched: false });
+    window.__mk = (id, mapping = 'standard', nb = 17, na = 4) => { const rumbles = []; const gp = { id, index: 0, connected: true, mapping, buttons: Array.from({ length: nb }, btn), axes: new Array(na).fill(0), timestamp: 0, vibrationActuator: { effects: ['dual-rumble'], playEffect: (t, o) => { rumbles.push([t, o]); return Promise.resolve('complete'); } }, rumbles }; return gp; };
+    window.__pads = []; navigator.getGamepads = () => window.__pads.map((p, i) => (p ? Object.assign(p, { index: i }) : null));
+    window.__press = (i, b, on = true) => { const x = window.__pads[i].buttons[b]; x.pressed = on; x.value = on ? 1 : 0; };
+  };
+  await p.setContent(html); await p.waitForFunction(() => window.game?.physics && window.game.time.frame > 2, null, { timeout: 30000 });
+  await p.evaluate(fakes);
+  p.G = (fn, arg) => p.evaluate(fn, arg);
+  p.wait = async (sec) => { await p.evaluate((s) => new Promise((r) => { const t0 = performance.now(); const f = () => (performance.now() - t0 > s * 1000 ? r() : requestAnimationFrame(f)); f(); }), sec); };
+  p.ctx = ctx; return p;
+}
+const HERO = "s.objects.push(R('capsule', { name: 'Hero', position: [0, 1, 0], extra: { behaviors: [{ type: 'player', speed: 6, jump: 7, camera: 'third-person' }, { type: 'shooter' }] } }));";
+
+/* ---- brands ---- */
+const brands = [
+  ['Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)', 'xbox', 'A', 'Xbox controller connected'],
+  ['DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)', 'playstation', '✕', 'PlayStation controller connected'],
+  ['Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)', 'nintendo', 'B', 'Nintendo controller connected'],
+  ['054c-09cc-Wireless Controller', 'playstation', '✕'],
+  ['Generic   USB  Joystick  (Vendor: 0079 Product: 0006)', 'generic', 'A'],
+];
+{
+  const p = await runPad(HERO);
+  for (const [id, fam, label] of brands) {
+    await p.G((id) => { window.__pads = [window.__mk(id)]; }, id); await p.wait(0.25);
+    const y0 = await p.G(() => window.game.sceneApi().find('Hero').position.y);
+    await p.G(() => window.__press(0, 0)); await p.wait(0.2);
+    const r = await p.G(() => ({ y: window.game.sceneApi().find('Hero').position.y, vy: window.game.sceneApi().find('Hero').velocity.y, fam: window.game.input.pad.type, glyph: window.game.input.glyph('jump').text, dev: window.game.input.device, name: window.game.input.pad.name }));
+    await p.G(() => window.__press(0, 0, false)); await p.wait(0.9);
+    check(r.fam === fam && r.glyph === label && (r.y > y0 + 0.15 || r.vy > 1), `${fam} (${r.name}): the bottom button jumps and hints call it ${label}`, { r, y0 });
+  }
+  // Nintendo by letter: the button printed A (on the right) jumps
+  await p.G(() => { window.__pads = [window.__mk('Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)')]; window.game.prefs.nintendo = 'letters'; }); await p.wait(0.3);
+  const y0 = await p.G(() => window.game.sceneApi().find('Hero').position.y);
+  await p.G(() => window.__press(0, 1)); await p.wait(0.2);
+  const n = await p.G(() => ({ y: window.game.sceneApi().find('Hero').position.y, vy: window.game.sceneApi().find('Hero').velocity.y, glyph: window.game.input.glyph('jump').text, run: window.game.input.glyph('run').text }));
+  await p.G(() => { window.__press(0, 1, false); window.game.prefs.nintendo = 'position'; });
+  check((n.y > y0 + 0.15 || n.vy > 1) && n.glyph === 'A' && n.run === 'B', 'Nintendo "by letter": the A button (on the right) jumps, hints say A', { n, y0 });
+  // svg glyphs
+  const svg = await p.G(() => { window.__pads = [window.__mk('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)')]; return new Promise((r) => setTimeout(() => r(window.game.input.glyph('shoot').svg || ''), 200)); });
+  check(svg.includes('<svg') && svg.includes('aria-label="Square"'), 'PlayStation hint pictures show the square for Shoot', svg.slice(0, 200));
+  // rumble on getting hurt
+  await p.G(() => { const h = window.game.sceneApi().find('Hero'); h.maxHealth = 3; h.health = 3; h.damage(1); });
+  const rum = await p.G(() => window.__pads[0].rumbles.length);
+  check(rum > 0, 'getting hurt rumbles the controller', rum);
+  await p.G(() => { window.game.prefs.vibration = false; window.__pads[0].rumbles.length = 0; window.game.input.rumble(1, 0.2); });
+  check((await p.G(() => window.__pads[0].rumbles.length)) === 0, 'Vibration off: no rumble', null);
+  await p.G(() => { window.game.prefs.vibration = true; });
+  // player 2
+  await p.G(() => { window.__pads = [window.__mk('Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)'), window.__mk('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)')]; window.__pads[1].axes[0] = 1; }); await p.wait(0.2);
+  const p2 = await p.G(() => ({ ax: window.game.input.player(2).axis('horizontal'), type: window.game.input.player(2).type, p1: window.game.input.axis('horizontal'), pads: window.game.input.pads.length }));
+  await p.G(() => window.__press(1, 0)); await p.wait(0.05);
+  const p2b = await p.G(() => ({ jump2: window.game.input.player(2).action('jump'), jump1: window.game.input.action('jump') }));
+  await p.G(() => { window.__press(1, 0, false); window.__pads[1].axes[0] = 0; });
+  check(p2.ax > 0.9 && p2.type === 'playstation' && Math.abs(p2.p1) < 0.01 && p2.pads === 2 && p2b.jump2 && !p2b.jump1, 'player 2 has their own controller (stick and buttons)', { p2, p2b });
+  // split screen: the second window takes the second controller
+  await p.G(() => window.game.input._setSlot(1, 2)); await p.wait(0.1);
+  const sl = await p.G(() => window.game.input.pad.type);
+  await p.G(() => window.game.input._setSlot(0, 1));
+  check(sl === 'playstation', 'split screen: player 2’s window uses the second controller', sl);
+
+  /* ---- pause menu ---- */
+  await p.G(() => { window.__pads = [window.__mk('Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)')]; }); await p.wait(0.2);
+  await p.G(() => window.__press(0, 9)); await p.wait(0.15); await p.G(() => window.__press(0, 9, false)); await p.wait(0.1);
+  const m1 = await p.G(() => ({ open: !!document.querySelector('.eg-menu'), paused: window.game.paused, items: [...document.querySelectorAll('.eg-mi')].map((x) => x.textContent), t: window.game.time.elapsed }));
+  await p.wait(0.3); const t2 = await p.G(() => window.game.time.elapsed);
+  check(m1.open && m1.paused && m1.items[0] === 'Resume' && Math.abs(t2 - m1.t) < 1e-6, 'Start opens the pause menu and the game stops', { m1, t2 });
+  // d-pad down twice → Controls, A opens it
+  for (let i = 0; i < 2; i++) { await p.G(() => window.__press(0, 13)); await p.wait(0.08); await p.G(() => window.__press(0, 13, false)); await p.wait(0.08); }
+  await p.G(() => window.__press(0, 0)); await p.wait(0.1); await p.G(() => window.__press(0, 0, false)); await p.wait(0.1);
+  const m2 = await p.G(() => ({ title: document.querySelector('.eg-menu h2')?.textContent, pic: !!document.querySelector('.eg-menu .eg-pad'), binds: document.querySelector('.eg-binds')?.textContent, foot: document.querySelector('.eg-foot')?.textContent }));
+  check(m2.title === 'Controls' && m2.pic && /Jump/.test(m2.binds || '') && /Choose/.test(m2.foot || ''), 'the d-pad and A open Controls, with a picture of the controller', m2);
+  if (SH) await p.screenshot({ path: SH + '/menu-controls-xbox.png' });
+  await p.G(() => window.__press(0, 1)); await p.wait(0.1); await p.G(() => window.__press(0, 1, false)); await p.wait(0.1);
+  const m3 = await p.G(() => document.querySelector('.eg-menu h2')?.textContent);
+  await p.G(() => window.__press(0, 1)); await p.wait(0.1); await p.G(() => window.__press(0, 1, false)); await p.wait(0.1);
+  const m4 = await p.G(() => ({ open: !!document.querySelector('.eg-menu'), paused: window.game.paused }));
+  check(m3 !== 'Controls' && !m4.open && !m4.paused, 'B goes back, then closes the menu and the game goes on', { m3, m4 });
+  await p.keyboard.press('Escape'); await p.wait(0.15);
+  const k1 = await p.G(() => !!document.querySelector('.eg-menu'));
+  await p.keyboard.press('Escape'); await p.wait(0.15);
+  const k2 = await p.G(() => !!document.querySelector('.eg-menu'));
+  check(k1 && !k2, 'Esc opens and closes it on a keyboard', { k1, k2 });
+  // PlayStation controller: picture and footer use shapes
+  await p.G(() => { window.__pads = [window.__mk('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)')]; }); await p.wait(0.2);
+  await p.G(() => window.game.menu.open('controls')); await p.wait(0.15);
+  const ps = await p.G(() => ({ sub: document.querySelector('.eg-sub')?.textContent, labels: [...document.querySelectorAll('.eg-menu svg.eg-glyph')].map((s) => s.getAttribute('aria-label')).slice(0, 20) }));
+  check(/PlayStation/.test(ps.sub) && ps.labels.includes('Cross') && ps.labels.includes('Square'), 'with a PlayStation controller the menu shows ✕ and □', ps);
+  if (SH) await p.screenshot({ path: SH + '/menu-controls-ps.png' });
+  await p.G(() => window.game.menu.close());
+  // Nintendo controller: confirm is A (right button) by position
+  await p.G(() => { window.__pads = [window.__mk('Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)')]; }); await p.wait(0.2);
+  await p.G(() => window.game.menu.open()); await p.wait(0.1);
+  await p.G(() => window.__press(0, 1)); await p.wait(0.1); await p.G(() => window.__press(0, 1, false)); await p.wait(0.1);
+  const nin = await p.G(() => ({ open: !!document.querySelector('.eg-menu'), paused: window.game.paused }));
+  check(!nin.open && !nin.paused, 'on a Nintendo controller A (the right button) chooses in menus (Resume)', nin);
+
+  /* ---- setup wizard on an unknown controller ---- */
+  await p.G(() => { window.__pads = [window.__mk('Odd Pad (Vendor: 1234 Product: 5678)', '', 14, 10)]; window.__pads[0].axes[9] = 1.2857; }); await p.wait(0.2);
+  await p.G(() => window.game.menu.open('controls')); await p.wait(0.1);
+  await p.G(() => [...document.querySelectorAll('.eg-mi')].find((x) => x.textContent === 'Set up a controller').click()); await p.wait(0.15);
+  const raw = { a: 1, b: 2, x: 0, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, select: 8, start: 9, ls: 10, rs: 11 };
+  for (const k of ['a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'select', 'start', 'ls', 'rs']) { await p.G((i) => window.__press(0, i), raw[k]); await p.wait(0.12); await p.G((i) => window.__press(0, i, false), raw[k]); await p.wait(0.12); }
+  for (const [d, v] of [['up', -1], ['down', 0.142], ['left', 0.714], ['right', -0.428]]) { await p.G((v) => { window.__pads[0].axes[9] = v; }, v); await p.wait(0.12); await p.G(() => { window.__pads[0].axes[9] = 1.2857; }); await p.wait(0.12); }
+  for (const [i, v] of [[0, 1], [1, 1], [3, 1], [4, 1]]) { await p.G(([i, v]) => { window.__pads[0].axes[i] = v; }, [i, v]); await p.wait(0.12); await p.G((i) => { window.__pads[0].axes[i] = 0; }, i); await p.wait(0.12); }
+  const wz = await p.G(() => ({ title: document.querySelector('.eg-menu h2')?.textContent, items: [...document.querySelectorAll('.eg-mi')].map((x) => x.textContent) }));
+  await p.G(() => [...document.querySelectorAll('.eg-mi')].find((x) => /Shapes/.test(x.textContent))?.click()); await p.wait(0.1);
+  const fix = await p.G(() => window.game.prefs.remaps['Odd Pad (Vendor: 1234 Product: 5678)']);
+  await p.G(() => window.game.menu.close()); await p.wait(0.1);
+  const y1 = await p.G(() => window.game.sceneApi().find('Hero').position.y);
+  await p.G(() => window.__press(0, 1)); await p.wait(0.2);
+  const after = await p.G(() => ({ y: window.game.sceneApi().find('Hero').position.y, vy: window.game.sceneApi().find('Hero').velocity.y, glyph: window.game.input.glyph('jump').text, fam: window.game.input.pad.type }));
+  await p.G(() => window.__press(0, 1, false)); await p.wait(0.6);
+  await p.G(() => { window.__pads[0].axes[3] = 1; }); await p.wait(0.4); const cam = await p.G(() => window.game.input.pad.stick('right')); await p.G(() => { window.__pads[0].axes[3] = 0; });
+  check(/symbols/.test(wz.title) && fix?.buttons?.a === 1 && fix.buttons.x === 0 && fix.dpad?.up?.axis === 9 && fix.axes?.rx?.i === 3 && fix.family === 'playstation', 'Set up a controller records every button, the d-pad hat and the sticks', { wz, fix });
+  check((after.y > y1 + 0.15 || after.vy > 1) && after.glyph === '✕' && after.fam === 'playstation' && Math.abs(cam.x - 1) < 0.01, 'after setup the odd controller jumps with its bottom button and shows its symbols', { after, cam });
+  check(!p.logs.length, 'controllers: no errors', p.logs);
+  await p.ctx.close();
+}
+
+/* ---- on-screen controller ---- */
+{
+  const p = await runPad(HERO + " s.objects.push(R('box', { name: 'Car', position: [8, 0.5, 0] }));", { vp: { width: 844, height: 390 }, touch: true });
+  await p.wait(0.3);
+  const ui = await p.G(() => ({ shown: !!document.querySelector('.eg-touch:not(.off)'), pause: !!document.querySelector('.eg-tpause'), pos: [...document.querySelectorAll('.eg-tbtn')].map((b) => [b.textContent, [...b.classList].find((c) => c.startsWith('pos-')) || (b.classList.contains('small') ? 'small' : '')]), stick: !!document.querySelector('.eg-stick') }));
+  check(ui.shown && ui.pause && ui.stick && ui.pos.find((x) => x[0] === 'Jump')?.[1] === 'pos-a' && ui.pos.find((x) => x[0] === 'Shoot')?.[1] === 'pos-x' && ui.pos.find((x) => x[0] === 'Run')?.[1] === 'pos-b', 'phones get a stick, a pause button, and buttons where they sit on a controller (Jump at the bottom)', ui);
+  if (SH) await p.screenshot({ path: SH + '/touch-phone.png' });
+  // floating stick: touch somewhere else on the left, it jumps there
+  const zone = await p.G(() => { const r = document.querySelector('.eg-stick-zone').getBoundingClientRect(); return { x: r.left + r.width * 0.6, y: r.top + r.height * 0.5 }; });
+  await p.touchscreen.tap(10, 10); // first touch
+  const cdp = await p.context().newCDPSession(p);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: zone.x, y: zone.y, id: 1 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: zone.x + 70, y: zone.y, id: 1 }] });
+  await p.wait(0.4);
+  const fl = await p.G(() => { const r = document.querySelector('.eg-stick').getBoundingClientRect(); return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, ax: window.game.input.axis('horizontal') }; });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await p.wait(0.1);
+  const back = await p.G(() => window.game.input.axis('horizontal'));
+  check(Math.abs(fl.cx - zone.x) < 4 && Math.abs(fl.cy - zone.y) < 4 && fl.ax > 0.9 && back === 0, 'the stick jumps to the thumb, moves, and stops when let go', { fl, zone, back });
+  // jump button with a real touch
+  const jb = await p.G(() => { const r = [...document.querySelectorAll('.eg-tbtn')].find((b) => b.textContent === 'Jump').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  const y0 = await p.G(() => window.game.sceneApi().find('Hero').position.y);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: jb.x, y: jb.y, id: 2 }] }); await p.wait(0.15);
+  const j = await p.G(() => ({ y: window.game.sceneApi().find('Hero').position.y, vy: window.game.sceneApi().find('Hero').velocity.y, act: window.game.input.action('jump') }));
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await p.wait(0.6);
+  check((j.y > y0 + 0.1 || j.vy > 1) && j.act, 'the Jump button jumps (and holds the jump action)', { j, y0 });
+  // pause button opens the menu
+  const pb = await p.G(() => { const r = document.querySelector('.eg-tpause').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await p.touchscreen.tap(pb.x, pb.y); await p.wait(0.2);
+  const pm = await p.G(() => ({ open: !!document.querySelector('.eg-menu'), touchHidden: document.querySelector('.eg-touch').classList.contains('off') }));
+  check(pm.open && pm.touchHidden, 'the pause button opens the menu (the controls step aside)', pm);
+  // controls page → move and resize
+  await p.G(() => window.game.menu.open('controls')); await p.wait(0.1);
+  if (SH) await p.screenshot({ path: SH + '/menu-touch.png' });
+  await p.G(() => [...document.querySelectorAll('.eg-mi')].find((x) => /Move and resize/.test(x.textContent)).click()); await p.wait(0.2);
+  const ed = await p.G(() => ({ bar: !!document.querySelector('.eg-tedit-bar'), editing: window.game.touchUI.editing, paused: window.game.paused }));
+  const g0 = await p.G(() => { const r = document.querySelector('.eg-tbtns').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: g0.x, y: g0.y, id: 3 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: g0.x - 120, y: g0.y - 40, id: 3 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await p.wait(0.1);
+  if (SH) await p.screenshot({ path: SH + '/touch-edit.png' });
+  await p.G(() => [...document.querySelectorAll('.eg-tedit-bar button')].find((b) => b.textContent === 'Done').click()); await p.wait(0.1);
+  const lay = await p.G(() => ({ L: window.game.prefs.touchLayout, editing: window.game.touchUI.editing, paused: window.game.paused }));
+  check(ed.bar && ed.editing && ed.paused && lay.L?.buttons && lay.L.buttons[0] < 0.75 && !lay.editing && !lay.paused, 'players can drag the buttons somewhere else, and it is remembered', { ed, lay });
+  // a controller hides the on-screen controls
+  await p.G(() => { window.__pads = [window.__mk('Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)')]; }); await p.wait(0.1); await p.G(() => window.__press(0, 0)); await p.wait(0.1); await p.G(() => window.__press(0, 0, false)); await p.wait(0.1);
+  const hid = await p.G(() => document.querySelector('.eg-touch').classList.contains('off'));
+  check(hid, 'using a real controller hides the on-screen controls', hid);
+  check(!p.logs.length, 'on-screen controller: no errors', p.logs);
+  await p.ctx.close();
+}
+/* ---- d-pad style ---- */
+{
+  const p = await runPad(HERO, { vp: { width: 844, height: 390 }, touch: true, settings: { controls: { touchStyle: 'dpad' } } });
+  await p.wait(0.3);
+  const d = await p.G(() => { const r = document.querySelector('.eg-dpad')?.getBoundingClientRect(); return r ? { x: r.left + r.width * 0.9, y: r.top + r.height * 0.5 } : null; });
+  const cdp = await p.context().newCDPSession(p);
+  if (d) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: d.x, y: d.y, id: 1 }] }); await p.wait(0.1); }
+  const r = await p.G(() => ({ right: window.game.input.key('right'), ax: window.game.input.axis('horizontal') }));
+  if (d) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  check(!!d && r.right && r.ax === 1, 'the d-pad style presses arrow keys', { d, r });
+  if (SH) await p.screenshot({ path: SH + '/touch-dpad.png' });
+  await p.ctx.close();
+}
+}
+
+/* ---------------- Graphics: sun rays, haze, sharpening, background blur, colors ---------------- */
+if (want('gfx')) {
+// A morning sky with a row of pillars between the camera and the low sun.
+const SCENE = `
+  s.settings.env = 'daylight'; s.settings.timeOfDay = 7.5; Object.assign(s.settings, SET);
+  s.objects = s.objects.filter((o) => o.type !== 'light' || o.light?.kind === 'sun' || true);
+  s.objects.push(R('plane', { name: 'Ground', position: [0, 0, 0], scale: [30, 1, 30] }));
+  const dir = [0.846, 0.402, -0.35]; const side = [0.38, 0, 0.92];
+  for (let i = -6; i <= 6; i++) { const c = [dir[0] * 14 + side[0] * (i * 1.6 + 0.8), 0, dir[2] * 14 + side[2] * (i * 1.6 + 0.8)]; s.objects.push(R('box', { name: 'Pillar ' + i, position: [c[0], 7, c[2]], scale: [0.8, 14, 0.8], color: '#c8b89a' })); }
+  s.objects.push(R('sphere', { name: 'Ball', position: [3.2, 0.6, -1.4], color: '#e05a47' }));
+  s.objects.push(R('box', { name: 'Far tower', position: [-60, 6, 40], scale: [6, 12, 6], color: '#8a96a8' }));
+  s.camera = { position: [0, 1.7, 0], target: [16.9, 7.5, -7] };
+`;
+async function runGfx(settings = {}, { quality = 'high', vp = { width: 800, height: 450 } } = {}) {
+  const html = await page.evaluate(async ({ src, settings }) => { const B = await import('/src/apps/three/build.js'); const G = await import('/src/apps/three/bundle.js'); const s = B.newScene('Gfx'); const R = (k, o = {}) => { const r = B.newRecord(k, o); Object.assign(r, o.extra || {}); return r; }; new Function('B', 'R', 's', 'SET', src)(B, R, s, settings); return G.gameHTML(s, { assets: [], getBlob: async () => null }); }, { src: SCENE, settings: { quality, ...settings } });
+  const p = await browser.newPage({ viewport: vp }); p.logs = []; p.on('pageerror', (e) => p.logs.push('PAGEERROR ' + e.message)); p.on('console', (m) => { if (m.type() === 'error') p.logs.push(m.text()); });
+  await p.setContent(html); await p.waitForFunction(() => window.game?.physics && window.game.time.frame > 3, null, { timeout: 60000 });
+  await p.evaluate(() => new Promise((r) => setTimeout(r, 600)));
+  p.G = (fn, arg) => p.evaluate(fn, arg); return p;
+}
+// brightness of the band of sky/gaps between the pillars, and of the area around the sun
+const measure = async (p) => { const b64 = (await p.screenshot()).toString('base64'); return p.G(async (b64) => {
+  const img = new Image(); img.src = 'data:image/png;base64,' + b64; await img.decode(); const t = document.createElement('canvas'); t.width = img.width; t.height = img.height; const x = t.getContext('2d'); x.drawImage(img, 0, 0);
+  const d = x.getImageData(0, 0, t.width, t.height).data; let sum = 0, n = 0; for (let i = 0; i < d.length; i += 16) { sum += d[i] + d[i + 1] + d[i + 2]; n++; } return { mean: sum / n / 3 };
+}, b64); };
+
+{
+  const p = await runGfx({}, { quality: 'high' });
+  const a = await p.G(() => ({ q: window.game.qualityName, passes: window.game.pipeline.passes, fog: window.game.scene.fog ? { d: window.game.scene.fog.density, c: window.game.scene.fog.color.toArray() } : null, rays: window.game.pipeline.rays?.lastStrength ?? null, tm: window.game.renderer.toneMapping }));
+  check(a.q === 'high' && a.passes.includes('rays') && a.passes.includes('sharpen') && a.passes.includes('ao'), 'High quality: contact shadows, sun rays and sharpening', a);
+  check(a.rays > 0.1, 'the sun is in view, so the rays show', a);
+  check(a.fog && Math.abs(a.fog.d - 0.0036) < 1e-6 && a.fog.c.every((v) => v > 0.02), 'a sky scene gets a light haze, the color of its horizon', a.fog);
+  if (SH) await p.screenshot({ path: SH + '/gfx-high.png' });
+  const m1 = await measure(p);
+  // turning the camera away from the sun: rays fade out
+  await p.G(() => { window.game.camera.lookAt(-16.9, 2, 7); });
+  await p.evaluate(() => new Promise((r) => setTimeout(r, 400)));
+  const away = await p.G(() => window.game.pipeline.rays.lastStrength);
+  check(away < 0.01, 'looking away from the sun: no rays', away);
+  check(!p.logs.length, 'high: no errors', p.logs); await p.close();
+  const p2 = await runGfx({ sunRays: false }, { quality: 'high' });
+  const b = await p2.G(() => window.game.pipeline.passes); const m2 = await measure(p2);
+  if (SH) await p2.screenshot({ path: SH + '/gfx-high-norays.png' });
+  check(!b.includes('rays') && m1.mean > m2.mean + 0.5, 'sun rays brighten the picture around the sun (and can be turned off)', { b, m1, m2 });
+  await p2.close();
+}
+{
+  const p = await runGfx({ dof: true, dofStrength: 1.5, toneMapping: 'soft', haze: 0.8 }, { quality: 'ultra' });
+  const a = await p.G(() => ({ passes: window.game.pipeline.passes, tm: window.game.renderer.toneMapping, fogD: window.game.scene.fog?.density, focus: window.game.pipeline.dof?.uniforms.focus.value }));
+  check(a.passes.includes('dof') && a.tm === 6 && Math.abs(a.fogD - 0.0096) < 1e-6, 'Ultra with background blur, Soft film tone mapping and thicker haze', a);
+  check(a.focus > 5 && a.focus < 40, 'background blur focuses on what the camera looks at', a);
+  if (SH) await p.screenshot({ path: SH + '/gfx-ultra-dof.png' });
+  check(!p.logs.length, 'ultra: no errors', p.logs); await p.close();
+}
+{
+  const p = await runGfx({ haze: 0 }, { quality: 'medium' });
+  const a = await p.G(() => ({ passes: window.game.pipeline.passes, fog: !!window.game.scene.fog, sharp: window.game.pipeline.composer?.passes.find((x) => x.uniforms?.amount)?.uniforms.amount.value }));
+  check(a.passes.join() === 'smaa,sharpen' && !a.fog && Math.abs(a.sharp - 0.2) < 1e-6, 'Medium: smooth then sharpened edges, and haze can be turned off', a);
+  await p.G(() => window.game.setRenderScale(0.7));
+  const s2 = await p.G(() => window.game.pipeline.composer.passes.find((x) => x.uniforms?.amount).uniforms.amount.value);
+  check(s2 > 0.5, 'drawn smaller to keep up: sharpened more', s2);
+  if (SH) await p.screenshot({ path: SH + '/gfx-medium.png' });
+  check(!p.logs.length, 'medium: no errors', p.logs); await p.close();
+}
+{
+  const p = await runGfx({}, { quality: 'low' });
+  const a = await p.G(() => ({ passes: window.game.pipeline.passes, fog: !!window.game.scene.fog }));
+  check(a.passes.length === 0 && a.fog, 'Low: straight to the screen, haze still on (it costs nothing)', a);
+  await p.close();
+}
+{ // a studio scene gets no haze and no rays
+  const html = await page.evaluate(async () => { const B = await import('/src/apps/three/build.js'); const G = await import('/src/apps/three/bundle.js'); const s = B.newScene('Studio'); s.settings.quality = 'high'; s.objects.push(B.newRecord('box', { position: [0, 0.5, 0] })); return G.gameHTML(s, { assets: [], getBlob: async () => null }); });
+  const p = await browser.newPage({ viewport: { width: 640, height: 400 } }); await p.setContent(html); await p.waitForFunction(() => window.game?.physics && window.game.time.frame > 3, null, { timeout: 60000 });
+  const a = await p.evaluate(() => ({ passes: window.game.pipeline.passes, fog: !!window.game.scene.fog }));
+  check(!a.passes.includes('rays') && !a.fog, 'a studio scene: no haze, no sun rays', a); await p.close();
+}
+}
+
+/* ---------------- The editor's Controls panel, controls editor, controller tester, blocks and AI tools ---------------- */
+if (want('controls-editor')) {
+  const E = (fn, arg) => page.evaluate(fn, arg);
+  await E(async () => { const { shell } = await import('/src/core/shell.js'); window.__eng = () => shell.instance('engine'); window.__realPads = navigator.getGamepads; const btn = () => ({ pressed: false, value: 0 }); window.__tpads = []; navigator.getGamepads = () => window.__tpads; window.__tmk = (id) => ({ id, index: 0, connected: true, mapping: 'standard', buttons: Array.from({ length: 17 }, btn), axes: [0, 0, 0, 0], vibrationActuator: { playEffect: () => Promise.resolve('complete') } }); });
+  await page.keyboard.press('Escape');
+  await page.locator('button', { hasText: 'Templates' }).first().click(); await page.waitForTimeout(300);
+  await page.locator('.se-tpl-card', { hasText: '3D platformer' }).first().click(); await page.waitForTimeout(1200);
+  await page.mouse.click(700, 120); await page.keyboard.press('Escape'); await page.waitForTimeout(400);
+  const secs = await E(() => [...document.querySelectorAll('.se-sec-h')].map((x) => x.textContent.trim()));
+  check(secs.includes('Controls') && secs.includes('Graphics'), 'scene settings have a Controls section', secs);
+  const glyphs = async () => E(() => { const out = {}; const l = document.querySelector('.en-ctl-list'); if (!l) return out; const c = [...l.children]; for (let i = 0; i < c.length; i += 2) out[c[i + 1].textContent] = [...c[i].querySelectorAll('svg, .en-cap')].map((g) => g.getAttribute('aria-label') || g.textContent).join(' '); return out; });
+  const tab = async (name) => { await page.locator('.en-ctl-tabs button', { hasText: name }).first().click(); await page.waitForTimeout(150); };
+  await tab('Xbox'); const gx = await glyphs(); await tab('PlayStation'); const gp = await glyphs(); await tab('Nintendo'); const gn = await glyphs(); await tab('Keyboard'); const gk = await glyphs();
+  check(/\bA\b/.test(gx.Jump) && /Cross/.test(gp.Jump) && /\bB\b/.test(gn.Jump) && /Space/.test(gk.Jump), 'the preview names Jump’s button on Xbox (A), PlayStation (✕), Nintendo (B) and the keyboard', { gx, gp, gn, gk });
+  await tab('Xbox'); check(await E(() => !!document.querySelector('.en-ctl-pic svg')), 'the preview draws the controller with the used buttons');
+  // change Jump to the right button and add a "Use" action
+  await page.locator('.se-sec', { hasText: 'Edit controls' }).first().locator('button', { hasText: 'Edit controls' }).click(); await page.waitForTimeout(300);
+  await page.locator('.en-ctl-table select').first().selectOption('b');
+  await page.locator('.modal button', { hasText: 'Save' }).click(); await page.waitForTimeout(400);
+  const gx2 = await glyphs();
+  check(/\bB\b/.test(gx2.Jump || ''), 'after Edit controls, Jump is on the right button', gx2);
+  // the AI tool
+  const ai = (name, a) => E(async ([n, a]) => { const t = window.__eng().aiTools().find((x) => x.name === n); return t ? JSON.parse(JSON.stringify(await t.run(a || {}))) : { error: 'no tool ' + n }; }, [name, a]);
+  const r = await ai('set_controls', { actions: [{ id: 'use', label: 'Use', keys: ['e'], buttons: ['circle', 'nonsense'] }, { id: 'jump', buttons: ['a'] }], pause_menu: false, nintendo: 'letters', touch_style: 'dpad' });
+  const use = r.actions?.find((x) => x.id === 'use'), jump = r.actions?.find((x) => x.id === 'jump');
+  check(use && use.buttons.join() === 'b' && use.keys.join() === 'e' && jump.buttons.join() === 'a' && r.pause_menu === false && r.nintendo === 'letters' && r.touch_style === 'dpad' && r.problems?.length === 1, 'AI set_controls adds a Use action (circle = right button), moves Jump back, turns the pause menu off', r);
+  const env = await ai('set_environment', { haze: 0.6, colors: 'soft', sun_rays: false, background_blur: true, blur_strength: 2, sharpen: 'strong' }); await page.waitForTimeout(300);
+  // the panels show what the AI set
+  const ui = await E(() => { const row = (t) => [...document.querySelectorAll('.se-sec label.row, .se-sec .field')].find((el) => el.textContent.includes(t));
+    const sw = (t) => row(t)?.querySelector('input[type=checkbox]')?.checked; const sel = (t) => row(t)?.querySelector('select')?.value;
+    const haze = [...document.querySelectorAll('.se-sec .slider, .se-sec [class*=slider]')].find((el) => el.textContent.includes('Haze'));
+    return { rays: sw('Sun rays'), blur: sw('Background blur'), sharpen: sel('Sharpening'), colors: sel('Colors'), haze: haze?.querySelector('input')?.value, strength: !![...document.querySelectorAll('.se-sec')].find((el) => el.textContent.includes('Blur strength')) }; });
+  check(env.ok && ui.rays === false && ui.blur === true && ui.sharpen === '0.6' && ui.colors === 'soft' && Math.abs(+ui.haze - 0.6) < 0.01 && ui.strength, 'AI set_environment sets haze, colors, sun rays, background blur and sharpening (the panels show them)', { env, ui });
+  const back = await ai('set_controls', { reset: true });
+  check(back.pause_menu === true && back.nintendo === 'position' && !back.actions.some((x) => x.id === 'use'), 'set_controls reset brings the usual controls back', back);
+  // live controller tester
+  await page.locator('.se-sec', { hasText: 'Edit controls' }).first().locator('button', { hasText: 'Test a controller' }).click(); await page.waitForTimeout(300);
+  await E(() => { window.__tpads = [window.__tmk('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)')]; window.__tpads[0].buttons[0].pressed = true; window.__tpads[0].buttons[0].value = 1; });
+  await page.waitForTimeout(400);
+  const live = await E(() => ({ name: document.querySelector('.en-pad b')?.textContent, kind: document.querySelector('.en-pad .small')?.textContent }));
+  await shot(page, 'controller-tester.png');
+  check(live.name === 'DualSense Wireless Controller' && /PlayStation/.test(live.kind || ''), 'Test a controller shows the controller and its kind', live);
+  await page.locator('.modal button', { hasText: 'Done' }).click();
+  await E(() => { navigator.getGamepads = window.__realPads; });
+  // blocks: the controller blocks compile to the scripting API
+  const code = await E(async () => { const { compileGraph } = await import('/src/apps/three/nodes-core.js'); return compileGraph({ nodes: [{ id: 'a', type: 'event.action', values: { action: 'use' } }, { id: 'b', type: 'act.rumble', values: { player: '2' } }, { id: 'c', type: 'event.button', values: { button: 'x";alert(1)//', player: '7' } }, { id: 'd', type: 'act.prompt', values: { action: 'jump', text: 'to jump' } }], links: [{ from: ['a', 'next'], to: ['b', 'in'] }, { from: ['c', 'next'], to: ['d', 'in'] }] }).code; });
+  check(code.includes('input.pressed("use")') && code.includes('input.player(2).rumble(') && code.includes('input.player(4).pad.pressed("a")') && code.includes('input.glyph("jump").text') && !code.includes('alert'), 'controller blocks compile (and odd values are made safe)', code.slice(-600));
 }
 
 check(!errors.length, 'the editor page had no errors', errors.slice(0, 5));

@@ -7,6 +7,15 @@ const n = (id, label, def = 0) => ({ id, kind: 'number', label, default: def });
 const t = (id, label, def = '') => ({ id, kind: 'text', label, default: def });
 const SFX = ['coin', 'jump', 'hit', 'explosion', 'laser', 'powerup', 'win', 'lose', 'click'];
 const KEYS = ['space', 'w', 'a', 's', 'd', 'up', 'down', 'left', 'right', 'shift', 'enter', 'e', 'q', 'f', 'r', '1', '2', '3', 'mouse0'];
+/** The usual actions (the editor lists the game's own ones too). They work with keys, any controller and on-screen buttons. */
+const ACTIONS = [{ value: 'jump', label: 'Jump' }, { value: 'run', label: 'Run' }, { value: 'shoot', label: 'Shoot' }, { value: 'reset', label: 'Flip back over' }, { value: 'turnLeft', label: 'Turn the camera left' }, { value: 'turnRight', label: 'Turn the camera right' }];
+const action = { id: 'action', type: 'action', options: ACTIONS, default: 'jump' };
+/** Controller buttons by where they sit, so a block works on Xbox, PlayStation and Nintendo controllers alike. */
+const PAD = [['a', 'Bottom button (A / ✕ / B)'], ['b', 'Right button (B / ○ / A)'], ['x', 'Left button (X / □ / Y)'], ['y', 'Top button (Y / △ / X)'], ['lb', 'Left shoulder'], ['rb', 'Right shoulder'], ['lt', 'Left trigger'], ['rt', 'Right trigger'], ['start', 'Start / Options / +'], ['select', 'View / Create / −'], ['up', 'D-pad up'], ['down', 'D-pad down'], ['left', 'D-pad left'], ['right', 'D-pad right'], ['ls', 'Left stick press'], ['rs', 'Right stick press']].map(([value, label]) => ({ value, label }));
+const PLAYERS = [{ value: '1', label: 'Player 1' }, { value: '2', label: 'Player 2' }, { value: '3', label: 'Player 3' }, { value: '4', label: 'Player 4' }];
+const STICKS = [{ value: 'lx', label: 'Left stick ← →' }, { value: 'ly', label: 'Left stick ↓ ↑' }, { value: 'rx', label: 'Right stick ← →' }, { value: 'ry', label: 'Right stick ↓ ↑' }, { value: 'lt', label: 'Left trigger' }, { value: 'rt', label: 'Right trigger' }];
+const okPad = (b) => (PAD.some((p) => p.value === b) ? b : 'a');
+const okPlayer = (v) => Math.max(1, Math.min(4, parseInt(v, 10) || 1));
 
 export const CATEGORIES = { Events: '#e5484d', Actions: '#3e7bfa', Physics: '#8e4ec6', Game: '#d6409f', Logic: '#f5a524', Values: '#30a46c', Math: '#12a594' };
 /** Things that happen in a game, as a block offers them, and the game event each one listens for. */
@@ -21,6 +30,9 @@ export const NODE_TYPES = {
   'event.key': { cat: 'Events', label: 'When a key is pressed', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'space' }], outs: [ex()] },
   'event.keyHeld': { cat: 'Events', label: 'While a key is held', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'w' }], outs: [ex()] },
   'event.click': { cat: 'Events', label: 'When clicked', outs: [ex()] },
+  'event.action': { cat: 'Events', label: 'When an action is pressed', fields: [action], outs: [ex()] },
+  'event.actionHeld': { cat: 'Events', label: 'While an action is held', fields: [action], outs: [ex()] },
+  'event.button': { cat: 'Events', label: 'When a controller button is pressed', fields: [{ id: 'button', type: 'select', options: PAD, default: 'a' }, { id: 'player', type: 'select', options: PLAYERS, default: '1' }], outs: [ex()] },
   'event.touch': { cat: 'Events', label: 'When it touches something', fields: [{ id: 'tag', type: 'text', default: '', placeholder: 'name or tag (any)' }], outs: [ex(), { id: 'other', kind: 'object', label: 'other object' }] },
   'event.timer': { cat: 'Events', label: 'Every few seconds', fields: [{ id: 'seconds', type: 'number', default: 1 }], outs: [ex()] },
   'event.message': { cat: 'Events', label: 'When a message arrives', fields: [{ id: 'name', type: 'text', default: 'hello' }], outs: [ex(), { id: 'data', kind: 'any', label: 'data' }] },
@@ -53,6 +65,8 @@ export const NODE_TYPES = {
   'act.lose': { cat: 'Actions', label: 'Game over', ins: [ex('in'), t('text', 'message', 'Game over')], outs: [] },
   'act.camera': { cat: 'Actions', label: 'Camera follows this', ins: [ex('in')], outs: [ex()] },
   'act.shake': { cat: 'Actions', label: 'Shake the camera', ins: [ex('in'), n('amount', 'amount', 0.3)], outs: [ex()] },
+  'act.rumble': { cat: 'Actions', label: 'Vibrate the controller', fields: [{ id: 'player', type: 'select', options: PLAYERS, default: '1' }], ins: [ex('in'), n('strength', 'strength (0 to 1)', 0.6), n('seconds', 'seconds', 0.25)], outs: [ex()] },
+  'act.prompt': { cat: 'Actions', label: 'Show what to press', fields: [action], ins: [ex('in'), t('text', 'to…', 'to open the door')], outs: [ex()] },
   'act.send': { cat: 'Actions', label: 'Send message (multiplayer)', fields: [{ id: 'name', type: 'text', default: 'hello' }], ins: [ex('in'), { id: 'data', kind: 'any', label: 'data', default: '' }], outs: [ex()] },
   'phys.explode': { cat: 'Physics', label: 'Explode here', ins: [ex('in'), n('radius', 'radius', 5), n('force', 'force', 12), n('damage', 'damage', 1)], outs: [ex()] },
   'phys.spin': { cat: 'Physics', label: 'Give it a spin', ins: [ex('in'), n('x', '° x / sec'), n('y', '° y / sec', 360), n('z', '° z / sec')], outs: [ex()] },
@@ -92,6 +106,8 @@ export const NODE_TYPES = {
   'val.position': { cat: 'Values', label: 'My position', outs: [n('x', 'x'), n('y', 'y'), n('z', 'z')] },
   'val.distance': { cat: 'Values', label: 'Distance to player', outs: [{ id: 'value', kind: 'number', label: '' }] },
   'val.keyHeld': { cat: 'Values', label: 'Is key held?', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'space' }], outs: [{ id: 'value', kind: 'boolean', label: '' }] },
+  'val.actionHeld': { cat: 'Values', label: 'Is action held?', fields: [action], outs: [{ id: 'value', kind: 'boolean', label: '' }] },
+  'val.stick': { cat: 'Values', label: 'Controller stick or trigger', fields: [{ id: 'stick', type: 'select', options: STICKS, default: 'lx' }, { id: 'player', type: 'select', options: PLAYERS, default: '1' }], outs: [{ id: 'value', kind: 'number', label: '-1 to 1' }] },
   'val.onGround': { cat: 'Values', label: 'Is on the ground?', outs: [{ id: 'value', kind: 'boolean', label: '' }] },
   'val.speed': { cat: 'Values', label: 'My speed', outs: [{ id: 'value', kind: 'number', label: 'meters / sec' }] },
   'val.player': { cat: 'Values', label: 'The player', outs: [{ id: 'value', kind: 'object', label: '' }] },
@@ -150,6 +166,10 @@ export function compileGraph(graph) {
       case 'val.position': return `self.position.${p === 'y' ? 'y' : p === 'z' ? 'z' : 'x'}`;
       case 'val.distance': return '(scene.player && scene.player !== self ? self.distanceTo(scene.player) : 9999)';
       case 'val.keyHeld': return `input.key(${lit(v.key)})`;
+      case 'val.actionHeld': return `input.action(${lit(v.action || 'jump')})`;
+      case 'val.stick': { const pl = `input.player(${okPlayer(v.player)}).pad`; const k = String(v.stick || 'lx');
+        if (k === 'lt' || k === 'rt') return `${pl}.trigger(${lit(k === 'lt' ? 'left' : 'right')})`;
+        return `${pl}.stick(${lit(k[0] === 'r' ? 'right' : 'left')}).${k[1] === 'y' ? 'y' : 'x'}`; }
       case 'val.onGround': return 'self.onGround';
       case 'val.speed': return 'self.velocity.length()';
       case 'val.join': return `(String(${E('a')}) + String(${E('b')}))`;
@@ -194,6 +214,8 @@ export function compileGraph(graph) {
       case 'act.lose': code = `game.over(String(${E('text')}));`; break;
       case 'act.camera': code = 'camera.follow(self);'; break;
       case 'act.shake': code = `camera.shake(${E('amount')}, 0.3);`; break;
+      case 'act.rumble': code = `input.player(${okPlayer(v.player)}).rumble(${E('strength')}, ${E('seconds')});`; break;
+      case 'act.prompt': code = `ui.message('Press ' + input.glyph(${lit(v.action || 'jump')}).text + ' ' + String(${E('text')}), 2);`; break;
       case 'act.send': code = `net.send(${lit(v.name || 'hello')}, ${E('data')});`; break;
       case 'act.log': code = `log(${E('value')});`; break;
       case 'phys.explode': code = `scene.explode(self, { radius: ${E('radius')}, force: ${E('force')}, damage: ${E('damage')} }); audio.sfx('explosion', { at: self });`; break;
@@ -229,6 +251,9 @@ export function compileGraph(graph) {
       case 'event.update': hooks.update += chain(node, 'next', new Set([node.id]), 2); break;
       case 'event.key': hooks.update += `    if (input.pressed(${lit(v.key || 'space')})) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break;
       case 'event.keyHeld': hooks.update += `    if (input.key(${lit(v.key || 'w')})) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break;
+      case 'event.action': hooks.update += `    if (input.pressed(${lit(v.action || 'jump')})) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break;
+      case 'event.actionHeld': hooks.update += `    if (input.action(${lit(v.action || 'jump')})) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break;
+      case 'event.button': hooks.update += `    if (input.player(${okPlayer(v.player)}).pad.pressed(${lit(okPad(v.button))})) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break;
       case 'event.timer': { const i = timers++; const secs = Math.max(0.05, Number(v.seconds) || 1); hooks.update += `    __timers[${i}] += time.dt; if (__timers[${i}] >= ${secs}) { __timers[${i}] -= ${secs};\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break; }
       case 'event.click': hooks.click += chain(node, 'next', new Set([node.id]), 2); break;
       case 'event.touch': { const tag = String(v.tag || '').trim(); hooks.touch += `    if (${tag ? `__other && (__other.has(${lit(tag)}) || __other.name === ${lit(tag)})` : '__other'}) {\n${chain(node, 'next', new Set([node.id]), 3)}    }\n`; break; }

@@ -5,10 +5,12 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, dropdown, modal, ask, confirmDialog, toast, slider, toggle, textInput, field, sep, tabs, num } from '../../core/ui.js';
 import { bus } from '../../core/bus.js';
 import { createSceneEditor } from './scene-editor.js';
-import { newRecord, PRIMITIVES, geometryCacheKey } from './build.js';
+import { newRecord, PRIMITIVES, geometryCacheKey, ENV_PRESETS } from './build.js';
 import { BEHAVIORS } from './runtime.js';
 import { BEHAVIOR_GROUPS } from './systems.js';
 import { QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
+import { controlsSection } from './controls-editor.js';
+import { resolveActions, DEFAULT_ACTIONS, actionId, normKey, padButton } from './gamepad.js';
 import { PARTICLE_PRESETS } from './fx.js';
 const fmtCount = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n || 0));
 import { compileGraph } from './nodes-core.js';
@@ -61,10 +63,21 @@ effects and water
   self.inWater (0 = dry … 1 = under)   things float in water objects; set Physics ▸ Floats below 1 to make them sink
 input
   input.key('w') (held)  input.pressed('space') (this frame)  input.released('e')
-  input.axis('horizontal' | 'vertical')  ->  -1..1 from WASD, arrow keys, a gamepad or the on-screen joystick
+  input.action('jump') (held)  input.pressed('jump')   actions (Scene settings ▸ Controls) work with keys, every
+                        brand of controller and the on-screen buttons: 'jump' 'run' 'shoot' 'reset' 'menu' or your own
+  input.axis('horizontal' | 'vertical' | 'lookX' | 'lookY')  ->  -1..1 from WASD, arrow keys, a controller or the joystick
   input.mouse  { x, y, dx, dy, left, right, wheel }   input.lockPointer()
-  gamepads press keys: A space · B shift · X f · Y r · bumpers q/e · right trigger mouse0 · Start enter · d-pad arrows
-  input.touch (on-screen controls showing)  input.touchButton('e', 'Use') adds a button on phones and tablets
+controllers (Xbox, PlayStation, Nintendo and others all work the same way)
+  buttons go by where they sit: 'a' bottom (A, ✕, Nintendo B)  'b' right  'x' left  'y' top  'lb' 'rb' 'lt' 'rt'
+                        'select' 'start' 'ls' 'rs' (stick presses)  'up' 'down' 'left' 'right' (d-pad)
+  input.pad.held('a')  input.pad.pressed('rt')  input.pad.trigger('right') (0..1)  input.pad.stick('left') -> { x, y }
+  input.rumble(strength 0..1, seconds)   shakes the controller, or the phone with on-screen controls
+  input.device ('keyboard' | 'controller' | 'touch')   input.family ('xbox' | 'playstation' | 'nintendo' | 'generic')
+  input.glyph('jump').text -> 'Space', 'A', '✕' or 'B': what to press on the device in use, for your own hints
+  input.player(2).axis('horizontal')  input.player(2).pressed('jump')  input.player(2).rumble(0.5, 0.2)  one controller per player
+  input.pads -> [{ player, type, name }]   input.touch (on-screen controls showing)
+  input.touchButton('e', 'Use') adds a button on phones and tablets
+  controller buttons also press keys, so key checks work too: A space · B shift · X f · Y r · bumpers q/e · right trigger mouse0
 time     time.dt  time.elapsed  time.scale (set below 1 for slow motion)
 camera   camera.follow(entity, { distance, height })  camera.chase(entity) (behind it, like a car)  camera.firstPerson(entity)  camera.topDown(entity)
          camera.fixed(position, lookAt)  camera.shake(amount, seconds)  camera.forward()  camera.right()
@@ -106,6 +119,8 @@ const SNIPPETS = [
   ['Spawn things over time', "function start() {\n  self.every(2, () => {\n    scene.spawn('box', { position: vec3(random(-5, 5), 8, random(-5, 5)), color: random(['#e5484d', '#3e7bfa', '#f5a524']) });\n  });\n}\n"],
   ['Open a door with a key', "// Put this on the door. Give the key object the tag \"key\".\nfunction onCollision(other) {\n  if (other === scene.player && game.state.hasKey) {\n    ui.message('The door opens!');\n    self.destroy();\n  }\n}\n// On the key: function onTrigger(o) { if (o === scene.player) { game.state.hasKey = true; self.destroy(); } }\n"],
   ['Multiplayer: see other players', 'function start() {\n  net.syncPlayer(self);\n}\n'],
+  ['Your own action (any controller)', "// Add a \"Use\" action in Scene settings ▸ Controls ▸ Edit controls first.\nfunction update() {\n  if (input.pressed('use') && self.distanceTo(scene.player) < 2) {\n    self.activate(true);\n    input.rumble(0.4, 0.15);\n  }\n  // Shows E on a keyboard, the right symbol on any controller, and Use on a phone.\n  const g = input.glyph('use');\n  ui.text('tip', self.distanceTo(scene.player) < 2 ? 'Press ' + g.text + ' to use' : '', { center: true, bottom: 60 });\n}\n"],
+  ['Two players, one controller each', "// Put this on the second player's character.\nfunction update(dt) {\n  const p2 = input.player(2);\n  if (!p2.connected) return;\n  self.move(p2.axis('horizontal'), -p2.axis('vertical'), 5);\n  if (p2.pressed('jump')) self.jump(6);\n}\n"],
 ];
 
 const CSS = `
@@ -145,7 +160,7 @@ export default async function create(ctx) {
   bottom.append(h('div.en-bottom-head', bottomTabs, bottomTitle, iconBtn('book-open', 'Scripting reference', () => showReference(), { size: 'sm' })), bottomBody);
 
   const consoleEl = h('div.en-console');
-  const nodeEditor = createNodeEditor({ onChange: (graph) => { const r = E.selected; if (!r) return; const c = compileGraph(graph); E.edit('Edit blocks', () => { r.graph = JSON.parse(JSON.stringify(graph)); r.graphCode = c.empty ? null : c.code; }, { merge: true, soft: true }); } });
+  const nodeEditor = createNodeEditor({ actions: () => resolveActions(E.doc?.settings?.controls).filter((a) => !a.hidden && a.id !== 'menu'), onChange: (graph) => { const r = E.selected; if (!r) return; const c = compileGraph(graph); E.edit('Edit blocks', () => { r.graph = JSON.parse(JSON.stringify(graph)); r.graphCode = c.empty ? null : c.code; }, { merge: true, soft: true }); } });
 
   // Script editor (CodeMirror) with completions for the game API.
   const isDark = () => document.documentElement.dataset.theme !== 'light';
@@ -317,6 +332,7 @@ export default async function create(ctx) {
     if (rest.length) items.push({ header: 'More' }, ...rest.map((k) => ({ label: BEHAVIORS[k].label, icon: BEHAVIORS[k].icon, onClick: () => add(k) })));
     return items;
   }
+  let ctlPreview = 'xbox'; // which controller the Controls panel shows
   function sceneSections(doc, { sec, set }) {
     const s = doc.settings; const timed = typeof s.timeOfDay === 'number' && !s.background && ['daylight', 'sunset'].includes(s.env);
     const graphics = sec('Graphics',
@@ -324,15 +340,19 @@ export default async function create(ctx) {
       field('Look', select({ options: Object.entries(LOOKS).map(([k, l]) => ({ value: k, label: l.label })), value: s.look || 'natural', onChange: (v) => set({ look: v === 'natural' ? undefined : v, vignette: undefined }, 'Look') })),
       slider({ label: 'Dark edges', min: 0, max: 1, step: 0.05, value: s.vignette ?? LOOKS[s.look || 'natural']?.vignette ?? 0, onChange: (v) => set({ vignette: v }, 'Dark edges') }).el,
       h('label.row.small', toggle({ value: s.ao !== false, onChange: (v) => set({ ao: v ? undefined : false }, 'Contact shadows') }), 'Soft contact shadows (High and Ultra quality)'),
+      ENV_PRESETS[s.env || 'studio']?.sky && !s.background ? h('label.row.small', toggle({ value: s.sunRays !== false, onChange: (v) => set({ sunRays: v ? undefined : false }, 'Sun rays') }), 'Sun rays when the sun is in view (High and Ultra)') : null,
+      h('label.row.small', toggle({ value: !!s.dof, onChange: (v) => set({ dof: v || undefined, dofStrength: undefined }, 'Background blur') }), 'Background blur: keep what the camera follows sharp (High and Ultra)'),
+      s.dof ? slider({ label: 'Blur strength', min: 0.3, max: 3, step: 0.1, value: s.dofStrength ?? 1, onChange: (v) => set({ dofStrength: v }, 'Blur strength') }).el : null,
+      field('Sharpening', select({ options: [{ value: 'auto', label: 'Automatic' }, { value: '0', label: 'Off' }, { value: '0.15', label: 'Light' }, { value: '0.35', label: 'Medium' }, { value: '0.6', label: 'Strong' }], value: s.sharpen == null ? 'auto' : String(s.sharpen), onChange: (v) => set({ sharpen: v === 'auto' ? undefined : +v }, 'Sharpening') })),
       timed ? field('A day lasts', num({ value: s.dayMinutes || 0, min: 0, max: 600, step: 1, width: 64, onChange: (v) => set({ dayMinutes: v || undefined }, 'Day length') }), { hint: 'minutes while playing (0: the sun stays put)' }) : null,
       h('div.row', button({ icon: 'gauge', label: 'Check performance', size: 'sm', onClick: () => showPerformance() })),
       h('div.small.muted', 'Press Play to see the finished look. On slower computers, Automatic quality turns effects down to keep the game smooth.'));
-    return [graphics, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
+    const controls = controlsSection(doc, { sec, set, previewFamily: ctlPreview, onPreview: (f) => { ctlPreview = f; } });
+    return [graphics, controls, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
       h('div.se-grid2', field('Lives', num({ value: s.lives || 0, min: 0, max: 99, step: 1, title: '0 = no lives: the first catch ends the game (or goes back to a checkpoint)', onChange: (v) => set({ lives: v > 0 ? Math.round(v) : undefined }, 'Lives') })),
         field('Time limit (s)', num({ value: s.timeLimit || 0, min: 0, max: 3600, step: 5, title: '0 = no time limit', onChange: (v) => set({ timeLimit: v > 0 ? v : undefined }, 'Time limit') }))),
       h('label.row.small', toggle({ value: !!s.winWhenCollected, onChange: (v) => set({ winWhenCollected: v || undefined }, 'Win when collected') }), 'Win when everything is collected'),
       h('label.row.small', toggle({ value: !!s.saveBest, onChange: (v) => set({ saveBest: v || undefined }, 'Remember the best score') }), 'Remember the best score'),
-      h('label.row.small', toggle({ value: s.touchControls !== false, onChange: (v) => set({ touchControls: v ? undefined : false }, 'On-screen controls') }), 'On-screen controls on phones and tablets'),
       (() => { const n = Object.keys(readGameSave()).length; return h('div.row', h('span.small.muted', { style: 'flex:1' }, n ? `Saved progress from testing: ${n} ${n === 1 ? 'value' : 'values'}` : 'No saved progress yet'), button({ label: 'Clear', icon: 'trash-2', size: 'sm', variant: 'ghost', disabled: !n, title: 'Forget what game.save and the best score kept while testing', onClick: () => { clearGameSave(); toast('Saved progress cleared'); E.refreshPanel(); } })); })(),
       field('Player name', textInput({ value: s.playerName || settings.get('net.name') || 'Player', onChange: (v) => set({ playerName: v.trim() || 'Player' }) })),
       field('Multiplayer server', textInput({ value: s.relayUrl || '', placeholder: 'ws://192.168.1.20:7777/ws (for exported games)', onChange: (v) => set({ relayUrl: v.trim() }) })),
@@ -443,6 +463,38 @@ export default async function create(ctx) {
           let s; E.edit('AI: script', () => { r.scripts ||= []; s = r.scripts.find((x) => x.name === name); if (s) s.code = code; else { s = { id: 'scr_' + Math.random().toString(36).slice(2, 8), name, code }; r.scripts.push(s); } });
           E.select(r.id); activeScript = s.id; bottomTab = 'script'; renderBottom(); return { ok: true };
         }, ['object', 'code']),
+      T('set_controls', 'Controls', 'Set how players control the game. Controllers of every brand (Xbox, PlayStation, Nintendo and others) work on their own, and each player sees their own controller’s symbols. Controller buttons go by where they sit, the same on every brand: a = bottom (A, ✕, Nintendo B), b = right, x = left, y = top, lb, rb, lt, rt, start, select, ls, rs (stick presses), up, down, left, right (d-pad). actions: a list of actions to add or change, each { id (jump, run, shoot, reset, turnLeft, turnRight, menu, or a new name such as "use"), label, keys (like ["e"], ["space"], ["mouse0"]), buttons (like ["x"]), touch (true: a button for it on phones and tablets; false: none; leave out for automatic), remove (true: delete one of the game’s own actions) }. Scripts read actions with input.action("use") and input.pressed("use"). pause_menu (on by default: Esc, or Start on a controller, pauses with Resume, Controls and Graphics), nintendo ("position": buttons by where they sit, or "letters": Nintendo A does what Xbox A does), touch_style ("stick" or "dpad"), touch_controls (on-screen controls on phones and tablets), reset (true: back to the usual controls).',
+        { actions: { type: 'array', items: { type: 'object' } }, pause_menu: { type: 'boolean' }, nintendo: { type: 'string' }, touch_style: { type: 'string' }, touch_controls: { type: 'boolean' }, reset: { type: 'boolean' } },
+        async (a) => {
+          const problems = [];
+          E.edit('AI: controls', () => {
+            const st = (E.doc.settings ||= {}); const c = a.reset ? {} : { ...(st.controls || {}) };
+            let list = Array.isArray(c.actions) ? c.actions.map((x) => ({ ...x })) : [];
+            for (const x of Array.isArray(a.actions) ? a.actions.slice(0, 24) : []) {
+              if (!x || typeof x !== 'object') continue;
+              const builtIn = DEFAULT_ACTIONS.find((d) => d.id === x.id);
+              const id = builtIn ? builtIn.id : actionId(x.id || x.label || '');
+              if (x.remove) { if (builtIn) problems.push(`${id} is built in: give it other keys or buttons instead`); list = list.filter((o) => o.id !== id); continue; }
+              const o = list.find((y) => y.id === id) || (list.push({ id }), list[list.length - 1]);
+              if (x.label != null) o.label = String(x.label).slice(0, 40);
+              if (Array.isArray(x.keys)) o.keys = x.keys.map(normKey).filter(Boolean).slice(0, 4);
+              const btns = Array.isArray(x.buttons) ? x.buttons : Array.isArray(x.pad) ? x.pad : null;
+              if (btns) { o.pad = btns.map(padButton).filter(Boolean).slice(0, 4); const bad = btns.filter((b) => !padButton(b)); if (bad.length) problems.push(`unknown controller buttons: ${bad.join(', ')}`); }
+              if (x.touch != null) o.touch = !!x.touch;
+              if (!builtIn && !o.label) o.label = String(x.label || x.id || 'Action').slice(0, 40);
+            }
+            c.actions = list.length ? list : undefined;
+            if (a.pause_menu != null) c.pauseMenu = a.pause_menu ? undefined : false;
+            if (a.nintendo != null) c.nintendo = a.nintendo === 'letters' ? 'letters' : undefined;
+            if (a.touch_style != null) c.touchStyle = a.touch_style === 'dpad' ? 'dpad' : undefined;
+            for (const k of Object.keys(c)) if (c[k] === undefined) delete c[k];
+            st.controls = Object.keys(c).length ? c : undefined; if (!st.controls) delete st.controls;
+            if (a.touch_controls != null) st.touchControls = a.touch_controls ? undefined : false;
+          });
+          const c = E.doc.settings.controls || {};
+          return { ok: true, problems: problems.length ? problems : undefined, pause_menu: c.pauseMenu !== false, nintendo: c.nintendo || 'position', touch_style: c.touchStyle || 'stick', touch_controls: E.doc.settings.touchControls !== false,
+            actions: resolveActions(c).filter((x) => !x.hidden).map((x) => ({ id: x.id, label: x.label, keys: x.keys, buttons: x.pad, ...(x.touch != null ? { touch: x.touch } : {}) })) };
+        }),
       T('set_game_rules', 'Game rules', 'Rules for the whole game: lives (0 = none: the first catch ends the game or goes back to a checkpoint), time_limit in seconds (0 = none), win_when_collected (win once every collectible is picked up), gravity in m/s² (9.81 is normal), remember_best_score (keep the best score between plays), touch_controls (on-screen joystick and buttons on phones and tablets; on by default).', { lives: { type: 'number' }, time_limit: { type: 'number' }, win_when_collected: { type: 'boolean' }, remember_best_score: { type: 'boolean' }, touch_controls: { type: 'boolean' }, gravity: { type: 'number' } },
         async (a) => {
           E.edit('AI: game rules', () => { const st = (E.doc.settings ||= {}); if (a.lives != null) st.lives = a.lives > 0 ? Math.round(a.lives) : undefined; if (a.time_limit != null) st.timeLimit = a.time_limit > 0 ? +a.time_limit : undefined; if (a.win_when_collected != null) st.winWhenCollected = a.win_when_collected ? true : undefined; if (a.remember_best_score != null) st.saveBest = a.remember_best_score ? true : undefined; if (a.touch_controls != null) st.touchControls = a.touch_controls ? undefined : false; if (a.gravity != null && isFinite(+a.gravity)) st.gravity = -Math.abs(+a.gravity); });
@@ -494,7 +546,7 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for game ideas, behaviors or scripts…',
     aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
-    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art) and graphics quality. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
+    aiGuide: `You help people make games in Enterprise Engine. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art), haze, sun rays, background blur and graphics quality. Controllers of every brand and on-screen controls on phones work without setup; set_controls changes keys and buttons, adds the game's own actions (scripts read them with input.action) and turns the pause menu on or off. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
     getContext: () => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript) || r?.scripts?.[0]; const errs = logs.filter((l) => l.level === 'error').slice(-5).map((l) => l.text); return `${E.sceneSummary()}${s ? `\n\nOpen script "${s.name}" on ${r.name}:\n\`\`\`js\n${s.code.slice(0, 4000)}\n\`\`\`` : ''}${errs.length ? '\n\nRecent errors:\n' + errs.join('\n') : ''}`; },
     aiTools: () => [...E.baseTools(), ...engineTools()],
   };

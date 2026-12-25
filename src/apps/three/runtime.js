@@ -8,7 +8,7 @@ import { Emitter, PARTICLE_PRESETS, isWaterRecord, setWaterTime } from './fx.js'
 import { setupTouchControls } from './controls.js';
 import { createInput } from './input.js';
 import { setupMenu } from './menu.js';
-import { FAMILIES, padFamily, padName } from './gamepad.js';
+import { FAMILIES, padFamily, padName, actionsInUse } from './gamepad.js';
 import { GAME_BEHAVIORS, TRIGGER_BEHAVIORS, makeGameBehavior, resetSystems, applyGameSettings, updateSystems, setHealth, damage, heal, playerDown, respawn, invincible, hurtPlayer, give, has, take, activate, teleport, explosion, boost, isPlayer } from './systems.js';
 import { applyAnimated, animSettings, evalChannel } from './anim.js';
 import { applyPose, readPose, presetPose, poseName, CharacterAnimator, CHAR_MOTIONS, motionKeys } from './character.js';
@@ -373,15 +373,7 @@ export class Game {
    * The actions this game uses, with the names they have in it (a car's Jump is its brake), for hints, the pause menu
    * and the on-screen controls. { move: true } stands for moving (stick, WASD or the joystick).
    */
-  usedActions() {
-    const b = new Set(this.data.scene.objects.flatMap((o) => (o.behaviors || []).map((x) => x.type)));
-    const car = b.has('car') && !b.has('player'), follow = b.has('player') || b.has('car');
-    const want = { jump: b.has('player') || b.has('car'), run: b.has('player'), shoot: b.has('shooter'), reset: b.has('car'), turnLeft: follow, turnRight: follow, menu: !!this.menu?.enabled };
-    const names = car ? { jump: 'Brake', reset: 'Flip back over' } : {};
-    const out = []; if (b.has('player') || b.has('topdown') || b.has('car')) out.push({ id: '__move', move: true, label: car ? 'Drive and steer' : 'Move' });
-    for (const a of this.input.actions) if ((a.builtIn ? want[a.id] : true) && a.id !== '__startEnter') out.push({ ...a, label: (a.builtIn && names[a.id]) || a.label });
-    return out;
-  }
+  usedActions() { return actionsInUse(this.data.scene, this.input.actions, { pauseMenu: !!this.menu?.enabled }); }
   /** The tip shown when a game starts, for the device in use: "Left stick to move · ✕ to jump" on a PlayStation controller. */
   hintText() {
     const b = this.data.scene.objects.flatMap((o) => (o.behaviors || []).map((x) => x.type));
@@ -649,7 +641,8 @@ export class Game {
     if (this.renderScale < 1) this.renderer.setPixelRatio(this.basePixelRatio * this.renderScale);
     this.shadowFollow = new ShadowFollower(this.scene, { area: q.shadowArea });
     this.pipeline?.dispose();
-    this.pipeline = createPipeline(this.renderer, this.scene, this.camera, { ...this.doc.settings, look: this.look ?? this.doc.settings?.look }, { quality: this.qualityName, width: w, height: h });
+    this.pipeline = createPipeline(this.renderer, this.scene, this.camera, { ...this.doc.settings, look: this.look ?? this.doc.settings?.look }, { quality: this.qualityName, width: w, height: h, sky: !!this.env?.canTime });
+    this.pipeline.setScale(this.renderScale); this._sunLight = undefined;
     if (recompile) this.scene.traverse((m) => { if (m.material) for (const mt of [].concat(m.material)) mt.needsUpdate = true; }); // shadow filtering changed
     this.resize(); this._perf = null;
   }
@@ -666,6 +659,17 @@ export class Game {
     if (moved) { applyTimeOfDay(this.scene, this.env); for (const it of this.shadowFollow?.items || []) if (it.light.userData.sunDir) it.dir.copy(it.light.userData.sunDir); }
   }
   /** Where sun shadows are sharpest: what the camera follows, else the player, else what the camera looks at. */
+  /** Sun rays follow the sky's sun (warm at sunset, gone at night); background blur keeps what the camera follows sharp. */
+  lensUpdate() {
+    const pl = this.pipeline;
+    if (pl.rays && this.env?.sun) {
+      if (this._sunLight === undefined) { let best = null; this.scene.traverse((o) => { if (o.isDirectionalLight && (!best || (o.castShadow && !best.castShadow) || o.intensity > best.intensity)) best = o; }); this._sunLight = best; }
+      const c = (this._sunColor ||= new THREE.Color()); if (this._sunLight) { c.copy(this._sunLight.color); const m = Math.max(c.r, c.g, c.b, 1e-3); c.multiplyScalar(1 / m); } else c.setRGB(1, 0.95, 0.85);
+      const e = this.env.sun.elevation; const up = Math.min(1, Math.max(0, (e + 1) / 7));
+      pl.setSun(this.env.sun.dir, c, up * up * (3 - 2 * up));
+    }
+    if (pl.dof) { const fixed = +this.settings.dofFocus; pl.setFocus(fixed > 0 ? fixed : this.camera.getWorldPosition(this._lensP ||= new THREE.Vector3()).distanceTo(this.shadowFocus())); }
+  }
   shadowFocus() {
     const f = (this._focus ||= new THREE.Vector3()); const t = this.camCtl?.target;
     if (t?.object && t.alive !== false) return t.object.getWorldPosition(f);
@@ -739,7 +743,7 @@ export class Game {
   /** Draws at a fraction of the screen's sharpness (automatic quality lowers it while a game runs slowly). */
   setRenderScale(scale) {
     this.renderScale = Math.min(1, Math.max(0.5, Math.round(scale * 10) / 10));
-    this.renderer.setPixelRatio((this.basePixelRatio || this.renderer.getPixelRatio()) * this.renderScale); this.resize();
+    this.renderer.setPixelRatio((this.basePixelRatio || this.renderer.getPixelRatio()) * this.renderScale); this.pipeline?.setScale(this.renderScale); this.resize();
   }
   /** Particles move on; finished one-off effects go away; weather stays over the camera. */
   updateEffects(dt) {
@@ -844,6 +848,7 @@ export class Game {
     this.input._endFrame();
     if (this.shadowFollow?.items.length) this.shadowFollow.update(this.shadowFocus());
     if (this.instGroups.length) this.syncInstances();
+    this.lensUpdate();
     this.renderer.info.reset(); this.pipeline.render(dtReal);
     this.watchSpeed(dtReal);
     if (this.time.frame % 30 === 0) this.host?.send({ type: 'stats', fps: Math.round(1 / Math.max(1e-3, dtReal)), entities: this.entities.length, physics: { ...this.physics.stats }, quality: this.qualityName, scale: this.renderScale, calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles, instanced: this._instCount || 0 });

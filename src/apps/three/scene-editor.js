@@ -9,7 +9,7 @@ import { JsonHistory } from '../../core/history.js';
 import { bus } from '../../core/bus.js';
 import { ai } from '../../ai/ai.js';
 import { Viewport } from './viewport.js';
-import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh, poseAt } from './build.js';
+import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, TONE_MAPPINGS, AUTO_HAZE, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh, poseAt } from './build.js';
 import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
 import { createEditMode } from './edit-mode.js';
 import { createSculptMode } from './sculpt-mode.js';
@@ -704,7 +704,10 @@ export function createSceneEditor(ctx, opts = {}) {
       h('div.row', field('Background', colorInput({ value: s.background || ENV_PRESETS[s.env || 'studio'].background || '#222222', onChange: (v) => set({ background: v }, 'Background') })), s.background ? button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => set({ background: undefined }, 'Background') }) : null),
       slider({ label: 'Brightness', min: 0.2, max: 2.5, step: 0.05, value: s.exposure ?? 1, onChange: (v) => set({ exposure: v }) }).el,
       slider({ label: 'Glow (bloom)', min: 0, max: 2, step: 0.05, value: s.bloom ?? 0, onChange: (v) => set({ bloom: v }) }).el,
-      slider({ label: 'Fog', min: 0, max: 0.08, step: 0.002, value: s.fog ?? ENV_PRESETS[s.env || 'studio'].fog ?? 0, onChange: (v) => set({ fog: v || undefined }) }).el,
+      ENV_PRESETS[s.env || 'studio'].sky && !s.background
+        ? slider({ label: 'Haze', min: 0, max: 1, step: 0.05, value: s.fog != null ? Math.min(1, s.fog / 0.012) : s.haze ?? (ENV_PRESETS[s.env].fog != null ? Math.min(1, ENV_PRESETS[s.env].fog / 0.012) : AUTO_HAZE), onChange: (v) => set({ haze: v, fog: undefined }, 'Haze') }).el // far-off things fade into the sky
+        : slider({ label: 'Fog', min: 0, max: 0.08, step: 0.002, value: s.fog ?? ENV_PRESETS[s.env || 'studio'].fog ?? 0, onChange: (v) => set({ fog: v || undefined }) }).el,
+      field('Colors', selectInput({ options: Object.entries(TONE_MAPPINGS).map(([k, t]) => ({ value: k, label: t.label })), value: TONE_MAPPINGS[s.toneMapping] ? s.toneMapping : 'filmic', title: 'How bright light turns into screen colors', onChange: (v) => set({ toneMapping: v === 'filmic' ? undefined : v }, 'Colors') })),
       ...timeOfDayFields(s, set),
       h('label.row.small', toggle({ value: s.shadows !== false, onChange: (v) => set({ shadows: v }) }), 'Shadows'))];
     out.push(...(opts.sceneSections?.(doc, { edit, sec, set }) || []));
@@ -933,10 +936,18 @@ export function createSceneEditor(ctx, opts = {}) {
         }, ['object', 'time']),
       T('set_animation', 'Animation length and speed', 'Set the animation length in seconds, frames per second (24, 25, 30 or 60) and whether it loops.', { length: { type: 'number' }, fps: { type: 'number' }, loop: { type: 'boolean' } },
         async (a) => { edit('AI: animation settings', () => { const s0 = A.animSettings(doc); doc.anim = { ...s0, ...(a.length > 0 ? { length: clamp(+a.length, 0.5, 600) } : {}), ...([24, 25, 30, 60].includes(+a.fps) ? { fps: +a.fps } : {}), ...(a.loop != null ? { loop: !!a.loop } : {}) }; }, { soft: true }); tl.refresh(); return { ok: true, ...A.animSettings(doc) }; }),
-      T('set_environment', 'Change the environment', `Set lighting/background. env: ${Object.keys(ENV_PRESETS).join(', ')}. Optional background (hex), bloom (0-2), exposure (0.2-2.5), fog (0-0.08), timeOfDay (0-24 hours, sky environments daylight and sunset only: moves the sun, 6 sunrise, 12 noon, 18 sunset, 22 night with stars; -1 turns it off)${mode === 'engine' ? ', dayMinutes (how many minutes a whole day takes while playing, 0 = the sun stays put), look (' + Object.keys(LOOKS).join(', ') + '), quality (auto, low, medium, high, ultra)' : ''}.`, { env: { type: 'string' }, background: { type: 'string' }, bloom: { type: 'number' }, exposure: { type: 'number' }, fog: { type: 'number' }, timeOfDay: { type: 'number' }, ...(mode === 'engine' ? { dayMinutes: { type: 'number' }, look: { type: 'string' }, quality: { type: 'string' } } : {}) },
+      T('set_environment', 'Change the environment', `Set lighting/background. env: ${Object.keys(ENV_PRESETS).join(', ')}. Optional background (hex), bloom (0-2), exposure (0.2-2.5), fog (0-0.08), timeOfDay (0-24 hours, sky environments daylight and sunset only: moves the sun, 6 sunrise, 12 noon, 18 sunset, 22 night with stars; -1 turns it off), haze (0-1, sky environments: far-off things fade into the sky color, like real air; 0 = crisp), colors (${Object.keys(TONE_MAPPINGS).join(', ')}: how bright light turns into screen colors; filmic is punchy, soft keeps bright skies from washing out, neutral keeps colors true)${mode === 'engine' ? ', dayMinutes (how many minutes a whole day takes while playing, 0 = the sun stays put), look (' + Object.keys(LOOKS).join(', ') + '), quality (auto, low, medium, high, ultra), sun_rays (light shafts when the sun is in view; on by default), background_blur (keep what the camera follows sharp and blur the rest, like a camera lens), blur_strength (0.3-3), sharpen (auto, off, light, medium, strong)' : ''}.`, { env: { type: 'string' }, background: { type: 'string' }, bloom: { type: 'number' }, exposure: { type: 'number' }, fog: { type: 'number' }, timeOfDay: { type: 'number' }, haze: { type: 'number' }, colors: { type: 'string' }, ...(mode === 'engine' ? { dayMinutes: { type: 'number' }, look: { type: 'string' }, quality: { type: 'string' }, sun_rays: { type: 'boolean' }, background_blur: { type: 'boolean' }, blur_strength: { type: 'number' }, sharpen: { type: 'string' } } : {}) },
         async (a) => { edit('AI: environment', () => { const s = { ...doc.settings }; if (ENV_PRESETS[a.env]) { s.env = a.env; delete s.background; } if (a.background) s.background = a.background; if (a.bloom != null) s.bloom = clamp(+a.bloom, 0, 2); if (a.exposure != null) s.exposure = clamp(+a.exposure, 0.2, 2.5); if (a.fog != null) s.fog = clamp(+a.fog, 0, 0.08);
           if (a.timeOfDay != null) { if (+a.timeOfDay < 0) delete s.timeOfDay; else { s.timeOfDay = clamp(+a.timeOfDay, 0, 24); if (!ENV_PRESETS[s.env]?.sky) s.env = 'daylight'; delete s.background; } }
           if (a.dayMinutes != null) s.dayMinutes = clamp(+a.dayMinutes, 0, 600) || undefined; if (LOOKS[a.look]) s.look = a.look === 'natural' ? undefined : a.look; if (a.quality) s.quality = ['low', 'medium', 'high', 'ultra'].includes(a.quality) ? a.quality : undefined;
+          if (a.haze != null && isFinite(+a.haze)) { s.haze = clamp(+a.haze, 0, 1); delete s.fog; }
+          if (a.colors != null) s.toneMapping = TONE_MAPPINGS[a.colors] && a.colors !== 'filmic' ? a.colors : undefined;
+          if (mode === 'engine') {
+            if (a.sun_rays != null) s.sunRays = a.sun_rays ? undefined : false;
+            if (a.background_blur != null) s.dof = a.background_blur ? true : undefined;
+            if (a.blur_strength != null && isFinite(+a.blur_strength)) { s.dofStrength = clamp(+a.blur_strength, 0.3, 3); if (a.background_blur == null) s.dof = true; }
+            if (a.sharpen != null) { const v = { off: 0, light: 0.15, medium: 0.35, strong: 0.6 }[a.sharpen]; s.sharpen = v; }
+          }
           for (const k of Object.keys(s)) if (s[k] === undefined) delete s[k]; doc.settings = s; }); return { ok: true }; }),
     ];
   }
