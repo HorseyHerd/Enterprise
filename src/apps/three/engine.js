@@ -363,7 +363,7 @@ export default async function create(ctx) {
   async function play({ players = 1 } = {}) {
     if (playing) stop(); if (!E.doc) return; E.timeline?.pause();
     const busy = toast('Starting your game…', { ms: 0 });
-    let html; try { html = await gameHTML(compiledScene(), { assets: project.assets.list().concat((project.current.assets || []).filter((a) => a.internal)), getBlob: (id) => project.assets.blob(id), bridge: true, save: readGameSave() }); } catch (e) { busy(); toast('Could not start: ' + e.message, { kind: 'error' }); return; }
+    let html; try { html = await gameHTML(compiledScene(), { assets: project.assets.list().concat((project.current.assets || []).filter((a) => a.internal)), getBlob: (id) => project.assets.blob(id), bridge: true, save: readGameSave(), prefs: readPlayerPrefs() }); } catch (e) { busy(); toast('Could not start: ' + e.message, { kind: 'error' }); return; }
     busy(); logs = []; log('info', `▶ ${E.doc.name} started${players > 1 ? ' with 2 players' : ''}`);
     const wrap = h('div.en-play'); const stats = h('div.en-stats');
     const frames = Array.from({ length: players }, (_, i) => { const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); f.setAttribute('allow', 'fullscreen; gamepad; autoplay'); f.title = 'Game' + (players > 1 ? ' player ' + (i + 1) : ''); f.srcdoc = html; wrap.append(f); return f; });
@@ -376,7 +376,9 @@ export default async function create(ctx) {
       const f = frames.find((x) => x.contentWindow === e.source); if (!f || !e.data?.__enterprise) return; const m = e.data;
       if (m.type === 'log') log(m.level === 'error' ? 'error' : 'info', String(m.text).slice(0, 4000), m.stack ? String(m.stack).slice(0, 2000) : '');
       else if (m.type === 'stats' && f === frames[0] && (trackRun(m), true)) stats.textContent = `${m.fps} fps · ${m.entities} objects` + (m.calls ? ` · ${m.calls} draw calls, ${fmtCount(m.triangles)} triangles` : '') + (m.physics?.bodies ? ` · physics ${m.physics.awake}/${m.physics.bodies} moving, ${(+m.physics.ms || 0).toFixed(1)} ms` : '') + (m.quality ? ` · ${QUALITY[m.quality]?.label.replace(/ \(.*\)/, '') || m.quality} quality` + (m.scale && m.scale < 1 ? ` at ${Math.round(m.scale * 100)}% sharpness` : '') : '');
-      else if (m.type === 'ready') f.focus();
+      else if (m.type === 'ready') { if (players > 1) post(f, { type: 'input', player: frames.indexOf(f), players }); if (f === frames[0]) f.focus(); }
+      else if (m.type === 'prefs' && m.data && typeof m.data === 'object') writePlayerPrefs(m.data);
+      else if (m.type === 'stop') stop();
       else if (m.type === 'save' && m.data && typeof m.data === 'object') writeGameSave(m.data);
       else if (m.type === 'net' && m.op === 'join' && !nets.has(f)) {
         try {
@@ -398,6 +400,9 @@ export default async function create(ctx) {
   function readGameSave() { try { const v = JSON.parse(localStorage.getItem(saveKey()) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } }
   function writeGameSave(data) { try { const json = JSON.stringify(data); if (json.length <= 200000) localStorage.setItem(saveKey(), json); } catch { /* storage full: keep playing */ } }
   function clearGameSave() { try { localStorage.removeItem(saveKey()); } catch { } }
+  /* The tester's own settings in games (controls, look speed, controller setups, graphics): kept for every game on this computer. */
+  function readPlayerPrefs() { try { const v = JSON.parse(localStorage.getItem('enterprise.engine.playerPrefs') || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } }
+  function writePlayerPrefs(data) { try { const json = JSON.stringify(data); if (json.length <= 100000) localStorage.setItem('enterprise.engine.playerPrefs', json); } catch { /* storage full */ } }
   function stop() {
     if (!playing) return; const p = playing; playing = null;
     window.removeEventListener('message', p.onMsg); for (const hub of p.nets.values()) try { hub.leave(); } catch { }

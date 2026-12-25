@@ -92,7 +92,7 @@ export function damage(g, e, amount = 1, from = null) {
   e._hp = Math.max(0, e._hp - amount);
   flash(g, e);
   const player = isPlayer(e);
-  if (player) { drawHealth(g, e); g.cameraApi().shake(0.3, 0.25); g.audio.sfx('hit'); if (e._hp > 0) invincible(g, e, 1.2); }
+  if (player) { drawHealth(g, e); g.cameraApi().shake(0.3, 0.25); g.audio.sfx('hit'); g.input.rumble?.(0.55, 0.22); if (e._hp > 0) invincible(g, e, 1.2); }
   else g.audio.sfx('hit', { at: e });
   if (from?.position && e.body?.type === 'dynamic') { // a little knock back, away from what hit it
     _v.subVectors(e.position, from.position); _v.y = 0; if (_v.lengthSq() < 1e-6) _v.set(0, 0, 1); _v.normalize();
@@ -128,7 +128,7 @@ export function playerDown(g, e, msg = 'Ouch! Try again.', { force = false } = {
   if (g.ended || !e?.alive) return;
   if (!force && (e._invUntil || 0) > now(g)) return;
   const api = g.gameApi();
-  g.cameraApi().shake(0.4, 0.3);
+  g.cameraApi().shake(0.4, 0.3); g.input.rumble?.(0.85, 0.4);
   if (api.lives != null) {
     g.audio.sfx('hit');
     api.lives = api.lives - 1; // at zero the game is over
@@ -247,6 +247,7 @@ export function explosion(g, at, o = {}) {
   const radius = o.radius ?? 5, force = o.force ?? 12;
   const hit = g.physics.explode(at, radius, force);
   if (o.shake !== false) g.cameraApi().shake(0.35, 0.35);
+  { const pl = g.sceneApi().player; const d = pl?.alive ? pl.position.distanceTo(at) : Infinity; if (d < radius * 4) g.input.rumble?.(Math.min(1, 0.35 + 0.65 * (1 - d / (radius * 4))), 0.45); } // felt in the hands, more when close
   if (o.effect !== false) { const k = Math.max(0.4, radius / 5); g.burst('explosion', at, { size: 1.1 * k, speed: 7 * k }); g.burst('puff', at, { size: 1.3 * k }); g.burst('sparks', at, { count: 30 }); }
   if (o.sound) g.audio.sfx('explosion', { at, volume: 1.3 });
   const dmg = o.damage ?? 1;

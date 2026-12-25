@@ -6,6 +6,9 @@ import { Physics, loadPhysics } from './physics.js';
 import { createPipeline, applyQuality, pickQuality, ShadowFollower, QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
 import { Emitter, PARTICLE_PRESETS, isWaterRecord, setWaterTime } from './fx.js';
 import { setupTouchControls } from './controls.js';
+import { createInput } from './input.js';
+import { setupMenu } from './menu.js';
+import { FAMILIES, padFamily, padName } from './gamepad.js';
 import { GAME_BEHAVIORS, TRIGGER_BEHAVIORS, makeGameBehavior, resetSystems, applyGameSettings, updateSystems, setHealth, damage, heal, playerDown, respawn, invincible, hurtPlayer, give, has, take, activate, teleport, explosion, boost, isPlayer } from './systems.js';
 import { applyAnimated, animSettings, evalChannel } from './anim.js';
 import { applyPose, readPose, presetPose, poseName, CharacterAnimator, CHAR_MOTIONS, motionKeys } from './character.js';
@@ -109,71 +112,6 @@ function createAudio(assets) {
   };
 }
 
-/* ============================== Input ============================== */
-const KEY_ALIASES = { ' ': 'space', spacebar: 'space', arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right', escape: 'esc', control: 'ctrl' };
-const normKey = (k) => { k = String(k).toLowerCase(); return KEY_ALIASES[k] || k; };
-// Gamepad buttons (standard layout) press keyboard keys, so every behavior and script works with a controller:
-// A jump · B run · X shoot · Y flip/reset · bumpers turn the camera · right trigger shoots · Start · the d-pad moves.
-const PAD_KEYS = { 0: 'space', 1: 'shift', 2: 'f', 3: 'r', 4: 'q', 5: 'e', 7: 'mouse0', 9: 'enter', 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
-function createInput(el) {
-  const held = new Set(), pressed = new Set(), released = new Set();
-  const mouse = { x: 0, y: 0, dx: 0, dy: 0, left: false, right: false, middle: false, wheel: 0, clicked: false, locked: false, stick: false };
-  // keys held by a gamepad or the on-screen controls (counted, so two of them can hold the same key)
-  const vcount = new Map(); const stick = { x: 0, y: 0 }; let padKeys = new Set();
-  const vdown = (k) => { const n = vcount.get(k) || 0; vcount.set(k, n + 1); if (!n && !held.has(k)) pressed.add(k); };
-  const vup = (k) => { const n = vcount.get(k) || 0; if (!n) return; if (n === 1) { vcount.delete(k); if (!held.has(k)) released.add(k); } else vcount.set(k, n - 1); };
-  const isHeld = (k) => held.has(k) || vcount.has(k);
-  const touches = new Map(); // finger -> last position (touch moves have no movementX everywhere)
-  const down = (e) => { const k = normKey(e.key); if (!held.has(k)) pressed.add(k); held.add(k); if (['space', 'up', 'down', 'left', 'right'].includes(k)) e.preventDefault(); };
-  const up = (e) => { const k = normKey(e.key); held.delete(k); released.add(k); };
-  addEventListener('keydown', down); addEventListener('keyup', up); addEventListener('blur', () => held.clear());
-  el.style.touchAction = 'none'; // dragging a finger looks around instead of scrolling or zooming the page
-  el.addEventListener('pointermove', (e) => {
-    const r = el.getBoundingClientRect(); mouse.x = ((e.clientX - r.left) / r.width) * 2 - 1; mouse.y = -((e.clientY - r.top) / r.height) * 2 + 1;
-    if (e.pointerType === 'touch') { const t = touches.get(e.pointerId); if (t) { mouse.dx += (e.clientX - t.x) * 1.4; mouse.dy += (e.clientY - t.y) * 1.4; t.x = e.clientX; t.y = e.clientY; } }
-    else { mouse.dx += e.movementX || 0; mouse.dy += e.movementY || 0; }
-  });
-  el.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'touch') { touches.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (api.touch) { mouse.left = true; mouse.clicked = true; return; } } // with on-screen controls, a finger on the screen looks around; Shoot has its own button
-    const b = ['left', 'middle', 'right'][e.button]; if (b) { mouse[b] = true; pressed.add('mouse' + e.button); held.add('mouse' + e.button); } mouse.clicked = e.button === 0;
-  });
-  const lift = (e) => { touches.delete(e.pointerId); if (e.pointerType === 'touch' && touches.size) return; const b = ['left', 'middle', 'right'][e.button]; if (b) { mouse[b] = false; if (held.delete('mouse' + e.button)) released.add('mouse' + e.button); } };
-  addEventListener('pointerup', lift); addEventListener('pointercancel', lift);
-  el.addEventListener('wheel', (e) => { mouse.wheel += Math.sign(e.deltaY); e.preventDefault(); }, { passive: false });
-  el.addEventListener('contextmenu', (e) => e.preventDefault());
-  document.addEventListener('pointerlockchange', () => { mouse.locked = document.pointerLockElement === el; });
-  const pad = () => { try { return [...(navigator.getGamepads?.() || [])].find(Boolean) || null; } catch { return null; } };
-  const dead = (v) => (Math.abs(v) < 0.15 ? 0 : v);
-  const api = {
-    key: (k) => isHeld(normKey(k)), pressed: (k) => pressed.has(normKey(k)), released: (k) => released.has(normKey(k)),
-    axis(name) {
-      const p = pad();
-      if (name === 'horizontal') return Math.max(-1, Math.min(1, (isHeld('d') || isHeld('right') ? 1 : 0) - (isHeld('a') || isHeld('left') ? 1 : 0) + dead(p?.axes[0] || 0) + stick.x));
-      if (name === 'vertical') return Math.max(-1, Math.min(1, (isHeld('w') || isHeld('up') ? 1 : 0) - (isHeld('s') || isHeld('down') ? 1 : 0) - dead(p?.axes[1] || 0) + stick.y));
-      if (name === 'mouseX') return mouse.dx; if (name === 'mouseY') return mouse.dy;
-      return 0;
-    },
-    mouse, touch: false, get gamepad() { return pad(); },
-    lockPointer: () => el.requestPointerLock?.(), unlockPointer: () => document.exitPointerLock?.(),
-    touchButton() { }, // replaced once the on-screen controls are set up
-    _virtual: { down: (k) => vdown(normKey(k)), up: (k) => vup(normKey(k)), stick },
-    /** Reads the gamepad once a frame: buttons press keys, the right stick turns the camera. */
-    _poll(dt) {
-      const p = pad(); const now = new Set();
-      if (p) {
-        p.buttons.forEach((b, i) => { const k = PAD_KEYS[i]; if (k && (b.pressed || b.value > 0.5)) now.add(k); });
-        const rx = dead(p.axes[2] || 0), ry = dead(p.axes[3] || 0);
-        if (rx || ry) { mouse.dx += rx * 900 * dt; mouse.dy += ry * 650 * dt; mouse.stick = true; }
-      }
-      for (const k of now) if (!padKeys.has(k)) vdown(k);
-      for (const k of padKeys) if (!now.has(k)) vup(k);
-      padKeys = now;
-    },
-    _endFrame() { pressed.clear(); released.clear(); mouse.dx = 0; mouse.dy = 0; mouse.wheel = 0; mouse.clicked = false; mouse.stick = false; },
-  };
-  return api;
-}
-
 /* ============================== HUD ============================== */
 function createUI(root) {
   const layer = document.createElement('div'); layer.className = 'eg-hud'; root.append(layer);
@@ -203,6 +141,7 @@ const STYLE = `
 .eg-panel h1 { margin: 0 0 6px; font-size: 40px; } .eg-panel p { margin: 0 0 18px; opacity: .8; font-weight: 500; }
 .eg-panel button { font: 600 16px Inter, system-ui, sans-serif; padding: 10px 22px; border-radius: 10px; border: 0; background: #4f86ff; color: #fff; cursor: pointer; margin: 0 4px; }
 .eg-hint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); font: 500 14px Inter, system-ui, sans-serif; color: rgba(255,255,255,.75); background: rgba(0,0,0,.35); padding: 6px 12px; border-radius: 8px; pointer-events: none; transition: opacity .6s; }
+.eg-hint.top { bottom: auto; top: calc(12px + env(safe-area-inset-top, 0px)); max-width: calc(100% - 140px); text-align: center; }
 .eg-cross { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: rgba(255,255,255,.85); box-shadow: 0 0 0 2px rgba(0,0,0,.35); pointer-events: none; }
 `;
 
@@ -378,7 +317,10 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(2, devicePixelRatio)); this.renderer.outputColorSpace = THREE.SRGBColorSpace; this.renderer.shadowMap.enabled = true;
     this.renderer.info.autoReset = false; // counted per frame (all passes: shadows, the scene and post effects)
     root.append(this.renderer.domElement); this.canvas = this.renderer.domElement; this.canvas.tabIndex = 0; this.canvas.style.outline = 'none';
-    this.input = createInput(this.canvas); this.audio = createAudio(data.assets || {}); this.ui = createUI(root);
+    this.prefsKey = 'enterprise-game-prefs:' + (data.scene.id || data.scene.name || 'game'); this.prefs = this.readPrefs();
+    this.input = createInput(this.canvas, { controls: data.scene.settings?.controls, prefs: this.prefs }); this.audio = createAudio(data.assets || {}); this.ui = createUI(root);
+    if (this.prefs.volume != null) this.audio.volume = this.prefs.volume;
+    if (QUALITY[this.prefs.quality]) this.wantQuality = this.prefs.quality;
     this.net = createNet(this, host ? (m) => host.send(m) : null);
     this.time = { dt: 0, elapsed: 0, frame: 0, scale: 1 };
     this.state = {}; this._score = 0; this._lives = null; this.paused = false; this.ended = false; this.listeners = new Map();
@@ -386,11 +328,27 @@ export class Game {
     new ResizeObserver(() => this.resize()).observe(root);
     document.addEventListener('visibilitychange', () => { this._last = performance.now(); });
     this.canvas.addEventListener('click', (e) => this.handleClick(e));
+    this.menu = setupMenu(this);
     setupTouchControls(this);
-    addEventListener('gamepadconnected', () => { if (this.camera) this.ui.message('Controller connected', 1.6); });
+    // Controllers: say which kind joined; if the one being played with goes away mid-game, pause.
+    addEventListener('gamepadconnected', (e) => { if (this.camera && !this.ended) this.ui.message(`${FAMILIES[padFamily(e.gamepad?.id)]?.label === 'Controller' ? 'Controller' : FAMILIES[padFamily(e.gamepad?.id)].label + ' controller'} connected`, 1.6); });
+    addEventListener('gamepaddisconnected', (e) => { if (!this.camera || this.ended) return; this.ui.message(`${padName(e.gamepad?.id)} disconnected`, 2); if (this.input.device === 'controller' && this.time.elapsed > 0.5 && !this.input.pads.length) this.menu?.open(); });
   }
   log(...a) { this.host?.send({ type: 'log', level: 'info', text: a.map(fmt).join(' ') }); console.log(...a); }
   /** Saved progress (game.save / game.load): Enterprise keeps it while you test; exported games keep it in the browser. */
+  /** The player's own settings (controls, graphics, sound): kept in the browser, or by Enterprise while testing. */
+  readPrefs() {
+    let p = {};
+    if (this.data.bridge) p = { ...(this.data.prefs || {}) };
+    else { try { p = JSON.parse(localStorage.getItem(this.prefsKey) || '{}') || {}; p.remaps = JSON.parse(localStorage.getItem('enterprise-controllers') || '{}') || {}; } catch { /* private browsing */ } }
+    p.remaps ||= {}; p.families ||= {}; p.symbols ||= 'auto'; p.nintendo ||= this.data.scene.settings?.controls?.nintendo || 'position';
+    return p;
+  }
+  savePrefs() {
+    const { remaps, ...rest } = this.prefs;
+    if (this.data.bridge) this.host?.send({ type: 'prefs', data: JSON.parse(JSON.stringify(this.prefs)) });
+    else try { localStorage.setItem(this.prefsKey, JSON.stringify(rest)); localStorage.setItem('enterprise-controllers', JSON.stringify(remaps || {})); } catch { /* private browsing: kept until the page closes */ }
+  }
   readSave() { if (this.data.bridge) return { ...(this.data.save || {}) }; try { return JSON.parse(localStorage.getItem(this.saveKey) || '{}') || {}; } catch { return {}; } }
   writeSave() {
     const json = JSON.stringify(this.saveData);
@@ -409,19 +367,34 @@ export class Game {
     const loop = (t) => { this._raf = requestAnimationFrame(loop); const dt = Math.min(0.05, (t - this._last) / 1000); this._last = t; this.frame(dt); };
     this._raf = requestAnimationFrame(loop);
     this.host?.send({ type: 'ready' });
-    const hint = document.createElement('div'); hint.className = 'eg-hint'; hint.textContent = this.hintText(); if (hint.textContent) { this.root.append(hint); setTimeout(() => (hint.style.opacity = '0'), 4500); setTimeout(() => hint.remove(), 5200); }
+    const hint = document.createElement('div'); hint.className = 'eg-hint' + (this.input.touch ? ' top' : ''); hint.textContent = this.hintText(); if (hint.textContent) { this.root.append(hint); setTimeout(() => (hint.style.opacity = '0'), 4500); setTimeout(() => hint.remove(), 5200); }
   }
+  /**
+   * The actions this game uses, with the names they have in it (a car's Jump is its brake), for hints, the pause menu
+   * and the on-screen controls. { move: true } stands for moving (stick, WASD or the joystick).
+   */
+  usedActions() {
+    const b = new Set(this.data.scene.objects.flatMap((o) => (o.behaviors || []).map((x) => x.type)));
+    const car = b.has('car') && !b.has('player'), follow = b.has('player') || b.has('car');
+    const want = { jump: b.has('player') || b.has('car'), run: b.has('player'), shoot: b.has('shooter'), reset: b.has('car'), turnLeft: follow, turnRight: follow, menu: !!this.menu?.enabled };
+    const names = car ? { jump: 'Brake', reset: 'Flip back over' } : {};
+    const out = []; if (b.has('player') || b.has('topdown') || b.has('car')) out.push({ id: '__move', move: true, label: car ? 'Drive and steer' : 'Move' });
+    for (const a of this.input.actions) if ((a.builtIn ? want[a.id] : true) && a.id !== '__startEnter') out.push({ ...a, label: (a.builtIn && names[a.id]) || a.label });
+    return out;
+  }
+  /** The tip shown when a game starts, for the device in use: "Left stick to move · ✕ to jump" on a PlayStation controller. */
   hintText() {
     const b = this.data.scene.objects.flatMap((o) => (o.behaviors || []).map((x) => x.type));
-    if (this.input.touch) {
+    const dev = this.input.touch ? 'touch' : this.input.pads.length ? 'controller' : 'keyboard'; const gl = (id) => this.input.glyph(id, { device: dev }).text;
+    if (dev === 'touch') {
       if (b.includes('player')) return 'Joystick to move · Jump button to jump · drag the screen to look around';
       if (b.includes('topdown')) return 'Use the joystick to move';
       if (b.includes('car')) return 'Joystick to drive and steer · Brake button to brake';
     }
-    if (this.input.gamepad && (b.includes('player') || b.includes('topdown') || b.includes('car'))) return b.includes('car') ? 'Left stick to drive and steer · A to brake · Y to flip back over' : 'Left stick to move · A to jump · right stick to look around';
-    if (b.includes('player')) return 'WASD or arrow keys to move · Space to jump · drag the mouse to look around';
+    if (dev === 'controller' && (b.includes('player') || b.includes('topdown') || b.includes('car'))) return b.includes('car') ? `Left stick to steer · right trigger to drive · ${gl('jump')} to brake · ${gl('reset')} to flip back over` : `Left stick to move · ${gl('jump')} to jump · right stick to look around`;
+    if (b.includes('player')) return `WASD or arrow keys to move · ${gl('jump')} to jump · drag the mouse to look around`;
     if (b.includes('topdown')) return 'WASD or arrow keys to move';
-    if (b.includes('car')) return 'W and S to drive · A and D to steer · Space to brake · R to flip back over';
+    if (b.includes('car')) return `W and S to drive · A and D to steer · ${gl('jump')} to brake · ${gl('reset')} to flip back over`;
     return '';
   }
 
@@ -431,7 +404,7 @@ export class Game {
     for (const gr of this.instGroups || []) { gr.im.geometry.dispose(); gr.im.material.dispose(); gr.im.dispose(); } this.instGroups = [];
     for (const g of this.spawnGeo?.values() || []) g.dispose(); for (const m of this.spawnMat?.values() || []) m.dispose(); this.spawnGeo = new Map(); this.spawnMat = new Map();
     this.physics?.dispose(); this.physics = new Physics({ gravity: doc.settings?.gravity ?? -9.81 });
-    this.physics.onCollision = (a, b, n, speed = 0) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n, speed }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate(), speed }); if (ea.has('bullet')) this.bulletHit(ea, eb); if (eb.has('bullet')) this.bulletHit(eb, ea); } };
+    this.physics.onCollision = (a, b, n, speed = 0) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n, speed }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate(), speed }); if (ea.has('bullet')) this.bulletHit(ea, eb); if (eb.has('bullet')) this.bulletHit(eb, ea); if (speed > 5 && (isPlayer(ea) || isPlayer(eb)) && this.time.elapsed > 0.5) this.input.rumble(Math.min(1, (speed - 3) / 14), 0.12 + Math.min(0.2, speed / 80)); } }; // crashes are felt
     this.physics.onTrigger = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTrigger', eo); this.call(eo, 'onTrigger', et); } };
     this.physics.onTriggerExit = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTriggerExit', eo); this.call(eo, 'onTriggerExit', et); } };
     this.env = setupEnvironment(this.scene, this.renderer, doc.settings, null);
@@ -837,6 +810,7 @@ export class Game {
   }
   frame(dtReal) {
     this.input._poll(dtReal);
+    if (this.menu?.tick(dtReal) || this.touchUI?.editing) { this.input._endFrame(); this.renderer.info.reset(); this.pipeline.render(0); return; } // paused behind the menu
     if (this.ended && this.endPanel && performance.now() - this._endedAt > 800 && (this.input.pressed('enter') || this.input.pressed('space'))) { this.input._endFrame(); this.restart(); return; } // Start, A, Enter or Space plays again
     const dt = this.paused || this.ended ? 0 : dtReal * this.time.scale;
     this.time.dt = dt; this.time.elapsed += dt; this.time.frame++;
@@ -1004,7 +978,8 @@ function makeBehavior(g, self, b) {
         },
         update(dt) {
           if (!v) return;
-          v.control(input.axis('vertical'), -input.axis('horizontal'), input.key('space') ? 1 : 0);
+          const pad = input.pad; const trig = pad.connected ? pad.trigger('rt') - pad.trigger('lt') : 0; // triggers: right drives, left brakes and reverses
+          v.control(Math.max(-1, Math.min(1, input.axis('vertical') + trig)), -input.axis('horizontal'), input.key('space') ? 1 : 0);
           if (input.pressed('r')) { const yaw = new THREE.Euler().setFromQuaternion(self.object.quaternion, 'YXZ').y; self.object.quaternion.setFromEuler(new THREE.Euler(0, yaw, 0)); self.position.y += 1.2; self.velocity.set(0, 0, 0); self.angularVelocity.set(0, 0, 0); }
           wheels.forEach((m, i) => { v.wheelLocal(i, pos, q); m.position.copy(pos.applyQuaternion(self.object.quaternion).add(self.position)); m.quaternion.copy(self.object.quaternion).multiply(q); });
           own.forEach((m, i) => { const w = v.wheels[Math.min(i, v.wheels.length - 1)]; m.rotation.x = w.spin; });
@@ -1028,7 +1003,7 @@ export async function boot() {
   let host = null;
   if (data.bridge && window.parent !== window) {
     host = { send: (m) => window.parent.postMessage({ __enterprise: true, ...m }, '*') };
-    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'restart') game.restart(); else if (m.type === 'debug') game.setDebug(!!m.physics); else if (m.type === 'quality') game.setQuality(m.value); });
+    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'restart') game.restart(); else if (m.type === 'debug') game.setDebug(!!m.physics); else if (m.type === 'quality') game.setQuality(m.value); else if (m.type === 'input') game.input._setSlot(m.player, m.players); });
     addEventListener('error', (e) => host.send({ type: 'log', level: 'error', text: e.message }));
     addEventListener('unhandledrejection', (e) => host.send({ type: 'log', level: 'error', text: String(e.reason?.message || e.reason) }));
   }
