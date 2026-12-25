@@ -24,6 +24,10 @@ const GAME_EVENTS = { 'an enemy is beaten': 'defeated', 'something breaks': 'bro
 const CLIPS = ['idle', 'walk', 'run', 'jump', 'attack', 'dance', 'wave', 'die'];
 const EFFECTS = ['stars', 'sparks', 'confetti', 'magic', 'explosion', 'puff', 'splash', 'hit'];
 const who = { id: 'target', kind: 'object', label: 'who (this one if empty)' };
+/** Where a tile block looks: at the x and y given, where the object is, or just under its feet. */
+const TILE_PLACES = ['at x and y', 'where this object is', 'below this object'];
+const tileXY = (v, E) => (v.where === 'where this object is' ? 'self.position.x, self.position.y' : v.where === 'below this object' ? 'self.position.x, self.position.y - (self.body?.size?.y || 1) / 2 - 0.5' : `${E('x')}, ${E('y')}`);
+const tileLit = (t) => { const s = String(t ?? '').trim(); return !s ? 'null' : /^\d+$/.test(s) ? String(+s) : JSON.stringify(s); };
 
 export const NODE_TYPES = {
   // ---- Events (start a chain) ----
@@ -57,6 +61,8 @@ export const NODE_TYPES = {
   'act.randomColor': { cat: 'Actions', label: 'Random color', ins: [ex('in')], outs: [ex()] },
   'act.anim': { cat: 'Actions', label: 'Play animation', fields: [{ id: 'name', type: 'clip', options: CLIPS, default: 'walk' }, { id: 'mode', type: 'select', options: ['loop', 'once'], default: 'loop' }], ins: [ex('in'), n('speed', 'speed', 1)], outs: [ex()] },
   'act.animStop': { cat: 'Actions', label: 'Stop animation', ins: [ex('in')], outs: [ex()] },
+  'act.face2d': { cat: 'Actions', label: '2D: face left or right', fields: [{ id: 'dir', type: 'select', options: ['left', 'right', 'the other way', 'the player'], default: 'left' }], ins: [ex('in')], outs: [ex()] },
+  'act.setTile': { cat: 'Actions', label: '2D: set a tile', fields: [{ id: 'tile', type: 'text', default: 'Bricks', placeholder: 'tile name or number (empty clears it)' }, { id: 'where', type: 'select', options: TILE_PLACES, default: 'at x and y' }], ins: [ex('in'), n('x', 'x'), n('y', 'y')], outs: [ex()] },
   'act.visible': { cat: 'Actions', label: 'Show or hide', fields: [{ id: 'visible', type: 'select', options: ['show', 'hide'], default: 'hide' }], ins: [ex('in')], outs: [ex()] },
   'act.destroy': { cat: 'Actions', label: 'Remove object', ins: [ex('in'), { id: 'target', kind: 'object', label: 'object (this one if empty)' }], outs: [ex()] },
   'act.spawn': { cat: 'Actions', label: 'Spawn', fields: [{ id: 'what', type: 'text', default: 'sphere', placeholder: 'shape or object name' }], ins: [ex('in'), n('x', 'offset x'), n('y', 'offset y', 2), n('z', 'offset z')], outs: [ex()] },
@@ -108,6 +114,7 @@ export const NODE_TYPES = {
   'val.var': { cat: 'Values', label: 'Variable', fields: [{ id: 'name', type: 'text', default: 'count' }], outs: [{ id: 'value', kind: 'any', label: '' }] },
   'val.score': { cat: 'Values', label: 'Score', outs: [{ id: 'value', kind: 'number', label: '' }] },
   'val.time': { cat: 'Values', label: 'Game time', outs: [{ id: 'value', kind: 'number', label: 'seconds' }] },
+  'val.tileAt': { cat: 'Values', label: '2D: tile at', fields: [{ id: 'where', type: 'select', options: TILE_PLACES, default: 'below this object' }], ins: [n('x', 'x'), n('y', 'y')], outs: [{ id: 'value', kind: 'text', label: 'its name (empty: none)' }] },
   'val.position': { cat: 'Values', label: 'My position', outs: [n('x', 'x'), n('y', 'y'), n('z', 'z')] },
   'val.distance': { cat: 'Values', label: 'Distance to player', outs: [{ id: 'value', kind: 'number', label: '' }] },
   'val.keyHeld': { cat: 'Values', label: 'Is key held?', fields: [{ id: 'key', type: 'select', options: KEYS, default: 'space' }], outs: [{ id: 'value', kind: 'boolean', label: '' }] },
@@ -166,6 +173,7 @@ export function compileGraph(graph) {
       case 'val.number': return numLit(v.value);
       case 'val.text': return lit(String(v.value ?? ''));
       case 'val.random': return `random(${E('min')}, ${E('max')})`;
+      case 'val.tileAt': return `(scene.tileNameAt(${tileXY(v, E)}) || '')`;
       case 'val.var': return `(game.state[${lit(v.name)}] ?? 0)`;
       case 'val.score': return 'game.score';
       case 'val.time': return 'time.elapsed';
@@ -208,6 +216,8 @@ export function compileGraph(graph) {
       case 'act.color': code = `self.setColor(${lit(v.color || '#ff4d5e')});`; break;
       case 'act.anim': code = `self.playAnimation(${lit(String(v.name || 'walk'))}, { loop: ${v.mode !== 'once'}, speed: ${E('speed')} });`; break;
       case 'act.animStop': code = 'self.stopAnimation();'; break;
+      case 'act.face2d': code = v.dir === 'right' ? 'self.flipX = false;' : v.dir === 'the other way' ? 'self.flipX = !self.flipX;' : v.dir === 'the player' ? '{ const p = scene.player; if (p && p !== self) self.flipX = p.position.x < self.position.x; }' : 'self.flipX = true;'; break;
+      case 'act.setTile': code = `scene.setTile(${tileXY(v, E)}, ${tileLit(v.tile)});`; break;
       case 'act.randomColor': code = `self.setColor('#' + new THREE.Color().setHSL(Math.random(), 0.7, 0.55).getHexString());`; break;
       case 'act.visible': code = `self.visible = ${v.visible === 'show'};`; break;
       case 'act.destroy': { const tg = into(node.id, 'target') ? E('target') : 'self'; code = `(${tg} || self).destroy();`; break; }

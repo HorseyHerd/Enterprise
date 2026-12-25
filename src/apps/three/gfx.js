@@ -153,7 +153,7 @@ class SunRaysPass {
  * settings: the scene settings (look, bloom, vignette, ao, aoStrength, sunRays, dof, dofStrength, sharpen).
  * sky: true when the scene shows a sky with a sun (sun rays need one).
  */
-export function createPipeline(renderer, scene, camera, settings = {}, { quality = 'high', width = 1, height = 1, sky = false } = {}) {
+export function createPipeline(renderer, scene, camera, settings = {}, { quality = 'high', width = 1, height = 1, sky = false, pixelArt = false } = {}) {
   const q = QUALITY[quality] || QUALITY.high; const look = LOOKS[settings.look] || LOOKS.natural;
   const grade = { contrast: look.contrast ?? 1, saturation: look.saturation ?? 1, warmth: look.warmth ?? 0, vignette: settings.vignette ?? look.vignette ?? 0, grain: look.grain ?? 0, lift: look.lift || [0, 0, 0] };
   const graded = grade.contrast !== 1 || grade.saturation !== 1 || grade.warmth !== 0 || grade.vignette > 0 || grade.grain > 0 || grade.lift.some(Boolean);
@@ -193,7 +193,7 @@ export function createPipeline(renderer, scene, camera, settings = {}, { quality
     u.contrast.value = grade.contrast; u.saturation.value = grade.saturation; u.warmth.value = grade.warmth; u.vignette.value = grade.vignette; u.grain.value = grade.grain; u.lift.value.fromArray(grade.lift);
     composer.addPass(gp); passes.push('grade');
   }
-  if (q.smaa && !pixel) { const pr = renderer.getPixelRatio(); composer.addPass(new SMAAPass(width * pr, height * pr)); passes.push('smaa'); }
+  if (q.smaa && !pixel && !pixelArt) { const pr = renderer.getPixelRatio(); composer.addPass(new SMAAPass(width * pr, height * pr)); passes.push('smaa'); }
   let sharp = null, scale = 1;
   if (sharpBase > 0) { sharp = new ShaderPass(SharpenShader); composer.addPass(sharp); passes.push('sharpen'); }
   if (pixel) passes.push('pixel');

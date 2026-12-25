@@ -4,8 +4,9 @@ import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBlo
 import { buildObject, applyTransform, setupEnvironment, applyTimeOfDay, poseAt, DEG, loadFont, geometryKey } from './build.js';
 import { animSettings } from './anim.js';
 import { setWaterTime } from './fx.js';
+import { Flipbook } from './sprites.js';
 
-const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow'];
+const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
 const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], fov: ['camera', 'fov'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
@@ -45,7 +46,7 @@ export class Viewport {
     this.tool = null;
     let down = null;
     // this.nav (the camera controls of the chosen editor style) can claim a press or a scroll the same way, after the tool.
-    container.addEventListener('pointerdown', (e) => { if (e.target === r.domElement && (this.tool?.capture?.(e) || this.nav?.down?.(e))) { e.stopPropagation(); down = null; r.domElement.focus({ preventScroll: true }); } }, true);
+    container.addEventListener('pointerdown', (e) => { if (e.target === r.domElement && (this.tool?.capture?.(e) || this.drag2D(e) || this.nav?.down?.(e))) { e.stopPropagation(); down = null; r.domElement.focus({ preventScroll: true }); } }, true);
     container.addEventListener('wheel', (e) => { if (e.target === r.domElement && (this.tool?.wheel?.(e) || this.nav?.wheel?.(e))) { e.stopPropagation(); e.preventDefault(); } }, { capture: true, passive: false });
     r.domElement.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, b: e.button }; r.domElement.focus({ preventScroll: true }); });
     r.domElement.addEventListener('pointermove', (e) => { if (!e.buttons) this.tool?.hover?.(e); });
@@ -73,6 +74,7 @@ export class Viewport {
   groundPoint(clientX, clientY) {
     const rect = this.renderer.domElement.getBoundingClientRect(); const p = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera);
+    if (this.is2D) { const out = new THREE.Vector3(); return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), out) ? out : null; } // 2D: on the flat world (z = 0)
     const hit = ray.intersectObjects(this.content.children, true).find((h) => h.object.visible && !(h.object.isLine || h.object.isPoints));
     if (hit) return hit.point;
     const out = new THREE.Vector3(); return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), out) ? out : null;
@@ -87,7 +89,72 @@ export class Viewport {
     return front ? { x0, y0, x1, y1 } : null;
   }
   request(n = 2) { this.needs = Math.max(this.needs, n); }
-  resize() { const w = this.container.clientWidth, h = this.container.clientHeight; if (!w || !h) return; this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); if (this.lookThrough) this.applyLookThrough(); this.request(); }
+  resize() {
+    const w = this.container.clientWidth, h = this.container.clientHeight; if (!w || !h) return; this.renderer.setSize(w, h);
+    if (this.camera.isOrthographicCamera) { const H = VIEW2D_HEIGHT / 2, W = H * (w / h); Object.assign(this.camera, { left: -W, right: W, top: H, bottom: -H }); } else this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix(); if (this.lookThrough) this.applyLookThrough(); this.request();
+  }
+  /**
+   * 2D games: the view looks straight at the flat world (x across, y up) through an orthographic camera.
+   * Drag empty space or right-drag to pan, scroll to zoom, drag an object to move it. The gizmo moves and scales along x and y and turns around z.
+   */
+  set2D(on) {
+    on = !!on; if (on === !!this.is2D) return;
+    const o = this.orbit, g = this.gizmo;
+    if (on) {
+      this.state3d = { position: this.camera.position.toArray(), target: this.orbit.target.toArray() }; this.cam3d = this.camera;
+      if (!this.cam2d) { this.cam2d = new THREE.OrthographicCamera(-1, 1, 1, -1, -1000, 1000); this.cam2d.layers.mask = this.camera.layers.mask; }
+      this.is2D = true; this.camera = this.cam2d; o.object = this.camera; g.camera = this.camera;
+      o.enableRotate = false; o.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN }; o.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
+      if (!this.grid2d) { this.grid2d = new THREE.GridHelper(400, 400, 0x5b6270, 0x3a3f48); Object.assign(this.grid2d.material, { transparent: true, opacity: 0.45, depthWrite: false }); this.grid2d.rotation.x = Math.PI / 2; this.grid2d.position.z = -50; this.grid2d.renderOrder = -1; this.helpers.add(this.grid2d); }
+      this.apply2DView(this.state2d);
+    } else {
+      this.state2d = { target: [this.orbit.target.x, this.orbit.target.y], zoom: this.camera.zoom };
+      this.is2D = false; this.camera = this.cam3d || this.camera; o.object = this.camera; g.camera = this.camera;
+      o.enableRotate = true; o.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }; o.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+      if (this.state3d) { this.camera.position.fromArray(this.state3d.position); this.orbit.target.fromArray(this.state3d.target); }
+    }
+    this.grid.visible = this.showGrid && !this.is2D; if (this.grid2d) this.grid2d.visible = this.showGrid && this.is2D;
+    for (const [id, p] of this.proxies) p.visible = id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(p.userData.kind));
+    this.gizmoAxes(); this.resize(); o.update(); this.request();
+    this.opts.on2D?.(this.is2D);
+  }
+  apply2DView(v) {
+    const t = v?.target || [this.orbit.target.x, Math.max(2, this.orbit.target.y)];
+    this.camera.zoom = THREE.MathUtils.clamp(v?.zoom || 1, 0.02, 60); this.orbit.target.set(t[0], t[1], 0); this.camera.position.set(t[0], t[1], 100);
+    this.camera.updateProjectionMatrix(); this.orbit.update(); this.request();
+  }
+  /** In 2D the gizmo works on the flat world: arrows and scale handles for x and y, the ring that turns around z. */
+  gizmoAxes() { const g = this.gizmo; if (!this.is2D) { g.showX = g.showY = g.showZ = true; return; } const rot = g.mode === 'rotate'; g.showX = !rot; g.showY = !rot; g.showZ = rot; }
+  /** Is the pointer on one of the gizmo's handles? (Touch has no hover, so this asks the gizmo's own pickers.) */
+  overGizmo(e) {
+    const g = this.gizmo; if (!g.enabled || !g.object || !g.getHelper?.().visible) return false; if (g.axis) return true;
+    const pick = g._gizmo?.picker?.[g.mode]; if (!pick) return false;
+    const rect = this.renderer.domElement.getBoundingClientRect(); const p = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera); g.getHelper().updateMatrixWorld(true);
+    return ray.intersectObject(pick, true).some((h) => h.object.visible !== false);
+  }
+  /** 2D: pressing on an object (not locked) and dragging moves it across the flat world. Returns true when it took the press. */
+  drag2D(e) {
+    if (!this.is2D || e.button !== 0 || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || this.navTool === 'hand' || this.overGizmo(e)) return false; // Shift/Ctrl-click: add to the selection as usual
+    const id = this.pick(e); if (!id || !(this.opts.canDrag?.(id) ?? true)) return false;
+    const o = this.objects.get(id); const at = this.groundPoint(e.clientX, e.clientY); if (!o || !at) return false;
+    if (this.selected !== id) this.opts.onSelect?.(id, e);
+    const start = o.position.clone(), from = at.clone(); let moved = false; const canvas = this.renderer.domElement;
+    const move = (ev) => {
+      const p = this.groundPoint(ev.clientX, ev.clientY); if (!p) return;
+      if (!moved) { if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return; moved = true; this.opts.onTransformStart?.(id); }
+      const step = this.snap ? 0.25 : 0; const snapTo = (v) => (step ? Math.round(v / step) * step : v);
+      const parentInv = o.parent && o.parent !== this.content ? new THREE.Matrix4().copy(o.parent.matrixWorld).invert() : null;
+      const d = p.sub(from); const wp = o.parent && o.parent !== this.content ? o.parent.localToWorld(start.clone()) : start.clone();
+      wp.x = snapTo(wp.x + d.x); wp.y = snapTo(wp.y + d.y); if (parentInv) wp.applyMatrix4(parentInv);
+      o.position.set(wp.x, wp.y, start.z); o.updateMatrixWorld(true); this.selBox?.update(); this.opts.onTransform?.(id, poseOf(o)); this.request();
+    };
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); try { canvas.releasePointerCapture(e.pointerId); } catch { } if (moved) this.opts.onTransformEnd?.(id); };
+    try { canvas.setPointerCapture(e.pointerId); } catch { }
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+    return true;
+  }
   tick() {
     const changed = this.lookThrough && !this.lookDrag ? false : this.orbit.update(); // keeps a camera's tilt while looking through it
     const hideG = (!!this.lookThrough && (this.gizmo.object?.userData.proxyFor || this.gizmo.object?.userData.id) === this.lookThrough) || (!!this.navTool && !this.tool?.ownsGizmo); // no gizmo on the camera you look through, or with the select and view tools
@@ -98,7 +165,7 @@ export class Viewport {
     if (!this.needs && !changed) return; this.needs = Math.max(0, this.needs - 1);
     if (!this.container.isConnected || !this.container.clientWidth) return;
     for (const b of this.extraBoxes.values()) b.update();
-    for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = (o.visible || this.selected === id) && id !== this.lookThrough; if (p.userData.line && o.target) { p.updateMatrixWorld(); const l = p.userData.line; l.geometry.setFromPoints([new THREE.Vector3(), p.worldToLocal(o.target.position.clone())]); l.computeLineDistances(); } } }
+    for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = (o.visible || this.selected === id) && id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(p.userData.kind)); if (p.userData.line && o.target) { p.updateMatrixWorld(); const l = p.userData.line; l.geometry.setFromPoints([new THREE.Vector3(), p.worldToLocal(o.target.position.clone())]); l.computeLineDistances(); } } }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -113,6 +180,8 @@ export class Viewport {
   /** One of a model's animations playing in the view (the Inspector's play buttons), looping until stopped. */
   previewClip(id, name) {
     this.stopClip(false);
+    const sprite = this.objects.get(id)?.userData.sprite;
+    if (sprite) { const fb = new Flipbook(this.objects.get(id)); if (!fb.play(name, { loop: true })) return false; this.clipPrev = { id, name, obj: this.objects.get(id), flip: fb, t: performance.now() }; this.request(); return true; } // a sprite's flipbook
     const o = this.objects.get(id); const clip = (o?.userData.animations || []).find((c) => c.name === name); if (!o || !clip) return false;
     const root = o.children.find((c) => !c.userData.id) || o; // the model's own file, not objects placed inside it
     const mixer = new THREE.AnimationMixer(root); mixer.clipAction(clip).play();
@@ -121,25 +190,30 @@ export class Viewport {
   /** Stopping puts the model back the way it stands in the scene. */
   stopClip(tell = true) {
     const p = this.clipPrev; if (!p) return; this.clipPrev = null;
+    if (p.flip) { p.obj.userData.sprite?.setFrame(p.obj.userData.rec?.sprite?.frame | 0); this.request(); if (tell) this.opts.onClipStop?.(p.id); return; }
     p.mixer.stopAllAction(); p.mixer.uncacheRoot(p.root); this.selBox?.update(); this.request();
     if (tell) this.opts.onClipStop?.(p.id);
   }
   tickClip() {
     const p = this.clipPrev; if (this.objects.get(p.id) !== p.obj) { this.stopClip(); return; } // rebuilt or removed
-    const now = performance.now(); p.mixer.update(Math.min(0.1, (now - p.t) / 1000)); p.t = now; this.needs = Math.max(this.needs, 1);
+    const now = performance.now(); const dt = Math.min(0.1, (now - p.t) / 1000); p.t = now;
+    if (p.flip) p.flip.update(dt); else p.mixer.update(dt);
+    this.needs = Math.max(this.needs, 1);
   }
   /** Bring the three.js scene in line with the scene document. Cheap when little changed. */
   async sync(doc) {
     this.doc = doc;
+    this.set2D(!!doc.settings?.game2d?.on);
     const envSig = JSON.stringify(doc.settings || {});
     if (envSig !== this.envSig) { this.envSig = envSig; this.env = setupEnvironment(this.scene, this.renderer, doc.settings, this.env); for (const [id, o] of this.objects) if (o.isLight) this.sigs.delete(id); } // lights start again from their own settings
     if (doc.objects.some((o) => o.geometry?.kind === 'text')) { const had = !!this.fontReady; this.fontReady = await loadFont(new URL('../../../vendor/three/helvetiker_bold.typeface.json', import.meta.url).href); if (!had && this.fontReady) for (const r of doc.objects) if (r.geometry?.kind === 'text') this.sigs.delete(r.id); }
     const ids = new Set(doc.objects.map((r) => r.id));
     for (const [id, o] of this.objects) if (!ids.has(id)) { this.removeObject(id, o); }
-    const ctx = { getAssetURL: this.opts.getAssetURL, onAsync: (o) => { this.selBox?.update(); this.request(); if (o?.userData?.modelLoaded) this.opts.onModelLoaded?.(o.userData.id); } };
+    const pixelArt = !!doc.settings?.game2d?.pixel; // 2D pictures: sharp pixels or smooth
+    const ctx = { getAssetURL: this.opts.getAssetURL, pixelArt, onAsync: (o) => { this.selBox?.update(); this.request(); if (o?.userData?.modelLoaded && o.userData.rec?.type === 'model') this.opts.onModelLoaded?.(o.userData.id); } };
     let reselect = false;
     for (const rec of doc.objects) {
-      let o = this.objects.get(rec.id); const sig = sigOf(rec);
+      let o = this.objects.get(rec.id); const sig = sigOf(rec) + (rec.sprite || rec.tilemap ? (pixelArt ? '|px' : '') : '');
       if (o && this.tool?.holds?.(rec.id)) { /* Sculpt mode shows its own live shape: no rebuild until it is done */ }
       else if (!o || this.sigs.get(rec.id) !== sig) {
         const fresh = buildObject(rec, ctx);
@@ -159,7 +233,7 @@ export class Viewport {
     this.emitters = [...this.objects.values()].filter((o) => o.isEmitter); for (const em of this.emitters) em.showStill(); // particles: a still picture until selected or played
     if (reselect) this.select(this.selected);
     if (this.extraIds.length) this.setExtra(this.extraIds); // rebuilt objects need new outlines
-    this.grid.visible = this.showGrid; this.selBox?.update(); if (this.lookThrough) this.applyLookThrough(); this.request();
+    this.grid.visible = this.showGrid && !this.is2D; if (this.grid2d) this.grid2d.visible = this.showGrid && this.is2D; this.selBox?.update(); if (this.lookThrough) this.applyLookThrough(); this.request();
   }
   /* ---------------- Animation time ---------------- */
   /** Pose every animated object for time t (loops such as spin only while playing). */
@@ -179,7 +253,7 @@ export class Viewport {
   }
   /** Look through a camera in the scene (null: back to the free view). A frame shows what a render will contain. */
   setLookThrough(id) {
-    if (id && !this.objects.get(id)?.isCamera) id = null;
+    if (id && (!this.objects.get(id)?.isCamera || this.is2D)) id = null;
     if (id && !this.lookThrough) this.savedView = { ...this.cameraState(), fov: this.camera.fov };
     this.lookThrough = id || null; this.orbit.enableDamping = !this.lookThrough; this.lookDrag = false;
     for (const [pid, p] of this.proxies) p.visible = pid !== this.lookThrough;
@@ -216,7 +290,7 @@ export class Viewport {
     const kind = rec.type === 'camera' ? 'camera' : rec.type === 'particles' ? 'particles' : rec.light?.kind || 'directional'; const color = rec.type === 'camera' ? 0x8ab4ff : rec.type === 'particles' ? 0xff9a3c : new THREE.Color(rec.light?.color || '#ffffff').getHex();
     const mat = new THREE.MeshBasicMaterial({ color, wireframe: kind === 'camera' || kind === 'particles', toneMapped: false, depthTest: true });
     let geo; if (kind === 'particles') geo = new THREE.OctahedronGeometry(0.28); else if (kind === 'camera') geo = new THREE.ConeGeometry(0.35, 0.6, 4).rotateX(Math.PI / 2).rotateZ(Math.PI / 4); else if (kind === 'spot') geo = new THREE.ConeGeometry(0.2, 0.35, 12).rotateX(Math.PI / 2); else if (kind === 'directional') geo = new THREE.SphereGeometry(0.28, 16, 8); else geo = new THREE.SphereGeometry(0.16, 12, 8);
-    const p = new THREE.Mesh(geo, mat); p.userData = { proxyFor: rec.id, id: rec.id, kind, helper: true }; p.visible = rec.id !== this.lookThrough;
+    const p = new THREE.Mesh(geo, mat); p.userData = { proxyFor: rec.id, id: rec.id, kind, helper: true }; p.visible = rec.id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(kind));
     if (kind === 'directional' || kind === 'spot') { const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color, dashSize: 0.2, gapSize: 0.12, transparent: true, opacity: 0.6 })); p.add(line); p.userData.line = line; }
     this.helpers.add(p); this.proxies.set(rec.id, p);
   }
@@ -236,7 +310,7 @@ export class Viewport {
     if (!this.tool?.ownsGizmo) this.gizmo.detach();
     if (id && this.objects.has(id) && !this.tool?.ownsGizmo) {
       const o = this.objects.get(id); const rec = this.doc?.objects.find((r) => r.id === id);
-      if (rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group' || rec?.type === 'character') { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
+      if (rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group' || rec?.type === 'character' || rec?.type === 'sprite' || rec?.type === 'tilemap') { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
       this.attach(id);
     }
     this.request();
@@ -255,23 +329,49 @@ export class Viewport {
   /** Move one object to its record's pose right away (used while several selected objects move together). */
   pose(id, rec) { const o = this.objects.get(id); if (!o) return; applyTransform(o, rec); this.extraBoxes.get(id)?.update(); this.request(); }
   attach(id) { const proxy = this.proxies.get(id); const o = proxy || this.objects.get(id); if (!o) return; if (proxy) { const t = this.objects.get(id); proxy.position.copy(t.position); proxy.quaternion.copy(t.quaternion); } this.gizmo.attach(o); }
-  setMode(mode) { this.gizmo.setMode(mode); this.request(); }
+  setMode(mode) { this.gizmo.setMode(mode); this.gizmoAxes(); this.request(); }
   setSnap(on) { this.snap = on; this.gizmo.setTranslationSnap(on ? 0.25 : null); this.gizmo.setRotationSnap(on ? 15 * DEG : null); this.gizmo.setScaleSnap(on ? 0.1 : null); }
   setSpace(local) { this.gizmo.setSpace(local ? 'local' : 'world'); }
-  setGrid(on) { this.showGrid = on; this.grid.visible = on; this.request(); }
+  setGrid(on) { this.showGrid = on; this.grid.visible = on && !this.is2D; if (this.grid2d) this.grid2d.visible = on && this.is2D; this.request(); }
   frame(id) {
     const o = id ? this.objects.get(id) : this.content; if (!o) return;
     const box = new THREE.Box3().setFromObject(o); if (box.isEmpty()) box.setFromCenterAndSize(o.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(1, 1, 1));
     const c = box.getCenter(new THREE.Vector3()); const size = Math.max(0.5, box.getSize(new THREE.Vector3()).length());
+    if (this.is2D) { const sz = box.getSize(new THREE.Vector3()); const a = this.container.clientWidth / Math.max(1, this.container.clientHeight); const need = Math.max(sz.y, sz.x / a, 1) * 1.3 + 0.5; this.apply2DView({ target: [c.x, c.y], zoom: VIEW2D_HEIGHT / need }); return; }
     const dir = this.camera.position.clone().sub(this.orbit.target).normalize(); this.orbit.target.copy(c); this.camera.position.copy(c).addScaledVector(dir, size * 1.4 + 1); this.request();
   }
-  view(name) { const t = this.orbit.target; const d = Math.max(4, this.camera.position.distanceTo(t)); const v = { front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 1, 0.0001], perspective: [0.6, 0.5, 0.8] }[name]; if (!v) return; this.camera.position.copy(t).add(new THREE.Vector3(...v).normalize().multiplyScalar(d)); this.camera.lookAt(t); this.request(); }
-  cameraState() { return { position: this.camera.position.toArray().map((v) => +v.toFixed(3)), target: this.orbit.target.toArray().map((v) => +v.toFixed(3)) }; }
-  setCameraState(c) { if (!c) return; this.camera.position.fromArray(c.position); this.orbit.target.fromArray(c.target); this.orbit.update(); this.request(); }
+  view(name) { if (this.is2D) return; const t = this.orbit.target; const d = Math.max(4, this.camera.position.distanceTo(t)); const v = { front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 1, 0.0001], perspective: [0.6, 0.5, 0.8] }[name]; if (!v) return; this.camera.position.copy(t).add(new THREE.Vector3(...v).normalize().multiplyScalar(d)); this.camera.lookAt(t); this.request(); }
+  cameraState() {
+    const r = (a) => a.map((v) => +(+v).toFixed(3));
+    const s3 = this.is2D ? this.state3d : { position: this.camera.position.toArray(), target: this.orbit.target.toArray() };
+    const s2 = this.is2D ? { target: [this.orbit.target.x, this.orbit.target.y], zoom: this.camera.zoom } : this.state2d;
+    const out = s3 ? { position: r(s3.position), target: r(s3.target) } : { position: [6, 5, 8], target: [0, 0.5, 0] };
+    if (s2) out.view2d = { target: r(s2.target), zoom: +s2.zoom.toFixed(4) }; // the 2D view (where it looks and how close) is kept too
+    return out;
+  }
+  setCameraState(c) {
+    if (!c) return;
+    this.state2d = c.view2d || null; if (c.position) this.state3d = { position: c.position, target: c.target };
+    if (this.is2D) this.apply2DView(this.state2d);
+    else if (c.position) { this.camera.position.fromArray(c.position); this.orbit.target.fromArray(c.target); this.orbit.update(); }
+    this.request();
+  }
   /** World position under the mouse on the ground (or on an object). */
   /** Height that puts a freshly built object on the ground. */
   restingY(rec) { const o = buildObject(rec, { getAssetURL: () => null }); o.position.set(0, 0, 0); o.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(o); this.disposeObject(o); return b.isEmpty() ? 0 : -b.min.y; }
   bounds(id) { const o = this.objects.get(id); return o ? new THREE.Box3().setFromObject(o) : null; }
+  /** 2D: the highest top of what is under x, at or below y (sprites and tile maps too, which a ray along the screen would miss). */
+  surfaceBelow(x, y, skip = null) {
+    let best = null; const b = new THREE.Box3();
+    for (const [id, o] of this.objects) {
+      if (id === skip || !o.visible || o.isLight || o.isCamera || o.userData.rec?.parent) continue;
+      const rects = o.userData.rects2d;
+      if (rects) { o.updateMatrixWorld(true); for (const [rx, ry, rw, rh] of rects) { b.min.set(rx, ry, 0); b.max.set(rx + rw, ry + rh, 0); b.applyMatrix4(o.matrixWorld); if (x >= b.min.x && x <= b.max.x && b.max.y <= y + 1e-6 && (best == null || b.max.y > best)) best = b.max.y; } continue; }
+      b.setFromObject(o); if (b.isEmpty() || x < b.min.x || x > b.max.x || b.max.y > y + 1e-6) continue;
+      if (best == null || b.max.y > best) best = b.max.y;
+    }
+    return best;
+  }
   worldMatrix(id) { const o = this.objects.get(id); o?.updateWorldMatrix(true, false); return o ? o.matrixWorld.clone() : new THREE.Matrix4(); }
   geometryOf(id) { const o = this.objects.get(id); return o?.isMesh ? o.geometry : null; }
 
@@ -426,6 +526,9 @@ export class Viewport {
   dispose() { cancelAnimationFrame(this.raf); this.ro.disconnect(); this.gizmo.dispose(); this.orbit.dispose(); this.env?.dispose(); this.renderer.dispose(); this.renderer.domElement.remove(); }
 }
 
+/** How many meters tall the 2D view is at zoom 1. */
+export const VIEW2D_HEIGHT = 12;
+const FLAT_HIDDEN = new Set(['directional', 'hemisphere', 'ambient']); // 2D: the sun and sky light have no place on the screen (pictures are not lit unless asked)
 export function poseOf(o) {
   const r = (v) => Math.round(v * 1000) / 1000;
   return { position: o.position.toArray().map(r), rotation: [o.rotation.x, o.rotation.y, o.rotation.z].map((v) => r(v / DEG)), scale: o.scale.toArray().map(r) };

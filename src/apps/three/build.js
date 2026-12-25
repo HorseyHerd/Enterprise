@@ -9,6 +9,8 @@ import { applyAnimated } from './anim.js';
 import { buildCharacter, applyPose, newCharacter, STYLES, BODIES } from './character.js';
 import { makeWater, Emitter, PARTICLE_PRESETS } from './fx.js';
 import { fitClips, keepInPlace, nameClips, restPose, fileTitle } from './clips.js';
+import { buildSprite, BUILTIN_ART } from './sprites.js';
+import { buildTilemap } from './tiles.js';
 
 export const DEG = Math.PI / 180;
 const rid = () => 'obj_' + Math.random().toString(36).slice(2, 10);
@@ -238,6 +240,8 @@ export function buildObject(rec, ctx = {}) {
   else if (rec.type === 'camera') o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000);
   else if (rec.type === 'character') o = buildCharacter(rec);
   else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
+  else if (rec.type === 'sprite') o = buildSprite(rec, ctx);
+  else if (rec.type === 'tilemap') o = buildTilemap(rec, ctx);
   else if (rec.type === 'model') {
     o = new THREE.Group();
     loadModel(rec.model || {}, ctx).then(async (m) => {
@@ -301,6 +305,7 @@ export const TONE_MAPPINGS = {
   filmic: { label: 'Filmic', value: THREE.ACESFilmicToneMapping },
   soft: { label: 'Soft film', value: THREE.AgXToneMapping },
   neutral: { label: 'Neutral', value: THREE.NeutralToneMapping },
+  none: { label: 'None (exact colors)', value: THREE.NoToneMapping }, // 2D games: pixel art keeps its colors
 };
 /** Haze (0–1) when a scene with a sky does not choose: a little, so far-off things fade into the sky like outdoors. */
 export const AUTO_HAZE = 0.3;
@@ -412,7 +417,7 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
     stars = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, fog: false, transparent: timed, opacity: timed ? look.stars : 1, depthWrite: false }));
     stars.userData.envHelper = true; stars.visible = !timed || look.stars > 0.01; scene.add(stars); added.push(stars); disposables.push(g, stars.material);
   }
-  renderer.toneMapping = (TONE_MAPPINGS[s.toneMapping] || TONE_MAPPINGS.filmic).value; renderer.toneMappingExposure = (s.exposure ?? 1) * (look ? look.exposure : pre.exposure ?? 1);
+  renderer.toneMapping = (TONE_MAPPINGS[s.toneMapping] || (s.game2d?.on ? TONE_MAPPINGS.none : TONE_MAPPINGS.filmic)).value; renderer.toneMappingExposure = (s.exposure ?? 1) * (look ? look.exposure : pre.exposure ?? 1);
   renderer.shadowMap.enabled = s.shadows !== false; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   return {
     settings: s, sun, timed, canTime: !!pre.sky && !s.background,
@@ -509,6 +514,19 @@ export function newRecord(kind, o = {}) {
     return Object.assign(base, { type: 'particles', name: base.name || pr.label, particles: { preset, ...(o.particles || {}) }, castShadow: false, receiveShadow: false, position: o.position || (pr.follow ? [0, 12, 0] : [0, 0.3, 0]) });
   }
   if (kind === 'water') return Object.assign(newRecord('plane', { ...o, name: base.name || 'Water', params: { width: 20, depth: 20, ...(o.params || {}) } }), { material: { preset: 'water', color: MATERIAL_PRESETS.water.color, roughness: 0.05, metalness: 0 }, castShadow: false });
+  if (kind === 'tilemap') { // 2D: tiles painted from a tileset. o.image: an asset or 'builtin:tiles'; o.cols/o.rows: the tileset's grid; o.cells: { "x,y": tile }
+    const image = o.image || 'builtin:tiles'; const art = String(image).startsWith('builtin:') ? BUILTIN_ART[image.slice(8)] : null;
+    const tilemap = { image, cols: o.cols || art?.cols || 1, rows: o.rows || art?.rows || 1, tile: o.tile || 1, cells: { ...(o.cells || {}) }, ...(o.solid ? { solid: o.solid } : {}), ...(o.tilemap || {}) };
+    return Object.assign(base, { type: 'tilemap', name: base.name || 'Tiles', tilemap, castShadow: false, receiveShadow: false });
+  }
+  if (kind === 'sprite') { // 2D: a picture facing the screen. o.art: one of the starter pictures; o.image: an asset (or 'builtin:…'); o.cols/o.rows: a sheet's grid
+    const art = BUILTIN_ART[o.art] || null; const image = o.image || (art ? 'builtin:' + o.art : null);
+    const sc = art?.scenery; // sky, hills, clouds: far behind, drifting with the view
+    const sprite = { image, cols: o.cols || art?.cols || 1, rows: o.rows || art?.rows || 1, size: [...(o.size || art?.size || [1, 1])], ...(o.count ? { count: o.count } : {}), ...(art?.repeat ? { repeat: [...art.repeat] } : {}), ...(art?.hitbox ? { hitbox: [...art.hitbox] } : {}), ...(sc ? { parallax: sc.parallax } : {}), ...(o.sprite || {}) };
+    const anims = o.anims || (art?.anims || []).map((a) => ({ ...a, frames: [...a.frames] }));
+    return Object.assign(base, { type: 'sprite', name: base.name || art?.label || 'Sprite', sprite, anims, ...(o.play || art?.play ? { play: o.play || art.play } : {}), castShadow: false, receiveShadow: false,
+      behaviors: o.behaviors || (art?.does || []).map((b) => ({ ...b })), physics: o.physics || (sc ? { body: 'none' } : art?.body ? { body: art.body } : base.physics), ...(sc && !o.position ? { position: [0, art.size[1] / 2 - 1, sc.z] } : {}) });
+  }
   if (kind === 'model') return Object.assign(base, { type: 'model', name: base.name || 'Model', model: { assetId: o.assetId, format: o.format || 'glb', ...(o.fileName ? { name: o.fileName } : {}) }, material: o.material || { override: false, color: '#cccccc' } });
   return Object.assign(base, { type: 'group', name: base.name || 'Group' });
 }

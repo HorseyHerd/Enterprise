@@ -2,7 +2,7 @@
 import * as CM from 'codemirror';
 import { h, clear, injectCSS, debounce, escapeHtml } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
-import { button, iconBtn, select, dropdown, modal, ask, confirmDialog, toast, slider, toggle, textInput, field, sep, tabs, num } from '../../core/ui.js';
+import { button, iconBtn, select, dropdown, modal, ask, confirmDialog, toast, slider, toggle, textInput, field, sep, tabs, num, segmented } from '../../core/ui.js';
 import { bus } from '../../core/bus.js';
 import { createSceneEditor } from './scene-editor.js';
 import { newRecord, PRIMITIVES, geometryCacheKey, ENV_PRESETS } from './build.js';
@@ -19,6 +19,9 @@ import { gameHTML } from './bundle.js';
 import { createLayouts } from './engine-layouts.js';
 import { createAssetsPanel } from './assets-panel.js';
 import { guessClip } from './clips.js';
+import { BUILTIN_ART } from './sprites.js';
+import { tileIndex, tileName } from './tiles.js';
+import { pictureOf, sizeFor } from './sprite-editor.js';
 
 export const SCRIPT_API = `Scripts belong to an object. Write any of these functions:
   start()               once, when the game starts
@@ -52,6 +55,16 @@ characters (people, mannequins and robots stand, walk, run and jump by themselve
   self.setPose('sit' | 'wave' | 'hero' | ... or { head: [x, y, z] })  self.stopAnimation()  self.animations (names)
   self.autoAnimate = false  (stop it animating by itself, to pose it from your script)
   self.clone({ position })  self.destroy()  self.has(tag)  self.every(seconds, fn)  self.after(seconds, fn)
+2D games (Scene settings ▸ 2D or 3D: things move across the screen, x to the right and y up)
+  game.is2D  game.view2D ('side': things fall down the screen, or 'top': seen from above)   camera.zoom (2 = twice as close)
+  self.move(x, y, speed)  in 2D moves across the screen (seen from the side, only x: jumping is up to physics or the Player behavior)
+  sprites   self.flipX (true: faces left)  self.flipY  self.frame (the picture shown; setting it stops the animation)
+            self.playAnimation('Run', { loop })  self.stopAnimation()  self.animation  self.animations  self.animationSpeed = 2
+            self.face(other) turns it left or right toward the other
+  tile maps scene.tileAt(x, y) (-1 when empty)  scene.tileNameAt(x, y) ('Grass', 'Bricks' …)  x and y are positions in the world
+            scene.solidAt(x, y) true where a solid tile blocks the way (scenery tiles such as Bush don't)
+            scene.setTile(x, y, 'Bricks' or a number, or null to clear it, 'Map name')  solid tiles start or stop blocking at once
+            a tile map's own script: self.tileAt(x, y)  self.tileNameAt(x, y)  self.setTile(x, y, tile)
 scene
   scene.find(name)  scene.findAll(tagOrName)  scene.player  scene.entities  scene.gravity
   scene.spawn('box' | 'sphere' | 'Name of an object', { position, color, physics, tags, velocity })
@@ -117,7 +130,7 @@ function onCollision(other) {
   // log('Bumped into', other.name);
 }
 `;
-const SNIPPETS = [
+export const SNIPPETS = [
   ['Spin', 'function update(dt) {\n  self.rotation.y += 2 * dt;\n}\n'],
   ['Follow the player', 'function update(dt) {\n  const p = scene.player;\n  if (!p) return;\n  if (self.distanceTo(p) > 1.5) {\n    const d = self.directionTo(p);\n    self.move(d.x, d.z, 3);\n    self.face(p, dt * 6);\n  }\n}\n'],
   ['Collect when touched', "function onTrigger(other) {\n  if (other === scene.player) {\n    game.score += 1;\n    audio.sfx('coin');\n    self.destroy();\n  }\n}\n"],
@@ -127,6 +140,8 @@ const SNIPPETS = [
   ['Spawn things over time', "function start() {\n  self.every(2, () => {\n    scene.spawn('box', { position: vec3(random(-5, 5), 8, random(-5, 5)), color: random(['#e5484d', '#3e7bfa', '#f5a524']) });\n  });\n}\n"],
   ['Open a door with a key', "// Put this on the door. Give the key object the tag \"key\".\nfunction onCollision(other) {\n  if (other === scene.player && game.state.hasKey) {\n    ui.message('The door opens!');\n    self.destroy();\n  }\n}\n// On the key: function onTrigger(o) { if (o === scene.player) { game.state.hasKey = true; self.destroy(); } }\n"],
   ['Attack animation, then back to moving', "// Needs a model with an \"attack\" clip (and \"Animate as it moves\" for the rest).\nfunction update() {\n  if (input.pressed('f')) self.playAnimation('attack', { loop: false, fade: 0.1 });\n}\nfunction onAnimationEnd(name) {\n  if (name.toLowerCase().includes('attack')) log('Attack done');\n}\n"],
+  ['2D: break bricks from below', "// Put this on the 2D player: jumping into a brick from below breaks it.\nfunction update() {\n  if (self.body.velocity.y > 0.5) {\n    const top = self.position.y + self.body.size.y / 2 + 0.1;\n    if (scene.tileNameAt(self.position.x, top) === 'Bricks') {\n      scene.setTile(self.position.x, top, null);\n      audio.sfx('hit');\n      game.score += 1;\n    }\n  }\n}\n"],
+  ['2D: turn around at walls and edges', "// Put this on a 2D enemy (with no Patrol behavior): it walks until a wall or a drop, then turns.\nlet dir = 1;\nfunction update() {\n  const ahead = self.position.x + dir * 0.7;\n  const feet = self.position.y - self.body.size.y / 2;\n  const wall = scene.solidAt(ahead, self.position.y);\n  const floor = scene.solidAt(ahead, feet - 0.5);\n  if (wall || !floor) dir = -dir;\n  self.move(dir, 0, 2);\n}\n"],
   ['Multiplayer: see other players', 'function start() {\n  net.syncPlayer(self);\n}\n'],
   ['Your own action (any controller)', "// Add a \"Use\" action in Scene settings ▸ Controls ▸ Edit controls first.\nfunction update() {\n  if (input.pressed('use') && self.distanceTo(scene.player) < 2) {\n    self.activate(true);\n    input.rumble(0.4, 0.15);\n  }\n  // Shows E on a keyboard, the right symbol on any controller, and Use on a phone.\n  const g = input.glyph('use');\n  ui.text('tip', self.distanceTo(scene.player) < 2 ? 'Press ' + g.text + ' to use' : '', { center: true, bottom: 60 });\n}\n"],
   ['Two players, one controller each', "// Put this on the second player's character.\nfunction update(dt) {\n  const p2 = input.player(2);\n  if (!p2.connected) return;\n  self.move(p2.axis('horizontal'), -p2.axis('vertical'), 5);\n  if (p2.pressed('jump')) self.jump(6);\n}\n"],
@@ -177,7 +192,7 @@ export default async function create(ctx) {
   const isDark = () => document.documentElement.dataset.theme !== 'light';
   const themeC = new CM.Compartment();
   const themeExt = () => isDark() ? [CM.oneDark] : [CM.syntaxHighlighting(CM.defaultHighlightStyle, { fallback: true }), CM.EditorView.theme({ '&': { backgroundColor: '#ffffff' }, '.cm-gutters': { backgroundColor: '#f6f7f9', borderRight: '1px solid #e3e6eb' } })];
-  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'setPose(', 'stopAnimation()', 'animations', 'animation', 'animationSpeed', 'autoAnimate', 'clone(', 'destroy()', 'has(', 'every(', 'after('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity'], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt('], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on('], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
+  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'setPose(', 'stopAnimation()', 'animations', 'animation', 'animationSpeed', 'autoAnimate', 'clone(', 'destroy()', 'has(', 'every(', 'after(', 'flipX', 'flipY', 'frame', 'tileAt(', 'tileNameAt(', 'setTile('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity', 'tileAt(', 'tileNameAt(', 'solidAt(', 'setTile('], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt(', 'zoom'], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on(', 'is2D', 'view2D'], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
   const apiComplete = (c) => {
     const m = c.matchBefore(/(\w+)\.(\w*)$/);
     if (m) { const [obj, part] = m.text.split('.'); const words = API_WORDS[obj]; if (!words) return null; return { from: m.from + obj.length + 1, options: words.map((w) => ({ label: w, type: w.endsWith(')') || w.endsWith('(') ? 'method' : 'property' })), validFor: /^\w*$/ }; }
@@ -275,7 +290,7 @@ export default async function create(ctx) {
     const bulbs = shadowLights.filter((r) => r.light?.kind === 'point');
     const lights = objs.filter((r) => r.type === 'light' && ['point', 'spot'].includes(r.light?.kind));
     const particles = objs.filter((r) => r.type === 'particles').reduce((a, r) => { const p = { ...PARTICLE_PRESETS[r.particles?.preset], ...r.particles }; return a + (p.rate || 0) * (p.life || 1); }, 0);
-    const movers = objs.filter((r) => r.physics?.body === 'dynamic' || (r.behaviors || []).some((b) => ['player', 'topdown', 'chase', 'car'].includes(b.type))).length;
+    const movers = objs.filter((r) => r.physics?.body === 'dynamic' || (r.behaviors || []).some((b) => ['player', 'topdown', 'player2d', 'chase', 'car'].includes(b.type))).length;
     const seeThrough = objs.filter((r) => (r.material?.opacity ?? 1) < 1 || ['glass', 'ice'].includes(r.material?.preset)).length;
     const fmt = fmtCount;
     out.push({ ok: true, text: `${objs.length} objects: about ${fmt(total)} triangles, drawn in about ${calls} step${calls === 1 ? '' : 's'} (draw calls)${together ? `; ${together} repeated pieces of scenery are drawn together in ${groupCount} step${groupCount === 1 ? '' : 's'}` : ''}.` });
@@ -301,7 +316,7 @@ export default async function create(ctx) {
   function showReference() { modal({ title: 'Scripting reference', width: 820, body: h('div.stack', h('div.small.muted', 'Scripts are JavaScript. Each object’s scripts can use these names. Press Ctrl+Space in the editor for suggestions.'), h('div.en-ref', SCRIPT_API)), actions: [{ label: 'Close', primary: true }] }); }
 
   /* ---------- Inspector additions ---------- */
-  const isWalker = (r) => r.type === 'character' || (r.behaviors || []).some((b) => ['player', 'topdown', 'chase'].includes(b.type));
+  const isWalker = (r) => r.type === 'character' || (r.behaviors || []).some((b) => ['player', 'topdown', 'player2d', 'chase'].includes(b.type));
   const JOINTS = [{ value: '', label: 'Nothing (free)' }, { value: 'hinge', label: 'Hinge (doors, wheels, flaps)' }, { value: 'ball', label: 'Ball joint (swings any way)' }, { value: 'rope', label: 'Rope' }, { value: 'spring', label: 'Spring' }, { value: 'fixed', label: 'Glue (stuck on)' }, { value: 'slider', label: 'Slider (slides along a line)' }];
   const POINTS = [['center', 'Middle'], ['top', 'Top'], ['bottom', 'Bottom'], ['left', 'Left side'], ['right', 'Right side'], ['front', 'Front'], ['back', 'Back']].map(([value, label]) => ({ value, label }));
   // Joints tie an object to another object or to the world: a swinging sign, a door, a wrecking ball, a bridge.
@@ -371,8 +386,29 @@ export default async function create(ctx) {
     return items;
   }
   let ctlPreview = 'xbox'; // which controller the Controls panel shows
+  /** Going 2D: a floor laid flat (seen edge-on from the side) becomes a strip of ground across the screen, its top where the floor was. */
+  function flatGround(doc) {
+    for (const r of doc.objects) {
+      if (r.type !== 'mesh' || r.geometry?.kind !== 'plane' || r.parent || (r.rotation || []).some((a) => Math.abs(a || 0) > 1)) continue; // a floor plane lies flat on its own
+      const p = r.geometry.params || {}; const w = (p.width || 1) * (r.scale?.[0] || 1);
+      r.geometry = { kind: 'box', params: { width: w, height: 1, depth: 1 } }; r.rotation = [0, 0, 0]; r.scale = [1, 1, 1];
+      r.position = [r.position[0], (r.position[1] || 0) - 0.5, 0];
+    }
+  }
   function sceneSections(doc, { sec, set }) {
     const s = doc.settings; const timed = typeof s.timeOfDay === 'number' && !s.background && ['daylight', 'sunset'].includes(s.env);
+    const g2 = s.game2d || {}; const kind = g2.on ? (g2.view === 'top' ? 'top' : 'side') : '3d';
+    const dims = sec('2D or 3D',
+      segmented({ options: [{ value: '3d', label: '3D', icon: 'box' }, { value: 'side', label: '2D side', icon: 'footprints', title: '2D seen from the side: platformers' }, { value: 'top', label: '2D above', icon: 'grid-2x2', title: '2D seen from above: adventures, puzzles, racing' }], value: kind,
+        onChange: (v) => {
+          if (v === '3d') return set({ game2d: g2.on ? { ...g2, on: false } : undefined }, '3D game');
+          const first = !s.game2d; // the first time only: lay the floor across the screen and show everything (later, the 2D view is where it was)
+          E.edit('2D game', () => { doc.settings.game2d = { ...g2, on: true, view: v }; if (first) { flatGround(doc); if ((doc.settings.env || 'studio') === 'studio' && !doc.settings.background) Object.assign(doc.settings, { env: 'color', background: '#8ecbf0' }); } }); // a sky to play against
+          if (first) setTimeout(() => E.frame(null), 30);
+        } }),
+      g2.on ? field('Screen height', num({ value: g2.height || 12, min: 3, max: 200, step: 1, width: 64, onChange: (v) => set({ game2d: { ...g2, height: v > 0 ? v : undefined } }, 'Screen height') }), { hint: 'meters shown from the bottom of the screen to the top (a tile is 1 m)' }) : null,
+      g2.on ? h('label.row.small', toggle({ value: !!g2.pixel, onChange: (v) => set({ game2d: { ...g2, pixel: v || undefined } }, 'Pixel art') }), 'Pixel art: sharp pixels, no smoothing') : null,
+      h('div.small.muted', g2.on ? (g2.view === 'top' ? 'Seen from above: nothing falls, and things move in every direction across the screen.' : 'Seen from the side: things fall down the screen and turn only around it.') + ' Pictures you drop in become sprites.' : 'Switch to 2D for platformers and games seen from above.'));
     const graphics = sec('Graphics',
       field('Quality', select({ options: [{ value: 'auto', label: 'Automatic (suits each computer)' }, ...QUALITY_ORDER.map((k) => ({ value: k, label: QUALITY[k].label }))], value: s.quality || 'auto', onChange: (v) => set({ quality: v === 'auto' ? undefined : v }, 'Graphics quality') })),
       field('Look', select({ options: Object.entries(LOOKS).map(([k, l]) => ({ value: k, label: l.label })), value: s.look || 'natural', onChange: (v) => set({ look: v === 'natural' ? undefined : v, vignette: undefined }, 'Look') })),
@@ -386,7 +422,7 @@ export default async function create(ctx) {
       h('div.row', button({ icon: 'gauge', label: 'Check performance', size: 'sm', onClick: () => showPerformance() })),
       h('div.small.muted', 'Press Play to see the finished look. On slower computers, Automatic quality turns effects down to keep the game smooth.'));
     const controls = controlsSection(doc, { sec, set, previewFamily: ctlPreview, onPreview: (f) => { ctlPreview = f; } });
-    return [graphics, controls, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
+    return [dims, graphics, controls, sec('Game', slider({ label: 'Gravity', min: 0, max: 30, step: 0.5, value: -(s.gravity ?? -9.81), onChange: (v) => set({ gravity: -v }) }).el,
       h('div.se-grid2', field('Lives', num({ value: s.lives || 0, min: 0, max: 99, step: 1, title: '0 = no lives: the first catch ends the game (or goes back to a checkpoint)', onChange: (v) => set({ lives: v > 0 ? Math.round(v) : undefined }, 'Lives') })),
         field('Time limit (s)', num({ value: s.timeLimit || 0, min: 0, max: 3600, step: 5, title: '0 = no time limit', onChange: (v) => set({ timeLimit: v > 0 ? v : undefined }, 'Time limit') }))),
       h('label.row.small', toggle({ value: !!s.winWhenCollected, onChange: (v) => set({ winWhenCollected: v || undefined }, 'Win when collected') }), 'Win when everything is collected'),
@@ -574,6 +610,53 @@ export default async function create(ctx) {
           E.edit('AI: game rules', () => { const st = (E.doc.settings ||= {}); if (a.lives != null) st.lives = a.lives > 0 ? Math.round(a.lives) : undefined; if (a.time_limit != null) st.timeLimit = a.time_limit > 0 ? +a.time_limit : undefined; if (a.win_when_collected != null) st.winWhenCollected = a.win_when_collected ? true : undefined; if (a.remember_best_score != null) st.saveBest = a.remember_best_score ? true : undefined; if (a.touch_controls != null) st.touchControls = a.touch_controls ? undefined : false; if (a.gravity != null && isFinite(+a.gravity)) st.gravity = -Math.abs(+a.gravity); });
           const st = E.doc.settings; return { ok: true, lives: st.lives || 0, time_limit: st.timeLimit || 0, win_when_collected: !!st.winWhenCollected, remember_best_score: !!st.saveBest, touch_controls: st.touchControls !== false, gravity: -(st.gravity ?? -9.81) };
         }),
+      T('set_2d_mode', '2D or 3D', 'Make the game 2D or 3D. mode: "side" (2D seen from the side, for platformers: things fall down the screen), "top" (2D seen from above, for adventure and maze games: nothing falls) or "3d". In 2D, x runs across the screen and y up it; z is only the layer (0: where the player plays, negative: behind, -10: far background). screen_height: meters shown from the bottom of the screen to the top (default 12; a tile is 1 m). pixel_art: sharp pixels, no smoothing.',
+        { mode: { type: 'string', enum: ['side', 'top', '3d'] }, screen_height: { type: 'number' }, pixel_art: { type: 'boolean' } },
+        async (a) => {
+          const st = E.doc.settings; const g2 = st.game2d || {};
+          if (a.mode === '3d') { E.edit('AI: 3D game', () => { if (st.game2d) st.game2d = { ...g2, on: false }; }); return { ok: true, mode: '3d' }; }
+          if (!['side', 'top'].includes(a.mode)) return { error: 'mode: side, top or 3d' };
+          const first = !st.game2d;
+          E.edit('AI: 2D game', () => {
+            st.game2d = { ...g2, on: true, view: a.mode, ...(a.screen_height > 0 ? { height: a.screen_height } : {}) }; if (typeof a.pixel_art === 'boolean') { if (a.pixel_art) st.game2d.pixel = true; else delete st.game2d.pixel; }
+            if (first) { flatGround(E.doc); if ((st.env || 'studio') === 'studio' && !st.background) Object.assign(st, { env: 'color', background: '#8ecbf0' }); }
+          });
+          if (first) setTimeout(() => E.frame(null), 30);
+          return { ok: true, mode: a.mode, note: 'Build the level with add_sprite and paint_tiles. A Hero sprite is a ready player.' };
+        }, ['mode']),
+      T('add_sprite', 'Add a 2D sprite', `Add a 2D picture to the game. art: starter art drawn for Enterprise: ${Object.keys(BUILTIN_ART).filter((k) => !BUILTIN_ART[k].tileset).join(', ')}. Each comes with its animations and behaviors: hero is a player that runs and jumps (or walks around, seen from above); slime walks to and fro and is beaten by jumping on it; coin and gem are collected; flag is the goal; heart heals; spikes hurt; crate can be pushed; sky, hills and clouds are background scenery that scrolls slower than the level. Or image: the name of a picture already in the project's assets (columns and rows when it is a sprite sheet). x, y: where its middle goes (y = half its height stands it on ground whose top is at 0). layer: 0 plays with the player, negative is behind it, positive in front. size: [width, height] in meters (a tile is 1 m).`,
+        { art: { type: 'string' }, image: { type: 'string' }, name: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, layer: { type: 'number' }, size: { type: 'array', items: { type: 'number' } }, columns: { type: 'number' }, rows: { type: 'number' } },
+        async (a) => {
+          const starter = Object.keys(BUILTIN_ART).filter((k) => !BUILTIN_ART[k].tileset); const o = {};
+          if (a.art) { const k = String(a.art).toLowerCase(); if (!starter.includes(k)) return { error: 'Starter art: ' + starter.join(', ') }; o.art = k; }
+          else if (a.image) {
+            const asset = E.project.assets.list('image').find((x) => x.name === a.image || x.id === a.image || x.name.replace(/\.[^.]+$/, '') === a.image); if (!asset) return { error: `No picture named ${a.image} in the assets` };
+            const cols = Math.max(1, a.columns | 0 || 1), rows = Math.max(1, a.rows | 0 || 1); const img = await pictureOf(asset.id, E.project);
+            Object.assign(o, { image: asset.id, cols, rows, name: asset.name.replace(/\.[^.]+$/, ''), size: img ? sizeFor(img.width / cols, img.height / rows) : [1, 1] });
+          } else return { error: 'Give art (one of the starter pictures) or image (a picture in the assets)' };
+          if (a.name) o.name = a.name; if (Array.isArray(a.size) && a.size.length === 2 && a.size.every((v) => v > 0)) o.size = a.size.map(Number);
+          const r = newRecord('sprite', o); const sz = r.sprite.size;
+          r.position = [Number.isFinite(a.x) ? a.x : r.position[0], Number.isFinite(a.y) ? a.y : r.sprite.parallax != null ? r.position[1] : sz[1] / 2, Number.isFinite(a.layer) ? a.layer : r.position[2]];
+          const names = new Set(E.doc.objects.map((x) => x.name)); let nm = r.name || 'Sprite', i = 2; while (names.has(nm)) nm = `${r.name} ${i++}`; r.name = nm;
+          E.edit('AI: add sprite', () => { E.doc.objects.push(r); }); E.select(r.id);
+          return { ok: true, name: r.name, position: r.position, size: sz, behaviors: (r.behaviors || []).map((b) => b.type), animations: (r.anims || []).map((x) => x.name) };
+        }),
+      T('paint_tiles', 'Paint tiles', `Paint or clear tiles on a 2D tile map. map: its name (made on the play layer if there is none yet: "Ground" with the starter tiles). Starter tiles: Grass, Dirt, Stone, Bricks, Planks, Sand, Water and Hedge are solid (stood on, bumped into); Bush, Flowers, Meadow (grass seen from above) and Path are scenery. tile: a name, or "none" to clear. rect: {x, y, width, height} in cells, x and y the bottom-left cell; a tile is 1 m and cell (x, y) covers x to x+1 and y to y+1. cells: [[x, y], …] for single tiles. A side-view ground is a rect of Grass with its top row at y -1 (so its top is at 0) and Dirt below. layer: for a new map, 0 plays, -1 is a background (nothing collides with it).`,
+        { map: { type: 'string' }, tile: { type: 'string' }, rect: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } } }, cells: { type: 'array', items: { type: 'array', items: { type: 'number' } } }, layer: { type: 'number' } },
+        async (a) => {
+          let r = a.map ? E.findRec(a.map) : E.doc.objects.find((x) => x.type === 'tilemap' && Math.abs(x.position?.[2] || 0) < 0.25);
+          if (r && r.type !== 'tilemap') return { error: `${r.name} is not a tile map` };
+          const clear = a.tile == null || ['', 'none', 'clear', 'empty'].includes(String(a.tile).trim().toLowerCase());
+          const probe = r?.tilemap || newRecord('tilemap', {}).tilemap; const t = clear ? -1 : tileIndex(probe, a.tile);
+          if (!clear && t < 0) { const n = Math.max(1, probe.cols | 0) * Math.max(1, probe.rows | 0); return { error: `No tile called ${a.tile}. Tiles: ${Array.from({ length: n }, (_, i) => tileName(probe, i)).join(', ')}` }; }
+          const list = [];
+          if (a.rect) { const x0 = Math.round(+a.rect.x || 0), y0 = Math.round(+a.rect.y || 0), w = Math.round(+a.rect.width || 1), hh = Math.round(+a.rect.height || 1); if (w * hh > 40000) return { error: 'At most 40000 tiles at once' }; for (let y = y0; y < y0 + hh; y++) for (let x = x0; x < x0 + w; x++) list.push([x, y]); }
+          for (const c of Array.isArray(a.cells) ? a.cells.slice(0, 40000) : []) if (Array.isArray(c) && c.length >= 2) list.push([Math.round(+c[0] || 0), Math.round(+c[1] || 0)]);
+          if (!list.length) return { error: 'Give rect or cells' };
+          if (!r) r = E.addTilemap({ name: a.map || 'Ground', z: Number.isFinite(a.layer) ? a.layer : 0, paint: false, ...(Number.isFinite(a.layer) && Math.abs(a.layer) >= 0.25 ? { physics: { body: 'none' } } : {}) });
+          E.edit('AI: paint tiles', () => { const cells = { ...(r.tilemap.cells || {}) }; for (const [x, y] of list) { const k = `${x},${y}`; if (t < 0) delete cells[k]; else cells[k] = t; } r.tilemap = { ...r.tilemap, cells }; });
+          return { ok: true, map: r.name, changed: list.length, tiles: Object.keys(r.tilemap.cells).length, tile: clear ? 'cleared' : tileName(r.tilemap, t) };
+        }, ['tile']),
       T('set_physics', 'Change physics', 'Set how an object collides. body: auto, static (solid scenery), dynamic (falls, tumbles, can be pushed), kinematic (moved by scripts, pushes others), trigger (area, not solid), none. Optional mass, bounciness (0-1), friction (0-1), gravity (scale: 1 normal, 0 floats), shape (auto, box, sphere, capsule, cylinder, hull = wrapped around it, mesh = exact, for scenery), upright (true: never tips over).', { object: { type: 'string' }, body: { type: 'string' }, mass: { type: 'number' }, bounciness: { type: 'number' }, friction: { type: 'number' }, gravity: { type: 'number' }, shape: { type: 'string' }, upright: { type: 'boolean' } },
         async (a) => { const r = E.findRec(a.object); if (!r) return { error: 'Not found' }; E.edit('AI: physics', () => { const p = { ...(r.physics || {}) }; for (const k of ['body', 'mass', 'bounciness', 'friction', 'gravity', 'shape', 'upright']) if (a[k] != null) p[k] = a[k]; r.physics = p; }); return { ok: true }; }, ['object']),
       T('connect_objects', 'Connect with a joint', 'Tie an object to another object or to the world with a physics joint. type: hinge (doors, wheels, flaps; axis x|y|z, optional limits [min, max] in degrees and motor in degrees per second), ball (swings any way), rope (length), spring (length, stiffness, damping), fixed (glued on), slider (axis, limits in meters, motor), or none to remove it. to: the other object name; leave it out to hold it in place in the world. point: center, top, bottom, left, right, front or back of the object. The object is made to fall with physics.', { object: { type: 'string' }, type: { type: 'string' }, to: { type: 'string' }, point: { type: 'string' }, axis: { type: 'string' }, limits: { type: 'array', items: { type: 'number' } }, motor: { type: 'number' }, length: { type: 'number' }, stiffness: { type: 'number' }, damping: { type: 'number' } },
@@ -624,8 +707,8 @@ export default async function create(ctx) {
       ...['box', 'sphere', 'capsule', 'plane'].map((k) => ({ id: 'engine.add.' + k, title: 'Add ' + PRIMITIVES[k].label.toLowerCase(), icon: PRIMITIVES[k].icon, run: () => E.addObject(newRecord(k, { physics: { body: 'auto' } })) })),
     ],
     aiPlaceholder: 'Ask for game ideas, behaviors or scripts…',
-    aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
-    aiGuide: `You help people make games in Enterprise Engine. If someone wants the editor to look or work like Unity, Unreal or Godot, use set_editor_layout. For an imported model with animations, list_clips shows its clips and set_model_animation picks what plays (animateByMovement makes a walking character stand, walk, run and jump by itself). Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art), haze, sun rays, background blur and graphics quality. Controllers of every brand and on-screen controls on phones work without setup; set_controls changes keys and buttons, adds the game's own actions (scripts read them with input.action) and turns the pause menu on or off. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
+    aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Turn this into a 2D pixel-art platformer', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
+    aiGuide: `You help people make games in Enterprise Engine. If someone wants the editor to look or work like Unity, Unreal or Godot, use set_editor_layout. For a 2D game (platformer, pixel art, top-down adventure), set_2d_mode first, then paint_tiles for the ground and walls and add_sprite for the hero, coins, enemies, goal and scenery (the starter art already behaves: the hero runs and jumps, slimes can be stomped, coins are collected, the flag wins); in 2D, x is across the screen, y is up it and z is only the layer. For an imported model with animations, list_clips shows its clips and set_model_animation picks what plays (animateByMovement makes a walking character stand, walk, run and jump by itself). Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art), haze, sun rays, background blur and graphics quality. Controllers of every brand and on-screen controls on phones work without setup; set_controls changes keys and buttons, adds the game's own actions (scripts read them with input.action) and turns the pause menu on or off. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
     getContext: () => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript) || r?.scripts?.[0]; const errs = logs.filter((l) => l.level === 'error').slice(-5).map((l) => l.text); return `${E.sceneSummary()}${s ? `\n\nOpen script "${s.name}" on ${r.name}:\n\`\`\`js\n${s.code.slice(0, 4000)}\n\`\`\`` : ''}${errs.length ? '\n\nRecent errors:\n' + errs.join('\n') : ''}`; },
     aiTools: () => [...E.baseTools(), ...engineTools()],
   };

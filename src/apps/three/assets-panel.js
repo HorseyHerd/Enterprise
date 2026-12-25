@@ -7,6 +7,8 @@ import { button, iconBtn, contextMenu, ask, confirmDialog, toast } from '../../c
 import { bus } from '../../core/bus.js';
 import { newRecord } from './build.js';
 import { isModelFile, MODEL_ACCEPT } from './model-import.js';
+import { spriteFromAsset, pictureOf } from './sprite-editor.js';
+import { guessTilePixels } from './tiles.js';
 
 export const ASSET_DND = 'application/x-enterprise-asset';
 const FOLDERS = [
@@ -14,12 +16,14 @@ const FOLDERS = [
   { id: 'scripts', label: 'Scripts', icon: 'file-code', color: '#3e7bfa' },
   { id: 'models', label: 'Models', icon: 'box', color: '#30a46c' },
   { id: 'animations', label: 'Animations', icon: 'film', color: '#f76b15' },
+  { id: 'sprites', label: 'Sprites', icon: 'film', color: '#e93d82' },
+  { id: 'tilesets', label: 'Tilesets', icon: 'grid-2x2', color: '#ad7f58' },
   { id: 'images', label: 'Images', icon: 'image', color: '#e5484d' },
   { id: 'sounds', label: 'Sounds', icon: 'music', color: '#8e4ec6' },
   { id: 'ready', label: 'Ready-made', icon: 'shapes', color: '#12a594' },
 ];
 const round = (v) => Math.round(v * 100) / 100;
-const folderOf = (a) => (a.type === 'model' ? (a.meta?.animationOnly ? 'animations' : 'models') : a.type === 'image' ? 'images' : a.type === 'audio' ? 'sounds' : null);
+const folderOf = (a) => (a.type === 'model' ? (a.meta?.animationOnly ? 'animations' : 'models') : a.type === 'image' ? (a.meta?.tileset ? 'tilesets' : a.meta?.sprite ? 'sprites' : 'images') : a.type === 'audio' ? 'sounds' : null);
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round((n || 0) / 1024)) + ' KB');
 const typeOf = (f) => (isModelFile(f) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac)$/i.test(f.name) ? 'audio' : null);
 
@@ -64,7 +68,7 @@ export function createAssetsPanel(ctx, E, env = {}) {
   injectCSS('engine-assets', CSS);
   const { project } = ctx;
   let folder = 'ready', mode = 'grid', query = '', selKey = null, current = new Map();
-  const openDirs = new Set(['scenes', 'scripts', 'models', 'animations', 'images', 'sounds']);
+  const openDirs = new Set(['scenes', 'scripts', 'models', 'animations', 'sprites', 'tilesets', 'images', 'sounds']);
   const search = h('input.input.eas-search', { type: 'search', placeholder: 'Search assets', 'aria-label': 'Search assets', oninput: () => { query = search.value.trim().toLowerCase(); render(); } });
   search.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { search.value = ''; query = ''; render(); search.blur(); } });
   const fileInput = h('input', { type: 'file', multiple: true, accept: MODEL_ACCEPT + ',image/*,audio/*', style: 'display:none', onchange: async () => { await importFiles([...fileInput.files]); fileInput.value = ''; } });
@@ -109,7 +113,8 @@ export function createAssetsPanel(ctx, E, env = {}) {
       const f = folderOf(a); if (!f) continue; const clips = a.meta?.clips || [];
       const sub = f === 'animations' ? (clips.length === 1 ? `${clips[0].duration} s` : `${clips.length} clips`) + ' · ' + sizeText(a.size)
         : (a.name.split('.').pop() || '').toUpperCase() + (a.type === 'model' && clips.length ? ` · ${clips.length} clip${clips.length === 1 ? '' : 's'}` : '') + ' · ' + sizeText(a.size);
-      out.push({ key: 'asset:' + a.id, kind: a.type, folder: f, name: a.name, sub, icon: f === 'animations' ? 'film' : a.type === 'model' ? 'box' : a.type === 'image' ? 'image' : 'music', asset: a });
+      const extra = f === 'sprites' && a.meta?.sprite?.anims?.length ? `${a.meta.sprite.anims.length} animation${a.meta.sprite.anims.length === 1 ? '' : 's'} · ` : '';
+      out.push({ key: 'asset:' + a.id, kind: a.type, folder: f, name: a.name, sub: extra + sub, icon: f === 'animations' || f === 'sprites' ? 'film' : f === 'tilesets' ? 'grid-2x2' : a.type === 'model' ? 'box' : a.type === 'image' ? 'image' : 'music', asset: a });
     }
     out.push(...readyItems());
     return out;
@@ -139,6 +144,12 @@ export function createAssetsPanel(ctx, E, env = {}) {
     const a = it.asset; if (!a) return null;
     if (a.meta?.animationOnly) return lendClips(a, hit ? E.rec(hit) : E.selected);
     if (a.type === 'model') { const r = E.addModel(a); if (point) placeAt(r, point, !!hit); return r; }
+    if (a.type === 'image' && a.meta?.tileset) return addTileset(a);
+    const flat = !!E.doc?.settings?.game2d?.on;
+    if (a.type === 'image' && (a.meta?.sprite || (flat && !hit))) { // a sprite (in a 2D game, any picture becomes one)
+      const made = await spriteFromAsset(a, project); const r = E.addObject(newRecord('sprite', { name: made.name, sprite: made.sprite, anims: made.anims, play: made.play }), { at: point && flat ? point : undefined });
+      if (point && !flat) placeAt(r, point, !!hit); return r;
+    }
     if (a.type === 'image') {
       const target = hit ? E.rec(hit) : point ? null : E.selected;
       if (target && (target.type === 'mesh' || target.type === 'model' || target.type === 'character')) { E.select(target.id); await E.applyTexture(a.id); return target; }
@@ -146,6 +157,14 @@ export function createAssetsPanel(ctx, E, env = {}) {
     }
     if (a.type === 'audio') { const r = addSound(a, hit); if (point && !hit && r && r.name === 'Music') placeAt(r, point, false); return r; }
     return null;
+  }
+  /** A tileset picture: a new tile map painting with it (or the selected map takes it). */
+  async function addTileset(a) {
+    const pic = await pictureOf(a.id, project).catch(() => null); if (!pic) { toast('That picture could not be read', { kind: 'error' }); return null; }
+    const px = guessTilePixels(pic.width, pic.height); const grid = { image: a.id, cols: Math.max(1, Math.round(pic.width / px)), rows: Math.max(1, Math.round(pic.height / px)), px, ...(px <= 32 ? { filter: 'pixel' } : {}) };
+    const sel = E.selected;
+    if (sel?.type === 'tilemap') { E.edit('Change tileset', () => { sel.tilemap = { ...sel.tilemap, ...grid, solid: undefined }; }); toast(`“${sel.name}” now paints with ${a.name}.`); return sel; }
+    return E.addTilemap({ name: a.name.replace(/\.\w+$/, ''), image: a.id, cols: grid.cols, rows: grid.rows, tilemap: { px, ...(grid.filter ? { filter: grid.filter } : {}) } });
   }
   /** An animation file dropped on (or used with) a model lends it its clips. */
   async function lendClips(a, target) {
@@ -169,7 +188,9 @@ export function createAssetsPanel(ctx, E, env = {}) {
       if (a.meta?.animationOnly) items.push({ label: E.selected?.type === 'model' ? `Add to “${E.selected.name}”` : 'Add to the selected model', icon: 'film', disabled: E.selected?.type !== 'model', onClick: () => lendClips(a, E.selected) });
       else if (a.type === 'model') items.push({ label: 'Add to the scene', icon: 'plus', onClick: () => use(it) });
       if (a.type === 'model' && !a.meta?.animationOnly && a.meta?.clips?.length && E.selected?.type === 'model' && E.selected.model?.assetId !== a.id) items.push({ label: `Lend its animations to “${E.selected.name}”`, icon: 'film', onClick: () => lendClips(a, E.selected) });
-      if (a.type === 'image') items.push({ label: 'Put on the selected object', icon: 'paintbrush', disabled: !E.selected, onClick: async () => { await E.applyTexture(a.id); } }, { label: 'Add as a picture', icon: 'image', onClick: async () => { await E.addImagePlane(a); } });
+      if (a.type === 'image' && a.meta?.tileset) items.push({ label: 'New tile map with it', icon: 'grid-2x2', onClick: () => use(it) }, ...(E.selected?.type === 'tilemap' ? [{ label: `Use for “${E.selected.name}”`, icon: 'paintbrush', onClick: () => addTileset(a) }] : []));
+      else if (a.type === 'image' && a.meta?.sprite) items.push({ label: 'Add to the scene', icon: 'plus', onClick: () => use(it) });
+      else if (a.type === 'image') items.push({ label: 'Put on the selected object', icon: 'paintbrush', disabled: !E.selected, onClick: async () => { await E.applyTexture(a.id); } }, { label: 'Add as a picture', icon: 'image', onClick: async () => { await E.addImagePlane(a); } });
       if (a.type === 'audio') items.push({ label: 'Play on start (selected object)', icon: 'music', onClick: () => addSound(a) }, { label: 'Listen', icon: 'play', onClick: () => preview(a) }, { label: 'Copy the script line', icon: 'copy', onClick: () => { navigator.clipboard?.writeText(`audio.play("${a.name.replace(/\.\w+$/, '')}");`); toast('Copied'); } });
       items.push('-', { label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename', value: a.name }); if (n?.trim()) { project.assets.rename(a.id, n.trim()); render(); } } },
         { label: 'Delete from the project…', icon: 'trash-2', danger: true, onClick: async () => { const used = (E.doc?.objects || []).filter((r) => r.model?.assetId === a.id || r.material?.map === a.id || (r.clips?.extra || []).some((x) => x.assetId === a.id)).length; if (await confirmDialog({ title: `Delete “${a.name}”?`, message: used ? `${used} ${used === 1 ? 'object uses' : 'objects use'} it in this scene and will lose it.` : 'It is not used in this scene.', okLabel: 'Delete', danger: true })) { await project.assets.remove(a.id); render(); } } });

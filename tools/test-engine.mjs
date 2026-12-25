@@ -1,8 +1,9 @@
 // Tests Enterprise Engine games: real physics (stacking, tumbling, rolling, players, moving platforms, triggers, joints,
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
 // looks, time of day, shadows that follow the player, water, particle effects, sun rays, haze, sharpening, background blur),
-// controllers of every brand (pause menu, setup wizard, rumble, players), the on-screen controller and the Controls panel.
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,animation,layouts]
+// controllers of every brand (pause menu, setup wizard, rumble, players), the on-screen controller and the Controls panel,
+// imported animations, the editor layouts, and 2D games (flat physics, sprites, tile maps, the 2D player, importing art).
+// Usage: node tools/test-engine.mjs [--shots dir] [--only 2d,stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,animation,layouts]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -197,10 +198,10 @@ for (const id of ids) {
   const logs = []; p.on('pageerror', (e) => logs.push('PAGEERROR ' + e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/favicon|ERR_FILE|Failed to load/.test(m.text())) logs.push(m.text()); });
   await p.setContent(html);
   try { await p.waitForFunction(() => window.game?.time.elapsed > 3, null, { timeout: 60000, polling: 100 }); } catch (e) { logs.push('did not run: ' + e.message.split('\n')[0]); }
-  const r = await p.evaluate(() => { const g = window.game; if (!g?.physics) return null; const pl = g.sceneApi().player; const dyn = g.physics.bodies.filter((b) => b.type === 'dynamic'); return { player: pl ? { name: pl.name, y: +pl.position.y.toFixed(2), ground: pl.onGround, upright: pl.body?.upright, tilt: Math.abs(pl.rotation.x) + Math.abs(pl.rotation.z), kind: pl.body?.kind } : null, bodies: g.physics.bodies.length, dynamic: dyn.length, kinds: [...new Set(g.physics.bodies.map((b) => b.kind))], fallen: g.entities.filter((e) => e.alive && e.position.y < -5).map((e) => e.name), ms: +g.physics.stats.ms.toFixed(2), errors: (g.errors || []).slice(0, 3), over: g.over || null }; }).catch((e) => ({ err: e.message }));
+  const r = await p.evaluate(() => { const g = window.game; if (!g?.physics) return null; const pl = g.sceneApi().player; const dyn = g.physics.bodies.filter((b) => b.type === 'dynamic'); return { top2d: !!(g.is2D && g.view2D === 'top'), player: pl ? { name: pl.name, y: +pl.position.y.toFixed(2), ground: pl.onGround, upright: pl.body?.upright, tilt: Math.abs(pl.rotation.x) + Math.abs(pl.rotation.z), kind: pl.body?.kind } : null, bodies: g.physics.bodies.length, dynamic: dyn.length, kinds: [...new Set(g.physics.bodies.map((b) => b.kind))], fallen: g.is2D && g.view2D === 'top' ? [] : g.entities.filter((e) => e.alive && e.position.y < -5).map((e) => e.name), ms: +g.physics.stats.ms.toFixed(2), errors: (g.errors || []).slice(0, 3), over: g.over || null }; }).catch((e) => ({ err: e.message }));
   console.log(id, JSON.stringify(r));
   check(r && !r.err && !logs.length && !r.errors?.length, id + ': plays without errors', { logs, r });
-  if (r?.player) check(r.player.ground && r.player.tilt < 1e-6, id + ': the player stands on the ground, upright', r.player);
+  if (r?.player) check((r.player.ground || r.top2d) && r.player.tilt < 1e-6, id + (r.top2d ? ': the player stands upright (seen from above, nothing falls)' : ': the player stands on the ground, upright'), r.player);
   check(r && !r.fallen?.length, id + ': nothing falls out of the world', r?.fallen);
   await shot(p, `tpl-${id.replace(':', '-')}.png`);
   await p.close();
@@ -1356,6 +1357,238 @@ if (want('layouts')) {
   check(ph.attr == null && ph.left, 'on a phone the editor keeps its phone layout', ph); await phone.close();
   await E(() => window.__en().layout.set('enterprise')); await page.waitForTimeout(300);
   check(await E(() => !document.querySelector('.se').dataset.layout && !!document.querySelector('.se > .se-left') && !!document.querySelector('.se-center > .se-toolbar')), 'back to the Enterprise layout: everything is where it was');
+}
+
+if (want('2d')) {
+  // 2D games: flat physics on one plane, sprites (hitboxes, flipbooks, facing), parallax scenery, tile maps (collisions, tiles
+  // changed in play), the 2D player (jump height you control, coyote time, jump buffer), stomping, blocks, the two starter games,
+  // and in the editor: AI tools, tile painting with undo, importing sprite sheets, frames and GIFs, and the Assets panel folders.
+  const open = async (html) => {
+    const p = await browser.newPage({ viewport: { width: 800, height: 450 } });
+    const logs = []; p.on('pageerror', (e) => logs.push('PAGEERROR ' + e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/favicon|ERR_FILE|Failed to load/.test(m.text())) logs.push(m.text()); });
+    await p.setContent(html); await p.waitForFunction(() => window.game?.physics && window.game.time.frame > 2, null, { timeout: 30000 });
+    p.logs = logs; return p;
+  };
+  // Frame by frame: the game is paused and stepped 1/60 s at a time, so the timing tests do not depend on how fast the machine is.
+  const step = (p, n = 1) => p.evaluate(async (n) => { const g = window.game; g.paused = true; for (let i = 0; i < n; i++) { g._step = true; await new Promise((r) => { const chk = () => (g._step ? requestAnimationFrame(chk) : r()); requestAnimationFrame(chk); }); } }, n);
+  const key = (p, k, d = true) => p.evaluate(([k, d]) => dispatchEvent(new KeyboardEvent(d ? 'keydown' : 'keyup', { key: k })), [k, d]);
+  // a key pressed for exactly one stepped frame, or pressed and held from the next frame (a paused game forgets presses between steps)
+  const down = (p, k) => p.evaluate(async (k) => { const g = window.game; g.paused = true; dispatchEvent(new KeyboardEvent('keydown', { key: k })); g._step = true; await new Promise((r) => { const chk = () => (g._step ? requestAnimationFrame(chk) : r()); requestAnimationFrame(chk); }); }, k);
+  const press = (p, k) => p.evaluate(async (k) => { const g = window.game; g.paused = true; dispatchEvent(new KeyboardEvent('keydown', { key: k })); g._step = true; await new Promise((r) => { const chk = () => (g._step ? requestAnimationFrame(chk) : r()); requestAnimationFrame(chk); }); dispatchEvent(new KeyboardEvent('keyup', { key: k })); }, k);
+  const st = (p, n = 'Hero') => p.evaluate((n) => {
+    const g = window.game; const e = g.sceneApi().find(n); const r = (v) => +(+v).toFixed(3); if (!e) return null;
+    return { x: r(e.position.x), y: r(e.position.y), z: r(e.position.z), vx: r(e.body?.velocity.x || 0), vy: r(e.body?.velocity.y || 0), ground: !!e.onGround, flipX: !!e.flipX, anim: e.animation, hp: e.health, alive: e.alive !== false, rot: [r(e.object.rotation.x), r(e.object.rotation.y), r(e.object.rotation.z)], size: e.body ? [r(e.body.size.x), r(e.body.size.y)] : null, score: g.gameApi().score };
+  }, n);
+  const until = async (p, test, max = 120, n = 'Hero') => { let s; for (let i = 0; i < max; i++) { await step(p, 1); s = await st(p, n); if (s && test(s)) return { ...s, frames: i + 1 }; } return { ...s, frames: -1 }; };
+  const teleport = (p, x, y, n = 'Hero') => p.evaluate(([x, y, n]) => { const e = window.game.sceneApi().find(n); e.position.set(x, y, 0); e.body?.velocity.set(0, 0, 0); }, [x, y, n]);
+
+  const built = await page.evaluate(async () => {
+    const B = await import('/src/apps/three/build.js'); const G = await import('/src/apps/three/bundle.js'); const N = await import('/src/apps/three/nodes-core.js');
+    const graph = (blocks, links) => { const by = {}; const nodes = blocks.map(([k, type, values], i) => { const nd = N.newNode(type, i * 200, 0); Object.assign(nd.values, values || {}); by[k] = nd; return nd; }); return { nodes, links: links.map((l) => { const [a, b] = l.split('>'); const [an, ap = 'next'] = a.split('.'); const [bn, bp = 'in'] = b.split('.'); return { from: [by[an].id, ap], to: [by[bn].id, bp] }; }) }; };
+    const s = B.newScene('2D'); s.settings.game2d = { on: true, view: 'side' }; s.objects = s.objects.filter((o) => o.name !== 'Ground'); const warnings = [];
+    const add = (kind, o, extra) => { const r = B.newRecord(kind, o); Object.assign(r, o.extra || {}, extra || {}); if (o.graph) { const c = N.compileGraph(o.graph); warnings.push(...c.warnings); r.graphCode = c.code; } s.objects.push(r); return r; };
+    const cells = {}; for (let x = -30; x < 30; x++) { cells[`${x},-1`] = 0; cells[`${x},-2`] = 1; } // grass on dirt: the ground's top is at y 0
+    for (let x = 12; x < 18; x++) cells[`${x},2`] = 3; // a brick ledge from x 12 to 18, its top at y 3
+    for (let x = -9; x < -6; x++) cells[`${x},2`] = 4; // a plank shelf from x -9 to -6 (a crate sits on it)
+    cells['8,0'] = 6; // a bush: scenery, things pass through it
+    for (let x = 22; x < 28; x++) cells[`${x},6`] = 4; // a high plank platform from x 22 to 28, its top at y 7 (a walker paces on it)
+    const snip = async (name) => (await import('/src/apps/three/engine.js')).SNIPPETS?.find((x) => x[0] === name)?.[1];
+    add('tilemap', { name: 'Tiles', cells });
+    add('sprite', { art: 'slime', name: 'Walker', position: [24.5, 7.6, 0] }, { behaviors: [], physics: { body: 'dynamic' }, scripts: [{ id: 'scr_w', name: 'Script', code: await snip('2D: turn around at walls and edges') }] });
+    add('sprite', { art: 'hero', name: 'Hero', position: [0, 0.5, 0], extra: { scripts: [{ id: 'scr_b', name: 'Script', code: await snip('2D: break bricks from below') }] }, graph: graph([['k', 'event.key', { key: 'f' }], ['fc', 'act.face2d', { dir: 'the other way' }], ['g', 'event.key', { key: 'g' }], ['sv', 'act.setVar', { name: 'under' }], ['ta', 'val.tileAt', { where: 'below this object' }]], ['k>fc', 'g>sv', 'ta.value>sv.value']) });
+    add('sprite', { art: 'coin', name: 'Coin', position: [3, 0.6, 0] });
+    add('sprite', { art: 'crate', name: 'Shelf crate', position: [-7.5, 4.5, 0] });
+    add('sprite', { art: 'crate', name: 'Bush crate', position: [8.5, 3, 0] });
+    add('sprite', { art: 'crate', name: 'Tilted', position: [27, 5, 0], rotation: [0, 0, 30] });
+    add('sprite', { art: 'hills', name: 'Hills', position: [0, 2, -6] });
+    add('sprite', { art: 'slime', name: 'Slime 1', position: [-15, 0.5, 0] });
+    add('sprite', { art: 'slime', name: 'Slime 2', position: [-24, 0.5, 0] });
+    add('empty', { name: 'Rules', position: [0, 8, 0], graph: graph([['s', 'event.start'], ['t', 'act.setTile', { tile: 'Stone', where: 'at x and y', x: 10.5, y: 0.5 }]], ['s>t']) });
+    const codes = Object.fromEntries(s.objects.filter((r) => r.graphCode).map((r) => [r.name, r.graphCode]));
+    return { html: await G.gameHTML(s, { assets: [], getBlob: async () => null, fontURL: '/vendor/three/helvetiker_regular.typeface.json' }), warnings, codes };
+  });
+  check(!built.warnings.length && /scene\.setTile\(10\.5, 0\.5, "Stone"\)/.test(built.codes.Rules) && /self\.flipX = !self\.flipX/.test(built.codes.Hero) && /scene\.tileNameAt\(self\.position\.x, self\.position\.y - /.test(built.codes.Hero), 'the 2D blocks (face left or right, set a tile, tile at) compile', built);
+  const p = await open(built.html);
+  await p.waitForFunction(() => window.game.time.elapsed > 1.5, null, { timeout: 60000, polling: 50 });
+  const a = await p.evaluate(() => { const g = window.game, s = g.sceneApi(); const one = (n) => { const e = s.find(n); return e && { p: e.position.toArray().map((v) => +v.toFixed(3)), r: [e.object.rotation.x, e.object.rotation.y].map((v) => +v.toFixed(4)) }; }; return { is2D: g.gameApi().is2D, view: g.gameApi().view2D, shelf: one('Shelf crate'), bush: one('Bush crate'), tilted: one('Tilted'), stone: s.tileNameAt(10.5, 0.5), brick: s.tileNameAt(12.2, 2.5), none: s.tileNameAt(0, 5), num: s.tileAt(12.2, 2.5) }; });
+  check(a.is2D === true && a.view === 'side', 'a 2D game knows it is 2D (game.is2D, game.view2D)', a);
+  check(Math.abs(a.shelf.p[1] - 3.5) < 0.06 && Math.abs(a.bush.p[1] - 0.5) < 0.06, 'tiles are solid where they should be: a crate lands on a plank shelf, another falls through a bush onto the grass', a);
+  check(a.tilted.p[2] === 0 && a.tilted.r.every((v) => Math.abs(v) < 1e-3), 'flat physics: a tumbling crate stays on the play plane and only turns in it', a.tilted);
+  check(a.stone === 'Stone' && a.brick === 'Bricks' && a.num === 3 && !a.none, 'the "set a tile" block ran when the game started, and tiles can be read by name and number', a);
+  const h0 = await st(p);
+  check(h0.ground && Math.abs(h0.y - 0.5) < 0.06 && h0.size[0] === 0.7 && h0.size[1] === 0.9 && h0.anim === 'Idle' && h0.hp === 3, 'the starter hero stands on the grass with a hitbox smaller than its picture, playing Idle, with 3 health', h0);
+  // run right: the flipbook plays Run, the coin is collected, and the hills scroll slower than the camera
+  const cam0 = await p.evaluate(() => ({ cam: window.game.camera.position.x, hills: window.game.sceneApi().find('Hills').position.x }));
+  await key(p, 'd'); await step(p, 40); const run1 = await st(p);
+  const cam1 = await p.evaluate(() => ({ cam: window.game.camera.position.x, hills: window.game.sceneApi().find('Hills').position.x, coin: window.game.sceneApi().find('Coin')?.alive !== false && !!window.game.sceneApi().find('Coin') }));
+  check(Math.abs(run1.vx - 6) < 0.3 && run1.anim === 'Run' && !run1.flipX && run1.x > 3 && !cam1.coin && run1.score > 0, 'the 2D player runs right at its speed, playing Run, and picks up a coin', { run1, cam1 });
+  const ratio = (cam1.hills - cam0.hills) / (cam1.cam - cam0.cam);
+  check(cam1.cam - cam0.cam > 0.5 && Math.abs(ratio - 0.7) < 0.08, 'parallax: the camera follows the player and far hills move with it at 70% (they look further away)', { cam0, cam1, ratio });
+  await key(p, 'd', false); await key(p, 'a'); await step(p, 20); const left = await st(p); await key(p, 'a', false);
+  check(left.vx < -3 && left.flipX, 'running left turns the sprite around', left);
+  await until(p, (s) => Math.abs(s.vx) < 0.05, 60); // (while it moves, a sprite faces the way it goes)
+  await press(p, 'f'); await step(p, 1); const flipped = await st(p); await press(p, 'g'); await step(p, 1);
+  const under = await p.evaluate(() => window.game.state.under);
+  check(!flipped.flipX && under === 'Grass', 'blocks: "face the other way" turns the hero, "tile at below this object" finds the grass', { flipped: flipped.flipX, under });
+  // the jump: holding it reaches the jump height, a tap is a short hop
+  await step(p, 30); const g0 = await st(p);
+  await down(p, ' '); const held = await until(p, (s) => s.vy <= 0 && !s.ground, 90); await key(p, ' ', false);
+  const land1 = await until(p, (s) => s.ground, 120);
+  await step(p, 10); const g1 = await st(p); await down(p, ' '); await step(p, 3); await key(p, ' ', false); const tap = await until(p, (s) => s.vy <= 0, 60);
+  const holdH = held.y - g0.y, tapH = tap.y - g1.y;
+  check(g0.ground && Math.abs(holdH - 3.2) < 0.4 && land1.frames > 0 && tapH > 0.4 && tapH < holdH * 0.6, 'jumping: holding the button jumps the set height (3.2 m), a quick tap only hops', { holdH, tapH, g0, held, tap });
+  await until(p, (s) => s.ground, 120);
+  check(held.anim === 'Jump' || held.anim === 'Fall', 'the hero plays Jump in the air', held.anim);
+  // coyote time: a jump pressed just after running off a ledge still works, one pressed much later does not
+  const offLedge = async (late) => {
+    await teleport(p, 16.8, 3.6); await step(p, 20); const on = await st(p); await key(p, 'd');
+    const off = await until(p, (s) => !s.ground, 90); await step(p, late); await down(p, ' '); await step(p, 4); const s = await st(p); await key(p, ' ', false); await key(p, 'd', false);
+    await until(p, (s) => s.ground && Math.abs(s.vy) < 0.1, 180); return { on, off, s };
+  };
+  const soon = await offLedge(3), late = await offLedge(14);
+  check(soon.on.ground && Math.abs(soon.on.y - 3.5) < 0.06 && soon.off.frames > 0 && soon.s.vy > 4, 'coyote time: a jump pressed 1/20 s after running off a ledge still jumps', soon);
+  check(late.s.vy < 0, '…but not one pressed a quarter of a second later (no double jump unless it is turned on)', late);
+  // jump buffer: a jump pressed just before landing happens on landing
+  await teleport(p, 4, 3.5); const near = await until(p, (s) => s.y < 0.95 && s.vy < 0, 90); await down(p, ' ');
+  const buffered = await until(p, (s) => s.vy > 4, 12); await key(p, ' ', false); await until(p, (s) => s.ground && Math.abs(s.vy) < 0.1, 180);
+  check(near.frames > 0 && buffered.frames > 0, 'jump buffer: a jump pressed a moment before landing still happens', { near, buffered });
+  // stomping: landing on a slime beats it and bounces; walking into one hurts
+  const pts0 = (await st(p)).score;
+  await p.evaluate(() => { for (const n of ['Slime 1', 'Slime 2']) window.game.entities.find((e) => e.name === n).scripts.find((x) => x._label === 'Patrol')?.onActivate(false); });
+  await step(p, 2); const sx = (await st(p, 'Slime 1')).x; await teleport(p, sx + 0.1, 2.4);
+  let bounce = 0; let slime; for (let i = 0; i < 60; i++) { await step(p, 1); const h = await st(p); bounce = Math.max(bounce, h.vy); slime = await st(p, 'Slime 1'); if (!slime?.alive) break; }
+  const afterStomp = await st(p);
+  check((!slime || !slime.alive) && bounce > 3 && afterStomp.hp === 3 && afterStomp.score >= pts0 + 5, 'jumping on a slime beats it, bounces the hero up and scores, without hurting', { slime, bounce, afterStomp, pts0 });
+  await until(p, (s) => s.ground, 120); const s2x = (await st(p, 'Slime 2')).x; await teleport(p, s2x + 1.6, 0.6); await step(p, 10);
+  await key(p, 'a'); const bumped = await until(p, (s) => s.hp < 3, 60); await key(p, 'a', false);
+  check(bumped.frames > 0 && bumped.hp === 2, 'walking into a slime from the side hurts', bumped);
+  // tiles changed in play: take the shelf away and the crate falls; a new tile is solid at once
+  await p.evaluate(() => { const s = window.game.sceneApi(); for (const x of [-8.5, -7.5, -6.5]) s.setTile(x, 2.5, null); s.setTile(20.5, 0.5, 'Bricks'); });
+  await step(p, 60); const fell = await st(p, 'Shelf crate');
+  await teleport(p, 20.5, 3, 'Bush crate'); await step(p, 60); const onNew = await st(p, 'Bush crate');
+  check(Math.abs(fell.y - 0.5) < 0.06 && Math.abs(onNew.y - 1.5) < 0.06, 'tiles changed while playing: the crate falls when its shelf is removed, and lands on a brick put down', { fell, onNew });
+  const solid = await p.evaluate(() => { const s = window.game.sceneApi(); return [s.solidAt(12.5, 2.5), s.solidAt(8.5, 0.5), s.solidAt(0, 5), s.solidAt(0, -0.5)]; });
+  check(JSON.stringify(solid) === '[true,false,false,true]', 'scene.solidAt finds solid tiles (bricks, grass) and not scenery (a bush) or empty air', solid);
+  let wmin = Infinity, wmax = -Infinity, wy = []; for (let i = 0; i < 8; i++) { await step(p, 30); const w = await st(p, 'Walker'); wmin = Math.min(wmin, w.x); wmax = Math.max(wmax, w.x); wy.push(w.y); }
+  check(wmin > 21.9 && wmax < 28.1 && wmax - wmin > 3 && wy.every((y) => Math.abs(y - 7.5) < 0.1), 'the "turn around at walls and edges" example paces a platform without falling off', { wmin, wmax, wy });
+  await teleport(p, 13, 0.6); await step(p, 20); const sc0 = (await st(p)).score; await down(p, ' '); await step(p, 40); await key(p, ' ', false); await until(p, (s) => s.ground && Math.abs(s.vy) < 0.1, 180);
+  const broke = await p.evaluate(() => ({ tile: window.game.sceneApi().tileNameAt(13, 2.5), next: window.game.sceneApi().tileNameAt(14.5, 2.5), score: window.game.gameApi().score }));
+  check(broke.tile === null && broke.next === 'Bricks' && broke.score === sc0 + 1, 'the "break bricks from below" example breaks the brick the hero jumps into, and only that one', { broke, sc0 });
+  await teleport(p, 27, 0.6); await step(p, 120); const far = await p.evaluate(() => ({ cam: window.game.camera.position.x, hills: window.game.sceneApi().find('Hills').position.x }));
+  check(far.cam > 12 && Math.abs(far.hills - far.cam) <= 4.01, 'repeating background scenery never ends: the hills keep up with the camera a whole repeat at a time', far);
+  await shot(p, '2d-game.png');
+  check(!p.logs.length, '2D game: no errors', p.logs); await p.close();
+
+  // top view: nothing falls, the player walks in eight directions at the same speed, no jump button
+  const top = await page.evaluate(async () => {
+    const B = await import('/src/apps/three/build.js'); const G = await import('/src/apps/three/bundle.js');
+    const s = B.newScene('Top'); s.settings.game2d = { on: true, view: 'top' }; s.objects = s.objects.filter((o) => o.name !== 'Ground');
+    const walls = {}; for (let i = -6; i <= 6; i++) { walls[`${i},6`] = 11; walls[`${i},-7`] = 11; walls[`6,${i}`] = 11; walls[`-7,${i}`] = 11; }
+    s.objects.push(B.newRecord('tilemap', { name: 'Walls', cells: walls }), B.newRecord('sprite', { art: 'hero', name: 'Hero', position: [0.5, 0.5, 0] }), B.newRecord('sprite', { art: 'crate', name: 'Box', position: [-3, 3, 0] }));
+    return G.gameHTML(s, { assets: [], getBlob: async () => null, fontURL: '/vendor/three/helvetiker_regular.typeface.json' });
+  });
+  const q = await open(top); await q.waitForFunction(() => window.game.time.elapsed > 1, null, { timeout: 60000, polling: 50 });
+  const t0 = await st(q); const box0 = await st(q, 'Box');
+  await key(q, 'd'); await key(q, 'w'); await step(q, 30); const diag = await st(q); await key(q, 'd', false); await key(q, 'w', false);
+  const speed = Math.hypot(diag.vx, diag.vy);
+  await key(q, 'w'); await step(q, 150); const wall = await st(q); await key(q, 'w', false); await step(q, 30); const box1 = await st(q, 'Box');
+  check(Math.abs(t0.y - 0.5) < 0.01 && Math.abs(box1.y - box0.y) < 0.01, 'seen from above, nothing falls', { t0, box0, box1 });
+  check(Math.abs(speed - 6) < 0.4 && diag.vx > 3 && diag.vy > 3, 'seen from above, the player walks diagonally at the same speed as straight', { diag, speed });
+  check(Math.abs(wall.y - 5.6) < 0.05, 'a hedge wall stops the player (its hitbox touches the hedge)', wall);
+  check(!q.logs.length, 'top view: no errors', q.logs); await q.close();
+
+  // the starter games: run, collect, fall in the pit and lose a life, reach the flag; walk the garden and gather every gem
+  for (const id of ['platformer2d', 'garden2d']) {
+    const html = await page.evaluate(async (id) => { const T = await import('/src/apps/three/templates.js'); const G = await import('/src/apps/three/bundle.js'); return G.gameHTML(T.GAME_TEMPLATES.find((x) => x.id === id).make(), { assets: [], getBlob: async () => null, fontURL: '/vendor/three/helvetiker_regular.typeface.json' }); }, id);
+    const g = await open(html); await g.waitForFunction(() => window.game.time.elapsed > 1, null, { timeout: 60000, polling: 50 });
+    const info = (pg) => pg.evaluate(() => { const g = window.game; return { score: g.gameApi().score, lives: g.gameApi().lives, ended: g.ended, panel: g.endPanel?.textContent || '' }; });
+    if (id === 'platformer2d') {
+      await key(g, 'd'); await step(g, 50); await key(g, 'd', false); const ran = { ...(await st(g)), ...(await info(g)) };
+      await teleport(g, 11, 1); await step(g, 150); const pit = { ...(await st(g)), ...(await info(g)) };
+      await teleport(g, 62.5, 1.5); await step(g, 20); await key(g, 'd'); await step(g, 60); await key(g, 'd', false); const end = await info(g);
+      check(ran.score > 0 && ran.anim === 'Run', '2D platformer: the hero runs and collects coins', ran);
+      check(pit.lives === 2 && pit.x < -5, '2D platformer: falling into the pit costs a life and starts again', pit);
+      check(end.ended, '2D platformer: reaching the flag ends the level', end);
+    } else {
+      const gems = await g.evaluate(async () => { const g = window.game; const pl = g.sceneApi().player; g.paused = false; for (const e of g.entities.filter((e) => e.alive && /Gem/.test(e.name))) { pl.position.set(e.position.x, e.position.y, 0); pl.body.velocity.set(0, 0, 0); await new Promise((r) => setTimeout(r, 300)); } await new Promise((r) => setTimeout(r, 400)); return { score: g.gameApi().score, ended: g.ended }; });
+      check(gems.score >= 40 && gems.ended, '2D gem garden: gathering every gem wins', gems);
+    }
+    await shot(g, `2d-${id}.png`);
+    check(!g.logs.length, id + ': no errors', g.logs); await g.close();
+  }
+
+  // the editor: AI tools build a 2D level, tiles are painted with undo, and pictures become sprites and tilesets
+  const E2 = (fn, arg) => page.evaluate(fn, arg);
+  await page.keyboard.press('Escape');
+  await E2(async () => { const { shell } = await import('/src/core/shell.js'); window.__en = () => shell.instance('engine'); window.__en().editor.addScene?.(); localStorage.setItem('enterprise.engine.layoutChosen', '1'); });
+  await page.waitForTimeout(400);
+  const ai = (name, a) => E2(async ([n, a]) => { const t = window.__en().aiTools().find((x) => x.name === n); return t ? JSON.parse(JSON.stringify(await t.run(a || {}))) : { error: 'no tool ' + n }; }, [name, a]);
+  const m = await ai('set_2d_mode', { mode: 'side', pixel_art: true });
+  const mode = await E2(() => { const ed = window.__en().editor; return { g2: ed.doc.settings.game2d, is2D: ed.vp.is2D, bg: ed.doc.settings.background }; });
+  check(m.ok && mode.g2?.on && mode.g2.view === 'side' && mode.g2.pixel && mode.is2D && mode.bg, 'AI: set_2d_mode makes the scene a 2D side view (pixel art, a sky colour)', { m, mode });
+  await E2(() => { const ed = window.__en().editor; const gr = ed.doc.objects.find((o) => o.name === 'Ground'); if (gr) ed.removeObject(gr.id); });
+  const p1 = await ai('paint_tiles', { tile: 'Grass', rect: { x: -10, y: -1, width: 20, height: 1 } });
+  const p2 = await ai('paint_tiles', { map: 'Ground', tile: 'dirt', rect: { x: -10, y: -3, width: 20, height: 2 } });
+  const p3 = await ai('paint_tiles', { map: 'Ground', tile: 'none', cells: [[0, -1], [1, -1]] });
+  const bad = await ai('paint_tiles', { tile: 'Lava', cells: [[0, 0]] });
+  const s1 = await ai('add_sprite', { art: 'hero', x: -6 }); const s2 = await ai('add_sprite', { art: 'slime', x: 4, name: 'Blob' }); const s3 = await ai('add_sprite', { art: 'dragon' });
+  check(p1.ok && p1.map === 'Ground' && p1.changed === 20 && p2.ok && p2.tiles === 60 && p3.ok && p3.tiles === 58 && /No tile called Lava/.test(bad.error) && /Grass/.test(bad.error), 'AI: paint_tiles makes a ground tile map, paints rectangles, clears tiles, and lists the tiles when one is unknown', { p1, p2, p3, bad });
+  check(s1.ok && s1.behaviors.includes('player2d') && s1.animations.includes('Run') && Math.abs(s1.position[1] - 0.5) < 1e-6 && s2.name === 'Blob' && s2.behaviors.includes('patrol') && /Starter art/.test(s3.error), 'AI: add_sprite places starter sprites standing on the ground, with their behaviors and animations', { s1, s2, s3 });
+  // the hitbox can be changed in the Inspector
+  const hbx = await E2(async () => {
+    const ed = window.__en().editor; const r = ed.doc.objects.find((o) => o.name === 'Blob'); ed.select(r.id); await new Promise((res) => setTimeout(res, 300));
+    const inp = (t) => [...document.querySelectorAll('.field')].find((f) => f.querySelector('.field-label')?.textContent === t)?.querySelector('input');
+    const w = inp('Hitbox width %'), hh = inp('Hitbox height %'); const before = [w?.value, hh?.value];
+    if (w) { w.value = '50'; w.dispatchEvent(new Event('change')); } await new Promise((res) => setTimeout(res, 200));
+    return { before, after: ed.rec(r.id).sprite.hitbox, built: ed.vp.objects.get(r.id)?.userData.hitbox };
+  });
+  check(hbx.before[0] === '85' && hbx.before[1] === '62' && hbx.after?.[0] === 0.5 && hbx.after[1] === 0.62 && hbx.built?.[0] === 0.5, 'the Inspector shows a sprite’s hitbox and changes it', hbx);
+  // painting by hand: the brush, a box, and undo
+  const tm = await E2(async () => { const ed = window.__en().editor; const r = ed.doc.objects.find((o) => o.name === 'Ground'); ed.select(r.id); ed.tileMode.enter(r.id); await new Promise((res) => setTimeout(res, 200)); const n0 = Object.keys(r.tilemap.cells).length; const T = ed.tileMode; const c = []; for (let x = 3; x < 7; x++) c.push([x, 2]); T.paint(c, 3); const n1 = Object.keys(ed.rec(r.id).tilemap.cells).length; ed.undo(); const n2 = Object.keys(ed.rec(r.id).tilemap.cells).length; ed.redo(); const n3 = Object.keys(ed.rec(r.id).tilemap.cells).length; return { n0, n1, n2, n3, tool: ed.tool?.name, pal: document.querySelectorAll('.tm-pal button').length }; });
+  check(tm.n1 === tm.n0 + 4 && tm.n2 === tm.n0 && tm.n3 === tm.n1 && tm.pal === 12, 'tile painting: four bricks painted, undone and redone; the palette shows all 12 starter tiles', tm);
+  await shot(page, '2d-editor-paint.png');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+  // sprite sheets, frames and GIFs dropped in become animated sprites, and land in the Assets panel's Sprites folder
+  const imp = await E2(async () => {
+    const ed = window.__en().editor; const en = window.__en();
+    const file = (w, h, draw, name) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d')); return new Promise((res) => c.toBlob((b) => res(new File([b], name, { type: 'image/png' })))); };
+    const sheet = await file(6 * 24, 24, (g) => { for (let i = 0; i < 6; i++) { g.fillStyle = '#e44'; g.fillRect(i * 24 + 3, 3 + (i % 2), 18, 17); } }, 'walker.png');
+    await ed.acceptFiles([sheet]); const a = ed.selected;
+    const frames = []; for (const [n, i] of [['knight_run_2.png', 1], ['knight_run_1.png', 0], ['knight_run_3.png', 2], ['knight_idle_1.png', 0], ['knight_idle_2.png', 1]]) frames.push(await file(20, 30, (g) => { g.fillStyle = '#4a4'; g.fillRect(2 + i, 2, 14, 26); }, n));
+    await ed.acceptFiles(frames); const b = ed.selected;
+    // a tiny animated GIF: 3 frames of 8 × 8, 120 ms each (a clear code every 2 pixels keeps the codes 3 bits wide)
+    const W = 8, H = 8; const bytes = []; const push = (...v) => bytes.push(...v); const u16 = (v) => push(v & 255, v >> 8);
+    push(...[...'GIF89a'].map((c) => c.charCodeAt(0))); u16(W); u16(H); push(0x80, 0, 0); push(0, 0, 0, 255, 60, 60);
+    push(0x21, 0xff, 11, ...[...'NETSCAPE2.0'].map((c) => c.charCodeAt(0)), 3, 1, 0, 0, 0);
+    for (let f = 0; f < 3; f++) {
+      push(0x21, 0xf9, 4, 0x09, 12, 0, 0, 0); push(0x2c); u16(0); u16(0); u16(W); u16(H); push(0);
+      const px = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px.push(x >= f * 2 && x < f * 2 + 3 && y > 1 && y < 6 ? 1 : 0);
+      const codes = []; for (let i = 0; i < px.length; i++) { if (i % 2 === 0) codes.push(4); codes.push(px[i]); } codes.push(5);
+      let acc = 0, n = 0; const data = []; for (const c of codes) { acc |= c << n; n += 3; while (n >= 8) { data.push(acc & 255); acc >>= 8; n -= 8; } } if (n) data.push(acc & 255);
+      push(2); for (let i = 0; i < data.length; i += 255) { const part = data.slice(i, i + 255); push(part.length, ...part); } push(0);
+    }
+    push(0x3b);
+    await ed.acceptFiles([new File([new Uint8Array(bytes)], 'blink_walk.gif', { type: 'image/gif' })]); const c = ed.selected;
+    en.assets.refresh(); const items = en.assets.items().filter((x) => x.folder === 'sprites').map((x) => x.name);
+    // using a sprite from the Assets panel makes the same animated sprite again
+    const it = en.assets.items().find((x) => x.folder === 'sprites' && /knight/i.test(x.name)); const n0 = ed.doc.objects.length; const again = await en.assets.use(it.key); const added = ed.doc.objects.length - n0;
+    // a tileset picture goes to Tilesets, and using it makes a tile map that paints with it
+    const ts = await file(64, 32, (g) => { const cols = ['#c33', '#3c3', '#33c', '#cc3', '#3cc', '#c3c', '#999', '#555']; for (let i = 0; i < 8; i++) { g.fillStyle = cols[i]; g.fillRect((i % 4) * 16, Math.floor(i / 4) * 16, 16, 16); } }, 'dungeon_tiles.png');
+    const asset = await en.editor.project.assets.add(ts, { name: 'dungeon_tiles.png', type: 'image', meta: { tileset: true } }); en.assets.refresh();
+    const tsItem = en.assets.items().find((x) => x.key === 'asset:' + asset.id); ed.select(null); const map = await en.assets.use(tsItem.key);
+    await new Promise((r) => setTimeout(r, 300)); if (ed.tool?.name) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const pick = (r) => r && { name: r.name, type: r.type, cols: r.sprite?.cols, rows: r.sprite?.rows, count: r.sprite?.count, anims: (r.anims || []).map((x) => `${x.name}:${x.frames.length}@${x.fps}`) };
+    return { sheet: pick(a), frames: pick(b), gif: pick(c), items, again: pick(again), added, tsFolder: tsItem?.folder, map: map && { type: map.type, cols: map.tilemap?.cols, rows: map.tilemap?.rows, image: map.tilemap?.image === asset.id, px: map.tilemap?.px } };
+  });
+  check(imp.sheet?.type === 'sprite' && imp.sheet.cols === 6 && imp.sheet.anims.length === 1 && imp.sheet.anims[0].startsWith('Animation:6'), 'a dropped sprite sheet is cut into its 6 frames and animated', imp.sheet);
+  check(imp.frames?.type === 'sprite' && imp.frames.anims.some((x) => x.startsWith('Run:3')) && imp.frames.anims.some((x) => x.startsWith('Idle:2')) && /knight/i.test(imp.frames.name), 'separate frame pictures become one sprite, with Run and Idle animations named from the files', imp.frames);
+  check(imp.gif?.type === 'sprite' && imp.gif.cols * imp.gif.rows >= 3 && imp.gif.anims[0]?.startsWith('Animation:3'), 'an animated GIF becomes a sprite with its frames and speed', imp.gif);
+  check(imp.items.length >= 3 && imp.again?.type === 'sprite' && imp.again.anims.length === imp.frames.anims.length && imp.added === 1, 'the Assets panel keeps imported sprites in a Sprites folder, and using one adds the same animated sprite', imp);
+  check(imp.tsFolder === 'tilesets' && imp.map?.type === 'tilemap' && imp.map.cols === 4 && imp.map.rows === 2 && imp.map.image && imp.map.px === 16, 'a tileset goes in the Tilesets folder, and using it makes a tile map cut into its 16-pixel tiles', imp.map);
+  await shot(page, '2d-editor.png');
+  const touch = await E2(async () => { const C = await import('/src/apps/three/controls.js'); const B = await import('/src/apps/three/build.js'); const plan = (view) => { const s = B.newScene('T'); s.settings.game2d = { on: true, view }; s.objects.push(B.newRecord('sprite', { art: 'hero', name: 'Hero' })); return C.touchPlan ? C.touchPlan(s) : null; }; return { side: plan('side'), top: plan('top') }; });
+  const names = (pl) => JSON.stringify(pl || {});
+  check(/jump/i.test(names(touch.side)) && !/jump/i.test(names(touch.top)), 'on phones the 2D side view gets a jump button, the top view does not', touch);
 }
 
 check(!errors.length, 'the editor page had no errors', errors.slice(0, 5));

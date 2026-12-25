@@ -21,6 +21,17 @@ const xyz = (v) => ({ x: v.x, y: v.y, z: v.z });
 const near = (a, b, e = 1e-6) => Math.abs(a.x - b.x) <= e && Math.abs(a.y - b.y) <= e && Math.abs(a.z - b.z) <= e;
 const nearQ = (a, b) => Math.abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) >= 1 - 1e-10;
 const SMALL = 0.6; // bodies smaller than this get continuous collision detection, so fast ones never pass through walls
+// 2D games (a flat world): things move across x and y and turn only around z. Shapes are slices of the flat world, this thick
+// whatever the object looks like, so things on the same layer touch and scenery drawn far behind or in front does not.
+export const FLAT_DEPTH = 0.5; // half the thickness
+const X90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2); // a cylinder's axis (y) turned to face the screen (z)
+const _q3 = new THREE.Quaternion(), _q4 = new THREE.Quaternion(), _q5 = new THREE.Quaternion(), _zAxis = new THREE.Vector3(0, 0, 1);
+/** The turn around z (screen) that a rotation makes, as a rotation of its own: where its x axis points across the screen. */
+function flatTurn(q, out) {
+  _v.set(1, 0, 0).applyQuaternion(q); let a;
+  if (Math.hypot(_v.x, _v.y) > 0.2) a = Math.atan2(_v.y, _v.x); else { _v.set(0, 1, 0).applyQuaternion(q); a = Math.atan2(-_v.x, _v.y); }
+  return out.setFromAxisAngle(_zAxis, a);
+}
 
 export class Body {
   constructor(phys, obj, o = {}) {
@@ -113,8 +124,9 @@ function autoKind(b, parts) {
 
 /* ---------------- The physics world ---------------- */
 export class Physics {
-  constructor({ gravity = -9.81 } = {}) {
+  constructor({ gravity = -9.81, flat = false } = {}) {
     if (!R) throw new Error('Call loadPhysics() before making a physics world.');
+    this.flat = !!flat; // a 2D game: see FLAT_DEPTH
     this.gravity = new THREE.Vector3(0, gravity, 0);
     this.world = new R.World({ x: 0, y: gravity, z: 0 });
     this.world.numSolverIterations = 8; // steadier stacks
@@ -133,6 +145,7 @@ export class Physics {
     const desc = b.type === 'dynamic' ? R.RigidBodyDesc.dynamic() : b.type === 'kinematic' ? R.RigidBodyDesc.kinematicPositionBased() : R.RigidBodyDesc.fixed();
     desc.setTranslation(_v.x, _v.y, _v.z).setRotation({ x: _q.x, y: _q.y, z: _q.z, w: _q.w });
     if (b.type === 'dynamic') { desc.setLinearDamping(b.damping).setAngularDamping(0.25).setGravityScale(b.gravityScale); if (b.upright) desc.lockRotations(); }
+    if (b.type === 'dynamic' && this.flat) { desc.enabledTranslations(true, true, false); if (!b.upright) desc.enabledRotations(false, false, true); }
     b.rb = this.world.createRigidBody(desc);
     b._p.copy(_v); b._q.copy(_q); b._p0.copy(_v); b._q0.copy(_q); b._m0.copy(obj.matrixWorld); b._m1.copy(obj.matrixWorld);
     b._lp.copy(obj.position); b._lq.copy(obj.quaternion); b._ls.copy(obj.scale);
@@ -155,6 +168,7 @@ export class Physics {
     if (kind === 'mesh' && b.type === 'dynamic') kind = 'hull'; // exact shapes cannot fall and spin; a wrapped shape can
     const ws = size.clone().multiply(s); b.size.copy(ws);
     let d = null; let centered = true;
+    if ((this.flat && kind !== 'terrain') || o.userData.rects2d) return this._flatColliders(b, kind, parts, s, _q.clone()); // (tile maps are flat in 3D scenes too)
     if (kind === 'sphere') d = R.ColliderDesc.ball(Math.max(0.01, Math.max(ws.x, ws.y, ws.z) / 2));
     else if (kind === 'capsule') { const r = Math.max(0.01, Math.max(ws.x, ws.z) / 2); d = R.ColliderDesc.capsule(Math.max(0.005, ws.y / 2 - r), r); }
     else if (kind === 'cylinder') d = R.ColliderDesc.cylinder(Math.max(0.005, ws.y / 2), Math.max(0.01, Math.max(ws.x, ws.z) / 2));
@@ -184,13 +198,57 @@ export class Physics {
       d = R.ColliderDesc.cuboid(Math.max(0.005, half.x), Math.max(0.005, half.y), Math.max(0.005, half.z));
     }
     if (centered) d.setTranslation(c.x * s.x, c.y * s.y, c.z * s.z);
-    b.kind = kind;
+    b.kind = kind; this._addCollider(b, d);
+  }
+  _addCollider(b, d, flatPose = null) {
     d.setFriction(b.friction).setRestitution(b.restitution).setRestitutionCombineRule(R.CoefficientCombineRule.Max);
-    if (b.type === 'dynamic') d.setMass(b.mass);
+    if (b.type === 'dynamic') d.setMass(b.mass / Math.max(1, b._nCols || 1));
     if (b.trigger) d.setSensor(true).setActiveCollisionTypes(R.ActiveCollisionTypes.DEFAULT | R.ActiveCollisionTypes.KINEMATIC_FIXED);
     d.setActiveEvents(R.ActiveEvents.COLLISION_EVENTS);
-    const col = this.world.createCollider(d, b.rb); b.colliders.push(col); this.byCollider.set(col.handle, b);
-    b._gripSent = null;
+    const col = this.world.createCollider(d, b.rb); col._flat = flatPose; b.colliders.push(col); this.byCollider.set(col.handle, b);
+    b._gripSent = null; return col;
+  }
+  /**
+   * 2D: shapes that face the screen. Worked out across the screen (x, y) whatever way the object itself is turned (a model that
+   * faces left or right keeps the same shape), FLAT_DEPTH thick. Tile maps give their solid areas as rectangles (userData.rects2d).
+   */
+  _flatColliders(b, kind, parts, s, q) {
+    const qc = this._flatOffset(q, _q3).clone(), inv = qc.clone().invert(), D = FLAT_DEPTH;
+    const box = new THREE.Box3(), p = new THREE.Vector3();
+    for (const { mesh, rel } of parts) { const g = mesh.geometry; if (!g.boundingBox) g.computeBoundingBox(); const bb = g.boundingBox; if (bb.isEmpty()) continue; for (let i = 0; i < 8; i++) box.expandByPoint(p.set(i & 1 ? bb.max.x : bb.min.x, i & 2 ? bb.max.y : bb.min.y, i & 4 ? bb.max.z : bb.min.z).applyMatrix4(rel).multiply(s).applyQuaternion(inv)); }
+    if (box.isEmpty()) box.set(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5));
+    const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3()); c.z = 0;
+    const hb = b.obj.userData.hitbox; // a sprite that bumps with less than its whole picture (its feet stay where they are)
+    if (hb) { c.y -= (size.y / 2) * (1 - hb[1]); size.x *= hb[0]; size.y *= hb[1]; }
+    const hx = Math.max(0.005, size.x / 2), hy = Math.max(0.005, size.y / 2); b.size.copy(size);
+    const rects = b.obj.userData.rects2d; // [[x, y, w, h], …] in the object's own space (unscaled)
+    if (rects) { // a tile map: one box per solid area (none while nothing solid is painted)
+      b._nCols = rects.length; b.kind = 'tiles'; if (!rects.length) { b._nCols = 0; return; }
+      for (const [x, y, w, h] of rects) {
+        const t = new THREE.Vector3((x + w / 2) * s.x, (y + h / 2) * s.y, 0); const d = R.ColliderDesc.cuboid(Math.max(0.005, (w * s.x) / 2), Math.max(0.005, (h * s.y) / 2), D);
+        if (!this.flat) d.setTranslation(t.x, t.y, 0); // a tile map in a 3D scene turns with its object
+        this._addCollider(b, d, { t, r: new THREE.Quaternion() });
+      }
+      b._nCols = 0; this._flatAlign(b, q); return;
+    }
+    let d = null, extra = new THREE.Quaternion();
+    if (kind === 'sphere' || kind === 'cylinder' || kind === 'cone') { d = R.ColliderDesc.cylinder(D, Math.max(0.01, Math.max(hx, hy))); extra = X90.clone(); kind = 'circle'; }
+    else if (kind === 'capsule') { const r = Math.min(hx, hy) * 0.45; d = R.ColliderDesc.roundCuboid(Math.max(0.002, hx - r), Math.max(0.002, hy - r), Math.max(0.002, D - r), r); kind = 'rounded'; } // corners rounded: walkers glide over seams and small steps
+    else if (kind === 'hull' && b.type === 'dynamic' && parts.length) { // the outline across the screen, as deep as the world is
+      const { pts } = pointsOf(parts, s, { limit: 1500 }); const out = new Float32Array(pts.length * 2);
+      for (let i = 0; i < pts.length; i += 3) { p.set(pts[i], pts[i + 1], pts[i + 2]).applyQuaternion(inv); out.set([p.x, p.y, -D, p.x, p.y, D], i * 2); }
+      d = out.length >= 24 ? R.ColliderDesc.convexHull(out) : null; if (d) c.set(0, 0, 0);
+    }
+    if (!d) { d = R.ColliderDesc.cuboid(hx, hy, D); kind = 'box'; }
+    b.kind = kind; this._addCollider(b, d, { t: c.clone(), r: extra }); this._flatAlign(b, q);
+  }
+  /** The turn that takes a body's rotation to its flat (screen-facing) frame. */
+  _flatOffset(q, out) { return out.copy(q).invert().multiply(flatTurn(q, _q5)); }
+  /** 2D: keep a body's shapes facing the screen however its object is turned (and in the same place across the screen). */
+  _flatAlign(b, q) {
+    if (!this.flat || !b.colliders.length) return;
+    const qc = this._flatOffset(q, _q4);
+    for (const col of b.colliders) { const f = col._flat; if (!f) continue; const r = _q2.copy(qc).multiply(f.r); col.setRotationWrtParent({ x: r.x, y: r.y, z: r.z, w: r.w }); const t = _v3.copy(f.t).applyQuaternion(qc); col.setTranslationWrtParent(xyz(t)); }
   }
   // Which way a flat part faces (+1 or -1 along the thin local axis), from its first vertex normal.
   _flatNormal(parts, axis) {
@@ -218,6 +276,7 @@ export class Physics {
     if (type === 'dynamic') {
       for (const c of b.colliders) c.setMass(b.mass);
       b.rb.lockRotations(b.upright, true); b.rb.setGravityScale(b.gravityScale, true); b.rb.setLinearDamping(b.damping); b.rb.setAngularDamping(0.25);
+      if (this.flat) { b.rb.setEnabledTranslations(true, true, false, true); if (!b.upright) b.rb.setEnabledRotations(false, false, true, true); }
       b._p.copy(b.obj.position); b._q.copy(b.obj.quaternion); b.velocity.set(0, 0, 0); b._v.set(0, 0, 0); b.angularVelocity.set(0, 0, 0); b._w.set(0, 0, 0);
       b.rb.enableCcd(b.ccd ?? Math.max(b.size.x, b.size.y, b.size.z) < SMALL); b.rb.wakeUp();
     } else { // it stays exactly where its object is now (and moves with it from here on)
@@ -262,7 +321,7 @@ export class Physics {
     if (b.type === 'dynamic') {
       if (!near(o.scale, b._ls, 1e-5)) { b._ls.copy(o.scale); this._colliders(b); rb.wakeUp(); }
       if (!near(o.position, b._p)) { rb.setTranslation(xyz(o.position), true); b._p.copy(o.position); }
-      if (!nearQ(o.quaternion, b._q)) { rb.setRotation({ x: o.quaternion.x, y: o.quaternion.y, z: o.quaternion.z, w: o.quaternion.w }, true); b._q.copy(o.quaternion); }
+      if (!nearQ(o.quaternion, b._q)) { rb.setRotation({ x: o.quaternion.x, y: o.quaternion.y, z: o.quaternion.z, w: o.quaternion.w }, true); b._q.copy(o.quaternion); if (this.flat) this._flatAlign(b, o.quaternion); }
       if (!near(b.velocity, b._v)) { rb.setLinvel(xyz(b.velocity), true); b._v.copy(b.velocity); }
       if (!near(b.angularVelocity, b._w)) { rb.setAngvel(xyz(b.angularVelocity), true); b._w.copy(b.angularVelocity); }
       if (b.gravityScale !== b._gs) { rb.setGravityScale(b.gravityScale, true); b._gs = b.gravityScale; }
@@ -284,6 +343,7 @@ export class Physics {
     // Something moved a solid object: from now on it pushes things out of its way.
     if (rb.isFixed()) rb.setBodyType(R.RigidBodyType.KinematicPositionBased, true);
     b._p0.copy(b._p); b._q0.copy(b._q); b._m1.decompose(b._p, b._q, _s);
+    if (this.flat && !nearQ(b._q, b._q0)) this._flatAlign(b, b._q);
     b._vPrev.copy(b.velocity); b._wPrev.copy(b.angularVelocity);
     b.velocity.subVectors(b._p, b._p0).multiplyScalar(1 / dt);
     // Turning speed from the change in rotation (axis × angle per second).

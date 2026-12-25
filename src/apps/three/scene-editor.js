@@ -25,6 +25,8 @@ import { fitClips, guessClip, startClip, fileTitle } from './clips.js';
 import { clipFile } from './build.js';
 import { PARTICLE_PRESETS, LOOPING_EFFECTS } from './fx.js';
 import { LOOKS } from './gfx.js';
+import { spriteSections, importSprites, starterItems } from './sprite-editor.js';
+import { createTileMode, tilemapSections, tilesetFromFile } from './tile-mode.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
 const CSS = `
@@ -156,15 +158,20 @@ export function createSceneEditor(ctx, opts = {}) {
   const hint = h('div.se-hint', HINT);
   let tool = null; // Edit mode or Sculpt mode while one is on
   function setTool(t) { tool = t; editBtn.classList.toggle('active', t?.name === 'edit'); sculptBtn.classList.toggle('active', t?.name === 'sculpt'); poseBtn.classList.toggle('active', t?.name === 'pose'); renderRight(); status(); }
-  function setHint(text) { hint.textContent = text || HINT; hint.dataset.custom = text ? '1' : ''; }
-  /** The hint shown when no tool has its own (the camera controls of the chosen editor style). */
-  function setDefaultHint(text) { if (!matchMedia('(pointer: coarse)').matches) HINT = text; if (!hint.dataset.custom) hint.textContent = HINT; }
+  let vpRef = null; // the viewport, once it exists (the hints are made before it)
+  const hint2D = () => (matchMedia('(pointer: coarse)').matches ? 'Drag to pan · Pinch to zoom · Drag an object to move it · Tap to select'
+    : ['unity', 'godot'].includes(vpRef?.nav?.scheme) ? 'Middle- or right-drag to pan · Scroll to zoom · Drag an object to move it · Drag on empty space to select' : 'Drag to pan · Scroll to zoom · Drag an object to move it · Click to select');
+  const baseHint = () => (vpRef?.is2D ? hint2D() : HINT);
+  function setHint(text) { hint.textContent = text || baseHint(); hint.dataset.custom = text ? '1' : ''; }
+  /** The hint shown when no tool has its own (the camera controls of the chosen editor style, or the 2D view's). */
+  function setDefaultHint(text) { if (text && !matchMedia('(pointer: coarse)').matches) HINT = text; if (!hint.dataset.custom) hint.textContent = baseHint(); }
   /** Move, rotate or scale with the gizmo (W, E, R). Also leaves the select and view tools of some editor styles. */
   function setMode(m) { modeSeg.set(m); vp.navTool = null; vp.setMode(m); opts.onMode?.(m); }
+  const viewsBtn = button({ icon: 'camera', title: 'Views', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, ['perspective', 'front', 'back', 'left', 'right', 'top'].map((v) => ({ label: v[0].toUpperCase() + v.slice(1), onClick: () => vp.view(v) }))) });
   const overlay = h('div.se-overlay',
     iconBtn('focus', 'Frame selection (F)', () => vp.frame(selId), { size: 'sm' }),
     button({ icon: 'grid-3x3', title: 'Show grid (G)', size: 'sm', active: true, onClick: (e) => { vp.setGrid(!vp.showGrid); e.currentTarget.classList.toggle('active', vp.showGrid); } }),
-    button({ icon: 'camera', title: 'Views', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, ['perspective', 'front', 'back', 'left', 'right', 'top'].map((v) => ({ label: v[0].toUpperCase() + v.slice(1), onClick: () => vp.view(v) }))) }));
+    viewsBtn);
   view.append(overlay, hint);
   const center = h('div.se-center', toolbar, view); let split = null;
   if (opts.bottom) { split = h('div.se-split'); center.append(split, opts.bottom); dragResize(split, opts.bottom); }
@@ -181,6 +188,8 @@ export function createSceneEditor(ctx, opts = {}) {
     getAssetURL: (id) => project.assets.url(id),
     onModelLoaded: (id) => { if (id === selId && !tool && rightTab === 'object' && !right.contains(document.activeElement)) renderRight(); }, // its animation clips are known now
     onClipStop: (id) => { if (id === selId) renderRight(); },
+    canDrag: (id) => { const r = rec(id); return !!r && !r.locked && r.visible !== false; }, // 2D: drag things straight across the view
+    on2D: (on) => { setDefaultHint(); viewsBtn.style.display = on ? 'none' : ''; },
     onSelect: (id, e) => {
       if (e?.button === 2) { if (id && !selIds().includes(id)) select(id); return; } // right-click keeps a selection it is part of
       if (e && (e.shiftKey || mod(e))) { if (id) toggleSel(id); return; }
@@ -194,7 +203,7 @@ export function createSceneEditor(ctx, opts = {}) {
     onLookEnd: () => afterDrag(),
     onContext: (e, id) => { if (id) contextMenu(e, objectMenu(rec(selId) || rec(id))); else contextMenu(e, [...addMenu(), '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }]); },
   });
-  vp.renderer.domElement.addEventListener('dragover', (e) => e.preventDefault());
+  vpRef = vp; vp.renderer.domElement.addEventListener('dragover', (e) => e.preventDefault());
   // Camera controls in the style of other editors (Enterprise Engine's layouts); 3D keeps the usual ones.
   const nav = attachNav(vp, {
     selectable: (id) => { const r = rec(id); return !!r && r.visible !== false && !r.locked && !['hemisphere', 'ambient'].includes(r.light?.kind); }, // sky and ambient light shine everywhere: pick them in the list
@@ -387,8 +396,13 @@ export function createSceneEditor(ctx, opts = {}) {
   }
   function addObject(r, { select: sel = true, at, ground = true } = {}) {
     edit('Add ' + (r.name || 'object'), () => {
-      if (at) r.position = [round(at.x), r.position[1], round(at.z)];
-      if (ground && r.type === 'mesh' && r.position[1] === 0 && !r.parent) r.position[1] = round(vp.restingY(r));
+      if (vp.is2D && !r.parent && r.type !== 'light') { // 2D: where it was dropped, or in the middle of the view standing on what is below
+        const c = at || vp.orbit.target; let y = c.y;
+        if (!at && ground) { const half = vp.restingY(r), viewHalf = (vp.camera.top - vp.camera.bottom) / 2 / vp.camera.zoom; const top = vp.surfaceBelow(c.x, c.y + viewHalf * 0.5); if (top != null && top > c.y - viewHalf) y = top + half; }
+        r.position = [round(c.x), round(y), round(r.position[2] && r.type !== 'mesh' ? r.position[2] : 0)];
+      }
+      else if (at) r.position = [round(at.x), r.position[1], round(at.z)];
+      if (ground && !vp.is2D && r.type === 'mesh' && r.position[1] === 0 && !r.parent) r.position[1] = round(vp.restingY(r));
       r.name = uniqueName(r.name || 'Object'); doc.objects.push(r);
     });
     if (sel) select(r.id); return r;
@@ -430,7 +444,9 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Add menu ---------- */
   function addMenu() {
     const prim = (k) => ({ label: PRIMITIVES[k].label, icon: PRIMITIVES[k].icon, onClick: () => addObject(newRecord(k, mode === 'engine' ? { physics: { body: 'auto' } } : {})) });
-    return [{ header: 'Shapes' }, ...['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'roundedBox', 'icosahedron', 'torusKnot', 'teapot', 'plane'].map(prim),
+    const sprites = mode === 'engine' ? [{ label: '2D sprite', icon: 'image', submenu: [{ label: 'From a picture or sprite sheet…', icon: 'upload', onClick: pickSpriteFiles }, { header: 'Starter art' }, ...starterItems((k) => addSprite(k))] },
+      { label: 'Tile map', icon: 'grid-2x2', submenu: [{ label: 'Starter tiles (grass, stone, bricks…)', icon: 'grid-2x2', onClick: () => addTilemap() }, { label: 'From a tileset picture…', icon: 'upload', onClick: pickTileset }] }] : [];
+    return [...(vp.is2D ? [{ header: '2D' }, ...sprites] : []), { header: 'Shapes' }, ...['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'roundedBox', 'icosahedron', 'torusKnot', 'teapot', 'plane'].map(prim),
       { label: 'Text & landscape', icon: 'type', submenu: [prim('text'), prim('terrain')] },
       { label: 'Lights', icon: 'lightbulb', submenu: [{ label: 'Sun', icon: 'sun', onClick: () => addObject(newRecord('sun')) }, { label: 'Light bulb', icon: 'lightbulb', onClick: () => addObject(newRecord('point')) }, { label: 'Spotlight', icon: 'flashlight', onClick: () => addObject(newRecord('spot')) }, { label: 'Sky light', icon: 'cloud-sun', onClick: () => addObject(newRecord('hemisphere')) }] },
       { label: 'Effects & water', icon: 'sparkles', submenu: [...LOOPING_EFFECTS.map((k) => ({ label: PARTICLE_PRESETS[k].label, icon: PARTICLE_PRESETS[k].icon, onClick: () => addObject(newRecord(k), { ground: false }) })), '-',
@@ -439,9 +455,38 @@ export function createSceneEditor(ctx, opts = {}) {
         ...['child', 'cartoon', 'tall', 'strong'].map((b) => ({ label: CHAR_BODIES[b].label, icon: b === 'child' ? 'baby' : 'user-round', onClick: () => addCharacter('person', b) }))] },
       { label: 'Camera', icon: 'camera', onClick: () => { const c = newRecord('camera'); const cs = vp.cameraState(); c.position = cs.position; const lk = new THREE.Object3D(); lk.position.fromArray(cs.position); lk.lookAt(new THREE.Vector3().fromArray(cs.target)); c.rotation = [lk.rotation.x, lk.rotation.y, lk.rotation.z].map((v) => round(v / DEG)); addObject(c, { ground: false }); } },
       { label: 'Empty group', icon: 'boxes', onClick: () => addObject(newRecord('empty'), { ground: false }) },
+      ...(vp.is2D ? [] : sprites),
       '-', { label: 'Generate', icon: 'wand-sparkles', submenu: GENERATORS.map((g) => ({ label: g.name, icon: g.icon, onClick: () => runGenerator(g) })) },
       { label: 'Import 3D model…', icon: 'upload', onClick: importModelFile },
       { label: 'From media library', icon: 'folder-open', submenu: () => { const list = project.assets.list().filter((a) => a.type === 'model' || a.type === 'image'); return list.length ? list.map((a) => ({ label: a.name, icon: a.type === 'model' ? 'box' : 'image', onClick: () => (a.type === 'model' ? addModel(a) : addImagePlane(a)) })) : [{ label: 'No models or images yet', disabled: true }]; } }];
+  }
+  /** A sprite of the starter art (or made from pictures: { name, sprite, anims, play }). */
+  function addSprite(art, made = null) {
+    const r = newRecord('sprite', made ? { name: made.name, sprite: made.sprite, anims: made.anims, play: made.play } : { art });
+    return addObject(r, { ground: !r.sprite.parallax && r.sprite.parallax !== 0 });
+  }
+  /** A tile map on the play layer, lined up with the grid, ready to paint. */
+  function addTilemap(o = {}) {
+    const r = newRecord('tilemap', o); r.name = uniqueName(o.name ? o.name : 'Tiles'); r.position = [0, 0, o.z || 0];
+    edit('Add tile map', () => { doc.objects.push(r); }); select(r.id); if (o.paint !== false) setTimeout(() => tileMode.enter(r.id), 0); return r;
+  }
+  function pickTileset() {
+    const inp = h('input', { type: 'file', accept: 'image/*' });
+    inp.onchange = async () => { const f = inp.files[0]; if (!f) return; try { const made = await tilesetFromFile(f, project); addTilemap(made); toast(`Cut into ${made.cols} × ${made.rows} tiles. The tile size can be changed on the right.`, { ms: 3800 }); } catch (err) { toast(err.message || 'That picture could not be read', { kind: 'error' }); } };
+    inp.click();
+  }
+  function pickSpriteFiles() {
+    const inp = h('input', { type: 'file', accept: 'image/*', multiple: true });
+    inp.onchange = async () => { const files = [...inp.files]; if (!files.length) return; await addSpriteFiles(files); };
+    inp.click();
+  }
+  /** Pictures into sprites: a sheet is sliced into frames, several pictures of one size become one animated sprite, a GIF brings its frames. */
+  async function addSpriteFiles(files) {
+    let made = [];
+    try { made = await importSprites(files, { project, ppm: doc.settings?.game2d?.ppm }); } catch (err) { toast(err.message || 'Those pictures could not be read', { kind: 'error' }); return false; }
+    let last = null; for (const m of made) last = addSprite(null, m);
+    if (last) { const r = rec(last.id || last); const n = r?.anims?.length; toast(n ? `Made a sprite with ${n} animation${n === 1 ? '' : 's'}${r.anims.length ? ` (${r.anims.map((a) => a.name).join(', ')})` : ''}. Slice… on the right adjusts its frames.` : 'Made a sprite. Slice… on the right splits a sprite sheet into frames.', { ms: 4200 }); }
+    return made.length > 0;
   }
   function addCharacter(style = 'person', body = 'adult', o = {}) {
     const r = newRecord('character', { style, body, ...o, ...(mode === 'engine' ? { physics: { body: 'auto' } } : {}) });
@@ -500,7 +545,7 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Outliner ---------- */
-  const typeIcon = (r) => r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'group' ? 'boxes' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
+  const typeIcon = (r) => r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'sprite' ? (r.anims?.length ? 'film' : 'image') : r.type === 'tilemap' ? 'grid-2x2' : r.type === 'group' ? 'boxes' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
   function renderTree() {
     clear(tree); if (!doc) return;
     const kids = new Map(); for (const o of doc.objects) { const p = o.parent && rec(o.parent) ? o.parent : null; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(o); }
@@ -534,6 +579,7 @@ export function createSceneEditor(ctx, opts = {}) {
       r.type === 'character' ? { label: 'Ready-made pose', icon: 'sparkles', submenu: Object.entries(POSES).map(([k, p]) => ({ label: p.label, icon: p.icon, checked: r.posePreset === k, onClick: () => edit('Pose: ' + p.label, () => { r.pose = presetPose(r.character, k); r.posePreset = k; }) })) } : null,
       r.type === 'character' ? '-' : null,
       r.type === 'mesh' ? { label: 'Sculpt', icon: 'brush', onClick: () => sculptMode.enter(r.id) } : null,
+      r.type === 'tilemap' ? { label: 'Paint tiles', icon: 'paintbrush', onClick: () => tileMode.enter(r.id) } : null,
       r.type === 'mesh' && r.modifiers?.length ? { label: 'Apply modifiers', icon: 'check', title: 'Make the modifiers part of the shape', onClick: () => applyMods(r, r.modifiers.length - 1) } : null,
       r.type === 'mesh' ? '-' : null,
       { label: 'Rename…', icon: 'pencil', onClick: () => rename(r) }, { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(r.id) }, { label: 'Focus', icon: 'focus', shortcut: 'F', onClick: () => vp.frame(r.id) },
@@ -580,7 +626,7 @@ export function createSceneEditor(ctx, opts = {}) {
   function objectSections(r) {
     const out = [];
     const nameIn = textInput({ value: r.name, onChange: (v) => v.trim() && edit('Rename', () => { r.name = v.trim(); }, { soft: true }) });
-    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? (r.geometry?.kind === 'mesh' ? 'Editable shape' : PRIMITIVES[r.geometry?.kind]?.label || 'Shape') : r.type[0].toUpperCase() + r.type.slice(1))), nameIn,
+    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? (r.geometry?.kind === 'mesh' ? 'Editable shape' : PRIMITIVES[r.geometry?.kind]?.label || 'Shape') : ({ tilemap: 'Tile map' }[r.type] || r.type[0].toUpperCase() + r.type.slice(1)))), nameIn,
       h('div.row', iconBtn('copy', 'Duplicate', () => duplicate(r.id), { size: 'sm' }), iconBtn('focus', 'Focus', () => vp.frame(r.id), { size: 'sm' }), iconBtn('arrow-down', 'Drop to ground', () => dropToGround(r.id), { size: 'sm' }), h('div.spacer'), iconBtn('trash-2', 'Delete', () => removeObject(r.id), { size: 'sm' }))));
     const P = vecRow('Position', r, 'position', 0.1), R = vecRow('Rotation', r, 'rotation', 5, 1), Sc = vecRow('Scale', r, 'scale', 0.1);
     xyzInputs = { position: P.ins, rotation: R.ins, scale: Sc.ins };
@@ -595,6 +641,8 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'particles') out.push(particlesSection(r));
     if (r.type === 'camera') out.push(sec('Camera', field([keyBtn(r, 'fov'), 'Field of view'], num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera = { ...r.camera, fov: v }; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), h('div.row.wrap', button({ label: 'Match the editor view', icon: 'camera', size: 'sm', title: 'Move this camera to the view you see (saves a key at the playhead)', onClick: () => { tl.pause(); cameraToView(r); } }), button({ label: vp.lookThrough === r.id ? 'Stop looking through' : 'Look through', icon: 'scan-eye', size: 'sm', variant: 'ghost', onClick: () => { if (vp.lookThrough === r.id) toggleLookThrough(false); else { if (activeCamera() !== r.id) setActiveCamera(r.id); toggleLookThrough(true); } renderRight(); } }))));
     if (r.type === 'model') out.push(...modelSections(r));
+    if (r.type === 'sprite') out.push(...spriteSections(r, { edit, sec, project, vp, scene: doc }));
+    if (r.type === 'tilemap') out.push(...tilemapSections(r, { edit, sec, project, tileMode }));
     out.push(animSection(r));
     if (r.type === 'mesh' || r.type === 'model' || r.type === 'character') out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
     out.push(...(opts.objectSections?.(r, { edit, sec, rec, refresh }) || []));
@@ -840,7 +888,7 @@ export function createSceneEditor(ctx, opts = {}) {
       ENV_PRESETS[s.env || 'studio'].sky && !s.background
         ? slider({ label: 'Haze', min: 0, max: 1, step: 0.05, value: s.fog != null ? Math.min(1, s.fog / 0.012) : s.haze ?? (ENV_PRESETS[s.env].fog != null ? Math.min(1, ENV_PRESETS[s.env].fog / 0.012) : AUTO_HAZE), onChange: (v) => set({ haze: v, fog: undefined }, 'Haze') }).el // far-off things fade into the sky
         : slider({ label: 'Fog', min: 0, max: 0.08, step: 0.002, value: s.fog ?? ENV_PRESETS[s.env || 'studio'].fog ?? 0, onChange: (v) => set({ fog: v || undefined }) }).el,
-      field('Colors', selectInput({ options: Object.entries(TONE_MAPPINGS).map(([k, t]) => ({ value: k, label: t.label })), value: TONE_MAPPINGS[s.toneMapping] ? s.toneMapping : 'filmic', title: 'How bright light turns into screen colors', onChange: (v) => set({ toneMapping: v === 'filmic' ? undefined : v }, 'Colors') })),
+      field('Colors', selectInput({ options: Object.entries(TONE_MAPPINGS).map(([k, t]) => ({ value: k, label: t.label })), value: TONE_MAPPINGS[s.toneMapping] ? s.toneMapping : s.game2d?.on ? 'none' : 'filmic', title: 'How bright light turns into screen colors', onChange: (v) => set({ toneMapping: v === (s.game2d?.on ? 'none' : 'filmic') ? undefined : v }, 'Colors') })),
       ...timeOfDayFields(s, set),
       h('label.row.small', toggle({ value: s.shadows !== false, onChange: (v) => set({ shadows: v }) }), 'Shadows'))];
     out.push(...(opts.sceneSections?.(doc, { edit, sec, set }) || []));
@@ -851,6 +899,7 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Files, export ---------- */
   async function acceptFiles(files) {
     let used = false;
+    if (mode === 'engine' && vp.is2D) { const pics = [...files].filter((f) => f.type.startsWith('image/')); if (pics.length) { used = await addSpriteFiles(pics); files = [...files].filter((f) => !pics.includes(f)); } } // 2D: pictures become sprites
     for (const f of files) {
       const type = isModelFile(f) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') ? 'audio' : null; if (!type) continue;
       const a = type === 'model' ? await addModelFile(f) : await project.assets.add(f, { type }); used = true; if (!a) continue;
@@ -930,7 +979,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (e.defaultPrevented || (tool && tool.key?.(e))) return; // a suite shortcut already handled it (e.g. Ctrl+Shift+I)
     if ((!tool || tool.timelineKeys) && tl?.active && tl.key(e)) return; // Space plays, arrows step, K keys (also while posing)
     const k = e.key.toLowerCase();
-    if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); const t = rec(selId)?.type; if (t === 'mesh') editMode.enter(selId); else if (t === 'character') poseMode.enter(selId); else toast('Select a shape (to edit it point by point) or a character (to pose it), then press Tab.', { ms: 2400 }); return; }
+    if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); const t = rec(selId)?.type; if (t === 'mesh') editMode.enter(selId); else if (t === 'character') poseMode.enter(selId); else if (t === 'tilemap') tileMode.enter(selId); else toast('Select a shape (to edit it point by point) or a character (to pose it), then press Tab.', { ms: 2400 }); return; }
     if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(topSelected()); }
     else if (mod(e) && k === 'a' && !e.shiftKey) { e.preventDefault(); selectAll(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); removeSelected(); }
@@ -1074,7 +1123,7 @@ export function createSceneEditor(ctx, opts = {}) {
           if (a.timeOfDay != null) { if (+a.timeOfDay < 0) delete s.timeOfDay; else { s.timeOfDay = clamp(+a.timeOfDay, 0, 24); if (!ENV_PRESETS[s.env]?.sky) s.env = 'daylight'; delete s.background; } }
           if (a.dayMinutes != null) s.dayMinutes = clamp(+a.dayMinutes, 0, 600) || undefined; if (LOOKS[a.look]) s.look = a.look === 'natural' ? undefined : a.look; if (a.quality) s.quality = ['low', 'medium', 'high', 'ultra'].includes(a.quality) ? a.quality : undefined;
           if (a.haze != null && isFinite(+a.haze)) { s.haze = clamp(+a.haze, 0, 1); delete s.fog; }
-          if (a.colors != null) s.toneMapping = TONE_MAPPINGS[a.colors] && a.colors !== 'filmic' ? a.colors : undefined;
+          if (a.colors != null) s.toneMapping = TONE_MAPPINGS[a.colors] && a.colors !== (s.game2d?.on ? 'none' : 'filmic') ? a.colors : undefined;
           if (mode === 'engine') {
             if (a.sun_rays != null) s.sunRays = a.sun_rays ? undefined : false;
             if (a.background_blur != null) s.dof = a.background_blur ? true : undefined;
@@ -1112,7 +1161,7 @@ export function createSceneEditor(ctx, opts = {}) {
     setTool, hint: setHint, setDefaultHint, setMode, setSnap, setLocal, topSelected, get localSpace() { return localSpace; }, dropToGround, nav, refreshPanel: () => renderRight(),
     // The pieces of the editor, so Enterprise Engine can arrange them like other editors
     parts: { el, left, leftHead, leftTitle, leftAdd, tree, center, toolbar, toolbarRight, view, overlay, hint, right, split, bottom: opts.bottom || null },
-    tb: { sceneBtn, undoBtn, redoBtn, addBtn, modeSeg, snapBtn, editBtn, sculptBtn, poseBtn }, get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, get poseMode() { return poseMode; }, view, addCharacter,
+    tb: { sceneBtn, undoBtn, redoBtn, addBtn, modeSeg, snapBtn, editBtn, sculptBtn, poseBtn }, get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, get poseMode() { return poseMode; }, view, addCharacter, addSprite, addSpriteFiles, addTilemap, get tileMode() { return tileMode; }, project,
     // animation
     get timeline() { return tl; }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
     cameraFromView, toggleLookThrough: () => toggleLookThrough(), get lookThrough() { return vp.lookThrough; }, activeCamera, setActiveCamera, frame: (id) => vp.frame(id),
@@ -1121,6 +1170,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const editMode = createEditMode(E);
   const poseMode = createPoseMode(E);
   const sculptMode = createSculptMode(E);
+  const tileMode = createTileMode(E);
   tl = createTimeline(E, { embedded: !!opts.bottom });
   if (!opts.bottom) center.append(tl.el);
   return E;

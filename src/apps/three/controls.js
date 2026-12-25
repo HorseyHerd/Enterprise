@@ -40,11 +40,13 @@ export function touchPlan(doc, actions = null) {
   const act = (id) => actions?.find((a) => a.id === id);
   const posOf = (id, fallback) => { const p = act(id)?.pad?.find((b) => FACE.includes(b)); return p || fallback; };
   const mk = (id, label, o = {}) => ({ ...o, id, keys: act(id)?.keys || o.keys || [], label: (act(id) && (!act(id).builtIn || act(id).renamed) ? act(id).label : null) || label, pos: posOf(id, o.pos) });
-  const buttons = [];
-  if (types.has('player')) buttons.push(mk('jump', 'Jump', { keys: ['space'], pos: 'a' }));
+  const buttons = []; const flat = doc.settings?.game2d?.on, top = flat && doc.settings.game2d.view === 'top';
+  if (flat && (types.has('player') || types.has('topdown'))) types.add('player2d'); // a 3D player in a 2D game plays as a 2D one
+  if (types.has('player') && !flat) buttons.push(mk('jump', 'Jump', { keys: ['space'], pos: 'a' }));
+  if (types.has('player2d') && !top) buttons.push(mk('jump', 'Jump', { keys: ['space'], pos: 'a' }));
   if (types.has('car')) buttons.push(mk('jump', 'Brake', { keys: ['space'], pos: 'a' }));
   if (types.has('shooter')) buttons.push(mk('shoot', 'Shoot', { keys: ['f'], pos: 'x' }));
-  if (types.has('player')) buttons.push(mk('run', 'Run', { keys: ['shift'], small: true, toggle: true, pos: 'b' }));
+  if (types.has('player') || types.has('player2d')) buttons.push(mk('run', 'Run', { keys: ['shift'], small: true, toggle: true, pos: 'b' }));
   if (types.has('car')) buttons.push(mk('reset', 'Flip', { keys: ['r'], small: true, pos: 'y' }));
   for (const a of actions || []) { // actions a game turned on for touch, and its own actions
     if (a.hidden || a.id === 'menu') continue;
@@ -55,7 +57,7 @@ export function touchPlan(doc, actions = null) {
   const seen = new Set(); const out = buttons.filter((b) => !seen.has(b.id) && seen.add(b.id));
   const taken = new Set(); for (const b of out) { if (b.pos && taken.has(b.pos)) b.pos = null; if (b.pos) taken.add(b.pos); }
   for (const b of out) if (!b.pos) { const free = ['a', 'x', 'b', 'y'].find((p) => !taken.has(p)); if (free && !b.small) { b.pos = free; taken.add(free); } }
-  return { move: types.has('player') || types.has('topdown') || types.has('car'), buttons: out };
+  return { move: types.has('player') || types.has('topdown') || types.has('player2d') || types.has('car'), buttons: out };
 }
 
 const capture = (el, id) => { try { el.setPointerCapture(id); } catch { /* the finger already left */ } };

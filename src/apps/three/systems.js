@@ -43,7 +43,7 @@ export const GAME_BEHAVIORS = {
 
 /** How the Add behavior menu groups every behavior. */
 export const BEHAVIOR_GROUPS = [
-  { label: 'Players', types: ['player', 'topdown', 'car', 'health', 'shooter'] },
+  { label: 'Players', types: ['player', 'topdown', 'player2d', 'car', 'health', 'shooter'] },
   { label: 'Goals & pickups', types: ['collectible', 'goal', 'checkpoint', 'key', 'powerup'] },
   { label: 'Enemies & dangers', types: ['enemy', 'hazard', 'chase'] },
   { label: 'Doors, switches & teleporters', types: ['door', 'switch', 'teleporter'] },
@@ -53,7 +53,7 @@ export const BEHAVIOR_GROUPS = [
   { label: 'Other', types: ['spawner', 'lifetime', 'clickable', 'music'] },
 ];
 
-export const isPlayer = (o) => !!o && (o.has('player') || (o.rec.behaviors || []).some((x) => x.type === 'player' || x.type === 'topdown' || x.type === 'car'));
+export const isPlayer = (o) => !!o && (o.has('player') || (o.rec.behaviors || []).some((x) => x.type === 'player' || x.type === 'topdown' || x.type === 'player2d' || x.type === 'car'));
 const now = (g) => g.time.elapsed;
 const _box = new THREE.Box3(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
@@ -435,7 +435,7 @@ export function makeGameBehavior(g, self, b, p) {
       const touchPlayer = (pl, info) => {
         if (hurtCool > 0 || g.ended) return;
         const h = self.body?.size?.y || 1;
-        if (p.stomp && pl.position.y > self.position.y + h * 0.35 && (!info || info.normal.y < -0.3)) { // jumped on it
+        if (p.stomp && !(g.is2D && g.view2D === 'top') && pl.position.y > self.position.y + h * 0.35 && (!info || info.normal.y < -0.3)) { // jumped on it (seen from above, nothing is on top)
           pl.body && (pl.body.velocity.y = 7); g.audio.sfx('jump'); hurtCool = 0.3; damage(g, self, 1, pl); return;
         }
         hurtCool = 0.6; hurtPlayer(g, pl, +p.damage || 1, self, 'Caught!');
@@ -447,7 +447,7 @@ export function makeGameBehavior(g, self, b, p) {
           hurtCool -= dt;
           const pl = g.sceneApi().player; if (!pl || pl === self) return;
           const d = self.distanceTo(pl);
-          if (d < p.range && d > 0.6) { const dir = self.directionTo(pl); self.move(dir.x, dir.z, p.speed); self.face(pl, dt * 8); } else self.move(0, 0, 0);
+          if (d < p.range && d > 0.6) { const dir = self.directionTo(pl); self.move(dir.x, g.is2D ? (g.view2D === 'top' ? dir.y : 0) : dir.z, p.speed); self.face(pl, dt * 8); } else self.move(0, 0, 0);
           if (hurtCool <= 0 && d < 3 && (pl._invUntil || 0) <= now(g) && g.physics.touching(self.body, pl.body)) touchPlayer(pl, null);
         },
         onCollision(other, info) { if (isPlayer(other)) touchPlayer(other, info); },
@@ -455,7 +455,7 @@ export function makeGameBehavior(g, self, b, p) {
     }
     case 'powerup': return {
       _label: 'Power-up',
-      update(dt) { self.rotation.y += dt * 2; },
+      update(dt) { if (g.is2D) { self._bobT = (self._bobT || 0) + dt; self.position.y += (Math.sin(self._bobT * 3) - Math.sin((self._bobT - dt) * 3)) * 0.08; } else self.rotation.y += dt * 2; }, // 2D: floats (a picture turning edge-on would vanish)
       onTrigger(other) { if (!isPlayer(other) || self._got) return; self._got = true; applyPowerup(g, other, p); g.audio.sfx('powerup'); g.burst('stars', self.position, { count: 18 }); self.destroy(); },
       onCollision(other) { this.onTrigger(other); },
     };

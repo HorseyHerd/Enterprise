@@ -31,7 +31,7 @@ function inBox(s, m) {
   return ix * iy >= 0.5 * Math.max(1, w) * Math.max(1, hh);
 }
 export function attachNav(vp, opts = {}) {
-  const cam = vp.camera, orbit = vp.orbit, canvas = vp.renderer.domElement, box = vp.container;
+  let cam = vp.camera; const orbit = vp.orbit, canvas = vp.renderer.domElement, box = vp.container; // cam: the 3D or the 2D camera, whichever the view uses
   let scheme = 'enterprise', drag = null, level = 4, raf = 0, last = 0, speedTip = null, speedTimer = 0;
   const held = new Set();
   const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), sph = new THREE.Spherical();
@@ -53,11 +53,12 @@ export function attachNav(vp, opts = {}) {
   }
   function panBy(dx, dy) { // slide the camera so the scene follows the pointer
     const dist = cam.position.distanceTo(orbit.target);
-    const perPx = (2 * dist * Math.tan((cam.fov * Math.PI) / 360)) / Math.max(1, box.clientHeight);
+    const perPx = cam.isOrthographicCamera ? (cam.top - cam.bottom) / cam.zoom / Math.max(1, box.clientHeight) : (2 * dist * Math.tan((cam.fov * Math.PI) / 360)) / Math.max(1, box.clientHeight);
     cam.updateMatrix(); v1.setFromMatrixColumn(cam.matrix, 0).multiplyScalar(-dx * perPx); v2.setFromMatrixColumn(cam.matrix, 1).multiplyScalar(dy * perPx);
     v1.add(v2); cam.position.add(v1); orbit.target.add(v1); changed();
   }
   function dollyBy(amount) { // closer (positive) or farther from the point it looks at
+    if (cam.isOrthographicCamera) { cam.zoom = clamp(cam.zoom * Math.exp(amount), 0.02, 60); cam.updateProjectionMatrix(); changed(); return; } // 2D: zoom in and out
     v1.subVectors(cam.position, orbit.target); const len = v1.length();
     v1.setLength(clamp(len * Math.exp(-amount), 0.05, 1500)); cam.position.copy(orbit.target).add(v1); changed();
   }
@@ -94,6 +95,10 @@ export function attachNav(vp, opts = {}) {
   /* ---------- Presses ---------- */
   function startMode(e) {
     const b = e.button, alt = e.altKey, ctrl = e.ctrlKey || e.metaKey, shift = e.shiftKey, tool = !!vp.tool;
+    if (vp.is2D) { // a flat world: every camera move pans, Alt+right-drag zooms, and a drag on empty space selects with a box
+      if (b === 0) return alt || vp.navTool === 'hand' ? 'pan' : tool ? null : 'pick';
+      return b === 2 && alt ? 'dolly' : 'pan';
+    }
     if (scheme === 'unity') {
       if (b === 0) return alt ? 'orbit' : vp.navTool === 'hand' ? 'pan' : tool ? null : 'pick';
       if (b === 1) return 'pan';
@@ -111,6 +116,7 @@ export function attachNav(vp, opts = {}) {
   }
   function down(e) {
     if (scheme === 'enterprise' || e.pointerType !== 'mouse' || drag) return false;
+    cam = vp.camera;
     if (e.button === 0 && !e.altKey && vp.gizmo.enabled && vp.gizmo.object && vp.gizmo.axis) return false; // a gizmo handle moves the object
     const mode = startMode(e); if (!mode) return false;
     drag = { id: e.pointerId, button: e.button, mode, x: e.clientX, y: e.clientY, dist: 0, moved: false, started: false, marquee: null, locked: false };
@@ -127,7 +133,7 @@ export function attachNav(vp, opts = {}) {
     drag.dist += Math.abs(dx) + Math.abs(dy);
     if (!drag.moved) { if (drag.dist <= 4 && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= 4) return; drag.moved = true; }
     let mode = drag.mode;
-    if (scheme === 'unreal' && mode !== 'pick') { const bs = e.buttons; mode = drag.mode = (bs & 3) === 3 ? 'pedestal' : bs & 4 ? 'pan' : bs & 1 ? (e.altKey ? 'orbit' : 'walk') : bs & 2 ? (e.altKey ? 'dolly' : 'look') : mode; }
+    if (scheme === 'unreal' && mode !== 'pick' && !vp.is2D) { const bs = e.buttons; mode = drag.mode = (bs & 3) === 3 ? 'pedestal' : bs & 4 ? 'pan' : bs & 1 ? (e.altKey ? 'orbit' : 'walk') : bs & 2 ? (e.altKey ? 'dolly' : 'look') : mode; }
     if (mode === 'pick') return marqueeTo(e);
     started();
     if (mode === 'look' && !raf) { last = 0; raf = requestAnimationFrame(flyFrame); }

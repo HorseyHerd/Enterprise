@@ -3,7 +3,7 @@
 // which run anywhere: double-click the file, put it on a website, or host it with Enterprise Server.
 import { blobToDataURL } from '../../core/dom.js';
 
-const MODULES = ['csg', 'mesh', 'character', 'anim', 'fx', 'clips', 'build', 'physics', 'gfx', 'systems', 'gamepad', 'input', 'controls', 'menu', 'runtime']; // dependency order
+const MODULES = ['csg', 'mesh', 'character', 'anim', 'fx', 'clips', 'sprites', 'tiles', 'build', 'physics', 'gfx', 'systems', 'gamepad', 'input', 'controls', 'menu', 'runtime']; // dependency order
 const here = (f) => new URL(f, import.meta.url).href;
 const vendor = (f) => new URL('../../../vendor/three/' + f, import.meta.url).href;
 const textCache = new Map();
@@ -28,7 +28,7 @@ export async function runtimeScript() {
 /** Asset ids a scene needs (textures, models) plus every sound in the project (scripts refer to sounds by name). */
 export function usedAssets(scene, allAssets) {
   const ids = new Set();
-  for (const o of scene.objects) { if (o.material?.map) ids.add(o.material.map); if (o.model?.assetId) ids.add(o.model.assetId); for (const x of o.clips?.extra || []) if (x.assetId) ids.add(x.assetId); }
+  for (const o of scene.objects) { if (o.material?.map) ids.add(o.material.map); if (o.model?.assetId) ids.add(o.model.assetId); for (const x of o.clips?.extra || []) if (x.assetId) ids.add(x.assetId); for (const img of [o.sprite?.image, o.tilemap?.image]) if (img && !String(img).startsWith('builtin:')) ids.add(img); }
   for (const a of allAssets) if (a.type === 'audio' && !a.internal) ids.add(a.id);
   return [...ids];
 }

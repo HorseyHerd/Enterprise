@@ -86,6 +86,10 @@ function palm(x, y, z) {
   return [R('cylinder', { name: 'Palm trunk', params: { radiusTop: 0.14, radiusBottom: 0.22, height: 3.2, detail: 10 }, position: [x, y + 1.6, z], rotation: [0, 0, 6], material: mat('wood', { color: '#8a6a45' }) }),
     R('sphere', { name: 'Palm leaves', params: { radius: 1.1, detail: 12 }, scale: [1.5, 0.45, 1.5], position: [x + 0.18, y + 3.3, z], material: mat('matte', { color: '#3f9d4a' }) })];
 }
+/** Tile map cells from rows of text, the top row first: each letter is a tile of the starter set (see TILE_KEY), x0 the x of the first column, top the y of the first row. */
+const TILE_KEY = { G: 0, D: 1, S: 2, B: 3, P: 4, A: 5, b: 6, f: 7, m: 8, w: 9, p: 10, h: 11 };
+const tileRows = (rows, x0, top) => { const cells = {}; rows.forEach((line, i) => [...line].forEach((ch, j) => { if (ch in TILE_KEY) cells[`${x0 + j},${top - i}`] = TILE_KEY[ch]; })); return cells; };
+const SPR = (art, x, y, o = {}) => R('sprite', { art, position: [x, y, 0], ...o });
 const RULES = (code) => { const r = newRecord('empty', { name: 'Game rules', position: [0, 0, 0] }); r.scripts = [script('Rules', code)]; return r; };
 const player = (o = {}) => R('capsule', { name: 'Player', position: o.position || [0, 1, 6], rotation: o.rotation || [0, 0, 0], material: mat('plastic', { color: o.color || '#3e7bfa' }), behaviors: [{ type: 'player', speed: 6, jump: 7.5, camera: o.camera || 'third-person' }, ...(o.extra || [])], tags: ['player'], physics: { body: 'auto' } });
 
@@ -104,6 +108,51 @@ export const GAME_TEMPLATES = [
     RULES(`// Runs once when the game starts.\nfunction start() {\n  ui.message('Collect the coins and reach the glowing ring!', 3);\n}\n`),
     ...lights([10, 16, 8], 0.55),
   ], { position: [7, 7, 14], target: [0, 2, -3] }) },
+  { id: 'platformer2d', name: '2D platformer', desc: 'Run and jump through a pixel-art level: coins, slimes to stomp, a crate, spikes and a flag at the end. No code needed.', icon: 'flag', color: '#58c46b', make: () => scene('2D platformer', { env: 'color', background: '#8ecbf0', game2d: { on: true, view: 'side', height: 12, pixel: true } }, [
+    R('sprite', { art: 'sky', name: 'Sky', position: [0, 6, -10] }),
+    R('sprite', { art: 'hills', name: 'Hills', position: [20, 1, -6], sprite: { size: [100, 4], repeat: [12, 1] } }),
+    ...[[-10, 7], [-2, 8.5], [6, 7.2], [14, 8.2], [22, 7]].map(([x, y], i) => R('sprite', { art: 'clouds', name: 'Cloud ' + (i + 1), position: [x, y, -8] })),
+    R('tilemap', { name: 'Ground', cells: tileRows([
+      '                                                                               S',
+      '                                                                               S',
+      '                                            PPP             BBBB               S',
+      '              BBBB                    SSSS                                     S',
+      '                                     SSSSS              BB                     S',
+      '  b  f     b       f       f      b SSSSSS          f   BB       b       f b   S',
+      'GGGGGGGGGGGGGGGGGGGGGG   GGGGGGGGGGGGGGGGG        GGGGGGGGGGGGGGGGGGGGGGGGGGGGGG',
+      'DDDDDDDDDDDDDDDDDDDDDD   DDDDDDDDDDDDDDDDD        DDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
+      'DDDDDDDDDDDDDDDDDDDDDD   DDDDDDDDDDDDDDDDD        DDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
+    ], -12, 5) }),
+    SPR('hero', -9, 0.5, { name: 'Hero', behaviors: [{ type: 'player2d' }, { type: 'animator' }, { type: 'health', health: 3 }] }),
+    ...[[-5, 0.6], [-4, 0.6], [3, 3.5], [4, 3.5], [5, 3.5], [10.5, 2.4], [11.5, 2.4], [32.5, 4.8], [33.5, 4.8], [34.5, 4.8], [40.5, 0.6], [41.5, 1.8]].map(([x, y], i) => SPR('coin', x, y, { name: 'Coin ' + (i + 1) })),
+    SPR('gem', 48.5, 4.6, { name: 'Gem 1' }), SPR('gem', 50.5, 4.6, { name: 'Gem 2' }), SPR('heart', 49.5, 4.6, { name: 'Heart' }),
+    SPR('slime', 19, 0.5, { name: 'Slime 1' }), SPR('slime', 52, 0.5, { name: 'Slime 2' }),
+    SPR('crate', 38.5, 0.5, { name: 'Crate' }),
+    SPR('spikes', 58.5, 0.5, { name: 'Spikes 1' }), SPR('spikes', 59.5, 0.5, { name: 'Spikes 2' }),
+    SPR('flag', 64.5, 1, { name: 'Goal flag' }),
+    RULES(`function start() {\n  game.lives = 3;\n  ui.message('Grab the coins, jump on the slimes and reach the flag!', 4);\n}\n`),
+  ], { position: [6, 5, 8], target: [0, 0.5, 0], view2d: { target: [-1, 3], zoom: 1 } }) },
+  { id: 'garden2d', name: '2D gem garden', desc: 'Seen from above: find all 8 gems in a hedge garden while slimes chase you. Shows top-down movement, tile walls and water.', icon: 'gem', color: '#3f9a4f', make: () => scene('2D gem garden', { env: 'color', background: '#2f7a3e', game2d: { on: true, view: 'top', height: 12, pixel: true } }, [
+    R('tilemap', { name: 'Floor', position: [0, 0, -1], physics: { body: 'none' }, cells: tileRows([
+      'mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm',
+      'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm',
+      'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mppppppppppppppppppppppppppppppm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm',
+      'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm',
+      'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmpmmmmmmmmmmmmmmm', 'mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm',
+    ], -16, 9) }),
+    R('tilemap', { name: 'Walls', cells: tileRows([
+      'hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh', 'h............................f.h', 'h.b........f...................h', 'h.......h.............wwwww....h',
+      'h.......h.............wwwww....h', 'h.......h..........b..wwwww....h', 'h.......h.............wwwww....h', 'h.......h..f................SS.h',
+      'h...................f..........h', 'h..............................h', 'h..............................h', 'h...f..........................h',
+      'h...........................b..h', 'h...hhhhhhhhh..................h', 'h..................hhhhh.......h', 'h............SS...........h....h',
+      'h............SS...........h....h', 'h.f..................b....h....h', 'h.........................h....h', 'hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh',
+    ], -16, 9) }),
+    SPR('hero', 0.5, 0.5, { name: 'Hero', behaviors: [{ type: 'player2d', speed: 5 }, { type: 'animator' }, { type: 'health', health: 3 }] }),
+    ...[[-13.5, 7.5], [-6.5, 4.5], [4.5, 7.5], [13.5, 6.5], [12.5, -7.5], [2.5, -8.5], [-10.5, -7.5], [-13.5, -1.5]].map(([x, y], i) => SPR('gem', x, y, { name: 'Gem ' + (i + 1) })),
+    ...[[-10.5, 3.5], [8.5, -3.5], [-5.5, -8.5]].map(([x, y], i) => SPR('slime', x, y, { name: 'Slime ' + (i + 1), behaviors: [{ type: 'enemy', speed: 1.8 + i * 0.3, range: 6, stomp: false }], physics: { body: 'auto' } })),
+    SPR('heart', 13.5, 0.5, { name: 'Heart' }),
+    RULES(`function start() {\n  ui.message('Find all 8 gems. Keep away from the slimes!', 4);\n  // The collectible behavior sends "allCollected" when the last gem is taken.\n  game.on('allCollected', () => game.win('You found every gem!'));\n}\n`),
+  ], { position: [6, 5, 8], target: [0, 0.5, 0], view2d: { target: [0.5, 0.5], zoom: 1 } }) },
   { id: 'arena', name: 'Arena chase', desc: 'Top-down: grab every coin while the red blobs chase you.', icon: 'ghost', color: '#e5484d', make: () => scene('Arena chase', { env: 'studio', bloom: 0.3 }, [
     R('plane', { name: 'Floor', params: { width: 24, depth: 24 }, material: mat('grid', { color: '#2a3140', repeat: 6 }) }),
     ...GENERATORS[4].make(),

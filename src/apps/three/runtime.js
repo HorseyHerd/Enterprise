@@ -12,12 +12,15 @@ import { FAMILIES, padFamily, padName, actionsInUse } from './gamepad.js';
 import { GAME_BEHAVIORS, TRIGGER_BEHAVIORS, makeGameBehavior, resetSystems, applyGameSettings, updateSystems, setHealth, damage, heal, playerDown, respawn, invincible, hurtPlayer, give, has, take, activate, teleport, explosion, boost, isPlayer } from './systems.js';
 import { applyAnimated, animSettings, evalChannel } from './anim.js';
 import { guessClip, startClip } from './clips.js';
+import { Flipbook, startAnim } from './sprites.js';
+import { tileIndex, tileName, isSolidTile } from './tiles.js';
 import { applyPose, readPose, presetPose, poseName, CharacterAnimator, CHAR_MOTIONS, motionKeys } from './character.js';
 
 /* ============================== No-code behaviors ============================== */
 export const BEHAVIORS = {
   player: { label: 'Player: walk and jump', icon: 'footprints', params: { speed: 6, jump: 7, camera: 'third-person' }, options: { camera: ['third-person', 'first-person', 'fixed'] } },
   topdown: { label: 'Player: top-down movement', icon: 'gamepad-2', params: { speed: 6, height: 14 } },
+  player2d: { label: 'Player: 2D (run and jump, or walk around in a top view)', badge: 'Player', icon: 'footprints', params: { speed: 6, jump: 3.2, doubleJump: false, camera: 'follow' }, options: { camera: ['follow', 'fixed'] }, labels: { speed: 'Speed', jump: 'Jump height (m)', doubleJump: 'Double jump', camera: 'Camera' } },
   collectible: { label: 'Collectible (adds points)', icon: 'coins', params: { points: 1, sound: 'coin' } },
   goal: { label: 'Goal (player wins)', icon: 'trophy', params: { message: 'You win!' } },
   hazard: { label: 'Hazard (hurts the player)', icon: 'skull', params: { message: 'Ouch! Try again.', damage: 1 }, labels: { message: 'Message (without health)', damage: 'Damage (with health)' } },
@@ -104,9 +107,10 @@ function createAudio(assets) {
     stop(name) { playing.get(name)?.stop(); playing.delete(name); },
     stopAll() { for (const s of playing.values()) try { s.stop(); } catch { } playing.clear(); },
     /** The listener follows the camera, so placed sounds come from the right direction. */
-    listen(cam) {
+    listen(cam, flat = false) {
       if (!ctx || !cam) return; const L = ctx.listener;
       cam.getWorldPosition(_la); cam.getWorldDirection(_lf); _lu.set(0, 1, 0).applyQuaternion(cam.getWorldQuaternion(_lq));
+      if (flat) _la.z = 10; // 2D: as if just in front of the screen (the camera itself is far back), so sounds pan left and right with what makes them
       if (L.positionX) { L.positionX.value = _la.x; L.positionY.value = _la.y; L.positionZ.value = _la.z; L.forwardX.value = _lf.x; L.forwardY.value = _lf.y; L.forwardZ.value = _lf.z; L.upX.value = _lu.x; L.upY.value = _lu.y; L.upZ.value = _lu.z; }
       else { L.setPosition(_la.x, _la.y, _la.z); L.setOrientation(_lf.x, _lf.y, _lf.z, _lu.x, _lu.y, _lu.z); }
     },
@@ -235,9 +239,16 @@ class Entity {
   has(tag) { return this.tags.has(tag); }
   /** Walk/drive along the world x and z directions (each -1..1) at `speed` units per second. */
   move(x, z, speed = 5) {
+    if (this._g.is2D) return this._move2D(x, z, speed);
     const b = this.body; const tx = x * speed, tz = z * speed;
     if (b && b.type === 'dynamic') { const ground = b.onGround, k = Math.min(1, this._g.time.dt * (ground ? 14 : 4)); const gv = ground ? b.groundVelocity : null; b.velocity.x += (tx + (gv?.x || 0) - b.velocity.x) * k; b.velocity.z += (tz + (gv?.z || 0) - b.velocity.z) * k; if (b.upright) b.grip = tx || tz ? 0 : 1; }
     else { this.position.x += tx * this._g.time.dt; this.position.z += tz * this._g.time.dt; }
+  }
+  /** 2D: moves across the screen (x) and, in a top view or without falling, up it (y). */
+  _move2D(x, y, speed) {
+    const b = this.body, g = this._g, top = g.view2D === 'top', dt = g.time.dt; const tx = (+x || 0) * speed, ty = (+y || 0) * speed;
+    if (b && b.type === 'dynamic') { const ground = top || b.onGround, k = Math.min(1, dt * (ground ? 16 : 6)); const gv = !top && b.onGround ? b.groundVelocity : null; b.velocity.x += (tx + (gv?.x || 0) - b.velocity.x) * k; if (top) b.velocity.y += (ty - b.velocity.y) * k; }
+    else { this.position.x += tx * dt; this.position.y += ty * dt; }
   }
   moveForward(amount) { this.position.addScaledVector(this.forward(), amount); }
   turn(degrees) { this.rotation.y += degrees * DEG; }
@@ -245,7 +256,7 @@ class Entity {
   push(x, y = 0, z = 0) { if (x?.isVector3) ({ x, y, z } = x); const b = this.body; if (b) b.velocity.add(_v1.set(x, y, z).multiplyScalar(1 / b.mass)); }
   forward() { return new THREE.Vector3(0, 0, 1).applyQuaternion(this.object.quaternion); }
   lookAt(x, y, z) { const t = x?.object ? x.position : x?.isVector3 ? x : _v1.set(x, y, z); this.object.lookAt(t); }
-  face(target, smooth = 1) { const t = target?.object ? target.position : target; const a = Math.atan2(t.x - this.position.x, t.z - this.position.z); let d = a - this.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); this.rotation.y += d * Math.min(1, smooth); }
+  face(target, smooth = 1) { const t = target?.object ? target.position : target; if (this._g.is2D) { const dx = t.x - this.position.x; if (Math.abs(dx) > 0.05) this.flipX = dx < 0; return; } /* 2D: looks left or right */ const a = Math.atan2(t.x - this.position.x, t.z - this.position.z); let d = a - this.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); this.rotation.y += d * Math.min(1, smooth); }
   distanceTo(o) { return this.position.distanceTo(o?.object ? o.position : o); }
   directionTo(o) { return _v2.subVectors(o?.object ? o.position : o, this.position).normalize().clone(); }
   /** Health (with the Health behavior, enemies, or after setting it). */
@@ -271,6 +282,10 @@ class Entity {
    */
   playAnimation(which = 0, { loop = true, speed = 1, fade = 0.2, _auto = false } = {}) {
     if (this.rec.type === 'character') return this._playMotion(which, { loop: arguments[1]?.loop ?? false, speed });
+    if (this.object.userData.sprite) { // a sprite's flipbook (each animation loops or not as set, unless told)
+      if (!this._flip) { this._flip = new Flipbook(this.object); this._flip.entity = this; this._g.flips.add(this._flip); }
+      const ok = this._flip.play(which, { loop: arguments[1]?.loop, speed }); if (ok) this._hold = !_auto; return ok;
+    }
     if (this.rec.type === 'model' && !this.object.userData.modelLoaded) { this._queued = [which, arguments[1]]; if (!_auto) this._hold = true; return true; } // plays once the file is read
     const clips = this.object.userData.animations || []; const want = String(which).toLowerCase();
     const clip = typeof which === 'number' ? clips[which] : clips.find((c) => c.name === which) || clips.find((c) => c.name.toLowerCase() === want) || clips.find((c) => c.name.toLowerCase().includes(want));
@@ -285,12 +300,29 @@ class Entity {
     a.reset().setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity); a.clampWhenFinished = !loop; a.timeScale = speed;
     if (fade > 0 && this._action) a.fadeIn(fade); a.play(); this._action = a; this._hold = !_auto; return true;
   }
-  get animations() { return this.rec.type === 'character' ? Object.keys(CHAR_MOTIONS).filter((k) => !CHAR_MOTIONS[k].forward) : (this.object.userData.animations || []).map((c) => c.name); }
+  get animations() { return this.rec.type === 'character' ? Object.keys(CHAR_MOTIONS).filter((k) => !CHAR_MOTIONS[k].forward) : this.object.userData.sprite ? this.object.userData.sprite.clips.map((c) => c.name) : (this.object.userData.animations || []).map((c) => c.name); }
   /** The animation playing now (its name), or null. */
-  get animation() { return this.rec.type === 'character' ? null : this._action && this._action.enabled ? this._action.getClip().name : null; }
+  get animation() { return this.rec.type === 'character' ? null : this._flip ? this._flip.name : this._action && this._action.enabled ? this._action.getClip().name : null; }
   /** How fast the animation plays: 1 is normal, 2 twice as fast, 0 holds it still. */
-  get animationSpeed() { return this._action?.timeScale ?? 1; }
-  set animationSpeed(v) { if (this._action) this._action.timeScale = +v || 0; }
+  get animationSpeed() { return this._flip ? this._flip.timeScale : this._action?.timeScale ?? 1; }
+  set animationSpeed(v) { if (this._flip) this._flip.timeScale = +v || 0; else if (this._action) this._action.timeScale = +v || 0; }
+  /** 2D: mirrored left to right (sprites face the way they move; other objects are mirrored). */
+  /** Tile maps: the tile at a point of the world, x across and y up (-1: none). */
+  tileAt(x, y) { const tm = this.object.userData.tilemap; if (!tm) return -1; const [cx, cy] = tm.cellAt(new THREE.Vector3(+x || 0, +y || 0, this.object.position.z)); return tm.get(cx, cy); }
+  /** Tile maps: the name of the tile at a point ("Grass"), or null. */
+  tileNameAt(x, y) { const t = this.tileAt(x, y); return t < 0 ? null : tileName(this.object.userData.tilemap.data, t); }
+  /** Tile maps: puts a tile (its number or name) at a point of the world; -1 or null takes the tile away. */
+  setTile(x, y, tile) {
+    const tm = this.object.userData.tilemap; if (!tm) return false; const t = tile == null || tile === -1 ? -1 : tileIndex(tm.data, tile); if (t < 0 && tile != null && tile !== -1) return false;
+    const [cx, cy] = tm.cellAt(new THREE.Vector3(+x || 0, +y || 0, this.object.position.z)); if (tm.set([[cx, cy, t]]) && this.body) this.body.rebuild(); return true;
+  }
+  get flipX() { const s = this.object.userData.sprite; return s ? s.flipX : this.object.scale.x < 0; }
+  set flipX(v) { const s = this.object.userData.sprite; if (s) s.flipX = !!v; else this.object.scale.x = Math.abs(this.object.scale.x) * (v ? -1 : 1); }
+  get flipY() { const s = this.object.userData.sprite; return s ? s.flipY : this.object.scale.y < 0; }
+  set flipY(v) { const s = this.object.userData.sprite; if (s) s.flipY = !!v; else this.object.scale.y = Math.abs(this.object.scale.y) * (v ? -1 : 1); }
+  /** Sprites: the frame of its picture shown now (setting it stops its animation). */
+  get frame() { return this.object.userData.sprite?.frame ?? 0; }
+  set frame(v) { const s = this.object.userData.sprite; if (!s) return; this._flip?.stop(); this._hold = true; s.setFrame(+v || 0); }
   /** Characters: play a motion once (wave, jump, dance…, or loop it), then go back to moving by themselves. */
   _playMotion(which, { loop = false, speed = 1 } = {}) {
     const want = String(which).toLowerCase().replace(/[^a-z]/g, ''); const names = Object.keys(CHAR_MOTIONS).filter((k) => !CHAR_MOTIONS[k].forward);
@@ -301,7 +333,7 @@ class Entity {
   }
   /** Characters: hold a ready-made pose (a name like "cheer" or "sit") or your own { joint: [x, y, z] } angles. stopAnimation() lets it move again. */
   setPose(p) { if (this.rec.type !== 'character') return false; const pose = typeof p === 'string' ? (poseName(p) ? presetPose(this.rec.character, poseName(p)) : null) : p && typeof p === 'object' ? p : null; if (!pose) return false; this.autoAnimate = false; this._gesture = null; applyPose(this.object, pose); return true; }
-  stopAnimation(fade = 0.2) { this._gesture = null; this.autoAnimate = this.rec.autoAnimate !== false; this._action?.fadeOut(fade); this._action = null; this._hold = false; this._queued = null; }
+  stopAnimation(fade = 0.2) { this._gesture = null; this.autoAnimate = this.rec.autoAnimate !== false; this._action?.fadeOut(fade); this._action = null; this._flip?.stop(); this._hold = false; this._queued = null; }
   /** Characters move their arms and legs by themselves (stand, walk, run, jump) from how they move. */
   _animate(dt) {
     const o = this.object, p = o.position; const last = this._lastPos || (this._lastPos = p.clone());
@@ -331,7 +363,7 @@ export function compileScript(code, label = 'script') {
 /* ============================== The game ============================== */
 export class Game {
   constructor(root, data, { host } = {}) {
-    this.root = root; this.data = data; this.host = host || null; this.mixers = new Set(); this.extraUpdates = [];
+    this.root = root; this.data = data; this.host = host || null; this.mixers = new Set(); this.flips = new Set(); this.extraUpdates = [];
     this.sceneId = data.scene.id; this.settings = { ...data.scene.settings };
     this.saveKey = 'enterprise-game:' + (data.scene.id || data.scene.name || 'game'); this.saveData = this.readSave();
     if (!document.getElementById('eg-style')) { const st = document.createElement('style'); st.id = 'eg-style'; st.textContent = STYLE; document.head.append(st); }
@@ -378,7 +410,12 @@ export class Game {
     if (this.data.bridge) this.host?.send({ type: 'save', data: JSON.parse(json) }); else try { localStorage.setItem(this.saveKey, json); } catch { /* private browsing: progress lasts until the page closes */ }
   }
   reportError(e, where) { const msg = `${where ? where + ': ' : ''}${e?.message || e}`; this.host?.send({ type: 'log', level: 'error', text: msg, stack: String(e?.stack || '').split('\n').slice(0, 4).join('\n') }); console.error(msg, e); }
-  resize() { const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px'; if (this.camera) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); } this.pipeline?.setSize(w, h); }
+  resize() {
+    const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
+    if (this.camera?.isOrthographicCamera) { const H = this.view2DHeight / 2, W = H * (w / h); Object.assign(this.camera, { left: -W, right: W, top: H, bottom: -H }); this.camera.updateProjectionMatrix(); } // 2D: as tall as set, as wide as the screen
+    else if (this.camera) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); }
+    this.pipeline?.setSize(w, h);
+  }
 
   async start() {
     const doc = this.data.scene;
@@ -400,6 +437,10 @@ export class Game {
   hintText() {
     const b = this.data.scene.objects.flatMap((o) => (o.behaviors || []).map((x) => x.type));
     const dev = this.input.touch ? 'touch' : this.input.pads.length ? 'controller' : 'keyboard'; const gl = (id) => this.input.glyph(id, { device: dev }).text;
+    if (b.includes('player2d') || (this.is2D && (b.includes('player') || b.includes('topdown')))) { // 2D
+      if (this.view2D === 'top') return dev === 'touch' ? 'Use the joystick to move' : dev === 'controller' ? 'Left stick to move' : 'WASD or arrow keys to move';
+      return dev === 'touch' ? 'Joystick to run · Jump button to jump' : dev === 'controller' ? `Left stick to run · ${gl('jump')} to jump` : `A and D or the arrow keys to run · ${gl('jump')} to jump`;
+    }
     if (dev === 'touch') {
       if (b.includes('player')) return 'Joystick to move · Jump button to jump · drag the screen to look around';
       if (b.includes('topdown')) return 'Use the joystick to move';
@@ -413,20 +454,24 @@ export class Game {
   }
 
   build(doc) {
-    this.doc = doc; this.scene = new THREE.Scene(); this.entities = []; this.byId = new Map(); this.pending = []; this.mixers.clear(); this.extraUpdates = [];
+    this.doc = doc; this.scene = new THREE.Scene(); this.entities = []; this.byId = new Map(); this.pending = []; this.mixers.clear(); this.flips.clear(); this.extraUpdates = [];
     for (const em of this.emitters || []) em.dispose(); this.emitters = []; this.waters = []; resetSystems(this);
     for (const gr of this.instGroups || []) { gr.im.geometry.dispose(); gr.im.material.dispose(); gr.im.dispose(); } this.instGroups = [];
     for (const g of this.spawnGeo?.values() || []) g.dispose(); for (const m of this.spawnMat?.values() || []) m.dispose(); this.spawnGeo = new Map(); this.spawnMat = new Map();
-    this.physics?.dispose(); this.physics = new Physics({ gravity: doc.settings?.gravity ?? -9.81 });
+    const s2 = doc.settings?.game2d; this.is2D = !!s2?.on; this.view2D = s2?.view === 'top' ? 'top' : 'side'; this.view2DHeight = Math.max(2, +s2?.height || 12);
+    this.physics?.dispose(); this.physics = new Physics({ gravity: this.is2D && this.view2D === 'top' ? 0 : doc.settings?.gravity ?? -9.81, flat: this.is2D }); // a 2D game seen from above has nothing to fall toward
     this.physics.onCollision = (a, b, n, speed = 0) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n, speed }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate(), speed }); if (ea.has('bullet')) this.bulletHit(ea, eb); if (eb.has('bullet')) this.bulletHit(eb, ea); if (speed > 5 && (isPlayer(ea) || isPlayer(eb)) && this.time.elapsed > 0.5) this.input.rumble(Math.min(1, (speed - 3) / 14), 0.12 + Math.min(0.2, speed / 80)); } }; // crashes are felt
     this.physics.onTrigger = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTrigger', eo); this.call(eo, 'onTrigger', et); } };
     this.physics.onTriggerExit = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTriggerExit', eo); this.call(eo, 'onTriggerExit', et); } };
     this.env = setupEnvironment(this.scene, this.renderer, doc.settings, null);
     const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight;
-    this.camera = new THREE.PerspectiveCamera(60, w / h, 0.05, 2000);
+    this.camera = this.is2D ? new THREE.OrthographicCamera(-1, 1, 1, -1, -1000, 1000) : new THREE.PerspectiveCamera(60, w / h, 0.05, 2000);
     const camRec = doc.objects.find((o) => o.type === 'camera' && o.camera?.main !== false);
     this.camRec = camRec || null; this.camKeysOff = false; // a keyed game camera plays its moves until a script takes the camera
-    if (camRec) { this.camera.position.fromArray(camRec.position); this.camera.rotation.set(...camRec.rotation.map((v) => v * DEG)); this.camera.fov = camRec.camera?.fov || 60; this.camera.updateProjectionMatrix(); if (camRec.keys) applyAnimated(this.camera, camRec, 0); }
+    if (this.is2D) { // 2D: looks straight at the flat world, from a camera placed in the scene or else where the editor's view was
+      const at = camRec ? camRec.position : doc.camera?.view2d?.target || [0, this.view2DHeight / 2 - 1];
+      this.camera.position.set(at[0], at[1], 100); this.camRec = null;
+    } else if (camRec) { this.camera.position.fromArray(camRec.position); this.camera.rotation.set(...camRec.rotation.map((v) => v * DEG)); this.camera.fov = camRec.camera?.fov || 60; this.camera.updateProjectionMatrix(); if (camRec.keys) applyAnimated(this.camera, camRec, 0); }
     else { this.camera.position.fromArray(doc.camera?.position || [6, 5, 8]); this.camera.lookAt(new THREE.Vector3().fromArray(doc.camera?.target || [0, 0, 0])); }
     this.camCtl = null; this.shake = { amount: 0, time: 0 };
     // Build objects in parent order.
@@ -446,7 +491,9 @@ export class Game {
     for (const rec of recs) { const o = made.get(rec.id); if (!o || rec.tags?.includes('template')) { if (o) o.visible = false; continue; } this.addEntity(o, rec); }
     for (const e of this.entities) if (e.rec.physics?.joint && e.body) this.jointFromRecord(e, e.rec.physics.joint);
     this.instanceScenery();
-    this.killY = this.lowestPoint() - 25; // falling this far below the world means it fell off
+    this.killY = this.lowestPoint() - (this.is2D ? 5 : 25); // falling this far below the world means it fell off (in 2D: soon after leaving the screen)
+    this.bounds2D = this.is2D ? this.levelBounds() : null;
+    this.parallax = this.entities.filter((e) => e.rec.type === 'sprite' && e.rec.sprite?.parallax != null && !e.body); this._cam0 = this.camera.position.clone(); // drifts from where the view starts (as laid out in the editor)
     applyGameSettings(this, this.settings);
     applyTimeOfDay(this.scene, this.env); this.timeOfDay = this.env.sun.hours; this.dayMinutes = Math.max(0, +doc.settings?.dayMinutes || 0);
     this.applyGraphics();
@@ -463,13 +510,15 @@ export class Game {
       for (const s of rec.scripts || []) { if (!s.code?.trim() || s.enabled === false) continue; this.attachScript(e, s.code, `${rec.name || 'object'} - ${s.name || 'script'}`); }
       if (rec.graphCode) this.attachScript(e, rec.graphCode, `${rec.name || 'object'} - visual script`);
       if (rec.type === 'model') { const first = startClip(rec); if (first != null) e._autoplay = first; }
+      if (rec.type === 'sprite') { const first = startAnim(rec); if (first != null) e._autoplay = first; }
     }
     this.pending.push(e); return e;
   }
   addBody(e, rec) {
-    if (rec.type !== 'mesh' && rec.type !== 'model' && rec.type !== 'character') return;
+    if (rec.type !== 'mesh' && rec.type !== 'model' && rec.type !== 'character' && rec.type !== 'sprite' && rec.type !== 'tilemap') return;
+    if (rec.type === 'sprite' && rec.sprite?.parallax != null && (rec.physics?.body || 'auto') === 'auto') return; // scenery that drifts with the view
     let body = rec.physics?.body || 'auto';
-    const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'chase' || b.type === 'enemy');
+    const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'player2d' || b.type === 'chase' || b.type === 'enemy');
     const isCar = (rec.behaviors || []).some((b) => b.type === 'car');
     if (body === 'auto' && isWaterRecord(rec)) body = 'trigger'; // things go into water (it holds them up instead)
     if (body === 'auto') body = hasPlayer || isCar || (rec.behaviors || []).some((b) => b.type === 'explosive') ? 'dynamic' : (rec.behaviors || []).some((b) => TRIGGER_BEHAVIORS.has(b.type)) ? 'trigger' : (rec.behaviors || []).some((b) => b.type === 'patrol') || keyedMove(rec) ? 'kinematic' : rec.visible === false ? 'none' : 'static';
@@ -531,14 +580,23 @@ export class Game {
     if (!e.alive) return;
     for (const s of e.scripts) { const fn = s[hook]; if (!fn || s._dead) continue; try { const r = fn.apply(s, args); if (r?.catch) r.catch((err) => this.reportError(err, s._label)); } catch (err) { s._errors = (s._errors || 0) + 1; this.reportError(err, s._label || e.name); if (s._errors > 3) { s._dead = true; this.reportError(new Error('Stopped this script after repeated errors.'), s._label); } } }
   }
+  /** The tile maps of the game, the one in front first. */
+  tilemaps() { return this.entities.filter((e) => e.alive && e.object.userData.tilemap).sort((a, b) => b.position.z - a.position.z); }
   sceneApi() {
     if (this._sceneApi) return this._sceneApi; const g = this;
     return (this._sceneApi = {
       find: (name) => g.entities.find((e) => e.alive && (e.name === name || e.name.toLowerCase() === String(name).toLowerCase())) || null,
       findAll: (tagOrName) => g.entities.filter((e) => e.alive && (e.has(tagOrName) || e.name === tagOrName)),
       get entities() { return g.entities.filter((e) => e.alive); },
-      get player() { return g.entities.find((e) => e.alive && (e.has('player') || (e.rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown'))) || null; },
+      get player() { return g.entities.find((e) => e.alive && (e.has('player') || (e.rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'player2d'))) || null; },
       spawn: (what, opts = {}) => g.spawn(what, opts),
+      /** 2D: the tile at a point of the world on any tile map (the one in front first), -1 for none. */
+      tileAt: (x, y) => { for (const e of g.tilemaps()) { const t = e.tileAt(x, y); if (t >= 0) return t; } return -1; },
+      tileNameAt: (x, y) => { for (const e of g.tilemaps()) { const n = e.tileNameAt(x, y); if (n) return n; } return null; },
+      /** 2D: true where a solid tile blocks the way (on a tile map things touch; scenery tiles and background maps don't count). */
+      solidAt: (x, y) => g.tilemaps().some((e) => { if (!e.body) return false; const t = e.tileAt(x, y); return t >= 0 && isSolidTile(e.object.userData.tilemap.data, t); }),
+      /** 2D: puts a tile on a tile map (the one named, or the one on the play layer). */
+      setTile: (x, y, tile, map) => { const list = g.tilemaps(); const e = (map && list.find((m) => m.name === map || m.name.toLowerCase() === String(map).toLowerCase())) || list.find((m) => Math.abs(m.position.z) < 0.25) || list[0]; return e ? e.setTile(x, y, tile) : false; },
       raycast: (from, dir, dist = 100) => { const h = g.physics.raycast(from?.object ? from.position.clone().add(new THREE.Vector3(0, 0.1, 0)) : from, dir, dist, { ignore: from?.body }); return h ? { entity: h.body.obj.userData.entity, point: h.point, normal: h.normal, distance: h.distance } : null; },
       get gravity() { return g.physics.gravity.y; }, set gravity(v) { g.physics.gravity.y = v; },
       get timeOfDay() { return g.env?.timed ? g.timeOfDay : null; }, set timeOfDay(h) { g.setTimeOfDay(+h || 0); },
@@ -554,6 +612,8 @@ export class Game {
   gameApi() {
     if (this._gameApi) return this._gameApi; const g = this;
     return (this._gameApi = {
+      /** A 2D game (Scene settings ▸ 2D or 3D), and which way it is seen: 'side' or 'top'. */
+      get is2D() { return !!g.is2D; }, get view2D() { return g.is2D ? g.view2D : null; },
       get score() { return g._score; },
       set score(v) { g._score = v; if (g.sys?.best != null && v > g.sys.best) { g.sys.best = v; g.saveData.best = v; g.writeSave(); } g.ui.text('__score', 'Score: ' + v + (g.sys?.best != null ? '  ·  Best: ' + g.sys.best : ''), { x: 16, y: 14 }); },
       get lives() { return g._lives; }, set lives(v) { g._lives = v; g.ui.text('__lives', '♥ ' + v, { right: 16, y: 14 }); if (v <= 0) g.gameApi().over('Out of lives!'); },
@@ -582,17 +642,21 @@ export class Game {
   cameraApi() {
     if (this._camApi) return this._camApi; const g = this;
     return (this._camApi = {
-      follow: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'follow', target: e, distance: o.distance ?? 7, height: o.height ?? 3, yaw: o.yaw ?? Math.atan2(g.camera.position.x - e.position.x, g.camera.position.z - e.position.z), pitch: o.pitch ?? 0.35, smooth: o.smooth ?? 8, mouse: o.mouse !== false }; },
+      follow: (e, o = {}) => { if (g.is2D) return g._camApi.follow2D(e, o); g.camKeysOff = true; g.camCtl = { mode: 'follow', target: e, distance: o.distance ?? 7, height: o.height ?? 3, yaw: o.yaw ?? Math.atan2(g.camera.position.x - e.position.x, g.camera.position.z - e.position.z), pitch: o.pitch ?? 0.35, smooth: o.smooth ?? 8, mouse: o.mouse !== false }; },
       firstPerson: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'first', target: e, height: o.height ?? 0.6, yaw: e.rotation.y + Math.PI, pitch: 0 }; e.object.traverse((m) => { if (m.isMesh) m.layers.set(1); }); },
-      chase: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'chase', target: e, distance: o.distance ?? 8, height: o.height ?? 3.2, smooth: o.smooth ?? 4 }; },
-      topDown: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'top', target: e, height: o.height ?? 14, tilt: o.tilt ?? 6, smooth: o.smooth ?? 6 }; },
-      fixed: (pos, look) => { g.camKeysOff = true; g.camCtl = null; setVec(g.camera.position, pos); if (look) g.camera.lookAt(look?.object ? look.position : new THREE.Vector3().fromArray?.(look) || look); },
+      chase: (e, o = {}) => { if (g.is2D) return g._camApi.follow2D(e, o); g.camKeysOff = true; g.camCtl = { mode: 'chase', target: e, distance: o.distance ?? 8, height: o.height ?? 3.2, smooth: o.smooth ?? 4 }; },
+      topDown: (e, o = {}) => { if (g.is2D) return g._camApi.follow2D(e, o); g.camKeysOff = true; g.camCtl = { mode: 'top', target: e, height: o.height ?? 14, tilt: o.tilt ?? 6, smooth: o.smooth ?? 6 }; },
+      /** 2D games: keep it in view, looking a little ahead of where it runs, inside the level (left, right and below). */
+      follow2D: (e, o = {}) => { g.camKeysOff = true; g.camCtl = { mode: 'follow2d', target: e, smooth: o.smooth ?? 6, ahead: o.ahead ?? (g.view2D === 'top' ? 1 : 2), up: o.up ?? (g.view2D === 'top' ? 0 : 1.2), lead: new THREE.Vector2(), bounds: o.bounds !== false }; },
+      /** 2D: how close the view is (1 = as set in the scene; 2 = twice as close). */
+      get zoom() { return g.camera.zoom ?? 1; }, set zoom(v) { g.camera.zoom = Math.max(0.05, Math.min(20, +v || 1)); g.camera.updateProjectionMatrix(); },
+      fixed: (pos, look) => { g.camKeysOff = true; g.camCtl = null; setVec(g.camera.position, pos); if (g.is2D) { g.camera.position.z = 100; g.camera.rotation.set(0, 0, 0); return; } if (look) g.camera.lookAt(look?.object ? look.position : new THREE.Vector3().fromArray?.(look) || look); },
       lookAt: (x, y, z) => g.camera.lookAt(x?.object ? x.position : x?.isVector3 ? x : new THREE.Vector3(x, y, z)),
       shake: (amount = 0.3, seconds = 0.3) => { g.shake = { amount, time: seconds, total: seconds }; },
       get position() { return g.camera.position; }, get yaw() { return g.camCtl?.yaw ?? 0; },
       get fov() { return g.camera.fov; }, set fov(v) { g.camera.fov = v; g.camera.updateProjectionMatrix(); },
-      forward: () => { const f = new THREE.Vector3(); g.camera.getWorldDirection(f); f.y = 0; return f.normalize(); },
-      right: () => { const f = new THREE.Vector3(); g.camera.getWorldDirection(f); f.y = 0; f.normalize(); return new THREE.Vector3(-f.z, 0, f.x); },
+      forward: () => { if (g.is2D) return g.view2D === 'top' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0); const f = new THREE.Vector3(); g.camera.getWorldDirection(f); f.y = 0; return f.normalize(); }, // 2D: up the screen (seen from above) or to the right
+      right: () => { if (g.is2D) return new THREE.Vector3(1, 0, 0); const f = new THREE.Vector3(); g.camera.getWorldDirection(f); f.y = 0; f.normalize(); return new THREE.Vector3(-f.z, 0, f.x); },
       get three() { return g.camera; },
     });
   }
@@ -666,7 +730,8 @@ export class Game {
     if (this.renderScale < 1) this.renderer.setPixelRatio(this.basePixelRatio * this.renderScale);
     this.shadowFollow = new ShadowFollower(this.scene, { area: q.shadowArea });
     this.pipeline?.dispose();
-    this.pipeline = createPipeline(this.renderer, this.scene, this.camera, { ...this.doc.settings, look: this.look ?? this.doc.settings?.look }, { quality: this.qualityName, width: w, height: h, sky: !!this.env?.canTime });
+    const flat = this.is2D ? { ao: false, dof: false, sunRays: false, ...(this.doc.settings.game2d?.pixel ? { sharpen: 0 } : {}) } : {}; // 2D: no effects that need depth
+    this.pipeline = createPipeline(this.renderer, this.scene, this.camera, { ...this.doc.settings, look: this.look ?? this.doc.settings?.look, ...flat }, { quality: this.qualityName, width: w, height: h, sky: !!this.env?.canTime, pixelArt: !!(this.is2D && this.doc.settings.game2d?.pixel) });
     this.pipeline.setScale(this.renderScale); this._sunLight = undefined;
     if (recompile) this.scene.traverse((m) => { if (m.material) for (const mt of [].concat(m.material)) mt.needsUpdate = true; }); // shadow filtering changed
     this.resize(); this._perf = null;
@@ -755,6 +820,14 @@ export class Game {
     }
   }
   /** The lowest point of the world's solid scenery (things below it by far have fallen off). */
+  /** 2D: the area the camera keeps inside (left, right and bottom; above stays open for jumps): what is solid, or game2d.bounds [x0, y0, x1, y1]. */
+  levelBounds() {
+    const fixed = this.doc.settings?.game2d?.bounds; if (Array.isArray(fixed) && fixed.length === 4) return { x0: +fixed[0], y0: +fixed[1], x1: +fixed[2], y1: +fixed[3] };
+    const box = new THREE.Box3(), b = new THREE.Box3();
+    for (const e of this.entities) { if (!e.body || e.body.trigger || e.body.type === 'dynamic') continue; b.setFromObject(e.object); if (!b.isEmpty()) box.union(b); }
+    if (box.isEmpty()) return null;
+    return { x0: box.min.x, y0: box.min.y, x1: box.max.x, y1: this.view2D === 'top' ? box.max.y : Infinity }; // the camera stops at the world's edges (seen from above, at the top edge too)
+  }
   lowestPoint() {
     const box = new THREE.Box3(), b = new THREE.Box3(); let any = false;
     for (const e of this.entities) { if (!e.body || e.body.type === 'dynamic' || e.body.trigger) continue; b.setFromObject(e.object); if (b.isEmpty()) continue; box.union(b); any = true; }
@@ -865,12 +938,13 @@ export class Game {
       for (const e of this.entities) if (e.alive && e.position.y < killY && e.body?.type === 'dynamic' && e.body.enabled) { if (isPlayer(e)) playerDown(this, e, 'You fell!', { force: true }); else e.destroy(); }
       updateSystems(this, dt);
       for (const m of this.mixers) m.update(dt);
+      for (const fb of this.flips) { if (!fb.entity.alive) { this.flips.delete(fb); continue; } const ended = fb.update(dt); if (ended) { fb.entity._hold = false; this.call(fb.entity, 'onAnimationEnd', ended); } }
       if (this.dayMinutes > 0 && this.env?.timed) this.setTimeOfDay(this.timeOfDay + (dt * 24) / (this.dayMinutes * 60));
       setWaterTime(this.time.elapsed);
     }
     if (this.emitters.length) this.updateEffects(dt);
     this.updateCamera(dtReal);
-    this.audio.listen(this.camera);
+    this.audio.listen(this.camera, this.is2D);
     this.input._endFrame();
     if (this.shadowFollow?.items.length) this.shadowFollow.update(this.shadowFocus());
     if (this.instGroups.length) this.syncInstances();
@@ -912,6 +986,27 @@ export class Game {
       cam.position.lerp(want, Math.min(1, dt * (blocked ? 18 : c.smooth))); cam.lookAt(t.x + f.x * 2, t.y + 0.8, t.z + f.z * 2);
     } else if (c?.mode === 'top') {
       const t = c.target.position; cam.position.lerp(new THREE.Vector3(t.x, t.y + c.height, t.z + c.tilt), Math.min(1, dt * c.smooth)); cam.lookAt(t);
+    } else if (c?.mode === 'follow2d') {
+      const t = c.target.position, v = c.target.body?.velocity || c.target.velocity || _v1.set(0, 0, 0); const top = this.view2D === 'top';
+      const k = Math.min(1, dt * 2.5); // the look-ahead eases toward where it is heading
+      c.lead.x += (THREE.MathUtils.clamp(v.x * 0.3, -c.ahead, c.ahead) - c.lead.x) * k; c.lead.y += ((top ? THREE.MathUtils.clamp(v.y * 0.3, -c.ahead, c.ahead) : 0) - c.lead.y) * k;
+      const wx = t.x + c.lead.x, wy = t.y + c.up + c.lead.y; const s = Math.min(1, dt * c.smooth);
+      cam.position.x += (wx - cam.position.x) * s;
+      const fall = !top && v.y < -6; cam.position.y += (wy - cam.position.y) * (fall ? Math.min(1, dt * c.smooth * 2) : s); // keeps up with a fall
+      cam.position.z = 100; cam.rotation.set(0, 0, 0);
+      const b = c.bounds && this.bounds2D; if (b) { // stay inside the level
+        const hw = (cam.right - cam.left) / 2 / cam.zoom, hh = (cam.top - cam.bottom) / 2 / cam.zoom;
+        cam.position.x = b.x1 - b.x0 < hw * 2 ? (b.x0 + b.x1) / 2 : THREE.MathUtils.clamp(cam.position.x, b.x0 + hw, b.x1 - hw);
+        if (b.y0 > -Infinity) cam.position.y = Math.max(cam.position.y, b.y0 + hh); if (b.y1 < Infinity) cam.position.y = Math.min(cam.position.y, Math.max(b.y0 + hh, b.y1 - hh));
+      }
+    }
+    if (this.parallax?.length) { // 2D scenery far away drifts slower than the world (0 = stays with the screen, 1 = part of the world)
+      const c0 = this._cam0 ||= cam.position.clone(); const dx = cam.position.x - c0.x, dy = cam.position.y - c0.y;
+      for (const e of this.parallax) {
+        const sp = e.rec.sprite; const k = 1 - Math.max(0, Math.min(1, +sp.parallax)); let x = e._home.x + dx * k;
+        const rep = sp.repeat?.[0] || 1; if (rep > 1 && sp.endless !== false) { const tile = (sp.size?.[0] || 1) * Math.abs(e.object.scale.x || 1) / rep; x += Math.round((cam.position.x - x) / tile) * tile; } // a repeating picture never ends: it hops whole repeats to stay in view
+        e.object.position.x = x; e.object.position.y = e._home.y + dy * k * (sp.parallaxY === false ? 0 : 1);
+      }
     }
     if (this.shake.time > 0) { this.shake.time -= dt; const k = this.shake.amount * (this.shake.time / this.shake.total); cam.position.add(new THREE.Vector3((Math.random() - 0.5) * k, (Math.random() - 0.5) * k, (Math.random() - 0.5) * k)); }
   }
@@ -950,8 +1045,9 @@ function applyAnimDelta(e, t1a, t1, keyed) {
 
 /* ============================== Behavior implementations ============================== */
 function makeBehavior(g, self, b) {
+  if (g.is2D && (b.type === 'player' || b.type === 'topdown')) b = { type: 'player2d', ...(b.speed ? { speed: b.speed } : {}) }; // 2D: the same player, moving across the screen
   const p = { ...(BEHAVIORS[b.type]?.params || {}), ...b };
-  const input = g.input, cam = () => g.cameraApi(), game = () => g.gameApi(), isPlayer = (o) => o && (o.has('player') || (o.rec.behaviors || []).some((x) => x.type === 'player' || x.type === 'topdown'));
+  const input = g.input, cam = () => g.cameraApi(), game = () => g.gameApi(), isPlayer = (o) => o && (o.has('player') || (o.rec.behaviors || []).some((x) => x.type === 'player' || x.type === 'topdown' || x.type === 'player2d'));
   switch (b.type) {
     case 'player': return {
       _label: 'Player behavior',
@@ -974,6 +1070,37 @@ function makeBehavior(g, self, b) {
       start() { self.tags.add('player'); cam().topDown(self, { height: p.height }); },
       update(dt) { const dir = new THREE.Vector3(input.axis('horizontal'), 0, -input.axis('vertical')); if (dir.lengthSq() > 1) dir.normalize(); self.move(dir.x, dir.z, p.speed * boost(g, self, 'speed')); if (dir.lengthSq() > 0.01) { const a = Math.atan2(dir.x, dir.z); let d = a - self.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); self.rotation.y += d * Math.min(1, dt * 12); } },
     };
+    case 'player2d': {
+      // Side view: runs, and jumps the way players expect (a jump pressed just before landing or just after running off an edge still counts,
+      // letting go early makes a short hop, falling is a little quicker than rising). Top view: walks in every direction.
+      // Its own gravity is stronger than the world's (2.4 times, and more on the way down), so jumps are quick and snappy, not floaty.
+      const RISE = 2.4, FALL = 3.6;
+      let coyote = 0, buffer = 0, jumps = 0, cut = true;
+      const jumpPressed = () => input.pressed('jump') || input.pressed('w') || input.pressed('up');
+      const jumpHeld = () => input.key('jump') || input.key('w') || input.key('up');
+      return {
+        _label: 'Player (2D)',
+        start() { self.tags.add('player'); if (p.camera !== 'fixed') cam().follow(self); },
+        update(dt) {
+          const ax = input.axis('horizontal'), ay = input.axis('vertical'), run = input.key('run') ? 1.5 : 1;
+          const speed = p.speed * boost(g, self, 'speed') * run; const b = self.body;
+          if (Math.abs(ax) > 0.15) self.flipX = ax < 0; // faces where it goes
+          if (!g.is2D || g.view2D === 'top') { const d = new THREE.Vector2(ax, g.is2D ? ay : 0); if (d.lengthSq() > 1) d.normalize(); self.move(d.x, g.is2D ? d.y : 0, speed); return; }
+          if (b?.type === 'dynamic') { const ground = b.onGround; const acc = (ground ? 70 : 38) * dt * Math.max(1, speed / 6); const want = ax * speed + (ground ? b.groundVelocity?.x || 0 : 0); b.velocity.x += Math.max(-acc, Math.min(acc, want - b.velocity.x)); }
+          else self.move(ax, 0, speed);
+          const grounded = self.onGround;
+          if (grounded && (!b || b.velocity.y <= 0.05)) { coyote = 0.1; jumps = 0; } else coyote -= dt;
+          buffer = jumpPressed() ? 0.13 : buffer - dt;
+          const canJump = coyote > 0 || (p.doubleJump && jumps < 2);
+          if (buffer > 0 && canJump && b) {
+            const gy = Math.abs(g.physics.gravity.y) || 9.81, h = Math.max(0.2, +p.jump || 3.2) * boost(g, self, 'jump');
+            b.velocity.y = Math.sqrt(2 * gy * RISE * h); jumps = coyote > 0 ? 1 : Math.max(2, jumps + 1); coyote = 0; buffer = 0; cut = false; g.audio.sfx('jump');
+          }
+          if (b && !cut && !jumpHeld() && b.velocity.y > 0) { b.velocity.y *= 0.45; cut = true; } // let go early: a short hop
+          if (b?.type === 'dynamic') { b.gravityScale = b.velocity.y < 0 ? FALL : RISE; if (b.velocity.y < -24) b.velocity.y = -24; }
+        },
+      };
+    }
     case 'collectible': return { _label: 'Collectible', onTrigger(other) { if (!isPlayer(other) || self._got) return; self._got = true; game().score = game().score + (+p.points || 1); if (p.sound) g.audio.play(p.sound); self.destroy(); if (!g.entities.some((e) => e.alive && (e.rec.behaviors || []).some((x) => x.type === 'collectible'))) g.gameApi().emit('allCollected'); } };
     case 'goal': return { _label: 'Goal', onTrigger(other) { if (isPlayer(other)) game().win(p.message); }, onCollision(other) { if (isPlayer(other)) game().win(p.message); } };
     case 'hazard': return {
@@ -981,8 +1108,8 @@ function makeBehavior(g, self, b) {
       onCollision(other) { if (isPlayer(other)) hurtPlayer(g, other, +p.damage || 1, self, p.message); }, onTrigger(other) { this.onCollision(other); },
       update() { const pl = g.sceneApi().player; if (pl && pl._hp != null && !pl.invincible && self.body && pl.body && g.physics.touching(self.body, pl.body)) hurtPlayer(g, pl, +p.damage || 1, self, p.message); }, // still in it: hurts again
     };
-    case 'chase': return { _label: 'Chase', update(dt) { const pl = g.sceneApi().player; if (!pl || pl === self) return; const d = self.distanceTo(pl); if (d < p.range && d > 0.6) { const dir = self.directionTo(pl); self.move(dir.x, dir.z, p.speed); self.face(pl, dt * 8); } else self.move(0, 0, 0); } };
-    case 'patrol': { let t = 0, stopped = false; const start = self.position.clone(); return { _label: 'Patrol', onActivate(on) { stopped = !(on ?? stopped); }, update(dt) { if (stopped) return; t += dt; const off = Math.sin((t * p.speed / Math.max(0.1, p.distance)) * Math.PI) * p.distance; const pos = start.clone(); pos[p.axis || 'x'] += off; self.position.copy(pos); } }; }
+    case 'chase': return { _label: 'Chase', update(dt) { const pl = g.sceneApi().player; if (!pl || pl === self) return; const d = self.distanceTo(pl); if (d < p.range && d > 0.6) { const dir = self.directionTo(pl); self.move(dir.x, g.is2D ? (g.view2D === 'top' ? dir.y : 0) : dir.z, p.speed); self.face(pl, dt * 8); } else self.move(0, 0, 0); } };
+    case 'patrol': { let t = 0, stopped = false; const start = self.position.clone(); return { _label: 'Patrol', onActivate(on) { stopped = !(on ?? stopped); }, update(dt) { if (stopped) return; t += dt; const off = Math.sin((t * p.speed / Math.max(0.1, p.distance)) * Math.PI) * p.distance; const pos = start.clone(); pos[p.axis || 'x'] += off; if (g.is2D && (p.axis || 'x') === 'x' && Math.abs(pos.x - self.position.x) > 1e-4) self.flipX = pos.x < self.position.x; self.position.copy(pos); } }; }
     case 'spin': return { _label: 'Spin', update(dt) { self.rotation[p.axis || 'y'] += p.speed * DEG * dt; } };
     case 'bob': { let t = 0; return { _label: 'Float', update(dt) { const a = Math.sin(t * p.speed * Math.PI * 2); t += dt; self.position.y += (Math.sin(t * p.speed * Math.PI * 2) - a) * p.height; } }; }
     case 'bounce': return { _label: 'Bounce pad', onCollision(other, info) { if (other.body?.type === 'dynamic' && info.normal.y < -0.5) { other.body.velocity.y = p.force; g.audio.sfx('jump'); } }, onTrigger(other) { if (other.body?.type === 'dynamic') { other.body.velocity.y = p.force; g.audio.sfx('jump'); } } };
@@ -1007,7 +1134,8 @@ function makeBehavior(g, self, b) {
           if (!self.object.userData.modelLoaded) return;
           names ||= self.animations; if (!names.length) return;
           if (self._hold) { cur = null; return; } // a script's animation plays until it ends or stopAnimation()
-          const hs = Math.hypot(vx, vz); air = self.onGround ? 0 : air + dt;
+          const top2d = g.is2D && g.view2D === 'top'; const hs = top2d ? Math.hypot(vx, vy) : Math.hypot(vx, vz); air = top2d || self.onGround ? 0 : air + dt;
+          if (g.is2D && p.face !== false && Math.abs(vx) > 0.3) self.flipX = vx < 0; // 2D: faces the way it goes
           let state = air > 0.12 ? (vy > 0.3 ? 'jump' : 'fall') : hs > p.runSpeed ? 'run' : hs > 0.25 ? 'walk' : 'idle'; // short hops over bumps don't count
           let name = pick(state);
           if (!name && state === 'fall') name = pick('jump'); // the jump clip, held at its end, falls too
@@ -1017,7 +1145,7 @@ function makeBehavior(g, self, b) {
           const once = state === 'jump' || (state === 'fall' && name === pick('jump'));
           if (name !== cur) { self.playAnimation(name, { loop: !once, fade: p.fade, _auto: true }); cur = name; }
           const ref = state === 'walk' ? p.walkSpeed : state === 'run' ? p.runSpeed * 1.3 : 0;
-          if (self._action && ref > 0) self._action.timeScale = p.matchSpeed ? Math.min(2, Math.max(0.5, hs / ref)) : 1;
+          if ((self._action || self._flip) && ref > 0) self.animationSpeed = p.matchSpeed ? Math.min(2, Math.max(0.5, hs / ref)) : 1;
         },
       };
     }

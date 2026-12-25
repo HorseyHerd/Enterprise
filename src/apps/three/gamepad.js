@@ -179,10 +179,12 @@ function clean(a) {
  */
 export function actionsInUse(doc, actions, { pauseMenu = true } = {}) {
   const b = new Set((doc?.objects || []).flatMap((o) => (o.behaviors || []).map((x) => x.type)));
+  const flat = !!doc?.settings?.game2d?.on, top2d = flat && doc.settings.game2d.view === 'top';
+  if (flat && (b.has('player') || b.has('topdown'))) { b.delete('player'); b.delete('topdown'); b.add('player2d'); } // 2D games move their players across the screen
   const car = b.has('car') && !b.has('player'), follow = b.has('player') || b.has('car');
-  const want = { jump: b.has('player') || b.has('car'), run: b.has('player'), shoot: b.has('shooter'), reset: b.has('car'), turnLeft: follow, turnRight: follow, menu: pauseMenu };
+  const want = { jump: b.has('player') || b.has('car') || (b.has('player2d') && !top2d), run: b.has('player') || b.has('player2d'), shoot: b.has('shooter'), reset: b.has('car'), turnLeft: follow, turnRight: follow, menu: pauseMenu };
   const names = car ? { jump: 'Brake', reset: 'Flip back over' } : {};
-  const out = []; if (b.has('player') || b.has('topdown') || b.has('car')) out.push({ id: '__move', move: true, label: car ? 'Drive and steer' : 'Move' });
+  const out = []; if (b.has('player') || b.has('topdown') || b.has('player2d') || b.has('car')) out.push({ id: '__move', move: true, label: car ? 'Drive and steer' : 'Move' });
   for (const a of actions) if ((a.builtIn ? want[a.id] : true) && !a.hidden) out.push({ ...a, label: a.builtIn && names[a.id] && !a.renamed ? names[a.id] : a.label });
   return out;
 }
