@@ -8,6 +8,7 @@ import { meshFromPrimitive, meshFromGeometry, decodeMesh, encodeMesh, applyModif
 import { applyAnimated } from './anim.js';
 import { buildCharacter, applyPose, newCharacter, STYLES, BODIES } from './character.js';
 import { makeWater, Emitter, PARTICLE_PRESETS } from './fx.js';
+import { fitClips, keepInPlace, nameClips, restPose, fileTitle } from './clips.js';
 
 export const DEG = Math.PI / 180;
 const rid = () => 'obj_' + Math.random().toString(36).slice(2, 10);
@@ -239,10 +240,17 @@ export function buildObject(rec, ctx = {}) {
   else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
   else if (rec.type === 'model') {
     o = new THREE.Group();
-    loadModel(rec.model || {}, ctx).then((m) => {
-      if (!m) return; o.add(m); o.userData.animations = m.userData.animations || [];
+    loadModel(rec.model || {}, ctx).then(async (m) => {
+      if (!m) return;
+      const c = rec.clips || {}; const inPlace = c.inPlace !== false; const own = m.userData.animations || [];
+      if (inPlace) own.forEach((clip) => keepInPlace(clip, m)); // before it joins the scene: "up" is the model's own
+      o.add(m);
       if (rec.material?.override) m.traverse((x) => { if (x.isMesh) x.material = makeMaterial(rec.material, ctx); });
       m.traverse((x) => { if (x.isMesh) { x.castShadow = rec.castShadow !== false; x.receiveShadow = rec.receiveShadow !== false; } });
+      const extra = [];
+      for (const x of c.extra || []) { const f = await clipFile(x.assetId, ctx); if (f) extra.push(...fitClips(f.clips, m, { source: f.rest, inPlace, title: x.name || fileTitle(f.name) }).clips); }
+      o.userData.animations = nameClips([...nameClips(own, { title: fileTitle(rec.model?.name || '') }), ...extra], { names: c.names || {} });
+      o.userData.modelLoaded = true;
       ctx.onAsync?.(o);
     }).catch((e) => console.warn('Model failed to load', e));
   } else o = new THREE.Group();
@@ -263,6 +271,18 @@ export async function loadModel(model, ctx) {
   // Parse fresh each time (instead of cloning) so skinned characters keep working skeletons.
   const gltf = await new Promise((res, rej) => new GLTFLoader().parse(buf.slice(0), '', res, rej));
   gltf.scene.userData.animations = gltf.animations || []; return gltf.scene;
+}
+/** A file whose animations a model borrows (same skeleton): read once, shared by every model that uses it. */
+const clipFiles = new Map();
+export function clipFile(assetId, ctx) {
+  if (!assetId) return Promise.resolve(null);
+  if (!clipFiles.has(assetId)) {
+    clipFiles.set(assetId, Promise.resolve(ctx.getAssetURL?.(assetId)).then((url) => (url ? fetch(url).then((r) => r.arrayBuffer()) : null))
+      .then((buf) => (buf ? new Promise((res, rej) => new GLTFLoader().parse(buf.slice(0), '', res, rej)) : null))
+      .then((g) => (g ? { clips: g.animations || [], rest: restPose(g.scene), name: ctx.getAssetName?.(assetId) || '' } : null))
+      .catch((e) => { console.warn('Animation file failed to load', e); return null; }));
+  }
+  return clipFiles.get(assetId);
 }
 
 /* ============================== Environments ============================== */
@@ -489,7 +509,7 @@ export function newRecord(kind, o = {}) {
     return Object.assign(base, { type: 'particles', name: base.name || pr.label, particles: { preset, ...(o.particles || {}) }, castShadow: false, receiveShadow: false, position: o.position || (pr.follow ? [0, 12, 0] : [0, 0.3, 0]) });
   }
   if (kind === 'water') return Object.assign(newRecord('plane', { ...o, name: base.name || 'Water', params: { width: 20, depth: 20, ...(o.params || {}) } }), { material: { preset: 'water', color: MATERIAL_PRESETS.water.color, roughness: 0.05, metalness: 0 }, castShadow: false });
-  if (kind === 'model') return Object.assign(base, { type: 'model', name: base.name || 'Model', model: { assetId: o.assetId, format: o.format || 'glb' }, material: o.material || { override: false, color: '#cccccc' } });
+  if (kind === 'model') return Object.assign(base, { type: 'model', name: base.name || 'Model', model: { assetId: o.assetId, format: o.format || 'glb', ...(o.fileName ? { name: o.fileName } : {}) }, material: o.material || { override: false, color: '#cccccc' } });
   return Object.assign(base, { type: 'group', name: base.name || 'Group' });
 }
 

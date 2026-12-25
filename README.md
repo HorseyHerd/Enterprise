@@ -59,6 +59,12 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**, 
 - In the dark theme each layout can use its own colors. Drag a panel's edge to resize it; the Engine remembers the layout and the sizes. Phones keep the phone layout with side drawers.
 - Unity, Unreal Engine and Godot are trademarks of their owners. Enterprise is not affiliated with them: the names only say what each layout is like, and the layouts' look and code are Enterprise's own.
 
+### Animated characters in Enterprise Engine
+- Import GLB, glTF, FBX, OBJ or STL models (**Add ▸ Import model**, the Assets panel, or drag a file in). FBX files become GLB as they come in, keeping meshes, skeletons, materials and animations. Pictures packed inside the file are used, nothing is downloaded, and models made in centimeters are resized to meters. FBX files must be version 7 or newer.
+- The Inspector lists a model's animation clips: play one in the view, rename it, choose what plays when the game starts, and set looping and speed.
+- Borrow animations from files made for the same skeleton (they go in the Assets panel's **Animations** folder): drag one onto a model, or use **Add animations**. Bones are matched by name, even when a file adds a prefix to them, and moves are resized to fit. **Stay in place** keeps walks and runs over one spot. Models with different skeletons can't share animations yet.
+- The **Animate as it moves** behavior plays idle, walk, run, jump and fall to suit how the model moves. Scripts use `self.playAnimation(name, { loop, speed, fade })`, `self.stopAnimation()` and `onAnimationEnd(name)`; blocks can play and stop animations too.
+
 ## AI in Enterprise — what's really included
 
 Honest summary, so you know what runs where:

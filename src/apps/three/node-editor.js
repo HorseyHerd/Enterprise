@@ -31,7 +31,7 @@ const CSS = `
 `;
 const KIND_COLOR = { number: '#4fb3ff', text: '#f0a35a', boolean: '#e5484d', object: '#a78bfa', any: '#9aa1ab' };
 
-export function createNodeEditor({ onChange, actions = () => [] }) {
+export function createNodeEditor({ onChange, actions = () => [], clips = () => [] }) {
   injectCSS('node-editor', CSS);
   let graph = { nodes: [], links: [] }; let view = { x: 40, y: 30, z: 1 }; let sel = null; const nodeEls = new Map();
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.classList.add('ne-links');
@@ -72,9 +72,10 @@ export function createNodeEditor({ onChange, actions = () => [] }) {
     const body = h('div.ne-body');
     for (const f of d.fields || []) {
       let input;
-      if (f.type === 'select' || f.type === 'action') {
-        // An action list holds the game's own actions too (Scene settings ▸ Controls), so a block can use "Use" or "Dash".
-        let opts = f.type === 'action' ? actions().map((a) => ({ value: a.id, label: a.label })) : f.options || [];
+      if (f.type === 'select' || f.type === 'action' || f.type === 'clip') {
+        // An action list holds the game's own actions too (Scene settings ▸ Controls), so a block can use "Use" or "Dash"; a clip list, the model's own animations.
+        const own = f.type === 'clip' ? clips() : [];
+        let opts = f.type === 'action' ? actions().map((a) => ({ value: a.id, label: a.label })) : own.length ? own : f.options || [];
         if (f.type === 'action' && !opts.length) opts = f.options || [];
         const cur = node.values[f.id] ?? f.default;
         if (cur && !opts.some((o) => (o.value ?? o) === cur)) opts = [...opts, { value: cur, label: cur }]; // an action that was removed since

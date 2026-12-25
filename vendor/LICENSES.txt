@@ -4449,7 +4449,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-==== fflate (MIT), bundled in @cantoo/pdf-lib ====
+==== fflate (MIT), bundled in @cantoo/pdf-lib and in the three.js FBX loader ====
 MIT License
 
 Copyright (c) 2026 Arjun Barrett

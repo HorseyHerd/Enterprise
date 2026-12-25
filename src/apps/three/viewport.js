@@ -5,11 +5,12 @@ import { buildObject, applyTransform, setupEnvironment, applyTimeOfDay, poseAt, 
 import { animSettings } from './anim.js';
 import { setWaterTime } from './fx.js';
 
-const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'camera', 'character', 'castShadow', 'receiveShadow'];
+const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
 const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], fov: ['camera', 'fov'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
   if (k === 'geometry') return geometryKey(r.geometry);
+  if (k === 'clips') return r.clips ? [(r.clips.extra || []).map((x) => x.assetId), r.clips.inPlace !== false, r.clips.names || null] : null; // which clip plays, its speed and looping need no rebuild
   let v = r[k]; if (r.keys && v && typeof v === 'object') for (const [ch, [obj, f]] of Object.entries(KEYED_FIELDS)) if (obj === k && r.keys[ch]?.length) v = { ...v, [f]: k === 'material' && f === 'opacity' ? (v.opacity ?? 1) < 1 || r.keys.opacity.some((x) => x.v < 1) : 0 };
   return v;
 }));
@@ -93,6 +94,7 @@ export class Viewport {
     if (this.gizmo.enabled === hideG) { this.gizmo.enabled = !hideG; this.gizmoHelper.visible = !hideG && !!this.gizmo.object; }
     if (this.tool?.tick?.()) this.needs = Math.max(this.needs, 1);
     if (this.emitters?.length) this.tickEffects();
+    if (this.clipPrev) this.tickClip();
     if (!this.needs && !changed) return; this.needs = Math.max(0, this.needs - 1);
     if (!this.container.isConnected || !this.container.clientWidth) return;
     for (const b of this.extraBoxes.values()) b.update();
@@ -108,6 +110,24 @@ export class Viewport {
     for (const em of live) { em.update(dt); em._stillAt = null; }
     this.needs = Math.max(this.needs, 1);
   }
+  /** One of a model's animations playing in the view (the Inspector's play buttons), looping until stopped. */
+  previewClip(id, name) {
+    this.stopClip(false);
+    const o = this.objects.get(id); const clip = (o?.userData.animations || []).find((c) => c.name === name); if (!o || !clip) return false;
+    const root = o.children.find((c) => !c.userData.id) || o; // the model's own file, not objects placed inside it
+    const mixer = new THREE.AnimationMixer(root); mixer.clipAction(clip).play();
+    this.clipPrev = { id, name, obj: o, root, mixer, t: performance.now() }; this.request(); return true;
+  }
+  /** Stopping puts the model back the way it stands in the scene. */
+  stopClip(tell = true) {
+    const p = this.clipPrev; if (!p) return; this.clipPrev = null;
+    p.mixer.stopAllAction(); p.mixer.uncacheRoot(p.root); this.selBox?.update(); this.request();
+    if (tell) this.opts.onClipStop?.(p.id);
+  }
+  tickClip() {
+    const p = this.clipPrev; if (this.objects.get(p.id) !== p.obj) { this.stopClip(); return; } // rebuilt or removed
+    const now = performance.now(); p.mixer.update(Math.min(0.1, (now - p.t) / 1000)); p.t = now; this.needs = Math.max(this.needs, 1);
+  }
   /** Bring the three.js scene in line with the scene document. Cheap when little changed. */
   async sync(doc) {
     this.doc = doc;
@@ -116,7 +136,7 @@ export class Viewport {
     if (doc.objects.some((o) => o.geometry?.kind === 'text')) { const had = !!this.fontReady; this.fontReady = await loadFont(new URL('../../../vendor/three/helvetiker_bold.typeface.json', import.meta.url).href); if (!had && this.fontReady) for (const r of doc.objects) if (r.geometry?.kind === 'text') this.sigs.delete(r.id); }
     const ids = new Set(doc.objects.map((r) => r.id));
     for (const [id, o] of this.objects) if (!ids.has(id)) { this.removeObject(id, o); }
-    const ctx = { getAssetURL: this.opts.getAssetURL, onAsync: () => { this.selBox?.update(); this.request(); } };
+    const ctx = { getAssetURL: this.opts.getAssetURL, onAsync: (o) => { this.selBox?.update(); this.request(); if (o?.userData?.modelLoaded) this.opts.onModelLoaded?.(o.userData.id); } };
     let reselect = false;
     for (const rec of doc.objects) {
       let o = this.objects.get(rec.id); const sig = sigOf(rec);
@@ -211,6 +231,7 @@ export class Viewport {
     return null;
   }
   select(id) {
+    if (this.clipPrev && this.clipPrev.id !== id) this.stopClip();
     this.selected = id; if (this.selBox) { this.helpers.remove(this.selBox); this.selBox.dispose?.(); this.selBox = null; }
     if (!this.tool?.ownsGizmo) this.gizmo.detach();
     if (id && this.objects.has(id) && !this.tool?.ownsGizmo) {

@@ -24,6 +24,7 @@ export { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 export { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 export { PointerLockControls } from 'three/examples/jsm/controls/PointerLockControls.js';
 export { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+export { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 export { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 export { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 export { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
@@ -247,7 +248,7 @@ const lic = [
   ['PDF.js qcms build (Apache-2.0)', 'pdfjs-dist/wasm/LICENSE_PDFJS_QCMS'],
   ['PDF.js color profile', 'pdfjs-dist/iccs/LICENSE'],
   ['@cantoo/pdf-lib (MIT) - saves changes into PDF files. Source: https://github.com/cantoo-scribe/pdf-lib', '@cantoo/pdf-lib/LICENSE.md'],
-  ['fflate (MIT), bundled in @cantoo/pdf-lib', 'fflate/LICENSE'],
+  ['fflate (MIT), bundled in @cantoo/pdf-lib and in the three.js FBX loader', 'fflate/LICENSE'],
   ['culori (MIT), bundled in @cantoo/pdf-lib', 'culori/LICENSE'],
   ['node-html-better-parser (MIT), bundled in @cantoo/pdf-lib', 'node-html-better-parser/LICENSE'],
   ['html-entities (MIT), bundled in @cantoo/pdf-lib', 'html-entities/LICENSE'],

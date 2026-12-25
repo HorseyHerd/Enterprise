@@ -20,6 +20,9 @@ import { STYLES as CHAR_STYLES, BODIES as CHAR_BODIES, POSES, OUTFIT, JOINTS, ne
 import * as A from './anim.js';
 import { createTimeline } from './timeline.js';
 import { BEHAVIORS } from './runtime.js';
+import { importModelFile as importModelAsset, isModelFile, MODEL_ACCEPT, ANIM_ACCEPT, animationFiles } from './model-import.js';
+import { fitClips, guessClip, startClip, fileTitle } from './clips.js';
+import { clipFile } from './build.js';
 import { PARTICLE_PRESETS, LOOPING_EFFECTS } from './fx.js';
 import { LOOKS } from './gfx.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
@@ -41,15 +44,15 @@ const CSS = `
 .se-view > canvas { position: absolute; inset: 0; }
 .se-overlay { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; z-index: 2; }
 .se-overlay .btn { background: rgba(20,22,27,.72); color: #e7e9ee; border-color: rgba(255,255,255,.08); backdrop-filter: blur(6px); }
-.se-overlay .btn.active { background: var(--accent); color: #0b0c0f; }
+.se-overlay .btn.active, .se-overlay .btn.active:not(.btn-ghost):not(.btn-subtle) { background: var(--accent); color: #0b0c0f; }
 .se-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); background: rgba(20,22,27,.75); color: #d5d8de; font-size: 12px; padding: 6px 12px; border-radius: 8px; pointer-events: none; z-index: 2; white-space: nowrap; }
 .se-tree { flex: 1; overflow-y: auto; padding: 4px 6px 30px; }
 .se-row { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--text-2); user-select: none; }
 .se-row:hover { background: var(--bg-3); } .se-row.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); } .se-row.on2 { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); }
-.se-row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .se-row.hidden .nm { opacity: .45; }
+.se-row .nm { flex: 1; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .se-row.hidden .nm { opacity: .45; }
 .se-row .eye { opacity: 0; } .se-row:hover .eye, .se-row.hidden .eye { opacity: .8; }
 .se-row.drop { outline: 2px dashed var(--accent); }
-.se-row .tagpill { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--bg-3); color: var(--text-3); }
+.se-row .tagpill { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--bg-3); color: var(--text-3); min-width: 0; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .se-sec { border-bottom: 1px solid var(--line); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
 .se-sec-h { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
 .se-sec-h .grow { flex: 1; }
@@ -66,6 +69,13 @@ const CSS = `
 .slider-head .se-key { margin-right: 2px; }
 .slider-head:has(.se-key) > span:first-of-type { flex: 1; }
 .se-anim-sum { font-size: 12px; color: var(--text-2); line-height: 1.45; }
+.se-clips { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
+.se-clip { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 2px 0 0; border-radius: 6px; font-size: 12.5px; }
+.se-clip:hover { background: var(--bg-2); }
+.se-clip-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.se-clip-tag { font-size: 10.5px; font-weight: 600; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 999px; padding: 0 6px; line-height: 16px; }
+.se-clip-play.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.se-clip-file { color: var(--text-2); padding-left: 6px; }
 
 .se-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .se-preset { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10.5px; color: var(--text-2); cursor: pointer; padding: 4px 2px; border-radius: 8px; border: 1px solid transparent; text-align: center; }
@@ -169,6 +179,8 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Viewport ---------- */
   const vp = new Viewport(view, {
     getAssetURL: (id) => project.assets.url(id),
+    onModelLoaded: (id) => { if (id === selId && !tool && rightTab === 'object' && !right.contains(document.activeElement)) renderRight(); }, // its animation clips are known now
+    onClipStop: (id) => { if (id === selId) renderRight(); },
     onSelect: (id, e) => {
       if (e?.button === 2) { if (id && !selIds().includes(id)) select(id); return; } // right-click keeps a selection it is part of
       if (e && (e.shiftKey || mod(e))) { if (id) toggleSel(id); return; }
@@ -442,8 +454,39 @@ export function createSceneEditor(ctx, opts = {}) {
     edit('Generate ' + g.name, () => { group.name = uniqueName(group.name); for (const r of recs) doc.objects.push(r); });
     select(group.id); vp.frame(group.id); toast(`Added ${g.name.toLowerCase()} — every piece is editable`, { ms: 2200 });
   }
-  async function importModelFile() { const files = await platform.openFiles({ accept: '.glb,.gltf,.obj,.stl', multiple: true }); for (const f of files) await addModel(await project.assets.add(f, { type: 'model' })); }
-  function addModel(a) { const fmt = (a.name.split('.').pop() || 'glb').toLowerCase(); return addObject(newRecord('model', { name: a.name.replace(/\.\w+$/, ''), assetId: a.id, format: fmt === 'gltf' ? 'glb' : fmt }), { ground: false }); }
+  /** A model file into the project (FBX becomes GLB on the way); a file that only holds animations is offered to the selected model. */
+  async function addModelFile(f) {
+    const dismiss = /\.fbx$/i.test(f.name) ? toast(`Reading “${f.name}”…`, { ms: 0 }) : null;
+    try { return await importModelAsset(project, f); }
+    catch (e) { toast(e.message || String(e), { kind: 'error', ms: 6000 }); return null; }
+    finally { dismiss?.(); }
+  }
+  async function importModelFile() { const files = await platform.openFiles({ accept: MODEL_ACCEPT, multiple: true }); for (const f of files) { const a = await addModelFile(f); if (a) addModel(a); } }
+  function addModel(a) {
+    if (a.meta?.animationOnly) { // nothing to see: its animations go on a model instead
+      const target = rec(selId);
+      if (target?.type === 'model') { addClipFile(target, a); return target; }
+      toast(`“${a.name}” holds only animations. Select a model with the same skeleton, then use “Add animations” in its Model section.`, { ms: 6000 });
+      return null;
+    }
+    const fmt = (a.name.split('.').pop() || 'glb').toLowerCase();
+    return addObject(newRecord('model', { name: a.name.replace(/\.\w+$/, ''), assetId: a.id, format: fmt === 'gltf' ? 'glb' : fmt, fileName: a.name }), { ground: false });
+  }
+  /** Lends a file's animations to a model (made for the same skeleton: parts are matched by name, and by size when made in other units). */
+  async function addClipFile(r, a) {
+    if (!r || r.type !== 'model' || !a) return null;
+    if ((r.clips?.extra || []).some((x) => x.assetId === a.id) || r.model?.assetId === a.id) { toast(`“${r.name}” already has the animations from “${a.name}”.`); return r; }
+    edit('Add animations', () => { r.clips = { ...(r.clips || {}), extra: [...(r.clips?.extra || []), { assetId: a.id, name: fileTitle(a.name) }] }; });
+    // Say so when the file was made for a different skeleton
+    const m = vp.objects.get(r.id)?.children.find((c) => !c.userData.id); const f = await clipFile(a.id, { getAssetURL: (id) => project.assets.url(id) });
+    if (m && f) {
+      const fit = fitClips(f.clips, m, { source: f.rest });
+      if (!fit.clips.length) toast(`None of the animations in “${a.name}” fit “${r.name}”: they were made for a different skeleton.`, { kind: 'warn', ms: 7000 });
+      else if (fit.matched < fit.total * 0.5) toast(`Only ${fit.matched} of ${fit.total} moving parts in “${a.name}” match “${r.name}”. It may have been made for a different skeleton.`, { kind: 'warn', ms: 7000 });
+      else toast(`Added ${fit.clips.length === 1 ? `“${fit.clips[0].name}”` : `${fit.clips.length} animations`} to “${r.name}”.`, { kind: 'ok' });
+    }
+    return r;
+  }
   async function addImagePlane(a) {
     let aspect = 1; try { const bmp = await createImageBitmap(await project.assets.blob(a.id)); aspect = bmp.width / bmp.height; } catch { }
     const r = newRecord('plane', { name: a.name.replace(/\.\w+$/, ''), params: { width: round(2 * aspect), depth: 2 }, rotation: [90, 0, 0], position: [0, 1.2, 0] });
@@ -462,7 +505,7 @@ export function createSceneEditor(ctx, opts = {}) {
     clear(tree); if (!doc) return;
     const kids = new Map(); for (const o of doc.objects) { const p = o.parent && rec(o.parent) ? o.parent : null; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(o); }
     const row = (r, depth) => {
-      const badges = mode === 'engine' ? [...(r.behaviors || []).map((b) => BEHAVIORS[b.type]?.label.split(/[:(]/)[0].trim()), (r.scripts || []).length ? 'script' : null, r.graph?.nodes?.length ? 'visual' : null, r.tags?.includes('template') ? 'template' : null].filter(Boolean).slice(0, 2) : [];
+      const badges = mode === 'engine' ? [...(r.behaviors || []).map((b) => BEHAVIORS[b.type] && (BEHAVIORS[b.type].badge || BEHAVIORS[b.type].label.split(/[:(]/)[0].trim())), (r.scripts || []).length ? 'script' : null, r.graph?.nodes?.length ? 'visual' : null, r.tags?.includes('template') ? 'template' : null].filter(Boolean).slice(0, 2) : [];
       const eye = iconBtn(r.visible === false ? 'eye-off' : 'eye', r.visible === false ? 'Show' : 'Hide', (e) => { e.stopPropagation(); edit(r.visible === false ? 'Show' : 'Hide', () => { r.visible = r.visible === false; }); }, { size: 'sm', cls: 'eye' });
       const el2 = h('div', { class: 'se-row' + (r.id === selId ? ' on' : extra.has(r.id) ? ' on2' : '') + (r.visible === false ? ' hidden' : ''), style: { paddingLeft: 6 + depth * 14 + 'px' }, draggable: true, dataset: { tip: 'Shift or Ctrl+click to select several' },
         onclick: (e) => (e.shiftKey || mod(e) ? toggleSel(r.id) : select(r.id)), ondblclick: () => rename(r), oncontextmenu: (e) => { if (!selIds().includes(r.id)) select(r.id); contextMenu(e, objectMenu(rec(selId) || r)); },
@@ -551,7 +594,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'light') out.push(lightSection(r));
     if (r.type === 'particles') out.push(particlesSection(r));
     if (r.type === 'camera') out.push(sec('Camera', field([keyBtn(r, 'fov'), 'Field of view'], num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera = { ...r.camera, fov: v }; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), h('div.row.wrap', button({ label: 'Match the editor view', icon: 'camera', size: 'sm', title: 'Move this camera to the view you see (saves a key at the playhead)', onClick: () => { tl.pause(); cameraToView(r); } }), button({ label: vp.lookThrough === r.id ? 'Stop looking through' : 'Look through', icon: 'scan-eye', size: 'sm', variant: 'ghost', onClick: () => { if (vp.lookThrough === r.id) toggleLookThrough(false); else { if (activeCamera() !== r.id) setActiveCamera(r.id); toggleLookThrough(true); } renderRight(); } }))));
-    if (r.type === 'model') out.push(sec('Model', h('div.small.muted', project.assets.get(r.model?.assetId)?.name || 'Missing file'), mode === 'engine' ? h('label.row.small', toggle({ value: r.model?.autoplay !== false, onChange: (v) => edit('Autoplay', () => { r.model.autoplay = v; }) }), 'Play its animation in the game') : null, h('label.row.small', toggle({ value: !!r.material?.override, onChange: (v) => edit('Material override', () => { r.material = { ...(r.material || { color: '#cccccc' }), override: v }; }) }), 'Replace its materials')));
+    if (r.type === 'model') out.push(...modelSections(r));
     out.push(animSection(r));
     if (r.type === 'mesh' || r.type === 'model' || r.type === 'character') out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
     out.push(...(opts.objectSections?.(r, { edit, sec, rec, refresh }) || []));
@@ -679,6 +722,78 @@ export function createSceneEditor(ctx, opts = {}) {
       mode === 'engine' ? h('label.row.small', toggle({ value: v('follow') === 'camera', onChange: (x) => set({ follow: x ? 'camera' : 'none' }, false) }), 'Stays over the camera (weather)') : null,
       h('div.small.muted', mode === 'engine' ? 'Select it to see it move. Scripts can switch it with self.particles.stop() and .start(), or puff out a few with .burst(20).' : 'Select it, or play the timeline, to see it move.'));
   }
+  /* ---------- Model files and their animation clips ---------- */
+  const fmtSec = (v) => (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + ' s';
+  /** A model file, and the animations it holds or borrows: play them here, choose what games start with, rename them, add more. */
+  function modelSections(r) {
+    const a = project.assets.get(r.model?.assetId);
+    const o = vp.objects.get(r.id); const loaded = !!o?.userData.modelLoaded; const clips = loaded ? o.userData.animations || [] : [];
+    let bones = 0; if (loaded) o.traverse((x) => { if (x.isBone) bones++; });
+    const out = [sec('Model', h('div.small.muted', a ? a.name + (a.meta?.from === 'fbx' ? ' (from an FBX file)' : '') : 'Missing file'),
+      h('label.row.small', toggle({ value: !!r.material?.override, onChange: (v) => edit('Material override', () => { r.material = { ...(r.material || { color: '#cccccc' }), override: v }; }) }), 'Replace its materials'))];
+    const c = r.clips || {}; const game = mode === 'engine';
+    const setClips = (label, fn, opts) => edit(label, () => { r.clips = { ...(r.clips || {}) }; fn(r.clips); }, opts);
+    const start = startClip(r); const startName = start === 0 ? clips[0]?.name ?? null : start;
+    const playingName = vp.clipPrev?.id === r.id ? vp.clipPrev.name : null;
+    const rows = clips.map((clip) => {
+      const playing = playingName === clip.name; const isStart = game && startName === clip.name;
+      return h('div.se-clip', { dataset: { clip: clip.name } },
+        iconBtn(playing ? 'square' : 'play', playing ? 'Stop' : 'Play it here', () => { if (playing) vp.stopClip(false); else vp.previewClip(r.id, clip.name); renderRight(); }, { size: 'sm', cls: 'se-clip-play' + (playing ? ' active' : '') }),
+        h('span.se-clip-name', { title: clip.name }, clip.name), isStart ? h('span.se-clip-tag', { title: 'Plays when the game starts' }, 'start') : null,
+        h('span.small.dim', fmtSec(clip.duration)),
+        iconBtn('ellipsis', 'More', (e) => dropdown(e.currentTarget, clipMenu(r, clip, isStart, setClips)), { size: 'sm' }));
+    });
+    const extra = (c.extra || []).map((x) => h('div.se-clip.se-clip-file', icon('footprints', 14), h('span.se-clip-name', { title: project.assets.get(x.assetId)?.name || x.name }, x.name),
+      iconBtn('x', 'Stop borrowing these animations', () => setClips('Remove animations', (y) => { y.extra = (y.extra || []).filter((z) => z.assetId !== x.assetId); }), { size: 'sm' })));
+    const addBtn = button({ icon: 'plus', label: 'Add animations', size: 'sm', iconRight: 'chevron-down', title: 'Walk, run, jump… from other files made for the same skeleton (GLB, glTF or FBX)', onClick: (e) => {
+      const files = animationFiles(project, r.model?.assetId).filter((x) => !(c.extra || []).some((y) => y.assetId === x.id));
+      dropdown(e.currentTarget, [{ label: 'From my computer…', icon: 'upload', onClick: () => pickClipFiles(r) },
+        ...(files.length ? ['-', { header: 'In this project' }, ...files.map((x) => ({ label: x.name, icon: x.meta.animationOnly ? 'footprints' : 'box', hint: x.meta.clips.length === 1 ? fmtSec(x.meta.clips[0].duration) : `${x.meta.clips.length} clips`, onClick: () => addClipFile(r, x) }))] : [])]);
+    } });
+    const hasAnimator = (r.behaviors || []).some((b) => b.type === 'animator');
+    const animBtn = game && clips.length ? button({ icon: 'footprints', label: hasAnimator ? 'Animates as it moves' : 'Animate as it moves', size: 'sm', variant: hasAnimator ? 'subtle' : 'ghost', title: 'Idle, walk, run, jump and fall play by themselves, from how it moves', onClick: () => addAnimator(r, clips) }) : null;
+    const startSel = selectInput({ value: c.play == null ? (r.model?.autoplay === false ? '' : '__first') : c.play === 0 ? '__first' : String(c.play),
+      options: [{ value: '__first', label: clips[0] ? `The first one (${clips[0].name})` : 'The first one' }, { value: '', label: 'Nothing' }, ...clips.map((x) => ({ value: x.name, label: x.name }))],
+      onChange: (v) => setClips('Start animation', (x) => { x.play = v === '__first' ? 0 : v; }) });
+    out.push(sec(h('span.grow', 'Animation clips', clips.length ? h('span.dim', ` (${clips.length})`) : null),
+      !loaded ? h('div.small.muted', a ? 'Loading…' : 'The model file is missing.') : clips.length ? h('div.se-clips', ...rows)
+        : h('div.small.muted', bones ? `It has a skeleton (${bones} bones) but no animations yet: add some made for the same skeleton.` : 'This model has no animations.'),
+      extra.length ? h('div.se-clips', h('div.small.dim', 'Borrowed from'), ...extra) : null,
+      h('div.row.wrap', addBtn, animBtn),
+      game && clips.length ? field('When the game starts', startSel) : null,
+      game && clips.length ? h('div.row', h('label.row.small', toggle({ value: c.loop !== false, onChange: (v) => setClips('Loop animation', (x) => { x.loop = v; }) }), 'Loop'), h('div.spacer'),
+        field('Speed', num({ value: c.speed ?? 1, min: 0.05, max: 10, step: 0.1, width: 56, onChange: (v) => setClips('Animation speed', (x) => { x.speed = v; }, { merge: true }) }))) : null,
+      clips.length || extra.length ? h('label.row.small', { title: 'Walk and run clips often carry the body forward. Games move characters themselves, so this keeps them over the same spot.' },
+        toggle({ value: c.inPlace !== false, onChange: (v) => setClips('Stay in place', (x) => { x.inPlace = v; }) }), 'Stay in place (walks don’t drift forward)') : null));
+    return out;
+  }
+  function clipMenu(r, clip, isStart, setClips) {
+    const base = clip.baseName || clip.name;
+    return [
+      mode === 'engine' ? { label: 'Play when the game starts', icon: 'flag', checked: isStart, onClick: () => setClips('Start animation', (x) => { x.play = clip.name; }) } : null,
+      { label: 'Rename…', icon: 'pencil', onClick: async () => {
+        const n = (await ask({ title: 'Rename animation', label: 'Scripts and blocks play it by this name', value: clip.name }))?.trim(); if (!n || n === clip.name) return;
+        setClips('Rename animation', (x) => {
+          const names = { ...(x.names || {}) }; if (n === base) delete names[base]; else names[base] = n; x.names = names;
+          if (x.play === clip.name) x.play = n;
+          r.behaviors = (r.behaviors || []).map((b) => (b.type === 'animator' ? Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v === clip.name ? n : v])) : b));
+        });
+      } },
+      mode === 'engine' ? { label: 'Copy the script line', icon: 'copy', onClick: () => { navigator.clipboard?.writeText(`self.playAnimation(${JSON.stringify(clip.name)});`); toast('Copied. Paste it into a script.'); } } : null,
+    ].filter(Boolean);
+  }
+  async function pickClipFiles(r) { const files = await platform.openFiles({ accept: ANIM_ACCEPT, multiple: true }); for (const f of files) { const a = await addModelFile(f); if (a) await addClipFile(r, a); } }
+  /** Idle, walk, run, jump and fall chosen by how the model moves, with clips guessed from their names. */
+  function addAnimator(r, clips) {
+    const had = (r.behaviors || []).find((b) => b.type === 'animator');
+    if (had) { rightTab = 'object'; renderRight(); right.querySelector('[data-behavior="animator"]')?.scrollIntoView({ block: 'nearest' }); return; }
+    const names = clips.map((x) => x.name); const b = { type: 'animator', ...BEHAVIORS.animator.params };
+    for (const k of ['idle', 'walk', 'run', 'jump', 'fall']) b[k] = guessClip(names, k);
+    if (!b.idle && names.length) b.idle = names[0];
+    edit('Animate as it moves', () => { r.behaviors = [...(r.behaviors || []), b]; });
+    const found = ['idle', 'walk', 'run', 'jump'].filter((k) => b[k]);
+    toast(found.length > 1 ? `It plays ${found.map((k) => `“${b[k]}” to ${k === 'idle' ? 'stand' : k}`).join(', ')}. Change them under Behaviors.` : 'Choose its idle, walk and run clips under Behaviors.', { ms: 6500 });
+  }
   function animSection(r) {
     const loops = r.anim || []; const times = A.keyTimes(r); const chans = Object.keys(r.keys || {}).filter((c) => r.keys[c]?.length && A.CHANNELS[c]);
     const canLoop = r.type !== 'camera' && r.type !== 'light';
@@ -737,8 +852,8 @@ export function createSceneEditor(ctx, opts = {}) {
   async function acceptFiles(files) {
     let used = false;
     for (const f of files) {
-      const type = /\.(glb|gltf|obj|stl)$/i.test(f.name) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') ? 'audio' : null; if (!type) continue;
-      const a = await project.assets.add(f, { type }); used = true;
+      const type = isModelFile(f) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') ? 'audio' : null; if (!type) continue;
+      const a = type === 'model' ? await addModelFile(f) : await project.assets.add(f, { type }); used = true; if (!a) continue;
       if (type === 'model') addModel(a); else if (type === 'image') await applyTexture(a.id); else toast(`Added sound “${a.name}”. Scripts can play it with audio.play("${a.name.replace(/\.\w+$/, '')}").`, { ms: 4000 });
     }
     return used;
@@ -991,7 +1106,7 @@ export function createSceneEditor(ctx, opts = {}) {
     get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, get selectedIds() { return selIds(); }, rec, findRec,
     setSelection, toggleSel, selectAll, invertSelection, removeSelected,
     select, edit, refresh, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,
-    acceptFiles, applyTexture, addImagePlane, addModel, exportMenu, exportModel, paramFields, uniqueName,
+    acceptFiles, applyTexture, addImagePlane, addModel, addModelFile, addClipFile, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
     get scenes() { return st.scenes; }, history,
     setTool, hint: setHint, setDefaultHint, setMode, setSnap, setLocal, topSelected, get localSpace() { return localSpace; }, dropToGround, nav, refreshPanel: () => renderRight(),

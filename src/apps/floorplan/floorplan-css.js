@@ -173,7 +173,7 @@ export const CSS = `
 .fp3 { flex: 1; position: relative; overflow: hidden; background: #dfe7ee; }
 .fp3-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
 .fp3-bar { position: absolute; left: 12px; top: 12px; display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 10px; background: var(--bg-1); border: 1px solid var(--line-2); box-shadow: 0 4px 16px rgba(0, 0, 0, .18); z-index: 2; }
-.fp3-bar .btn.active { background: rgba(var(--accent-rgb), .18); color: var(--text); }
+.fp3-bar .btn.active, .fp3-bar .btn.active:not(.btn-ghost):not(.btn-subtle) { background: rgba(var(--accent-rgb), .18); color: var(--text); }
 .fp3-sep { width: 1px; height: 20px; background: var(--line-2); margin: 0 2px; }
 .fp3-hint { position: absolute; left: 12px; bottom: 10px; padding: 4px 10px; border-radius: 7px; background: rgba(255, 255, 255, .9); color: #3d434d; font-size: 12px; pointer-events: none; }
 .fp3-lock { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(10, 14, 20, .35); cursor: pointer; z-index: 1; }

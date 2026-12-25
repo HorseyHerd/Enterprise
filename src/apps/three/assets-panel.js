@@ -6,19 +6,22 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, contextMenu, ask, confirmDialog, toast } from '../../core/ui.js';
 import { bus } from '../../core/bus.js';
 import { newRecord } from './build.js';
+import { isModelFile, MODEL_ACCEPT } from './model-import.js';
 
 export const ASSET_DND = 'application/x-enterprise-asset';
 const FOLDERS = [
   { id: 'scenes', label: 'Scenes', icon: 'clapperboard', color: '#e5a50a' },
   { id: 'scripts', label: 'Scripts', icon: 'file-code', color: '#3e7bfa' },
   { id: 'models', label: 'Models', icon: 'box', color: '#30a46c' },
+  { id: 'animations', label: 'Animations', icon: 'film', color: '#f76b15' },
   { id: 'images', label: 'Images', icon: 'image', color: '#e5484d' },
   { id: 'sounds', label: 'Sounds', icon: 'music', color: '#8e4ec6' },
   { id: 'ready', label: 'Ready-made', icon: 'shapes', color: '#12a594' },
 ];
 const round = (v) => Math.round(v * 100) / 100;
+const folderOf = (a) => (a.type === 'model' ? (a.meta?.animationOnly ? 'animations' : 'models') : a.type === 'image' ? 'images' : a.type === 'audio' ? 'sounds' : null);
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round((n || 0) / 1024)) + ' KB');
-const typeOf = (f) => (/\.(glb|gltf|obj|stl)$/i.test(f.name) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac)$/i.test(f.name) ? 'audio' : null);
+const typeOf = (f) => (isModelFile(f) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac)$/i.test(f.name) ? 'audio' : null);
 
 const CSS = `
 .eas { display: flex; flex-direction: column; min-height: 0; flex: 1; }
@@ -61,11 +64,11 @@ export function createAssetsPanel(ctx, E, env = {}) {
   injectCSS('engine-assets', CSS);
   const { project } = ctx;
   let folder = 'ready', mode = 'grid', query = '', selKey = null, current = new Map();
-  const openDirs = new Set(['scenes', 'scripts', 'models', 'images', 'sounds']);
+  const openDirs = new Set(['scenes', 'scripts', 'models', 'animations', 'images', 'sounds']);
   const search = h('input.input.eas-search', { type: 'search', placeholder: 'Search assets', 'aria-label': 'Search assets', oninput: () => { query = search.value.trim().toLowerCase(); render(); } });
   search.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { search.value = ''; query = ''; render(); search.blur(); } });
-  const fileInput = h('input', { type: 'file', multiple: true, accept: '.glb,.gltf,.obj,.stl,image/*,audio/*', style: 'display:none', onchange: async () => { await importFiles([...fileInput.files]); fileInput.value = ''; } });
-  const importBtn = button({ icon: 'upload', label: 'Import', size: 'sm', variant: 'subtle', title: 'Add models, images and sounds to this project (or drop files here)', onClick: () => fileInput.click() });
+  const fileInput = h('input', { type: 'file', multiple: true, accept: MODEL_ACCEPT + ',image/*,audio/*', style: 'display:none', onchange: async () => { await importFiles([...fileInput.files]); fileInput.value = ''; } });
+  const importBtn = button({ icon: 'upload', label: 'Import', size: 'sm', variant: 'subtle', title: 'Add models (GLB, glTF, FBX, OBJ, STL), animations, images and sounds to this project (or drop files here)', onClick: () => fileInput.click() });
   const head = h('div.eas-head', importBtn, search, fileInput);
   const side = h('div.eas-side'); const body = h('div.eas-body');
   const el = h('div.eas', { dataset: { mode } }, head, h('div.eas-main', side, body));
@@ -75,9 +78,9 @@ export function createAssetsPanel(ctx, E, env = {}) {
 
   async function importFiles(files) {
     let n = 0, last = null;
-    for (const f of files) { const type = typeOf(f); if (!type) continue; last = await project.assets.add(f, { type }); n++; }
-    if (!n) { toast('Enterprise Engine can import 3D models (GLB, glTF, OBJ, STL), images and sounds.', { kind: 'warn' }); return; }
-    folder = last.type === 'model' ? 'models' : last.type === 'image' ? 'images' : 'sounds'; openDirs.add(folder);
+    for (const f of files) { const type = typeOf(f); if (!type) continue; const a = type === 'model' ? await E.addModelFile(f) : await project.assets.add(f, { type }); if (a) { last = a; n++; } }
+    if (!n) { if (!files.some((f) => typeOf(f))) toast('Enterprise Engine can import 3D models (GLB, glTF, FBX, OBJ, STL), images and sounds.', { kind: 'warn' }); return; }
+    folder = folderOf(last); openDirs.add(folder);
     toast(n === 1 ? `Imported “${last.name}”. Drag it into the scene to use it.` : `Imported ${n} files. Drag them into the scene to use them.`, { kind: 'ok' }); render();
   }
 
@@ -103,8 +106,10 @@ export function createAssetsPanel(ctx, E, env = {}) {
       if (r.graph?.nodes?.length) out.push({ key: `blocks:${r.id}`, kind: 'blocks', folder: 'scripts', name: 'Blocks', sub: 'on ' + r.name, icon: 'blocks', open: () => env.showBlocks?.(r), obj: r.id });
     }
     for (const a of project.assets.list()) {
-      const f = a.type === 'model' ? 'models' : a.type === 'image' ? 'images' : a.type === 'audio' ? 'sounds' : null; if (!f) continue;
-      out.push({ key: 'asset:' + a.id, kind: a.type, folder: f, name: a.name, sub: (a.name.split('.').pop() || '').toUpperCase() + ' · ' + sizeText(a.size), icon: a.type === 'model' ? 'box' : a.type === 'image' ? 'image' : 'music', asset: a });
+      const f = folderOf(a); if (!f) continue; const clips = a.meta?.clips || [];
+      const sub = f === 'animations' ? (clips.length === 1 ? `${clips[0].duration} s` : `${clips.length} clips`) + ' · ' + sizeText(a.size)
+        : (a.name.split('.').pop() || '').toUpperCase() + (a.type === 'model' && clips.length ? ` · ${clips.length} clip${clips.length === 1 ? '' : 's'}` : '') + ' · ' + sizeText(a.size);
+      out.push({ key: 'asset:' + a.id, kind: a.type, folder: f, name: a.name, sub, icon: f === 'animations' ? 'film' : a.type === 'model' ? 'box' : a.type === 'image' ? 'image' : 'music', asset: a });
     }
     out.push(...readyItems());
     return out;
@@ -132,6 +137,7 @@ export function createAssetsPanel(ctx, E, env = {}) {
       return r;
     }
     const a = it.asset; if (!a) return null;
+    if (a.meta?.animationOnly) return lendClips(a, hit ? E.rec(hit) : E.selected);
     if (a.type === 'model') { const r = E.addModel(a); if (point) placeAt(r, point, !!hit); return r; }
     if (a.type === 'image') {
       const target = hit ? E.rec(hit) : point ? null : E.selected;
@@ -140,6 +146,11 @@ export function createAssetsPanel(ctx, E, env = {}) {
     }
     if (a.type === 'audio') { const r = addSound(a, hit); if (point && !hit && r && r.name === 'Music') placeAt(r, point, false); return r; }
     return null;
+  }
+  /** An animation file dropped on (or used with) a model lends it its clips. */
+  async function lendClips(a, target) {
+    if (target?.type !== 'model') { toast(`“${a.name}” holds only animations: drop it on a model made for the same skeleton (or select the model first).`, { ms: 5500 }); return null; }
+    E.select(target.id); await E.addClipFile(target, a); return target;
   }
   let previewAudio = null;
   async function preview(a, btn) {
@@ -155,11 +166,13 @@ export function createAssetsPanel(ctx, E, env = {}) {
     else if (it.kind === 'ready') items.push({ label: 'Add to the scene', icon: 'plus', onClick: () => use(it) });
     else if (it.asset) {
       const a = it.asset;
-      if (a.type === 'model') items.push({ label: 'Add to the scene', icon: 'plus', onClick: () => use(it) });
+      if (a.meta?.animationOnly) items.push({ label: E.selected?.type === 'model' ? `Add to “${E.selected.name}”` : 'Add to the selected model', icon: 'film', disabled: E.selected?.type !== 'model', onClick: () => lendClips(a, E.selected) });
+      else if (a.type === 'model') items.push({ label: 'Add to the scene', icon: 'plus', onClick: () => use(it) });
+      if (a.type === 'model' && !a.meta?.animationOnly && a.meta?.clips?.length && E.selected?.type === 'model' && E.selected.model?.assetId !== a.id) items.push({ label: `Lend its animations to “${E.selected.name}”`, icon: 'film', onClick: () => lendClips(a, E.selected) });
       if (a.type === 'image') items.push({ label: 'Put on the selected object', icon: 'paintbrush', disabled: !E.selected, onClick: async () => { await E.applyTexture(a.id); } }, { label: 'Add as a picture', icon: 'image', onClick: async () => { await E.addImagePlane(a); } });
       if (a.type === 'audio') items.push({ label: 'Play on start (selected object)', icon: 'music', onClick: () => addSound(a) }, { label: 'Listen', icon: 'play', onClick: () => preview(a) }, { label: 'Copy the script line', icon: 'copy', onClick: () => { navigator.clipboard?.writeText(`audio.play("${a.name.replace(/\.\w+$/, '')}");`); toast('Copied'); } });
       items.push('-', { label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename', value: a.name }); if (n?.trim()) { project.assets.rename(a.id, n.trim()); render(); } } },
-        { label: 'Delete from the project…', icon: 'trash-2', danger: true, onClick: async () => { const used = (E.doc?.objects || []).filter((r) => r.assetId === a.id || r.material?.map === a.id).length; if (await confirmDialog({ title: `Delete “${a.name}”?`, message: used ? `${used} ${used === 1 ? 'object uses' : 'objects use'} it in this scene and will lose it.` : 'It is not used in this scene.', okLabel: 'Delete', danger: true })) { await project.assets.remove(a.id); render(); } } });
+        { label: 'Delete from the project…', icon: 'trash-2', danger: true, onClick: async () => { const used = (E.doc?.objects || []).filter((r) => r.model?.assetId === a.id || r.material?.map === a.id || (r.clips?.extra || []).some((x) => x.assetId === a.id)).length; if (await confirmDialog({ title: `Delete “${a.name}”?`, message: used ? `${used} ${used === 1 ? 'object uses' : 'objects use'} it in this scene and will lose it.` : 'It is not used in this scene.', okLabel: 'Delete', danger: true })) { await project.assets.remove(a.id); render(); } } });
     }
     return items;
   }

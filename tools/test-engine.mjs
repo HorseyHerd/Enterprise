@@ -2,7 +2,7 @@
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
 // looks, time of day, shadows that follow the player, water, particle effects, sun rays, haze, sharpening, background blur),
 // controllers of every brand (pause menu, setup wizard, rumble, players), the on-screen controller and the Controls panel.
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,layouts]
+// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,animation,layouts]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -1135,6 +1135,133 @@ if (want('controls-editor')) {
   // blocks: the controller blocks compile to the scripting API
   const code = await E(async () => { const { compileGraph } = await import('/src/apps/three/nodes-core.js'); return compileGraph({ nodes: [{ id: 'a', type: 'event.action', values: { action: 'use' } }, { id: 'b', type: 'act.rumble', values: { player: '2' } }, { id: 'c', type: 'event.button', values: { button: 'x";alert(1)//', player: '7' } }, { id: 'd', type: 'act.prompt', values: { action: 'jump', text: 'to jump' } }], links: [{ from: ['a', 'next'], to: ['b', 'in'] }, { from: ['c', 'next'], to: ['d', 'in'] }] }).code; });
   check(code.includes('input.pressed("use")') && code.includes('input.player(2).rumble(') && code.includes('input.player(4).pad.pressed("a")') && code.includes('input.glyph("jump").text') && !code.includes('alert'), 'controller blocks compile (and odd values are made safe)', code.slice(-600));
+}
+
+// A tiny text FBX (7.4): a 1 m cube made in centimeters, with one animation, "Bounce", that lifts it 1 m and back in a second.
+function fbxFixture() {
+  const T = (n) => '\t'.repeat(n);
+  return ['; FBX 7.4.0 project file', 'FBXHeaderExtension:  {', T(1) + 'FBXHeaderVersion: 1003', T(1) + 'FBXVersion: 7400', '}',
+    'GlobalSettings:  {', T(1) + 'Version: 1000', T(1) + 'Properties70:  {', T(2) + 'P: "UnitScaleFactor", "double", "Number", "",1', T(1) + '}', '}',
+    'Objects:  {',
+    T(1) + 'Geometry: 1000, "Geometry::Cube", "Mesh" {',
+    T(2) + 'Vertices: *24 {', T(3) + 'a: -50,-50,50,50,-50,50,-50,50,50,50,50,50,-50,50,-50,50,50,-50,-50,-50,-50,50,-50,-50', T(2) + '}',
+    T(2) + 'PolygonVertexIndex: *24 {', T(3) + 'a: 0,1,3,-3,2,3,5,-5,4,5,7,-7,6,7,1,-1,1,7,5,-4,6,0,2,-5', T(2) + '}',
+    T(2) + 'GeometryVersion: 124', T(1) + '}',
+    T(1) + 'Model: 2000, "Model::Cube", "Mesh" {', T(2) + 'Version: 232', T(2) + 'Properties70:  {', T(3) + 'P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0', T(2) + '}', T(1) + '}',
+    T(1) + 'Material: 3000, "Material::Red", "" {', T(2) + 'ShadingModel: "phong"', T(2) + 'Properties70:  {', T(3) + 'P: "DiffuseColor", "Color", "", "A",0.8,0.1,0.1', T(3) + 'P: "Shininess", "double", "Number", "",20', T(2) + '}', T(1) + '}',
+    T(1) + 'AnimationStack: 4000, "AnimStack::Bounce", "" {', T(1) + '}',
+    T(1) + 'AnimationLayer: 4001, "AnimLayer::BaseLayer", "" {', T(1) + '}',
+    T(1) + 'AnimationCurveNode: 4002, "AnimCurveNode::T", "" {', T(2) + 'Properties70:  {', T(3) + 'P: "d|X", "Number", "", "A",0', T(3) + 'P: "d|Y", "Number", "", "A",0', T(3) + 'P: "d|Z", "Number", "", "A",0', T(2) + '}', T(1) + '}',
+    T(1) + 'AnimationCurve: 4003, "AnimCurve::", "" {', T(2) + 'Default: 0', T(2) + 'KeyVer: 4008', T(2) + 'KeyTime: *3 {', T(3) + 'a: 0,23093079000,46186158000', T(2) + '}', T(2) + 'KeyValueFloat: *3 {', T(3) + 'a: 0,100,0', T(2) + '}', T(1) + '}',
+    '}',
+    'Connections:  {',
+    T(1) + 'C: "OO",2000,0', T(1) + 'C: "OO",1000,2000', T(1) + 'C: "OO",3000,2000', T(1) + 'C: "OO",4001,4000', T(1) + 'C: "OO",4002,4001', T(1) + 'C: "OP",4002,2000, "Lcl Translation"', T(1) + 'C: "OP",4003,4002, "d|Y"',
+    '}', ''].join('\n');
+}
+
+if (want('animation')) {
+  // Imported animations: FBX becomes GLB, clips are listed and previewed, more are borrowed from animation files
+  // (matched by bone name and size, kept in place), renamed, started, blended by movement, ended, and used from blocks and AI.
+  const E = (fn, arg) => page.evaluate(fn, arg);
+  await page.keyboard.press('Escape');
+  const made = await E(async (fbxText) => {
+    const THREE = await import('three'); const { GLTFExporter } = await import('three/addons');
+    const { shell } = await import('/src/core/shell.js'); window.__en = () => shell.instance('engine'); const ed = window.__en().editor; ed.addScene?.();
+    const q = (axis, a) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...axis), a).toArray();
+    const rig = (prefix, s) => {
+      const b = (name, x, y) => { const o = new THREE.Bone(); o.name = prefix + name; o.position.set(x * s, y * s, 0); return o; };
+      const hips = b('Hips', 0, 1), spine = b('Spine', 0, 0.3), head = b('Head', 0, 0.4), ll = b('LeftLeg', 0.15, -0.1), rl = b('RightLeg', -0.15, -0.1);
+      hips.add(spine, ll, rl); spine.add(head); return [hips, spine, head, ll, rl];
+    };
+    // A character: a box body on a five-bone skeleton, with "Idle" and "Walk" (the walk carries the hips forward)
+    const bones = rig('', 1); const geo = new THREE.BoxGeometry(0.5, 1.8, 0.3, 1, 6, 1); geo.translate(0, 0.9, 0);
+    const si = [], sw = []; const P = geo.attributes.position;
+    for (let i = 0; i < P.count; i++) { const y = P.getY(i); si.push(y > 1.5 ? 2 : y > 1.1 ? 1 : y < 0.8 ? (P.getX(i) > 0 ? 3 : 4) : 0, 0, 0, 0); sw.push(1, 0, 0, 0); }
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4)); geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+    const body = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial({ color: 0x4488ff })); body.name = 'Body';
+    const hero = new THREE.Group(); hero.name = 'Hero'; hero.add(bones[0], body); hero.updateMatrixWorld(true); body.bind(new THREE.Skeleton(bones));
+    const idle = new THREE.AnimationClip('Idle', 2, [new THREE.QuaternionKeyframeTrack('Spine.quaternion', [0, 1, 2], [...q([1, 0, 0], 0), ...q([1, 0, 0], 0.25), ...q([1, 0, 0], 0)])]);
+    const walk = new THREE.AnimationClip('Walk', 1, [new THREE.VectorKeyframeTrack('Hips.position', [0, 0.5, 1], [0, 1, 0, 0, 1.05, 0.6, 0, 1, 1.2]), new THREE.QuaternionKeyframeTrack('LeftLeg.quaternion', [0, 0.5, 1], [...q([1, 0, 0], 0.6), ...q([1, 0, 0], -0.6), ...q([1, 0, 0], 0.6)])]);
+    const heroGlb = await new GLTFExporter().parseAsync(hero, { binary: true, animations: [idle, walk] });
+    // An animation file: the same skeleton made in centimeters with other bone names, and one clip with a tool's name
+    const arm = new THREE.Group(); arm.name = 'Armature'; const ab = rig('mixamorig', 100); arm.add(ab[0]);
+    const runClip = new THREE.AnimationClip('mixamo.com', 0.8, [new THREE.VectorKeyframeTrack('mixamorigHips.position', [0, 0.4, 0.8], [0, 100, 0, 0, 108, 90, 0, 100, 180]), new THREE.QuaternionKeyframeTrack('mixamorigRightLeg.quaternion', [0, 0.4, 0.8], [...q([1, 0, 0], -0.9), ...q([1, 0, 0], 0.9), ...q([1, 0, 0], -0.9)])]);
+    const runGlb = await new GLTFExporter().parseAsync(arm, { binary: true, animations: [runClip] });
+    const a1 = await ed.addModelFile(new File([heroGlb], 'Hero.glb')); const a2 = await ed.addModelFile(new File([runGlb], 'Run.glb')); const a3 = await ed.addModelFile(new File([fbxText], 'Bouncer.fbx'));
+    window.__anim = { hero: a1, run: a2, box: a3 };
+    return { hero: a1.meta, run: a2.meta, box: a3 && { name: a3.name, meta: a3.meta } };
+  }, fbxFixture());
+  check(made.hero.meshes === 1 && made.hero.bones === 5 && made.hero.clips.map((c) => c.name).join() === 'Idle,Walk' && !made.hero.animationOnly, 'a character file is read: one mesh, five bones, Idle and Walk', made.hero);
+  check(made.run.animationOnly && made.run.clips.length === 1 && made.run.meshes === 0, 'a file with a skeleton and a clip but no mesh counts as an animation file', made.run);
+  check(made.box?.name === 'Bouncer.glb' && made.box.meta.from === 'fbx' && made.box.meta.clips[0]?.name === 'Bounce' && Math.abs(made.box.meta.clips[0].duration - 1) < 0.01 && made.box.meta.meshes === 1, 'an FBX file becomes a GLB with its mesh and its animation', made.box);
+  const folders = await E(() => window.__en().assets.items().filter((i) => i.asset).map((i) => i.folder + ':' + i.name));
+  check(folders.includes('animations:Run.glb') && folders.includes('models:Hero.glb') && folders.includes('models:Bouncer.glb'), 'the Assets panel puts animation files in Animations and characters in Models', folders);
+
+  // Into the scene: the Inspector lists the clips and plays them in the view
+  const loaded = (name) => page.waitForFunction((n) => { const ed = window.__en().editor; const r = ed.doc.objects.find((o) => o.name === n); return r && ed.vp.objects.get(r.id)?.userData.modelLoaded; }, name, { timeout: 15000 });
+  await E(() => { const ed = window.__en().editor; const r = ed.addModel(window.__anim.hero); ed.edit('x', () => { r.physics = { body: 'none' }; }); window.__heroId = r.id; ed.select(r.id); });
+  await loaded('Hero'); await page.waitForTimeout(300);
+  const rows = await E(() => [...document.querySelectorAll('.se-clip[data-clip]')].map((r) => r.dataset.clip + '|' + r.querySelector('.small.dim')?.textContent));
+  check(rows.join() === 'Idle|2 s,Walk|1 s', 'the Inspector lists the model’s animation clips with their lengths', rows);
+  const bone = (n) => E((n) => { const o = window.__en().editor.vp.objects.get(window.__heroId); const b = o.getObjectByName(n); return { q: b.quaternion.toArray().map((v) => +v.toFixed(3)), p: b.position.toArray().map((v) => +v.toFixed(3)) }; }, n);
+  const rest = await bone('LeftLeg');
+  await page.locator('.se-clip[data-clip="Walk"] .se-clip-play').click(); await page.waitForTimeout(450);
+  const mid = await bone('LeftLeg'); const hipsMid = await bone('Hips');
+  check(JSON.stringify(mid.q) !== JSON.stringify(rest.q) && await E(() => window.__en().editor.vp.clipPrev?.name === 'Walk'), 'the play button plays the clip in the view', { rest, mid });
+  check(Math.abs(hipsMid.p[2]) < 0.01 && Math.abs(hipsMid.p[0]) < 0.01, 'the walk stays in place (the hips do not drift forward)', hipsMid);
+  await page.locator('.se-clip[data-clip="Walk"] .se-clip-play').click(); await page.waitForTimeout(200);
+  const after = await bone('LeftLeg');
+  check(JSON.stringify(after.q) === JSON.stringify(rest.q) && await E(() => !window.__en().editor.vp.clipPrev), 'stopping puts the model back as it stands', { rest, after });
+
+  // Borrow the running clip from the animation file: bones matched by name, centimeters fitted to meters, kept in place
+  await E(async () => { const ed = window.__en().editor; await ed.addClipFile(ed.rec(window.__heroId), window.__anim.run); });
+  await page.waitForTimeout(300); await loaded('Hero'); await page.waitForTimeout(300);
+  const run = await E(() => { const o = window.__en().editor.vp.objects.get(window.__heroId); const c = o.userData.animations.find((x) => x.name === 'Run'); return { names: o.userData.animations.map((x) => x.name), tracks: c?.tracks.map((t) => t.name), hips: c && Array.from(c.tracks.find((t) => t.name === 'Hips.position')?.values || []).map((v) => +v.toFixed(3)) }; });
+  check(run.names.join() === 'Idle,Walk,Run' && run.tracks?.includes('RightLeg.quaternion'), 'borrowed clips take the file’s name and find the model’s bones by name', run);
+  check(run.hips?.length === 9 && Math.abs(run.hips[1] - 1) < 0.01 && Math.abs(run.hips[4] - 1.08) < 0.01 && run.hips.every((v, i) => i % 3 === 1 || Math.abs(v) < 0.001), 'a clip made in centimeters fits a model made in meters, and stays in place', run.hips);
+  check(await E(() => !!document.querySelector('.se-clip-file') && document.querySelectorAll('.se-clip[data-clip]').length === 3), 'the Inspector shows where borrowed clips come from');
+
+  // Rename a clip from its menu, choose what plays at the start, then "Animate as it moves"
+  await page.locator('.se-clip[data-clip="Walk"] button[aria-label="More"]').click(); await page.waitForTimeout(150);
+  await page.locator('.menu-item', { hasText: 'Rename' }).first().click(); await page.waitForTimeout(200);
+  await page.locator('.modal input').fill('Walk cycle'); await page.keyboard.press('Enter'); await page.waitForTimeout(400); await loaded('Hero'); await page.waitForTimeout(300);
+  check(await E(() => [...document.querySelectorAll('.se-clip[data-clip]')].map((r) => r.dataset.clip).join() === 'Idle,Walk cycle,Run'), 'a clip can be renamed (scripts and blocks use the new name)');
+  const sel = page.locator('.se-sec', { hasText: 'Animation clips' }).locator('select').first(); await sel.selectOption('Idle'); await page.waitForTimeout(200);
+  await page.locator('button', { hasText: 'Animate as it moves' }).first().click(); await page.waitForTimeout(300);
+  const setup = await E(() => { const r = window.__en().editor.rec(window.__heroId); return { play: r.clips.play, names: r.clips.names, anim: (r.behaviors || []).find((b) => b.type === 'animator') }; });
+  check(setup.play === 'Idle' && setup.names?.Walk === 'Walk cycle' && setup.anim?.idle === 'Idle' && setup.anim?.walk === 'Walk cycle' && setup.anim?.run === 'Run', '“Animate as it moves” guesses idle, walk and run from the clip names', setup);
+  const choices = await E(() => [...document.querySelectorAll('[data-behavior="animator"] select')].map((s) => s.options.length));
+  check(choices.length === 5 && choices.every((n) => n >= 4), 'its settings offer the model’s own clips', choices);
+
+  // The game: starts with Idle, walks and runs as a script moves it, stands again, and tells scripts when a clip ends
+  await E(() => {
+    const ed = window.__en().editor; const r = ed.rec(window.__heroId);
+    ed.edit('x', () => { r.scripts = [{ id: 'scr_mv', name: 'Move', code: 'function update(dt) {\n  const t = time.elapsed;\n  if (t > 1 && t < 2.6) self.position.x += 1.2 * dt;\n  else if (t > 2.6 && t < 4.2) self.position.x += 6 * dt;\n}\n' }]; });
+    const b = ed.addModel(window.__anim.box); ed.edit('x', () => { b.physics = { body: 'none' }; b.position = [4, 0, 0]; b.scripts = [{ id: 'scr_b', name: 'Once', code: "function start() { self.playAnimation('Bounce', { loop: false }); }\nfunction onAnimationEnd(name) { game.state.ended = name; }\n" }]; });
+  });
+  await loaded('Bouncer');
+  const html = await E(async () => { const { project } = await import('/src/core/project.js'); const ed = window.__en().editor; const doc = JSON.parse(JSON.stringify(ed.doc)); return window.__G.gameHTML(doc, { assets: project.assets.list(), getBlob: (id) => project.assets.blob(id) }); });
+  const g = await browser.newPage({ viewport: { width: 640, height: 400 } }); const glogs = []; g.on('pageerror', (e) => glogs.push('PAGEERROR ' + e.message)); g.on('console', (m) => { if (m.type() === 'error') glogs.push(m.text()); });
+  await g.setContent(html); await g.waitForFunction(() => window.game?.time.frame > 2, null, { timeout: 30000 });
+  const at = async (t) => { await g.waitForFunction((t) => window.game.time.elapsed >= t, t, { timeout: 60000, polling: 30 }); return g.evaluate(() => { const h = window.game.sceneApi().find('Hero'), b = window.game.sceneApi().find('Bouncer'); const cube = b.object.getObjectByName('Cube'); return { anim: h.animation, names: h.animations, x: +h.position.x.toFixed(2), cubeY: +cube.getWorldPosition(new window.game.camera.position.constructor()).y.toFixed(3), ended: window.game.state?.ended ?? null }; }); };
+  const s0 = await at(0.4), s1 = await at(1.9), sB = await at(2.1), s2 = await at(3.6), s3 = await at(5.2);
+  check(s0.anim === 'Idle' && s0.names.join() === 'Idle,Walk cycle,Run', 'in the game it starts with the chosen clip, and borrowed clips come along', s0);
+  check(s1.anim === 'Walk cycle' && s2.anim === 'Run' && s3.anim === 'Idle', 'it walks, runs and stands again as it moves', { s1, s2, s3 });
+  check(sB.ended === 'Bounce' && s0.cubeY > 0.3 && Math.abs(sB.cubeY) < 0.05, 'the FBX model bounces once, and onAnimationEnd hears that it ended', { s0, sB });
+  check(!glogs.length, 'animation game: no errors', glogs); await g.close();
+
+  // Blocks and the assistant
+  const code = await E(async () => { const { compileGraph } = await import('/src/apps/three/nodes-core.js'); return compileGraph({ nodes: [{ id: 'a', type: 'event.key', values: { key: 'f' }, x: 0, y: 0 }, { id: 'b', type: 'act.anim', values: { name: 'Run', mode: 'once' }, x: 0, y: 0 }, { id: 'c', type: 'event.animEnd', values: { name: 'run' }, x: 0, y: 0 }, { id: 'd', type: 'act.animStop', x: 0, y: 0 }], links: [{ from: ['a', 'next'], to: ['b', 'in'] }, { from: ['c', 'next'], to: ['d', 'in'] }] }).code; });
+  check(code.includes('self.playAnimation("Run", { loop: false, speed: 1 })') && code.includes('function onAnimationEnd(__anim)') && code.includes('self.stopAnimation();'), 'blocks play and stop animations and hear when one ends', code.slice(0, 600));
+  const ai = await E(async () => { const tools = window.__en().aiTools(); const list = await tools.find((t) => t.name === 'list_clips').run({ object: 'Hero' }); const set = await tools.find((t) => t.name === 'set_model_animation').run({ object: 'Hero', start: 'Run', loop: false }); const bad = await tools.find((t) => t.name === 'set_model_animation').run({ object: 'Hero', start: 'Swim' }); const r = window.__en().editor.rec(window.__heroId); return { list, set, bad, play: r.clips.play, loop: r.clips.loop }; });
+  check(ai.list.clips?.map((c) => c.name).join() === 'Idle,Walk cycle,Run' && ai.set.ok && ai.play === 'Run' && ai.loop === false && /No clip named Swim/.test(ai.bad.error || ''), 'the assistant lists clips and sets what plays', ai);
+  // Keeping the walk's forward motion is a choice
+  await E(() => window.__en().editor.select(window.__heroId)); await page.waitForTimeout(300);
+  await page.locator('.se-sec', { hasText: 'Animation clips' }).locator('label', { hasText: 'Stay in place' }).locator('.toggle, input, button').first().click(); await page.waitForTimeout(300); await loaded('Hero'); await page.waitForTimeout(200);
+  check(await E(() => document.querySelector('.app-view.active').scrollTop === 0 && document.querySelector('.se').getBoundingClientRect().y < 80), 'clicking a switch low in a scrolled panel keeps the editor in view');
+  const drift = await E(() => { const o = window.__en().editor.vp.objects.get(window.__heroId); const c = o.userData.animations.find((x) => x.name === 'Walk cycle'); return Array.from(c.tracks.find((t) => t.name === 'Hips.position').values).map((v) => +v.toFixed(2)); });
+  check(drift[8] > 1, 'with “Stay in place” off, the walk keeps its forward motion', drift);
+  await shot(page, 'animation-inspector.png');
 }
 
 if (want('layouts')) {

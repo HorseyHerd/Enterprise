@@ -93,7 +93,7 @@ body.resizing { cursor: col-resize; } body.resizing * { pointer-events: none !im
 .save-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
 .project-chip.dirty .save-dot { background: var(--warn); }
 .host { position: relative; flex: 1; min-height: 0; background: var(--bg); }
-.app-view { position: absolute; inset: 0; display: none; overflow: hidden; }
+.app-view { position: absolute; inset: 0; display: none; overflow: hidden; overflow: clip; } /* clip: nothing can scroll a whole app out of view */
 .app-view.active { display: flex; flex-direction: column; }
 .app-view > * { flex: 1; min-height: 0; }
 .app-error { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 40px; color: var(--text-2); }
@@ -151,7 +151,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 .slider input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(to right, var(--accent) var(--p, 50%), var(--bg-5) var(--p, 50%)); }
 .slider input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; margin-top: -5px; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); border: 0; }
 .slider input[type=range]:focus-visible { outline: none; } .slider input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(var(--accent-rgb), .4); }
-.toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.toggle { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; } /* keeps its hidden checkbox inside it: focusing one in a scrolled panel scrolled the whole app away */
 .toggle input { position: absolute; opacity: 0; pointer-events: none; }
 .toggle-track { width: 32px; height: 18px; border-radius: 18px; background: var(--bg-5); position: relative; transition: background .15s; flex: none; }
 .toggle-knob { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 3px rgba(0, 0, 0, .4); }

@@ -20,6 +20,8 @@ const okPlayer = (v) => Math.max(1, Math.min(4, parseInt(v, 10) || 1));
 export const CATEGORIES = { Events: '#e5484d', Actions: '#3e7bfa', Physics: '#8e4ec6', Game: '#d6409f', Logic: '#f5a524', Values: '#30a46c', Math: '#12a594' };
 /** Things that happen in a game, as a block offers them, and the game event each one listens for. */
 const GAME_EVENTS = { 'an enemy is beaten': 'defeated', 'something breaks': 'broken', 'an item is picked up': 'item', 'a power-up is picked up': 'powerup', 'a checkpoint is reached': 'checkpoint', 'a switch is used': 'switch', 'a door opens': 'doorOpened', 'everything is collected': 'allCollected' };
+/** Usual clip names (the editor lists the model's own clips instead). */
+const CLIPS = ['idle', 'walk', 'run', 'jump', 'attack', 'dance', 'wave', 'die'];
 const EFFECTS = ['stars', 'sparks', 'confetti', 'magic', 'explosion', 'puff', 'splash', 'hit'];
 const who = { id: 'target', kind: 'object', label: 'who (this one if empty)' };
 
@@ -38,6 +40,7 @@ export const NODE_TYPES = {
   'event.message': { cat: 'Events', label: 'When a message arrives', fields: [{ id: 'name', type: 'text', default: 'hello' }], outs: [ex(), { id: 'data', kind: 'any', label: 'data' }] },
   'event.damaged': { cat: 'Events', label: 'When it gets hurt', outs: [ex(), n('amount', 'amount'), { id: 'from', kind: 'object', label: 'hurt by' }] },
   'event.defeated': { cat: 'Events', label: 'When its health runs out', outs: [ex()] },
+  'event.animEnd': { cat: 'Events', label: 'When an animation ends', fields: [{ id: 'name', type: 'text', default: '', placeholder: 'animation name (any)' }], outs: [ex(), { id: 'name', kind: 'text', label: 'animation' }] },
   'event.switched': { cat: 'Events', label: 'When a switch turns it on or off', outs: [ex('on', 'on'), ex('off', 'off')] },
   'event.respawn': { cat: 'Events', label: 'When I respawn (player)', outs: [ex()] },
   'event.game': { cat: 'Events', label: 'When something happens in the game', fields: [{ id: 'event', type: 'select', options: Object.keys(GAME_EVENTS), default: 'an enemy is beaten' }], outs: [ex(), { id: 'thing', kind: 'any', label: 'what' }] },
@@ -52,6 +55,8 @@ export const NODE_TYPES = {
   'act.face': { cat: 'Actions', label: 'Face the player', ins: [ex('in')], outs: [ex()] },
   'act.color': { cat: 'Actions', label: 'Set color', fields: [{ id: 'color', type: 'color', default: '#ff4d5e' }], ins: [ex('in')], outs: [ex()] },
   'act.randomColor': { cat: 'Actions', label: 'Random color', ins: [ex('in')], outs: [ex()] },
+  'act.anim': { cat: 'Actions', label: 'Play animation', fields: [{ id: 'name', type: 'clip', options: CLIPS, default: 'walk' }, { id: 'mode', type: 'select', options: ['loop', 'once'], default: 'loop' }], ins: [ex('in'), n('speed', 'speed', 1)], outs: [ex()] },
+  'act.animStop': { cat: 'Actions', label: 'Stop animation', ins: [ex('in')], outs: [ex()] },
   'act.visible': { cat: 'Actions', label: 'Show or hide', fields: [{ id: 'visible', type: 'select', options: ['show', 'hide'], default: 'hide' }], ins: [ex('in')], outs: [ex()] },
   'act.destroy': { cat: 'Actions', label: 'Remove object', ins: [ex('in'), { id: 'target', kind: 'object', label: 'object (this one if empty)' }], outs: [ex()] },
   'act.spawn': { cat: 'Actions', label: 'Spawn', fields: [{ id: 'what', type: 'text', default: 'sphere', placeholder: 'shape or object name' }], ins: [ex('in'), n('x', 'offset x'), n('y', 'offset y', 2), n('z', 'offset z')], outs: [ex()] },
@@ -150,6 +155,7 @@ export function compileGraph(graph) {
       case 'event.touch': return p === 'other' ? '__other' : 'null';
       case 'event.message': return p === 'data' ? '__data' : 'null';
       case 'event.damaged': return p === 'amount' ? '__amount' : p === 'from' ? '__from' : 'null';
+      case 'event.animEnd': return p === 'name' ? '__anim' : 'null';
       case 'event.game': return p === 'thing' ? '__ev' : 'null';
       case 'val.player': return 'scene.player';
       case 'val.find': return `scene.find(${lit(String(v.name || ''))})`;
@@ -200,6 +206,8 @@ export function compileGraph(graph) {
       case 'act.toward': code = `{ const p = scene.player; if (p && p !== self) { const d = self.directionTo(p); self.move(d.x, d.z, ${E('speed')}); } }`; break;
       case 'act.face': code = `{ const p = scene.player; if (p && p !== self) self.face(p, 0.25); }`; break;
       case 'act.color': code = `self.setColor(${lit(v.color || '#ff4d5e')});`; break;
+      case 'act.anim': code = `self.playAnimation(${lit(String(v.name || 'walk'))}, { loop: ${v.mode !== 'once'}, speed: ${E('speed')} });`; break;
+      case 'act.animStop': code = 'self.stopAnimation();'; break;
       case 'act.randomColor': code = `self.setColor('#' + new THREE.Color().setHSL(Math.random(), 0.7, 0.55).getHexString());`; break;
       case 'act.visible': code = `self.visible = ${v.visible === 'show'};`; break;
       case 'act.destroy': { const tg = into(node.id, 'target') ? E('target') : 'self'; code = `(${tg} || self).destroy();`; break; }
@@ -243,7 +251,7 @@ export function compileGraph(graph) {
     }
     return `${pad}${code}\n${chain(node, 'next', s2, ind)}`;
   };
-  const hooks = { start: '', update: '', click: '', touch: '', top: '', damage: '', death: '', respawn: '', on: '', off: '' }; let timers = 0;
+  const hooks = { start: '', update: '', click: '', touch: '', top: '', damage: '', death: '', respawn: '', on: '', off: '', animEnd: '' }; let timers = 0;
   for (const node of nodes.values()) {
     const v = node.values || {};
     switch (node.type) {
@@ -261,12 +269,13 @@ export function compileGraph(graph) {
       case 'event.game': hooks.top += `game.on(${lit(GAME_EVENTS[v.event] || 'defeated')}, (__ev) => {\n${chain(node, 'next', new Set([node.id]), 1)}});\n`; break;
       case 'event.damaged': hooks.damage += chain(node, 'next', new Set([node.id]), 1); break;
       case 'event.defeated': hooks.death += chain(node, 'next', new Set([node.id]), 1); break;
+      case 'event.animEnd': { const want = String(v.name || '').trim().toLowerCase(); hooks.animEnd += `  if (${want ? `String(__anim).toLowerCase().includes(${lit(want)})` : 'true'}) {\n${chain(node, 'next', new Set([node.id]), 2)}  }\n`; break; }
       case 'event.respawn': hooks.respawn += chain(node, 'next', new Set([node.id]), 1); break;
       case 'event.switched': hooks.on += chain(node, 'on', new Set([node.id]), 2); hooks.off += chain(node, 'off', new Set([node.id]), 2); break;
     }
   }
   let src = '// Generated from the visual script. Edit the blocks, not this code.\n';
-  src += `const __timers = [${Array(timers).fill(0).join(', ')}];\nconst __other = null, __amount = 0, __from = null, __ev = null; void [__other, __amount, __from, __ev];\nconst __said = new Set(); function __once(text) { if (!__said.has(text)) { __said.add(text); log(text); } }\n`;
+  src += `const __timers = [${Array(timers).fill(0).join(', ')}];\nconst __other = null, __amount = 0, __from = null, __ev = null, __anim = ''; void [__other, __amount, __from, __ev, __anim];\nconst __said = new Set(); function __once(text) { if (!__said.has(text)) { __said.add(text); log(text); } }\n`;
   src += 'function __moveSpeed(x, y, z) { if (self.body && self.body.type === "dynamic") { self.move(x === 0 && z === 0 ? 0 : x / Math.max(1e-6, Math.hypot(x, z)), x === 0 && z === 0 ? 0 : z / Math.max(1e-6, Math.hypot(x, z)), Math.hypot(x, z)); if (y) self.body.velocity.y = y; } else self.position.add(vec3(x, y, z).multiplyScalar(time.dt)); }\n';
   src += hooks.top;
   if (hooks.start) src += `function start() {\n${hooks.start}}\n`;
@@ -276,6 +285,7 @@ export function compileGraph(graph) {
   if (hooks.damage) src += `function onDamage(__amount, __from) {\n${hooks.damage}}\n`;
   if (hooks.death) src += `function onDeath() {\n${hooks.death}}\n`;
   if (hooks.respawn) src += `function onRespawn() {\n${hooks.respawn}}\n`;
+  if (hooks.animEnd) src += `function onAnimationEnd(__anim) {\n${hooks.animEnd}}\n`;
   if (hooks.on || hooks.off) src += `let __switchedOn = false;\nfunction onActivate(on) {\n  __switchedOn = on ?? !__switchedOn;\n  if (__switchedOn) {\n${hooks.on}  } else {\n${hooks.off}  }\n}\n`;
-  return { code: src, warnings: [...new Set(warnings)], empty: !(hooks.start || hooks.update || hooks.click || hooks.touch || hooks.top || hooks.damage || hooks.death || hooks.respawn || hooks.on || hooks.off) };
+  return { code: src, warnings: [...new Set(warnings)], empty: !(hooks.start || hooks.update || hooks.click || hooks.touch || hooks.top || hooks.damage || hooks.death || hooks.respawn || hooks.on || hooks.off || hooks.animEnd) };
 }

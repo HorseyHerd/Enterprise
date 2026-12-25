@@ -48,6 +48,7 @@ export const BEHAVIOR_GROUPS = [
   { label: 'Enemies & dangers', types: ['enemy', 'hazard', 'chase'] },
   { label: 'Doors, switches & teleporters', types: ['door', 'switch', 'teleporter'] },
   { label: 'Moving things', types: ['patrol', 'spin', 'bob', 'crumble', 'bounce'] },
+  { label: 'Animation', types: ['animator'] },
   { label: 'Break and blow up', types: ['breakable', 'explosive'] },
   { label: 'Other', types: ['spawner', 'lifetime', 'clickable', 'music'] },
 ];

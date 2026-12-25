@@ -18,6 +18,7 @@ import { createNodeEditor } from './node-editor.js';
 import { gameHTML } from './bundle.js';
 import { createLayouts } from './engine-layouts.js';
 import { createAssetsPanel } from './assets-panel.js';
+import { guessClip } from './clips.js';
 
 export const SCRIPT_API = `Scripts belong to an object. Write any of these functions:
   start()               once, when the game starts
@@ -29,6 +30,7 @@ export const SCRIPT_API = `Scripts belong to an object. Write any of these funct
   onDestroy()           right before it is removed
   onDamage(amount, from)  when it is hurt     onDeath()  when its health runs out
   onActivate(on)        when a switch turns it on (true) or off (false)     onRespawn()  after the player starts again
+  onAnimationEnd(name)  when an animation set to play once finishes
 
 self (this object)
   self.position  self.rotation (radians)  self.scale     three.js vectors you can change
@@ -40,7 +42,11 @@ physics (real rigid bodies: things fall, tumble, stack, roll and bounce)
   self.setPhysics('dynamic' | 'kinematic' | 'static' | 'none')  (e.g. a platform that falls when stepped on)
   self.connect(other or null, { type: 'hinge' | 'ball' | 'rope' | 'spring' | 'fixed' | 'slider', point, axis, length, limits, motor })
   self.face(target)  self.lookAt(target)  self.forward()  self.distanceTo(o)  self.directionTo(o)
-  self.setColor('#ff0000')  self.setEmissive(color, strength)  self.playAnimation(nameOrIndex)
+  self.setColor('#ff0000')  self.setEmissive(color, strength)
+models (animations from the model's file, or borrowed from other files in its Animation clips section)
+  self.playAnimation(nameOrIndex, { loop, speed, fade })  (fade = seconds to blend from the last one; safe to call every frame)
+  self.stopAnimation(fade)  self.animation (playing now)  self.animations (names)  self.animationSpeed = 1.5
+  The "Animate as it moves" behavior plays idle, walk, run, jump and fall by itself; it waits while a script plays one.
 characters (people, mannequins and robots stand, walk, run and jump by themselves as they move)
   self.playAnimation('wave' | 'nod' | 'clap' | 'cheer' | 'jump' | 'dance' | 'punch' | 'kick' | 'sitDown', { loop, speed })
   self.setPose('sit' | 'wave' | 'hero' | ... or { head: [x, y, z] })  self.stopAnimation()  self.animations (names)
@@ -120,6 +126,7 @@ const SNIPPETS = [
   ['Shoot on click', "function update() {\n  if (input.pressed('mouse0')) {\n    const dir = camera.forward();\n    const b = scene.spawn('sphere', { position: self.position.clone().add(vec3(0, 1, 0)).addScaledVector(dir, 1), color: '#ffd84d', tags: ['bullet'], velocity: dir.multiplyScalar(20) });\n    b.scale.setScalar(0.25);\n    b.after(3, () => b.destroy());\n    audio.sfx('laser');\n  }\n}\n"],
   ['Spawn things over time', "function start() {\n  self.every(2, () => {\n    scene.spawn('box', { position: vec3(random(-5, 5), 8, random(-5, 5)), color: random(['#e5484d', '#3e7bfa', '#f5a524']) });\n  });\n}\n"],
   ['Open a door with a key', "// Put this on the door. Give the key object the tag \"key\".\nfunction onCollision(other) {\n  if (other === scene.player && game.state.hasKey) {\n    ui.message('The door opens!');\n    self.destroy();\n  }\n}\n// On the key: function onTrigger(o) { if (o === scene.player) { game.state.hasKey = true; self.destroy(); } }\n"],
+  ['Attack animation, then back to moving', "// Needs a model with an \"attack\" clip (and \"Animate as it moves\" for the rest).\nfunction update() {\n  if (input.pressed('f')) self.playAnimation('attack', { loop: false, fade: 0.1 });\n}\nfunction onAnimationEnd(name) {\n  if (name.toLowerCase().includes('attack')) log('Attack done');\n}\n"],
   ['Multiplayer: see other players', 'function start() {\n  net.syncPlayer(self);\n}\n'],
   ['Your own action (any controller)', "// Add a \"Use\" action in Scene settings ▸ Controls ▸ Edit controls first.\nfunction update() {\n  if (input.pressed('use') && self.distanceTo(scene.player) < 2) {\n    self.activate(true);\n    input.rumble(0.4, 0.15);\n  }\n  // Shows E on a keyboard, the right symbol on any controller, and Use on a phone.\n  const g = input.glyph('use');\n  ui.text('tip', self.distanceTo(scene.player) < 2 ? 'Press ' + g.text + ' to use' : '', { center: true, bottom: 60 });\n}\n"],
   ['Two players, one controller each', "// Put this on the second player's character.\nfunction update(dt) {\n  const p2 = input.player(2);\n  if (!p2.connected) return;\n  self.move(p2.axis('horizontal'), -p2.axis('vertical'), 5);\n  if (p2.pressed('jump')) self.jump(6);\n}\n"],
@@ -142,7 +149,7 @@ const CSS = `
 .en-play iframe + iframe { border-left: 2px solid #333; }
 .en-playbar { position: absolute; top: 8px; right: 8px; z-index: 6; display: flex; gap: 4px; }
 .en-playbar .btn { background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
-.en-playbar .btn.active { background: var(--accent); border-color: var(--accent); color: #0b0c0f; }
+.en-playbar .btn.active, .en-playbar .btn.active:not(.btn-ghost):not(.btn-subtle) { background: var(--accent); border-color: var(--accent); color: #0b0c0f; }
 .en-perf { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--bg-2); font-size: 13px; line-height: 1.45; } .en-perf > .ico { color: var(--ok, #3ecf8e); flex: none; } .en-perf.warn > .ico { color: var(--warn, #f5a524); }
 .en-playbar .en-quality { height: 28px; font-size: 12px; background: rgba(20,22,27,.8); color: #fff; border-color: rgba(255,255,255,.1); }
 .en-stats { position: absolute; top: 44px; right: 8px; max-width: calc(100% - 16px); z-index: 6; font: 600 11px var(--mono); color: rgba(255,255,255,.7); background: rgba(0,0,0,.4); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
@@ -164,18 +171,18 @@ export default async function create(ctx) {
   bottom.append(bottomHead, bottomBody);
 
   const consoleEl = h('div.en-console');
-  const nodeEditor = createNodeEditor({ actions: () => resolveActions(E.doc?.settings?.controls).filter((a) => !a.hidden && a.id !== 'menu'), onChange: (graph) => { const r = E.selected; if (!r) return; const c = compileGraph(graph); E.edit('Edit blocks', () => { r.graph = JSON.parse(JSON.stringify(graph)); r.graphCode = c.empty ? null : c.code; }, { merge: true, soft: true }); } });
+  const nodeEditor = createNodeEditor({ actions: () => resolveActions(E.doc?.settings?.controls).filter((a) => !a.hidden && a.id !== 'menu'), clips: () => (E.vp.objects.get(E.selected?.id)?.userData.animations || []).map((c) => c.name), onChange: (graph) => { const r = E.selected; if (!r) return; const c = compileGraph(graph); E.edit('Edit blocks', () => { r.graph = JSON.parse(JSON.stringify(graph)); r.graphCode = c.empty ? null : c.code; }, { merge: true, soft: true }); } });
 
   // Script editor (CodeMirror) with completions for the game API.
   const isDark = () => document.documentElement.dataset.theme !== 'light';
   const themeC = new CM.Compartment();
   const themeExt = () => isDark() ? [CM.oneDark] : [CM.syntaxHighlighting(CM.defaultHighlightStyle, { fallback: true }), CM.EditorView.theme({ '&': { backgroundColor: '#ffffff' }, '.cm-gutters': { backgroundColor: '#f6f7f9', borderRight: '1px solid #e3e6eb' } })];
-  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'setPose(', 'stopAnimation()', 'animations', 'autoAnimate', 'clone(', 'destroy()', 'has(', 'every(', 'after('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity'], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt('], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on('], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
+  const API_WORDS = { self: ['position', 'rotation', 'scale', 'velocity', 'onGround', 'visible', 'name', 'tags', 'data', 'move(', 'jump(', 'push(', 'turn(', 'face(', 'lookAt(', 'forward()', 'distanceTo(', 'directionTo(', 'setColor(', 'setEmissive(', 'playAnimation(', 'setPose(', 'stopAnimation()', 'animations', 'animation', 'animationSpeed', 'autoAnimate', 'clone(', 'destroy()', 'has(', 'every(', 'after('], scene: ['find(', 'findAll(', 'player', 'entities', 'spawn(', 'raycast(', 'gravity'], input: ['key(', 'pressed(', 'released(', 'axis(', 'mouse', 'lockPointer()'], time: ['dt', 'elapsed', 'scale'], camera: ['follow(', 'firstPerson(', 'topDown(', 'fixed(', 'shake(', 'forward()', 'right()', 'lookAt('], ui: ['text(', 'message(', 'bar(', 'button(', 'remove('], audio: ['sfx(', 'play(', 'beep(', 'stop('], game: ['score', 'lives', 'state', 'win(', 'over(', 'restart()', 'pause()', 'resume()', 'emit(', 'on('], net: ['syncPlayer(', 'send(', 'on(', 'players', 'id', 'onJoin(', 'onLeave('] };
   const apiComplete = (c) => {
     const m = c.matchBefore(/(\w+)\.(\w*)$/);
     if (m) { const [obj, part] = m.text.split('.'); const words = API_WORDS[obj]; if (!words) return null; return { from: m.from + obj.length + 1, options: words.map((w) => ({ label: w, type: w.endsWith(')') || w.endsWith('(') ? 'method' : 'property' })), validFor: /^\w*$/ }; }
     const w = c.matchBefore(/\w+$/); if (!w && !c.explicit) return null;
-    return { from: w ? w.from : c.pos, options: [...Object.keys(API_WORDS), 'vec3(', 'random(', 'log(', 'wait(', 'THREE', 'function start() {', 'function update(dt) {', 'function onCollision(other) {', 'function onTrigger(other) {', 'function onClick() {'].map((l) => ({ label: l, type: 'keyword' })) };
+    return { from: w ? w.from : c.pos, options: [...Object.keys(API_WORDS), 'vec3(', 'random(', 'log(', 'wait(', 'THREE', 'function start() {', 'function update(dt) {', 'function onCollision(other) {', 'function onTrigger(other) {', 'function onClick() {', 'function onAnimationEnd(name) {'].map((l) => ({ label: l, type: 'keyword' })) };
   };
   const codeHost = h('div.en-code');
   const saveCode = debounce((text) => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript); if (!s || s.code === text) return; E.edit('Edit script', () => { s.code = text; }, { merge: true, soft: true }); }, 400);
@@ -335,10 +342,20 @@ export default async function create(ctx) {
     }
     const list = r.behaviors ||= [];
     out.push(sec(h('span.grow', 'Behaviors (no code)'),
-      ...list.map((b, i) => { const def = BEHAVIORS[b.type]; return h('div.se-item', h('div.se-item-h', icon(def?.icon || 'zap', 14), h('span.grow', def?.label || b.type), iconBtn('x', 'Remove', () => edit('Remove behavior', () => { r.behaviors = list.filter((_, j) => j !== i); }), { size: 'sm' })), E.paramFields(def?.params || {}, b, (k, v) => edit('Behavior', () => { r.behaviors = list.map((x, j) => (j === i ? { ...x, [k]: v } : x)); }, { merge: true, soft: true }), def?.options || {}, def?.labels || {})); }),
+      ...list.map((b, i) => { const def = BEHAVIORS[b.type]; return h('div.se-item', { dataset: { behavior: b.type } }, h('div.se-item-h', icon(def?.icon || 'zap', 14), h('span.grow', def?.label || b.type), iconBtn('x', 'Remove', () => edit('Remove behavior', () => { r.behaviors = list.filter((_, j) => j !== i); }), { size: 'sm' })), E.paramFields(def?.params || {}, b, (k, v) => edit('Behavior', () => { r.behaviors = list.map((x, j) => (j === i ? { ...x, [k]: v } : x)); }, { merge: true, soft: true }), b.type === 'animator' ? clipChoices(r, b) : def?.options || {}, def?.labels || {})); }),
       h('div.row', (() => { const btn = button({ icon: 'plus', label: 'Add a behavior', size: 'sm', onClick: () => dropdown(btn, behaviorMenu(r, list, edit), { minWidth: 260 }) }); return btn; })())));
     out.push(sec('Code & blocks', h('div.row.wrap', button({ icon: 'code', label: r.scripts?.length ? `Edit script (${r.scripts.length})` : 'Add a script', size: 'sm', onClick: () => { if (!r.scripts?.length) addScript(r); else showPane('script'); } }), button({ icon: 'blocks', label: r.graph?.nodes?.length ? 'Edit blocks' : 'Use blocks', size: 'sm', onClick: () => showPane('blocks') })),
       field('Tags', textInput({ value: (r.tags || []).join(', '), placeholder: 'enemy, coin, …', onChange: (v) => edit('Tags', () => { r.tags = v.split(',').map((x) => x.trim()).filter(Boolean); }, { soft: true }) }))));
+    return out;
+  }
+  /** "Animate as it moves" picks from the model's own clips (guessed from their names when left empty). */
+  function clipChoices(r, b) {
+    const names = (E.vp.objects.get(r.id)?.userData.animations || []).map((c) => c.name);
+    const out = {};
+    for (const k of ['idle', 'walk', 'run', 'jump', 'fall']) {
+      const guess = guessClip(names, k);
+      out[k] = [{ value: '', label: guess ? `Guess (${guess})` : '(none)' }, ...names.map((n) => ({ value: n, label: n })), ...(b[k] && !names.includes(b[k]) ? [{ value: b[k], label: b[k] + ' (not found)' }] : [])];
+    }
     return out;
   }
   /** Every behavior, grouped (the ones it already has are left out). */
@@ -491,6 +508,25 @@ export default async function create(ctx) {
       { name: 'set_editor_layout', title: 'Change the editor layout', description: 'Arrange the Enterprise Engine editor like another engine the person knows: enterprise (the usual layout), unity (Unity-style), unreal (Unreal-style) or godot (Godot-style). Each brings that engine\'s panel places, camera controls and shortcuts. Only when the person asks for it.',
         parameters: { type: 'object', properties: { layout: { type: 'string', enum: ['enterprise', 'unity', 'unreal', 'godot'] } }, required: ['layout'] }, mutates: false, summarize: (a) => a.layout,
         run: async ({ layout }) => { if (!['enterprise', 'unity', 'unreal', 'godot'].includes(layout)) return { error: 'Use enterprise, unity, unreal or godot' }; L.set(layout); return { ok: true, layout, note: L.id !== layout ? 'Saved; this screen is too small, so the phone layout stays until a bigger screen.' : undefined }; } },
+      T('set_model_animation', 'Set up a model\'s animations', 'For an imported model with animation clips: which clip plays when the game starts (start: a clip name, "first" or "none"), loop, speed, and animateByMovement: true to add "Animate as it moves" (idle, walk, run, jump, fall picked from how it moves; clip names are guessed, or give idle/walk/run/jump/fall). Returns the model\'s clip names. Use list_clips first when unsure of the names.',
+        { object: { type: 'string' }, start: { type: 'string' }, loop: { type: 'boolean' }, speed: { type: 'number' }, animateByMovement: { type: 'boolean' }, idle: { type: 'string' }, walk: { type: 'string' }, run: { type: 'string' }, jump: { type: 'string' }, fall: { type: 'string' } },
+        async (a) => {
+          const r = E.findRec(a.object); if (!r) return { error: 'No object named ' + a.object }; if (r.type !== 'model') return { error: `${r.name} is not an imported model (characters animate by themselves)` };
+          const names = (E.vp.objects.get(r.id)?.userData.animations || []).map((c) => c.name); if (!names.length) return { error: `${r.name} has no animation clips. Add some from a file made for the same skeleton (Animation clips ▸ Add animations).` };
+          const bad = ['start', 'idle', 'walk', 'run', 'jump', 'fall'].filter((k) => a[k] && !['first', 'none'].includes(k === 'start' ? a[k] : '') && !names.includes(a[k])); if (bad.length) return { error: `No clip named ${bad.map((k) => a[k]).join(', ')}. Clips: ${names.join(', ')}` };
+          E.edit('AI: model animation', () => {
+            const c = { ...(r.clips || {}) }; if (a.start) c.play = a.start === 'first' ? 0 : a.start === 'none' ? '' : a.start; if (typeof a.loop === 'boolean') c.loop = a.loop; if (a.speed > 0) c.speed = a.speed; r.clips = c;
+            if (a.animateByMovement === false) r.behaviors = (r.behaviors || []).filter((b) => b.type !== 'animator');
+            else if (a.animateByMovement || ['idle', 'walk', 'run', 'jump', 'fall'].some((k) => a[k])) {
+              const old = (r.behaviors || []).find((b) => b.type === 'animator') || { type: 'animator', ...BEHAVIORS.animator.params };
+              const b = { ...old }; for (const k of ['idle', 'walk', 'run', 'jump', 'fall']) b[k] = a[k] || b[k] || guessClip(names, k);
+              r.behaviors = [...(r.behaviors || []).filter((x) => x.type !== 'animator'), b];
+            }
+          });
+          return { ok: true, clips: names };
+        }, ['object']),
+      { name: 'list_clips', title: 'List a model\'s animations', description: 'The animation clips an imported model has (names and lengths in seconds), including ones borrowed from other files.', parameters: { type: 'object', properties: { object: { type: 'string' } }, required: ['object'] }, mutates: false, summarize: (a) => a.object,
+        run: async ({ object }) => { const r = E.findRec(object); if (!r) return { error: 'No object named ' + object }; const o = E.vp.objects.get(r.id); if (r.type !== 'model') return { error: `${r.name} is not an imported model` }; if (!o?.userData.modelLoaded) return { error: 'The model is still loading; try again in a moment' }; return { clips: (o.userData.animations || []).map((c) => ({ name: c.name, seconds: Math.round(c.duration * 100) / 100 })) }; } },
       T('add_behavior', 'Add a behavior', `Give an object a ready-made behavior (no code). behavior: ${Object.keys(BEHAVIORS).join(', ')}. params override defaults, e.g. {"speed": 8}. Linking: switch {target: object name(s), press: step|touch|click, action: toggle|on|off|hold} and teleporter {target: object name}; a key {name} opens a door {key} with the same name (door.key empty = only switches open it). health {health, whenOut: auto|respawn|over|destroy}; enemy {speed, range, damage, health, points, stomp}; powerup {kind: heal|life|speed|jump|shield|points}; breakable {strength}; explosive {radius, force, damage}; crumble {delay, comesBack}.`, { object: { type: 'string' }, behavior: { type: 'string' }, params: { type: 'object' } },
         async ({ object, behavior, params }) => { const r = E.findRec(object); if (!r) return { error: 'No object named ' + object }; if (!BEHAVIORS[behavior]) return { error: 'Unknown behavior. Options: ' + Object.keys(BEHAVIORS).join(', ') }; E.edit('AI: add behavior', () => { r.behaviors = [...(r.behaviors || []).filter((b) => b.type !== behavior), { type: behavior, ...BEHAVIORS[behavior].params, ...(params || {}) }]; }); return { ok: true }; }, ['object', 'behavior']),
       T('remove_behavior', 'Remove a behavior', 'Remove a behavior from an object.', { object: { type: 'string' }, behavior: { type: 'string' } }, async ({ object, behavior }) => { const r = E.findRec(object); if (!r) return { error: 'Not found' }; E.edit('AI: remove behavior', () => { r.behaviors = (r.behaviors || []).filter((b) => b.type !== behavior); }); return { ok: true }; }, ['object', 'behavior']),
@@ -589,7 +625,7 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for game ideas, behaviors or scripts…',
     aiSuggestions: ['Make the coins bob up and down', 'Add an enemy that chases the player', 'Write a script that counts down 60 seconds', 'Why is my player falling through the floor?'],
-    aiGuide: `You help people make games in Enterprise Engine. If someone wants the editor to look or work like Unity, Unreal or Godot, use set_editor_layout. Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art), haze, sun rays, background blur and graphics quality. Controllers of every brand and on-screen controls on phones work without setup; set_controls changes keys and buttons, adds the game's own actions (scripts read them with input.action) and turns the pause menu on or off. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
+    aiGuide: `You help people make games in Enterprise Engine. If someone wants the editor to look or work like Unity, Unreal or Godot, use set_editor_layout. For an imported model with animations, list_clips shows its clips and set_model_animation picks what plays (animateByMovement makes a walking character stand, walk, run and jump by itself). Prefer no-code behaviors (add_behavior) when one fits; write scripts (set_script) only when needed, and keep them short and commented for beginners. Use list_objects first. Units are meters, y is up. Physics is real (Rapier): set_physics makes things fall, tumble, float or stay solid; connect_objects makes doors, swings, ropes, springs and chains; the car behavior makes a drivable car out of a box. add_object can add water (things float in it) and particle effects (fire, smoke, sparks, rain, snow, magic…); set_environment sets the time of day, a day/night cycle, the look (color grading, pixel art), haze, sun rays, background blur and graphics quality. Controllers of every brand and on-screen controls on phones work without setup; set_controls changes keys and buttons, adds the game's own actions (scripts read them with input.action) and turns the pause menu on or off. For game rules, use the ready-made pieces before scripts: health (players and enemies can be hurt), checkpoint, key + door (same name), switch (target: what it controls), teleporter, crumble (falls when stepped on), breakable, explosive (chain reactions), enemy (chases, hurts, can be stomped or shot), powerup; set_game_rules sets lives, a time limit and winning when everything is collected.\n\nScripting API (the only names scripts can use):\n${SCRIPT_API}`,
     getContext: () => { const r = E.selected; const s = r?.scripts?.find((x) => x.id === activeScript) || r?.scripts?.[0]; const errs = logs.filter((l) => l.level === 'error').slice(-5).map((l) => l.text); return `${E.sceneSummary()}${s ? `\n\nOpen script "${s.name}" on ${r.name}:\n\`\`\`js\n${s.code.slice(0, 4000)}\n\`\`\`` : ''}${errs.length ? '\n\nRecent errors:\n' + errs.join('\n') : ''}`; },
     aiTools: () => [...E.baseTools(), ...engineTools()],
   };

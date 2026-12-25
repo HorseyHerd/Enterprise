@@ -11,6 +11,7 @@ import { setupMenu } from './menu.js';
 import { FAMILIES, padFamily, padName, actionsInUse } from './gamepad.js';
 import { GAME_BEHAVIORS, TRIGGER_BEHAVIORS, makeGameBehavior, resetSystems, applyGameSettings, updateSystems, setHealth, damage, heal, playerDown, respawn, invincible, hurtPlayer, give, has, take, activate, teleport, explosion, boost, isPlayer } from './systems.js';
 import { applyAnimated, animSettings, evalChannel } from './anim.js';
+import { guessClip, startClip } from './clips.js';
 import { applyPose, readPose, presetPose, poseName, CharacterAnimator, CHAR_MOTIONS, motionKeys } from './character.js';
 
 /* ============================== No-code behaviors ============================== */
@@ -20,16 +21,17 @@ export const BEHAVIORS = {
   collectible: { label: 'Collectible (adds points)', icon: 'coins', params: { points: 1, sound: 'coin' } },
   goal: { label: 'Goal (player wins)', icon: 'trophy', params: { message: 'You win!' } },
   hazard: { label: 'Hazard (hurts the player)', icon: 'skull', params: { message: 'Ouch! Try again.', damage: 1 }, labels: { message: 'Message (without health)', damage: 'Damage (with health)' } },
-  chase: { label: 'Chase the player', icon: 'ghost', params: { speed: 2.5, range: 14 } },
-  patrol: { label: 'Move back and forth', icon: 'move-horizontal', params: { axis: 'x', distance: 4, speed: 2 }, options: { axis: ['x', 'y', 'z'] } },
+  chase: { label: 'Chase the player', badge: 'Chases', icon: 'ghost', params: { speed: 2.5, range: 14 } },
+  patrol: { label: 'Move back and forth', badge: 'Patrol', icon: 'move-horizontal', params: { axis: 'x', distance: 4, speed: 2 }, options: { axis: ['x', 'y', 'z'] } },
   spin: { label: 'Spin', icon: 'rotate-cw', params: { axis: 'y', speed: 90 }, options: { axis: ['x', 'y', 'z'] } },
-  bob: { label: 'Float up and down', icon: 'waves', params: { height: 0.25, speed: 0.5 } },
+  bob: { label: 'Float up and down', badge: 'Floats', icon: 'waves', params: { height: 0.25, speed: 0.5 } },
   bounce: { label: 'Bounce pad', icon: 'arrow-big-up', params: { force: 14 } },
   spawner: { label: 'Spawner', icon: 'boxes', params: { object: '', every: 2, max: 15, spread: 3 } },
-  shooter: { label: 'Shoot when clicking', icon: 'crosshair', params: { speed: 22, size: 0.15, color: '#ffd84d', damage: 1 } },
-  lifetime: { label: 'Disappear after time', icon: 'timer', params: { seconds: 5 } },
-  clickable: { label: 'Show a message when clicked', icon: 'mouse-pointer-click', params: { message: 'Hello!' } },
-  music: { label: 'Play music / sound on start', icon: 'music', params: { sound: '', volume: 0.6, loop: true } },
+  shooter: { label: 'Shoot when clicking', badge: 'Shooter', icon: 'crosshair', params: { speed: 22, size: 0.15, color: '#ffd84d', damage: 1 } },
+  lifetime: { label: 'Disappear after time', badge: 'Timed', icon: 'timer', params: { seconds: 5 } },
+  clickable: { label: 'Show a message when clicked', badge: 'Message', icon: 'mouse-pointer-click', params: { message: 'Hello!' } },
+  music: { label: 'Play music / sound on start', badge: 'Music', icon: 'music', params: { sound: '', volume: 0.6, loop: true } },
+  animator: { label: 'Animate as it moves (idle, walk, run, jump)', badge: 'Animated', icon: 'film', params: { idle: '', walk: '', run: '', jump: '', fall: '', runSpeed: 4.5, walkSpeed: 1.6, fade: 0.2, matchSpeed: true }, labels: { idle: 'Standing still', walk: 'Walking', run: 'Running', jump: 'Jumping up', fall: 'Falling', runSpeed: 'Runs above (m/s)', walkSpeed: 'Walk clip speed (m/s)', fade: 'Blend time (s)', matchSpeed: 'Steps keep pace with its speed' } },
   car: { label: 'Car: drive with WASD', icon: 'car', params: { speed: 28, acceleration: 14, steering: 32, camera: 'chase' }, options: { camera: ['chase', 'fixed'] } },
   ...GAME_BEHAVIORS,
 };
@@ -262,13 +264,33 @@ class Entity {
   teleport(to) { return teleport(this._g, this, typeof to === 'string' ? this._g.sceneApi().find(to) : to); }
   setColor(c) { this.object.traverse((m) => { if (m.isMesh && m.material?.color) { if (!m.userData.ownMat) { m.material = m.material.clone(); m.userData.ownMat = true; } m.material.color.set(c); if (m.material.map && !m.userData.keepMap) m.material.map = null; m.material.needsUpdate = true; } }); }
   setEmissive(c, intensity = 1) { this.object.traverse((m) => { if (m.isMesh && m.material?.emissive) { if (!m.userData.ownMat) { m.material = m.material.clone(); m.userData.ownMat = true; } m.material.emissive.set(c); m.material.emissiveIntensity = intensity; } }); }
-  playAnimation(which = 0, { loop = true, speed = 1 } = {}) {
+  /**
+   * Plays one of its animations by name or number, blending from the one before (fade, in seconds).
+   * Calling it again with the clip already playing keeps it going, so it is safe to call every frame.
+   * While a script's animation plays, "Animate as it moves" waits until it ends or stopAnimation().
+   */
+  playAnimation(which = 0, { loop = true, speed = 1, fade = 0.2, _auto = false } = {}) {
     if (this.rec.type === 'character') return this._playMotion(which, { loop: arguments[1]?.loop ?? false, speed });
-    const clips = this.object.userData.animations || []; const clip = typeof which === 'number' ? clips[which] : clips.find((c) => c.name.toLowerCase().includes(String(which).toLowerCase()));
-    if (!clip) return false; this._mixer ||= new THREE.AnimationMixer(this.object); this._g.mixers.add(this._mixer);
-    this._action?.fadeOut(0.2); const a = this._mixer.clipAction(clip); a.reset().setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity).fadeIn(0.2).play(); a.timeScale = speed; a.clampWhenFinished = !loop; this._action = a; return true;
+    if (this.rec.type === 'model' && !this.object.userData.modelLoaded) { this._queued = [which, arguments[1]]; if (!_auto) this._hold = true; return true; } // plays once the file is read
+    const clips = this.object.userData.animations || []; const want = String(which).toLowerCase();
+    const clip = typeof which === 'number' ? clips[which] : clips.find((c) => c.name === which) || clips.find((c) => c.name.toLowerCase() === want) || clips.find((c) => c.name.toLowerCase().includes(want));
+    if (!clip) return false;
+    if (!this._mixer) {
+      this._mixer = new THREE.AnimationMixer(this.object.children.find((c) => !c.userData.id) || this.object); this._g.mixers.add(this._mixer);
+      this._mixer.addEventListener('finished', (ev) => { if (ev.action !== this._action) return; this._hold = false; this._g.call(this, 'onAnimationEnd', ev.action.getClip().name); });
+    }
+    const a = this._mixer.clipAction(clip);
+    if (a === this._action && a.isRunning()) { a.timeScale = speed; if (!_auto) this._hold = true; return true; }
+    if (this._action && this._action !== a) this._action.fadeOut(fade);
+    a.reset().setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity); a.clampWhenFinished = !loop; a.timeScale = speed;
+    if (fade > 0 && this._action) a.fadeIn(fade); a.play(); this._action = a; this._hold = !_auto; return true;
   }
   get animations() { return this.rec.type === 'character' ? Object.keys(CHAR_MOTIONS).filter((k) => !CHAR_MOTIONS[k].forward) : (this.object.userData.animations || []).map((c) => c.name); }
+  /** The animation playing now (its name), or null. */
+  get animation() { return this.rec.type === 'character' ? null : this._action && this._action.enabled ? this._action.getClip().name : null; }
+  /** How fast the animation plays: 1 is normal, 2 twice as fast, 0 holds it still. */
+  get animationSpeed() { return this._action?.timeScale ?? 1; }
+  set animationSpeed(v) { if (this._action) this._action.timeScale = +v || 0; }
   /** Characters: play a motion once (wave, jump, dance…, or loop it), then go back to moving by themselves. */
   _playMotion(which, { loop = false, speed = 1 } = {}) {
     const want = String(which).toLowerCase().replace(/[^a-z]/g, ''); const names = Object.keys(CHAR_MOTIONS).filter((k) => !CHAR_MOTIONS[k].forward);
@@ -279,7 +301,7 @@ class Entity {
   }
   /** Characters: hold a ready-made pose (a name like "cheer" or "sit") or your own { joint: [x, y, z] } angles. stopAnimation() lets it move again. */
   setPose(p) { if (this.rec.type !== 'character') return false; const pose = typeof p === 'string' ? (poseName(p) ? presetPose(this.rec.character, poseName(p)) : null) : p && typeof p === 'object' ? p : null; if (!pose) return false; this.autoAnimate = false; this._gesture = null; applyPose(this.object, pose); return true; }
-  stopAnimation() { this._gesture = null; this.autoAnimate = this.rec.autoAnimate !== false; this._action?.fadeOut(0.2); this._action = null; }
+  stopAnimation(fade = 0.2) { this._gesture = null; this.autoAnimate = this.rec.autoAnimate !== false; this._action?.fadeOut(fade); this._action = null; this._hold = false; this._queued = null; }
   /** Characters move their arms and legs by themselves (stand, walk, run, jump) from how they move. */
   _animate(dt) {
     const o = this.object, p = o.position; const last = this._lastPos || (this._lastPos = p.clone());
@@ -299,7 +321,7 @@ class Entity {
 }
 function setVec(v, x) { if (Array.isArray(x)) v.fromArray(x); else if (x?.isVector3) v.copy(x); else if (x && typeof x === 'object') v.set(x.x ?? v.x, x.y ?? v.y, x.z ?? v.z); }
 
-const HOOKS = ['start', 'update', 'onCollision', 'onTrigger', 'onTriggerExit', 'onClick', 'onKey', 'onMessage', 'onDestroy', 'onDamage', 'onDeath', 'onRespawn', 'onActivate'];
+const HOOKS = ['start', 'update', 'onCollision', 'onTrigger', 'onTriggerExit', 'onClick', 'onKey', 'onMessage', 'onDestroy', 'onDamage', 'onDeath', 'onRespawn', 'onActivate', 'onAnimationEnd'];
 const API_NAMES = ['self', 'scene', 'input', 'time', 'ui', 'audio', 'camera', 'game', 'net', 'THREE', 'vec3', 'random', 'log', 'wait', 'every', 'after'];
 export function compileScript(code, label = 'script') {
   const body = `"use strict";\n${code}\n;return {${HOOKS.map((k) => `${k}: typeof ${k} === 'function' ? ${k} : null`).join(', ')}};\n//# sourceURL=${String(label).replace(/[^\w.\- ]/g, '_')}.js`;
@@ -408,7 +430,10 @@ export class Game {
     else { this.camera.position.fromArray(doc.camera?.position || [6, 5, 8]); this.camera.lookAt(new THREE.Vector3().fromArray(doc.camera?.target || [0, 0, 0])); }
     this.camCtl = null; this.shake = { amount: 0, time: 0 };
     // Build objects in parent order.
-    const ctx = { getAssetURL: (id) => this.data.assets?.[id]?.url, onAsync: (o) => { o.updateMatrixWorld(true); o.userData.body?.rebuild(); } };
+    const ctx = { getAssetURL: (id) => this.data.assets?.[id]?.url, onAsync: (o) => {
+      if (!o) return; o.updateMatrixWorld(true); o.userData.body?.rebuild(); // pictures report in too (no object)
+      const e = o.userData.modelLoaded && this.byId.get(o.userData.id); if (e?._queued) { const [w, opts] = e._queued; e._queued = null; e.playAnimation(w, opts); }
+    } };
     const recs = doc.objects; const made = new Map();
     const make = (rec) => {
       if (made.has(rec.id)) return made.get(rec.id); const o = buildObject(rec, ctx); made.set(rec.id, o);
@@ -437,7 +462,7 @@ export class Game {
       for (const b of rec.behaviors || []) { const inst = makeBehavior(this, e, b); if (inst) e.scripts.push(inst); }
       for (const s of rec.scripts || []) { if (!s.code?.trim() || s.enabled === false) continue; this.attachScript(e, s.code, `${rec.name || 'object'} - ${s.name || 'script'}`); }
       if (rec.graphCode) this.attachScript(e, rec.graphCode, `${rec.name || 'object'} - visual script`);
-      if (rec.type === 'model' && rec.model?.autoplay !== false) e._autoplay = true;
+      if (rec.type === 'model') { const first = startClip(rec); if (first != null) e._autoplay = first; }
     }
     this.pending.push(e); return e;
   }
@@ -819,7 +844,7 @@ export class Game {
     const step = this.paused && this._step; if (step) this._step = false; // the editor's Step button: one frame while paused
     const dt = (this.paused && !step) || this.ended ? 0 : (step ? 1 / 60 : dtReal) * this.time.scale;
     this.time.dt = dt; this.time.elapsed += dt; this.time.frame++;
-    if (this.pending.length) { const list = this.pending; this.pending = []; for (const e of list) { if (e._autoplay) e.playAnimation(0); this.call(e, 'start'); } }
+    if (this.pending.length) { const list = this.pending; this.pending = []; for (const e of list) { if (e._autoplay != null) e.playAnimation(e._autoplay, { loop: e.rec.clips?.loop !== false, speed: e.rec.clips?.speed ?? 1, fade: 0, _auto: true }); this.call(e, 'start'); } }
     if (dt > 0) {
       const st = animSettings(this.doc); const kt = st.loop ? this.time.elapsed % Math.max(1e-3, st.length) : Math.min(this.time.elapsed, st.length); // keyframe time
       for (const e of this.entities.slice()) {
@@ -966,6 +991,36 @@ function makeBehavior(g, self, b) {
     case 'lifetime': return { _label: 'Lifetime', start() { self.after(p.seconds, () => self.destroy()); } };
     case 'clickable': return { _label: 'Clickable', onClick() { g.ui.message(p.message, 2); g.audio.sfx('click'); } };
     case 'music': return { _label: 'Music', start() { if (p.sound) g.audio.play(p.sound, { volume: p.volume, loop: p.loop }); } };
+    case 'animator': {
+      // Stands, walks, runs, jumps and falls from how it moves (whatever moves it: a behavior, physics or a script).
+      const last = new THREE.Vector3(); let started = false, air = 0, cur = null, names = null; const picked = {};
+      const pick = (state) => {
+        if (state in picked) return picked[state];
+        const want = p[state]; return (picked[state] = want && names.includes(want) ? want : guessClip(names, state) || '');
+      };
+      return {
+        _label: 'Animate as it moves',
+        update(dt) {
+          if (dt <= 0) return; const pos = self.position;
+          if (!started) { last.copy(pos); started = true; return; }
+          const vx = (pos.x - last.x) / dt, vy = (pos.y - last.y) / dt, vz = (pos.z - last.z) / dt; last.copy(pos);
+          if (!self.object.userData.modelLoaded) return;
+          names ||= self.animations; if (!names.length) return;
+          if (self._hold) { cur = null; return; } // a script's animation plays until it ends or stopAnimation()
+          const hs = Math.hypot(vx, vz); air = self.onGround ? 0 : air + dt;
+          let state = air > 0.12 ? (vy > 0.3 ? 'jump' : 'fall') : hs > p.runSpeed ? 'run' : hs > 0.25 ? 'walk' : 'idle'; // short hops over bumps don't count
+          let name = pick(state);
+          if (!name && state === 'fall') name = pick('jump'); // the jump clip, held at its end, falls too
+          if (!name && state === 'run') { name = pick('walk'); state = 'walk'; }
+          if (!name && state === 'walk') name = pick('run');
+          if (!name) name = pick('idle') || names[0];
+          const once = state === 'jump' || (state === 'fall' && name === pick('jump'));
+          if (name !== cur) { self.playAnimation(name, { loop: !once, fade: p.fade, _auto: true }); cur = name; }
+          const ref = state === 'walk' ? p.walkSpeed : state === 'run' ? p.runSpeed * 1.3 : 0;
+          if (self._action && ref > 0) self._action.timeScale = p.matchSpeed ? Math.min(2, Math.max(0.5, hs / ref)) : 1;
+        },
+      };
+    }
     case 'car': {
       let v = null; const wheels = []; const pos = new THREE.Vector3(), q = new THREE.Quaternion(); let own = [];
       return {

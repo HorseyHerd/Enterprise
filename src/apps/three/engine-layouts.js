@@ -97,7 +97,7 @@ const CSS = `
 .lay-vtools .btn > span, .lay-vtools .btn > svg + svg { display: none; }
 .lay-vtools .btn, .lay-vtools .segmented button { color: #e7e9ee; }
 .lay-vtools .segmented button.on { background: var(--accent); color: #0b0c0f; }
-.lay-vtools .btn.active { background: var(--accent); color: #0b0c0f; }
+.lay-vtools .btn.active, .lay-vtools .btn.active:not(.btn-ghost):not(.btn-subtle) { background: var(--accent); color: #0b0c0f; }
 .lay-vtools .lay-vsep { width: 70%; height: 1px; background: rgba(255,255,255,.14); }
 .lay-vtools.row .lay-vsep { width: 1px; height: 18px; }
 .lay-vtools .lay-speed > span { display: inline !important; font: 600 11px var(--mono); }
