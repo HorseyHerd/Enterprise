@@ -2,7 +2,7 @@
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
 // looks, time of day, shadows that follow the player, water, particle effects, sun rays, haze, sharpening, background blur),
 // controllers of every brand (pause menu, setup wizard, rumble, players), the on-screen controller and the Controls panel.
-// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save]
+// Usage: node tools/test-engine.mjs [--shots dir] [--only stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,layouts]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -1135,6 +1135,100 @@ if (want('controls-editor')) {
   // blocks: the controller blocks compile to the scripting API
   const code = await E(async () => { const { compileGraph } = await import('/src/apps/three/nodes-core.js'); return compileGraph({ nodes: [{ id: 'a', type: 'event.action', values: { action: 'use' } }, { id: 'b', type: 'act.rumble', values: { player: '2' } }, { id: 'c', type: 'event.button', values: { button: 'x";alert(1)//', player: '7' } }, { id: 'd', type: 'act.prompt', values: { action: 'jump', text: 'to jump' } }], links: [{ from: ['a', 'next'], to: ['b', 'in'] }, { from: ['c', 'next'], to: ['d', 'in'] }] }).code; });
   check(code.includes('input.pressed("use")') && code.includes('input.player(2).rumble(') && code.includes('input.player(4).pad.pressed("a")') && code.includes('input.glyph("jump").text') && !code.includes('alert'), 'controller blocks compile (and odd values are made safe)', code.slice(-600));
+}
+
+if (want('layouts')) {
+  // Editor layouts: Enterprise, Unity-style, Unreal-style and Godot-style, with their camera controls, keys and panels.
+  const E = (fn, arg) => page.evaluate(fn, arg);
+  await page.keyboard.press('Escape');
+  await E(async () => { const { shell } = await import('/src/core/shell.js'); const B = await import('/src/apps/three/build.js'); window.__en = () => shell.instance('engine');
+    const ed = window.__en().editor; ed.addScene?.(); for (let i = 0; i < 4; i++) ed.addObject(B.newRecord('box', { name: 'Crate ' + i }), { select: false, at: { x: i * 1.6 - 2.4, z: 0 } }); ed.select(null); });
+  await page.waitForTimeout(500);
+  const L = () => E(() => { const en = window.__en(); const se = document.querySelector('.se'); return { id: en.layout.id, attr: se.dataset.layout || null, heads: [...document.querySelectorAll('.se .lay-tab')].map((t) => t.textContent.trim()), tabs: document.querySelector('.en-tabs-slot')?.textContent.trim(), playing: en.playing }; });
+  const banner = await E(() => !!document.querySelector('.lay-banner') || window.__en().layout.chosen !== 'enterprise');
+  check(banner, 'a first-run banner offers the layouts');
+  const viaMenu = async (label) => { await page.locator('.menubar-item', { hasText: 'View' }).click(); await page.waitForTimeout(150); await page.locator('.menu-item', { hasText: label }).first().click(); await page.waitForTimeout(500); };
+  await viaMenu('Unity-style'); let st = await L();
+  check(st.attr === 'unity' && st.heads.includes('Hierarchy') && st.heads.includes('Inspector') && st.heads.includes('Scene') && /Project.*Console/.test(st.tabs), 'View ▸ Layout ▸ Unity-style: Hierarchy, Scene, Inspector, Project and Console', st);
+  check(await E(() => !document.querySelector('.lay-banner')), 'choosing a layout hides the banner');
+  await shot(page, 'layout-unity.png');
+  // play, pause, step and stop from the top bar
+  await page.click('.lay-play .lay-run'); await page.waitForSelector('.en-play iframe', { timeout: 30000 }); await page.waitForTimeout(1500);
+  await page.click('.lay-play .btn[aria-label^="Pause"]'); await page.waitForTimeout(200);
+  const paused = await E(() => ({ on: document.querySelector('.lay-play .btn[aria-label^="Pause"]').classList.contains('on'), bar: document.querySelector('.en-playbar')?.textContent.includes('Resume'), tab: document.querySelector('.lay-center .lay-tab')?.textContent.trim() }));
+  check(paused.on && paused.bar && paused.tab === 'Game', 'Unity-style: Play shows the Game tab, Pause pauses (the play bar says Resume)', paused);
+  await page.click('.lay-play .btn[aria-label^="Step"]'); await page.waitForTimeout(200);
+  await page.keyboard.press('Control+p'); await page.waitForTimeout(400);
+  check(!(await L()).playing, 'Ctrl+P stops the game in the Unity-style layout');
+  // camera: right-drag looks around (the camera stays put), Alt+drag orbits (the target stays put)
+  const canvas = await E(() => { const b = document.querySelector('.se-view canvas').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height * 0.7 }; });
+  const cam = () => E(() => { const v = window.__en().editor.vp; return { p: v.camera.position.toArray(), t: v.orbit.target.toArray() }; });
+  const moved = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const drag = async (button, dx, dy, mods = []) => { for (const m of mods) await page.keyboard.down(m); await page.mouse.move(canvas.x, canvas.y); await page.mouse.down({ button }); for (let i = 1; i <= 8; i++) await page.mouse.move(canvas.x + dx * i / 8, canvas.y + dy * i / 8); await page.mouse.up({ button }); for (const m of mods) await page.keyboard.up(m); await page.waitForTimeout(150); };
+  let a = await cam(); await drag('right', 60, 0); let b = await cam();
+  check(moved(a.p, b.p) < 0.01 && moved(a.t, b.t) > 0.1, 'Unity-style: right-drag looks around', { a, b });
+  a = b; await drag('left', 100, 0, ['Alt']); b = await cam();
+  check(moved(a.t, b.t) < 0.01 && moved(a.p, b.p) > 0.1, 'Unity-style: Alt+drag orbits', { a, b });
+  a = b; await page.mouse.move(canvas.x, canvas.y); await page.mouse.down({ button: 'right' }); await page.mouse.move(canvas.x + 6, canvas.y); await page.mouse.move(canvas.x + 12, canvas.y); await page.keyboard.down('w'); await page.waitForTimeout(500); await page.keyboard.up('w'); await page.mouse.up({ button: 'right' }); await page.waitForTimeout(100); b = await cam();
+  const mode = await E(() => window.__en().editor.tb.modeSeg.get());
+  check(moved(a.p, b.p) > 0.3 && mode === 'translate', 'holding the right button and W flies forward (and does not switch tools)', { a, b, mode });
+  // box select: the crates, not the floor
+  await E(() => { const ed = window.__en().editor; ed.select(null); ed.vp.frame(null); }); await page.waitForTimeout(400);
+  const rects = (await E(() => { const ed = window.__en().editor; return ed.doc.objects.filter((o) => /Crate/.test(o.name)).map((o) => ed.vp.screenRect(o.id)); })).filter(Boolean);
+  if (rects.length === 4) {
+    const x0 = Math.min(...rects.map((r) => r.x0)) - 8, y0 = Math.min(...rects.map((r) => r.y0)) - 8, x1 = Math.max(...rects.map((r) => r.x1)) + 8, y1 = Math.max(...rects.map((r) => r.y1)) + 8;
+    await page.mouse.move(x0, y0); await page.mouse.down(); for (let i = 1; i <= 8; i++) await page.mouse.move(x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8); await page.mouse.up(); await page.waitForTimeout(200);
+  }
+  const boxed = await E(() => window.__en().editor.selectedIds.map((id) => window.__en().editor.rec(id).name).sort());
+  check(boxed.length === 4 && boxed.every((n) => /^Crate/.test(n)), 'dragging a box selects the crates inside it, not the floor', { boxed, rects: rects.length });
+  // Unreal-style
+  await viaMenu('Unreal-style'); st = await L();
+  check(st.attr === 'unreal' && st.heads.includes('Outliner') && st.heads.includes('Details') && await E(() => document.querySelector('.lay-bottom').classList.contains('lay-closed')), 'Unreal-style: Outliner over Details, the bottom panel starts closed', st);
+  await page.click('.lay-sbtn[data-tab="assets"]'); await page.waitForTimeout(400);
+  const drawer = await E(() => ({ open: !document.querySelector('.lay-bottom').classList.contains('lay-closed'), name: document.querySelector('.lay-panel-name')?.textContent, tiles: document.querySelectorAll('.lay-bottom .eas-tile').length }));
+  check(drawer.open && drawer.name === 'Content Drawer' && drawer.tiles > 5, 'the Content Drawer button opens the assets', drawer);
+  await shot(page, 'layout-unreal.png');
+  await page.keyboard.press('Control+Space'); await page.waitForTimeout(300);
+  check(await E(() => document.querySelector('.lay-bottom').classList.contains('lay-closed')), 'Ctrl+Space closes the Content Drawer again');
+  await E(() => { const ed = window.__en().editor; const c = ed.doc.objects.find((o) => o.name === 'Crate 0'); ed.select(c.id); ed.edit('lift', () => { c.position = [c.position[0], 3, c.position[2]]; }); });
+  await page.mouse.move(canvas.x, canvas.y - 150);
+  await page.keyboard.press('End'); await page.waitForTimeout(150);
+  await page.keyboard.press('Space'); await page.waitForTimeout(100);
+  const keysU = await E(() => { const ed = window.__en().editor; return { y: ed.doc.objects.find((o) => o.name === 'Crate 0').position[1], tool: ed.tb.modeSeg.get() }; });
+  await page.keyboard.press('h'); await page.waitForTimeout(150); const hid = await E(() => window.__en().editor.doc.objects.find((o) => o.name === 'Crate 0').visible);
+  await page.keyboard.press('Control+h'); await page.waitForTimeout(150); const back = await E(() => window.__en().editor.doc.objects.find((o) => o.name === 'Crate 0').visible);
+  check(keysU.y === 0.5 && keysU.tool === 'rotate' && hid === false && back === true, 'Unreal-style keys: End drops to the floor, Space changes the tool, H hides, Ctrl+H shows all', { keysU, hid, back });
+  a = await cam(); await drag('left', 80, -60); b = await cam();
+  check(Math.abs(a.p[1] - b.p[1]) < 0.01 && moved(a.p, b.p) > 0.1, 'Unreal-style: left-drag in empty space moves along the floor', { a, b });
+  // Godot-style
+  await viaMenu('Godot-style'); st = await L();
+  check(st.attr === 'godot' && st.heads.includes('Scene') && st.heads.includes('FileSystem') && st.heads.includes('Inspector') && await E(() => !!document.querySelector('.lay-left .eas[data-mode="list"]')), 'Godot-style: Scene and FileSystem docks, Inspector, a res:// file list', st);
+  a = await cam(); await drag('middle', 90, 0); b = await cam();
+  check(moved(a.t, b.t) < 0.01 && moved(a.p, b.p) > 0.1, 'Godot-style: middle-drag orbits', { a, b });
+  await page.keyboard.press('t'); await page.keyboard.press('y'); await page.waitForTimeout(100);
+  const ty = await E(() => ({ local: window.__en().editor.localSpace, snap: window.__en().editor.vp.snap }));
+  await page.keyboard.press('t'); await page.keyboard.press('y');
+  await page.keyboard.press('Control+F3'); await page.waitForTimeout(400);
+  const ws = await E(() => ({ ws: window.__en().layout.workspace, shown: getComputedStyle(document.querySelector('.lay-ws')).display !== 'none', view: getComputedStyle(document.querySelector('.se-view')).display }));
+  check(ty.local && ty.snap && ws.ws === 'script' && ws.shown && ws.view === 'none', 'Godot-style: T for local axes, Y for snap, Ctrl+F3 opens the Script workspace', { ty, ws });
+  await shot(page, 'layout-godot-script.png');
+  await page.keyboard.press('Control+F2'); await page.waitForTimeout(300);
+  const count0 = await E(() => window.__en().editor.doc.objects.length);
+  const placed = await E(async ({ x, y }) => { const en = window.__en(); const it = en.assets.items().find((i) => i.name === 'Sphere'); const view = document.querySelector('.se-view'); const dt = new DataTransfer(); dt.setData('application/x-enterprise-asset', it.key);
+    view.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true, clientX: x, clientY: y })); view.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    await new Promise((r) => setTimeout(r, 500)); return { n: en.editor.doc.objects.length, sel: en.editor.selected?.name }; }, canvas);
+  check(placed.n === count0 + 1 && placed.sel === 'Sphere', 'dragging a ready-made shape from the assets into the view places it there', { count0, placed });
+  // the choice is remembered
+  await page.reload(); await page.waitForSelector('.se', { timeout: 30000 }); await page.waitForTimeout(1200);
+  await E(async () => { const { shell } = await import('/src/core/shell.js'); window.__en = () => shell.instance('engine'); });
+  check(await E(() => document.querySelector('.se').dataset.layout === 'godot'), 'the chosen layout is remembered');
+  // phones keep the usual layout with drawers
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await phone.goto(srv.url + '#engine'); await phone.waitForSelector('.se', { timeout: 30000 }); await phone.waitForTimeout(1000);
+  const ph = await phone.evaluate(() => ({ attr: document.querySelector('.se').dataset.layout || null, left: !!document.querySelector('.se > .se-left') }));
+  check(ph.attr == null && ph.left, 'on a phone the editor keeps its phone layout', ph); await phone.close();
+  await E(() => window.__en().layout.set('enterprise')); await page.waitForTimeout(300);
+  check(await E(() => !document.querySelector('.se').dataset.layout && !!document.querySelector('.se > .se-left') && !!document.querySelector('.se-center > .se-toolbar')), 'back to the Enterprise layout: everything is where it was');
 }
 
 check(!errors.length, 'the editor page had no errors', errors.slice(0, 5));

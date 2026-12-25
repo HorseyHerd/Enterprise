@@ -9,6 +9,7 @@ import { JsonHistory } from '../../core/history.js';
 import { bus } from '../../core/bus.js';
 import { ai } from '../../ai/ai.js';
 import { Viewport } from './viewport.js';
+import { attachNav, NAV_CSS, NAV_SCHEMES } from './nav.js';
 import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, TONE_MAPPINGS, AUTO_HAZE, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh, poseAt } from './build.js';
 import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
 import { createEditMode } from './edit-mode.js';
@@ -116,7 +117,7 @@ export function guessMaterial(text) {
 export function clockText(v) { const hh = Math.floor(v) % 24, mm = Math.round((v - Math.floor(v)) * 60) % 60; return `${hh % 12 || 12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}`; }
 
 export function createSceneEditor(ctx, opts = {}) {
-  injectCSS('scene-editor', CSS);
+  injectCSS('scene-editor', CSS); injectCSS('editor-nav', NAV_CSS);
   const { project, shell, platform } = ctx; const mode = opts.mode || '3d'; const me = mode + Math.random();
   let st = project.data('scenes', () => ({ scenes: [], active: null }));
   let doc = null, selId = null, visible = false, dirty = false, rightTab = 'object';
@@ -128,28 +129,39 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Layout ---------- */
   const tree = h('div.se-tree'); const right = h('aside.se-right', { dataset: { drawer: 'right', drawerLabel: 'Properties', drawerIcon: 'sliders-horizontal' } }); const view = h('div.se-view');
   const sceneBtn = h('button.chip', { type: 'button', onclick: (e) => dropdown(e.currentTarget, sceneMenu(), { minWidth: 250 }) });
-  const modeSeg = segmented({ options: [{ value: 'translate', icon: 'move', title: 'Move (W)' }, { value: 'rotate', icon: 'rotate-3d', title: 'Rotate (E)' }, { value: 'scale', icon: 'scaling', title: 'Scale (R)' }], value: 'translate', onChange: (v) => vp.setMode(v) });
-  const snapBtn = button({ icon: 'magnet', title: 'Snap to grid and 15° steps', variant: 'ghost', size: 'sm', onClick: () => { const on = !vp.snap; vp.setSnap(on); snapBtn.classList.toggle('active', on); } });
+  const modeSeg = segmented({ options: [{ value: 'translate', icon: 'move', title: 'Move (W)' }, { value: 'rotate', icon: 'rotate-3d', title: 'Rotate (E)' }, { value: 'scale', icon: 'scaling', title: 'Scale (R)' }], value: 'translate', onChange: (v) => setMode(v) });
+  const snapBtn = button({ icon: 'magnet', title: 'Snap to grid and 15° steps', variant: 'ghost', size: 'sm', onClick: () => setSnap(!vp.snap) });
+  function setSnap(on) { vp.setSnap(on); snapBtn.classList.toggle('active', on); opts.onSnap?.(on); }
+  let localSpace = false;
+  function setLocal(on) { localSpace = !!on; vp.setSpace(localSpace); opts.onSpace?.(localSpace); vp.request(); }
   const editBtn = button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit the selected shape point by point (Tab)', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool?.name === 'edit' ? tool.exit() : editMode.enter(selId)) });
   const sculptBtn = button({ icon: 'brush', label: 'Sculpt', title: 'Sculpt the selected shape with brushes, like clay', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool?.name === 'sculpt' ? tool.exit() : sculptMode.enter(selId)) });
   const poseBtn = button({ icon: 'person-standing', label: 'Pose', title: 'Pose the character: drag hands and feet, turn any joint (Tab)', size: 'sm', variant: 'ghost', cls: 'se-tb-minor', onClick: () => (tool?.name === 'pose' ? tool.exit() : poseMode.enter(selId)) });
-  const toolbar = h('div.se-toolbar', sceneBtn, sep(), iconBtn('undo-2', 'Undo', () => undo(), { size: 'sm' }), iconBtn('redo-2', 'Redo', () => redo(), { size: 'sm' }), sep(),
-    button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) }), sep(), modeSeg, snapBtn, editBtn, sculptBtn, poseBtn);
+  const undoBtn = iconBtn('undo-2', 'Undo', () => undo(), { size: 'sm' }), redoBtn = iconBtn('redo-2', 'Redo', () => redo(), { size: 'sm' });
+  const addBtn = button({ icon: 'plus', label: 'Add', title: 'Add shapes, lights and models', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }) });
+  const toolbar = h('div.se-toolbar', sceneBtn, sep(), undoBtn, redoBtn, sep(), addBtn, sep(), modeSeg, snapBtn, editBtn, sculptBtn, poseBtn);
   const toolbarRight = h('div.row', { style: 'gap:4px;margin-left:auto' });
   toolbar.append(...(opts.toolbarItems?.() || []), toolbarRight); toolbarRight.append(...(opts.toolbarRight?.() || []));
-  const HINT = matchMedia('(pointer: coarse)').matches ? 'Drag to orbit · Two fingers to pan and zoom · Tap to select' : 'Drag to orbit · Right-drag to pan · Scroll to zoom · Click to select';
+  let HINT = matchMedia('(pointer: coarse)').matches ? 'Drag to orbit · Two fingers to pan and zoom · Tap to select' : NAV_SCHEMES.enterprise.hint;
   const hint = h('div.se-hint', HINT);
   let tool = null; // Edit mode or Sculpt mode while one is on
   function setTool(t) { tool = t; editBtn.classList.toggle('active', t?.name === 'edit'); sculptBtn.classList.toggle('active', t?.name === 'sculpt'); poseBtn.classList.toggle('active', t?.name === 'pose'); renderRight(); status(); }
-  function setHint(text) { hint.textContent = text || HINT; }
+  function setHint(text) { hint.textContent = text || HINT; hint.dataset.custom = text ? '1' : ''; }
+  /** The hint shown when no tool has its own (the camera controls of the chosen editor style). */
+  function setDefaultHint(text) { if (!matchMedia('(pointer: coarse)').matches) HINT = text; if (!hint.dataset.custom) hint.textContent = HINT; }
+  /** Move, rotate or scale with the gizmo (W, E, R). Also leaves the select and view tools of some editor styles. */
+  function setMode(m) { modeSeg.set(m); vp.navTool = null; vp.setMode(m); opts.onMode?.(m); }
   const overlay = h('div.se-overlay',
     iconBtn('focus', 'Frame selection (F)', () => vp.frame(selId), { size: 'sm' }),
     button({ icon: 'grid-3x3', title: 'Show grid (G)', size: 'sm', active: true, onClick: (e) => { vp.setGrid(!vp.showGrid); e.currentTarget.classList.toggle('active', vp.showGrid); } }),
     button({ icon: 'camera', title: 'Views', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, ['perspective', 'front', 'back', 'left', 'right', 'top'].map((v) => ({ label: v[0].toUpperCase() + v.slice(1), onClick: () => vp.view(v) }))) }));
   view.append(overlay, hint);
-  const center = h('div.se-center', toolbar, view);
-  if (opts.bottom) { const split = h('div.se-split'); center.append(split, opts.bottom); dragResize(split, opts.bottom); }
-  const el = h('div.se', h('aside.se-left', { dataset: { drawer: 'left', drawerLabel: 'Scene', drawerIcon: 'list-tree' } }, h('div.panel-head', h('span.grow', 'Scene'), iconBtn('plus', 'Add', (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }), { size: 'sm' })), tree), center, right);
+  const center = h('div.se-center', toolbar, view); let split = null;
+  if (opts.bottom) { split = h('div.se-split'); center.append(split, opts.bottom); dragResize(split, opts.bottom); }
+  const leftTitle = h('span.grow', 'Scene'), leftAdd = iconBtn('plus', 'Add', (e) => dropdown(e.currentTarget, addMenu(), { minWidth: 220 }), { size: 'sm' });
+  const leftHead = h('div.panel-head', leftTitle, leftAdd);
+  const left = h('aside.se-left', { dataset: { drawer: 'left', drawerLabel: 'Scene', drawerIcon: 'list-tree' } }, leftHead, tree);
+  const el = h('div.se', left, center, right);
   tree.addEventListener('dragover', (e) => e.preventDefault());
   tree.addEventListener('drop', (e) => { if (e.target !== tree) return; const id = e.dataTransfer.getData('text/scene-obj'); if (id) setParent(id, null); });
   function dragResize(handle, target) { handle.addEventListener('pointerdown', (e) => { const h0 = target.getBoundingClientRect().height; const y0 = e.clientY; handle.setPointerCapture(e.pointerId); const mv = (ev) => { target.style.height = clamp(h0 - (ev.clientY - y0), 120, innerHeight * 0.75) + 'px'; }; const up = () => { handle.removeEventListener('pointermove', mv); handle.removeEventListener('pointerup', up); }; handle.addEventListener('pointermove', mv); handle.addEventListener('pointerup', up); }); }
@@ -171,6 +183,12 @@ export function createSceneEditor(ctx, opts = {}) {
     onContext: (e, id) => { if (id) contextMenu(e, objectMenu(rec(selId) || rec(id))); else contextMenu(e, [...addMenu(), '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }]); },
   });
   vp.renderer.domElement.addEventListener('dragover', (e) => e.preventDefault());
+  // Camera controls in the style of other editors (Enterprise Engine's layouts); 3D keeps the usual ones.
+  const nav = attachNav(vp, {
+    selectable: (id) => { const r = rec(id); return !!r && r.visible !== false && !r.locked && !['hemisphere', 'ambient'].includes(r.light?.kind); }, // sky and ambient light shine everywhere: pick them in the list
+    onMarquee: (ids, add) => { if (add) setSelection([...selIds(), ...ids], selId || ids[0]); else setSelection(ids, ids[0]); },
+    onSpeed: (n) => opts.onNavSpeed?.(n),
+  });
 
   /* ---------- Scenes ---------- */
   const rec = (id) => doc?.objects.find((r) => r.id === id) || null;
@@ -802,9 +820,9 @@ export function createSceneEditor(ctx, opts = {}) {
     else if (mod(e) && k === 'a' && !e.shiftKey) { e.preventDefault(); selectAll(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); removeSelected(); }
     else if (mod(e) || e.altKey) return;
-    else if (k === 'w') { modeSeg.set('translate'); vp.setMode('translate'); }
-    else if (k === 'e') { modeSeg.set('rotate'); vp.setMode('rotate'); }
-    else if (k === 'r') { modeSeg.set('scale'); vp.setMode('scale'); }
+    else if (k === 'w') setMode('translate');
+    else if (k === 'e') setMode('rotate');
+    else if (k === 'r') setMode('scale');
     else if (k === 'f') vp.frame(selId);
     else if (k === 'g') vp.setGrid(!vp.showGrid);
     else if (e.key === 'Escape') { if (vp.lookThrough) toggleLookThrough(false); else select(null); }
@@ -976,7 +994,10 @@ export function createSceneEditor(ctx, opts = {}) {
     acceptFiles, applyTexture, addImagePlane, addModel, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
     get scenes() { return st.scenes; }, history,
-    setTool, hint: setHint, refreshPanel: () => renderRight(), get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, get poseMode() { return poseMode; }, view, addCharacter,
+    setTool, hint: setHint, setDefaultHint, setMode, setSnap, setLocal, topSelected, get localSpace() { return localSpace; }, dropToGround, nav, refreshPanel: () => renderRight(),
+    // The pieces of the editor, so Enterprise Engine can arrange them like other editors
+    parts: { el, left, leftHead, leftTitle, leftAdd, tree, center, toolbar, toolbarRight, view, overlay, hint, right, split, bottom: opts.bottom || null },
+    tb: { sceneBtn, undoBtn, redoBtn, addBtn, modeSeg, snapBtn, editBtn, sculptBtn, poseBtn }, get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, get poseMode() { return poseMode; }, view, addCharacter,
     // animation
     get timeline() { return tl; }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
     cameraFromView, toggleLookThrough: () => toggleLookThrough(), get lookThrough() { return vp.lookThrough; }, activeCamera, setActiveCamera, frame: (id) => vp.frame(id),

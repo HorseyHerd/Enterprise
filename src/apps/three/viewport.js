@@ -43,19 +43,15 @@ export class Viewport {
     // tool.click / tool.context / tool.dbl / tool.hover get clicks, and tool.ownsGizmo keeps the gizmo for itself.
     this.tool = null;
     let down = null;
-    container.addEventListener('pointerdown', (e) => { if (e.target === r.domElement && this.tool?.capture?.(e)) { e.stopPropagation(); down = null; r.domElement.focus({ preventScroll: true }); } }, true);
-    container.addEventListener('wheel', (e) => { if (e.target === r.domElement && this.tool?.wheel?.(e)) { e.stopPropagation(); e.preventDefault(); } }, { capture: true, passive: false });
+    // this.nav (the camera controls of the chosen editor style) can claim a press or a scroll the same way, after the tool.
+    container.addEventListener('pointerdown', (e) => { if (e.target === r.domElement && (this.tool?.capture?.(e) || this.nav?.down?.(e))) { e.stopPropagation(); down = null; r.domElement.focus({ preventScroll: true }); } }, true);
+    container.addEventListener('wheel', (e) => { if (e.target === r.domElement && (this.tool?.wheel?.(e) || this.nav?.wheel?.(e))) { e.stopPropagation(); e.preventDefault(); } }, { capture: true, passive: false });
     r.domElement.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, b: e.button }; r.domElement.focus({ preventScroll: true }); });
     r.domElement.addEventListener('pointermove', (e) => { if (!e.buttons) this.tool?.hover?.(e); });
     r.domElement.addEventListener('pointerleave', (e) => this.tool?.leave?.(e));
     r.domElement.addEventListener('pointerup', (e) => {
       if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4 || this.gizmo.dragging) { down = null; return; }
-      down = null;
-      if (e.button === 0 && this.tool?.click) { this.tool.click(e); return; }
-      if (e.button === 2 && this.tool?.context) { this.tool.context(e); return; }
-      const id = this.pick(e);
-      if (e.button === 0) opts.onSelect?.(id, e); // the event says whether Shift or Ctrl adds to the selection
-      else if (e.button === 2) { if (id) opts.onSelect?.(id, e); opts.onContext?.(e, id); }
+      down = null; this.click(e);
     });
     r.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
     r.domElement.addEventListener('dblclick', (e) => { if (this.tool?.dbl) { this.tool.dbl(e); return; } const id = this.pick(e); if (id) this.frame(id); });
@@ -63,11 +59,37 @@ export class Viewport {
     const loop = () => { this.raf = requestAnimationFrame(loop); this.tick(); }; this.raf = requestAnimationFrame(loop);
     this.envSig = null; this.env = null;
   }
+  /** A click without dragging: select what is under the pointer, or open the menu for a right-click. */
+  click(e) {
+    if (e.button === 0 && this.tool?.click) { this.tool.click(e); return; }
+    if (e.button === 2 && this.tool?.context) { this.tool.context(e); return; }
+    if (e.button === 0 && this.navTool === 'hand') return; // the view tool only moves the view
+    const id = this.pick(e);
+    if (e.button === 0) this.opts.onSelect?.(id, e); // the event says whether Shift or Ctrl adds to the selection
+    else if (e.button === 2) { if (id) this.opts.onSelect?.(id, e); this.opts.onContext?.(e, id); }
+  }
+  /** The point in the scene under the pointer: on an object, or on the ground (y = 0). */
+  groundPoint(clientX, clientY) {
+    const rect = this.renderer.domElement.getBoundingClientRect(); const p = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera);
+    const hit = ray.intersectObjects(this.content.children, true).find((h) => h.object.visible && !(h.object.isLine || h.object.isPoints));
+    if (hit) return hit.point;
+    const out = new THREE.Vector3(); return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), out) ? out : null;
+  }
+  /** Where an object appears on screen (client pixels), or null when it is behind the camera. Used to select with a box. */
+  screenRect(id) {
+    const o = this.objects.get(id); if (!o) return null; this.camera.updateMatrixWorld();
+    const rect = this.renderer.domElement.getBoundingClientRect(); const box = new THREE.Box3().setFromObject(o);
+    const pts = box.isEmpty() ? [o.getWorldPosition(new THREE.Vector3())] : [0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, front = 0;
+    for (const v of pts) { v.project(this.camera); if (v.z > 1 || v.z < -1) continue; front++; const x = rect.left + (v.x + 1) / 2 * rect.width, y = rect.top + (1 - v.y) / 2 * rect.height; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    return front ? { x0, y0, x1, y1 } : null;
+  }
   request(n = 2) { this.needs = Math.max(this.needs, n); }
   resize() { const w = this.container.clientWidth, h = this.container.clientHeight; if (!w || !h) return; this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); if (this.lookThrough) this.applyLookThrough(); this.request(); }
   tick() {
     const changed = this.lookThrough && !this.lookDrag ? false : this.orbit.update(); // keeps a camera's tilt while looking through it
-    const hideG = !!this.lookThrough && (this.gizmo.object?.userData.proxyFor || this.gizmo.object?.userData.id) === this.lookThrough; // no gizmo on the camera you look through
+    const hideG = (!!this.lookThrough && (this.gizmo.object?.userData.proxyFor || this.gizmo.object?.userData.id) === this.lookThrough) || (!!this.navTool && !this.tool?.ownsGizmo); // no gizmo on the camera you look through, or with the select and view tools
     if (this.gizmo.enabled === hideG) { this.gizmo.enabled = !hideG; this.gizmoHelper.visible = !hideG && !!this.gizmo.object; }
     if (this.tool?.tick?.()) this.needs = Math.max(this.needs, 1);
     if (this.emitters?.length) this.tickEffects();
@@ -226,7 +248,6 @@ export class Viewport {
   cameraState() { return { position: this.camera.position.toArray().map((v) => +v.toFixed(3)), target: this.orbit.target.toArray().map((v) => +v.toFixed(3)) }; }
   setCameraState(c) { if (!c) return; this.camera.position.fromArray(c.position); this.orbit.target.fromArray(c.target); this.orbit.update(); this.request(); }
   /** World position under the mouse on the ground (or on an object). */
-  groundPoint(e) { const rect = this.renderer.domElement.getBoundingClientRect(); const p = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1); const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera); const hit = ray.intersectObjects(this.content.children, true)[0]; if (hit) return hit.point; const pt = new THREE.Vector3(); return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), pt) ? pt : new THREE.Vector3(); }
   /** Height that puts a freshly built object on the ground. */
   restingY(rec) { const o = buildObject(rec, { getAssetURL: () => null }); o.position.set(0, 0, 0); o.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(o); this.disposeObject(o); return b.isEmpty() ? 0 : -b.min.y; }
   bounds(id) { const o = this.objects.get(id); return o ? new THREE.Box3().setFromObject(o) : null; }

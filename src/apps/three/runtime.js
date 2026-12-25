@@ -816,7 +816,8 @@ export class Game {
     this.input._poll(dtReal);
     if (this.menu?.tick(dtReal) || this.touchUI?.editing) { this.input._endFrame(); this.renderer.info.reset(); this.pipeline.render(0); return; } // paused behind the menu
     if (this.ended && this.endPanel && performance.now() - this._endedAt > 800 && (this.input.pressed('enter') || this.input.pressed('space'))) { this.input._endFrame(); this.restart(); return; } // Start, A, Enter or Space plays again
-    const dt = this.paused || this.ended ? 0 : dtReal * this.time.scale;
+    const step = this.paused && this._step; if (step) this._step = false; // the editor's Step button: one frame while paused
+    const dt = (this.paused && !step) || this.ended ? 0 : (step ? 1 / 60 : dtReal) * this.time.scale;
     this.time.dt = dt; this.time.elapsed += dt; this.time.frame++;
     if (this.pending.length) { const list = this.pending; this.pending = []; for (const e of list) { if (e._autoplay) e.playAnimation(0); this.call(e, 'start'); } }
     if (dt > 0) {
@@ -1008,7 +1009,12 @@ export async function boot() {
   let host = null;
   if (data.bridge && window.parent !== window) {
     host = { send: (m) => window.parent.postMessage({ __enterprise: true, ...m }, '*') };
-    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'restart') game.restart(); else if (m.type === 'debug') game.setDebug(!!m.physics); else if (m.type === 'quality') game.setQuality(m.value); else if (m.type === 'input') game.input._setSlot(m.player, m.players); });
+    addEventListener('message', (e) => { if (e.source !== window.parent || !e.data?.__enterprise) return; const m = e.data; if (m.type === 'net') game.net._receive(m); else if (m.type === 'pause') game.paused = true; else if (m.type === 'resume') game.paused = false; else if (m.type === 'step') { game.paused = true; game._step = true; } else if (m.type === 'restart') game.restart(); else if (m.type === 'debug') game.setDebug(!!m.physics); else if (m.type === 'quality') game.setQuality(m.value); else if (m.type === 'input') game.input._setSlot(m.player, m.players); });
+    // The editor's play keys (F5 to F8, Pause, Ctrl+P, Alt+P, Ctrl+Enter) still work while the game has the keyboard
+    addEventListener('keydown', (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (/^(F5|F6|F7|F8|Pause)$/.test(e.key) || (mod && (e.code === 'KeyP' || e.key === 'Enter')) || (e.altKey && !mod && e.code === 'KeyP')) { e.preventDefault(); e.stopPropagation(); host.send({ type: 'key', key: e.key, code: e.code, ctrl: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey, alt: e.altKey }); }
+    }, true);
     addEventListener('error', (e) => host.send({ type: 'log', level: 'error', text: e.message }));
     addEventListener('unhandledrejection', (e) => host.send({ type: 'log', level: 'error', text: String(e.reason?.message || e.reason) }));
   }
