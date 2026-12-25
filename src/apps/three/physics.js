@@ -132,6 +132,7 @@ export class Physics {
     this.world.numSolverIterations = 8; // steadier stacks
     this.queue = new R.EventQueue(false);
     this.bodies = []; this.byCollider = new Map(); this.joints = []; this.vehicles = [];
+    this.sceneryVersion = 0; // goes up when fixed scenery is added, removed, turned off or moved (paths are found again)
     this.frame = 0; this._forced = new Set(); this._movers = []; this._stopped = []; this._evs = []; this._anchors = [];
     this.onCollision = null; this.onTrigger = null; this.onTriggerExit = null;
     this.stats = { bodies: 0, awake: 0, ms: 0 };
@@ -150,7 +151,7 @@ export class Physics {
     b._p.copy(_v); b._q.copy(_q); b._p0.copy(_v); b._q0.copy(_q); b._m0.copy(obj.matrixWorld); b._m1.copy(obj.matrixWorld);
     b._lp.copy(obj.position); b._lq.copy(obj.quaternion); b._ls.copy(obj.scale);
     this._colliders(b);
-    if (b.type === 'dynamic') b.rb.enableCcd(b.ccd ?? Math.max(b.size.x, b.size.y, b.size.z) < SMALL);
+    if (b.type === 'dynamic') b.rb.enableCcd(b.ccd ?? Math.max(b.size.x, b.size.y, b.size.z) < SMALL); else this.sceneryVersion++;
     this.bodies.push(b); obj.userData.body = b; return b;
   }
 
@@ -258,6 +259,7 @@ export class Physics {
 
   remove(b) {
     if (!b?.rb) return;
+    if (b.type !== 'dynamic') this.sceneryVersion++;
     for (const c of b.colliders) this.byCollider.delete(c.handle);
     this.vehicles = this.vehicles.filter((v) => { if (v.body !== b) return true; this.world.removeVehicleController(v.ctrl); return false; });
     this.joints = this.joints.filter((j) => { if (j.a !== b && j.b !== b) return true; if (j.anchor) { this.world.removeRigidBody(j.anchor); this._anchors = this._anchors.filter((x) => x !== j.anchor); } return false; }); // Rapier removes a body's joints with it
@@ -270,6 +272,7 @@ export class Physics {
   /** Change how a body behaves while the game runs: 'dynamic' (falls), 'kinematic' (moved by scripts) or 'static'. */
   setType(b, type) {
     if (!b?.rb || b.type === type) return;
+    this.sceneryVersion++;
     if (type === 'dynamic' && b.obj.parent && !b.obj.parent.isScene) { let root = b.obj; while (root.parent) root = root.parent; if (root.isScene) { root.attach(b.obj); b._lp.copy(b.obj.position); b._lq.copy(b.obj.quaternion); } }
     b.type = type;
     b.rb.setBodyType(type === 'dynamic' ? R.RigidBodyType.Dynamic : type === 'kinematic' ? R.RigidBodyType.KinematicPositionBased : R.RigidBodyType.Fixed, true);
@@ -315,7 +318,7 @@ export class Physics {
 
   _push(b, dt) {
     const rb = b.rb; if (!rb) return;
-    if (b.enabled !== b._enabledSent) { rb.setEnabled(b.enabled); b._enabledSent = b.enabled; }
+    if (b.enabled !== b._enabledSent) { rb.setEnabled(b.enabled); b._enabledSent = b.enabled; if (b.type !== 'dynamic') this.sceneryVersion++; }
     if (!b.enabled) return;
     const o = b.obj;
     if (b.type === 'dynamic') {
@@ -341,7 +344,7 @@ export class Physics {
     b._m0.copy(b._m1); b._m1.copy(o.matrixWorld);
     if (scaled) this._colliders(b);
     // Something moved a solid object: from now on it pushes things out of its way.
-    if (rb.isFixed()) rb.setBodyType(R.RigidBodyType.KinematicPositionBased, true);
+    if (rb.isFixed()) { rb.setBodyType(R.RigidBodyType.KinematicPositionBased, true); this.sceneryVersion++; }
     b._p0.copy(b._p); b._q0.copy(b._q); b._m1.decompose(b._p, b._q, _s);
     if (this.flat && !nearQ(b._q, b._q0)) this._flatAlign(b, b._q);
     b._vPrev.copy(b.velocity); b._wPrev.copy(b.angularVelocity);
@@ -458,6 +461,17 @@ export class Physics {
     const out = new Set(); const shape = new R.Ball(radius);
     this.world.intersectionsWithShape(xyz(center), { x: 0, y: 0, z: 0, w: 1 }, shape, (c) => { const b = this.byCollider.get(c.handle); if (b) out.add(b); return true; });
     return [...out];
+  }
+  /** Query filter for fixed scenery only: no moving bodies (dynamic or moved by scripts) and no trigger areas. */
+  get _scenery() { return R.QueryFilterFlags.EXCLUDE_SENSORS | R.QueryFilterFlags.EXCLUDE_DYNAMIC | R.QueryFilterFlags.EXCLUDE_KINEMATIC; }
+  /** How far below a point the first fixed scenery is (up to `max`), or null. 0 when the point is inside it. */
+  sceneryDown(origin, max, ignore) {
+    const hit = this.world.castRay(new R.Ray(xyz(origin), { x: 0, y: -1, z: 0 }), max, true, this._scenery, undefined, undefined, ignore?.rb || undefined);
+    return hit ? hit.timeOfImpact : null;
+  }
+  /** Whether fixed scenery overlaps a box (its middle and half sizes; not turned). */
+  sceneryInBox(center, half, ignore) {
+    return !!this.world.intersectionWithShape(xyz(center), { x: 0, y: 0, z: 0, w: 1 }, new R.Cuboid(half.x, half.y, half.z), this._scenery, undefined, undefined, ignore?.rb || undefined);
   }
   /** Blast things away from a point. Returns the bodies it pushed. */
   explode(center, radius = 5, force = 12) {

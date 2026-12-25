@@ -47,6 +47,7 @@ export const NODE_TYPES = {
   'event.animEnd': { cat: 'Events', label: 'When an animation ends', fields: [{ id: 'name', type: 'text', default: '', placeholder: 'animation name (any)' }], outs: [ex(), { id: 'name', kind: 'text', label: 'animation' }] },
   'event.switched': { cat: 'Events', label: 'When a switch turns it on or off', outs: [ex('on', 'on'), ex('off', 'off')] },
   'event.respawn': { cat: 'Events', label: 'When I respawn (player)', outs: [ex()] },
+  'event.arrive': { cat: 'Events', label: 'When it gets there (after Walk to)', outs: [ex()] },
   'event.game': { cat: 'Events', label: 'When something happens in the game', fields: [{ id: 'event', type: 'select', options: Object.keys(GAME_EVENTS), default: 'an enemy is beaten' }], outs: [ex(), { id: 'thing', kind: 'any', label: 'what' }] },
   // ---- Actions ----
   'act.moveSpeed': { cat: 'Actions', label: 'Move at speed', ins: [ex('in'), n('x', 'x / sec'), n('y', 'y / sec'), n('z', 'z / sec')], outs: [ex()] },
@@ -57,6 +58,8 @@ export const NODE_TYPES = {
   'act.push': { cat: 'Actions', label: 'Push', ins: [ex('in'), n('x', 'x'), n('y', 'y', 5), n('z', 'z')], outs: [ex()] },
   'act.toward': { cat: 'Actions', label: 'Move toward the player', ins: [ex('in'), n('speed', 'speed', 3)], outs: [ex()] },
   'act.face': { cat: 'Actions', label: 'Face the player', ins: [ex('in')], outs: [ex()] },
+  'act.walkTo': { cat: 'Actions', label: 'Walk to (finds a way around walls)', fields: [{ id: 'target', type: 'text', default: 'the player', placeholder: 'the player, or an object’s name' }], ins: [ex('in'), n('speed', 'speed', 3)], outs: [ex()] },
+  'act.stopWalking': { cat: 'Actions', label: 'Stop walking', ins: [ex('in')], outs: [ex()] },
   'act.color': { cat: 'Actions', label: 'Set color', fields: [{ id: 'color', type: 'color', default: '#ff4d5e' }], ins: [ex('in')], outs: [ex()] },
   'act.randomColor': { cat: 'Actions', label: 'Random color', ins: [ex('in')], outs: [ex()] },
   'act.anim': { cat: 'Actions', label: 'Play animation', fields: [{ id: 'name', type: 'clip', options: CLIPS, default: 'walk' }, { id: 'mode', type: 'select', options: ['loop', 'once'], default: 'loop' }], ins: [ex('in'), n('speed', 'speed', 1)], outs: [ex()] },
@@ -215,7 +218,9 @@ export function compileGraph(graph) {
       case 'act.rotate': code = `self.rotation.x += ${E('x')} * Math.PI / 180 * time.dt; self.rotation.y += ${E('y')} * Math.PI / 180 * time.dt; self.rotation.z += ${E('z')} * Math.PI / 180 * time.dt;`; break;
       case 'act.jump': code = `if (self.jump(${E('force')})) audio.sfx('jump');`; break;
       case 'act.push': code = `self.push(${E('x')}, ${E('y')}, ${E('z')});`; break;
-      case 'act.toward': code = `{ const p = scene.player; if (p && p !== self) { const d = self.directionTo(p); self.move(d.x, d.z, ${E('speed')}); } }`; break;
+      case 'act.toward': code = `{ const p = scene.player; if (p && p !== self) { const d = self.directionTo(p); self.move(d.x, game.is2D ? (game.view2D === 'top' ? d.y : 0) : d.z, ${E('speed')}); } }`; break;
+      case 'act.walkTo': { const who = String(v.target ?? '').trim(); code = `self.moveTo(${!who || /^(the )?player$/i.test(who) ? 'scene.player' : `scene.find(${lit(who)})`}, ${E('speed')});`; break; }
+      case 'act.stopWalking': code = 'self.stopMoving();'; break;
       case 'act.face': code = `{ const p = scene.player; if (p && p !== self) self.face(p, 0.25); }`; break;
       case 'act.color': code = `self.setColor(${lit(v.color || '#ff4d5e')});`; break;
       case 'act.anim': code = `self.playAnimation(${lit(String(v.name || 'walk'))}, { loop: ${v.mode !== 'once'}, speed: ${E('speed')} });`; break;
@@ -267,7 +272,7 @@ export function compileGraph(graph) {
     }
     return `${pad}${code}\n${chain(node, 'next', s2, ind)}`;
   };
-  const hooks = { start: '', update: '', click: '', touch: '', top: '', damage: '', death: '', respawn: '', on: '', off: '', animEnd: '' }; let timers = 0;
+  const hooks = { start: '', update: '', click: '', touch: '', top: '', damage: '', death: '', respawn: '', on: '', off: '', animEnd: '', arrive: '' }; let timers = 0;
   for (const node of nodes.values()) {
     const v = node.values || {};
     switch (node.type) {
@@ -287,6 +292,7 @@ export function compileGraph(graph) {
       case 'event.defeated': hooks.death += chain(node, 'next', new Set([node.id]), 1); break;
       case 'event.animEnd': { const want = String(v.name || '').trim().toLowerCase(); hooks.animEnd += `  if (${want ? `String(__anim).toLowerCase().includes(${lit(want)})` : 'true'}) {\n${chain(node, 'next', new Set([node.id]), 2)}  }\n`; break; }
       case 'event.respawn': hooks.respawn += chain(node, 'next', new Set([node.id]), 1); break;
+      case 'event.arrive': hooks.arrive += chain(node, 'next', new Set([node.id]), 1); break;
       case 'event.switched': hooks.on += chain(node, 'on', new Set([node.id]), 2); hooks.off += chain(node, 'off', new Set([node.id]), 2); break;
     }
   }
@@ -302,6 +308,7 @@ export function compileGraph(graph) {
   if (hooks.death) src += `function onDeath() {\n${hooks.death}}\n`;
   if (hooks.respawn) src += `function onRespawn() {\n${hooks.respawn}}\n`;
   if (hooks.animEnd) src += `function onAnimationEnd(__anim) {\n${hooks.animEnd}}\n`;
+  if (hooks.arrive) src += `function onArrive() {\n${hooks.arrive}}\n`;
   if (hooks.on || hooks.off) src += `let __switchedOn = false;\nfunction onActivate(on) {\n  __switchedOn = on ?? !__switchedOn;\n  if (__switchedOn) {\n${hooks.on}  } else {\n${hooks.off}  }\n}\n`;
   return { code: src, warnings: [...new Set(warnings)], empty: !(hooks.start || hooks.update || hooks.click || hooks.touch || hooks.top || hooks.damage || hooks.death || hooks.respawn || hooks.on || hooks.off || hooks.animEnd) };
 }

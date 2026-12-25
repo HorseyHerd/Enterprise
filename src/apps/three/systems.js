@@ -31,8 +31,8 @@ export const GAME_BEHAVIORS = {
   breakable: { label: 'Breaks when hit', icon: 'hammer', params: { strength: 6, pieces: 10, points: 0 }, labels: { strength: 'Hit speed to break (m/s)', pieces: 'Pieces', points: 'Points' } },
   explosive: { label: 'Explodes when hit', icon: 'flame', params: { radius: 5, force: 14, damage: 2, strength: 5 }, labels: { radius: 'Blast size (m)', force: 'Blast force', damage: 'Damage', strength: 'Hit speed to set off (m/s)' } },
   enemy: {
-    label: 'Enemy (hurts the player)', icon: 'swords', params: { speed: 2.5, range: 12, damage: 1, health: 1, points: 5, stomp: true },
-    labels: { range: 'Sees the player within (m)', health: 'Health', points: 'Points when defeated', stomp: 'Defeated by jumping on it' },
+    label: 'Enemy (hurts the player)', icon: 'swords', params: { speed: 2.5, range: 12, damage: 1, health: 1, points: 5, stomp: true, smart: true },
+    labels: { range: 'Sees the player within (m)', health: 'Health', points: 'Points when defeated', stomp: 'Defeated by jumping on it', smart: 'Finds a way around walls' },
   },
   powerup: {
     label: 'Power-up', icon: 'zap', params: { kind: 'heal', amount: 1, seconds: 8 },
@@ -432,7 +432,7 @@ export function makeGameBehavior(g, self, b, p) {
       };
     }
     case 'enemy': {
-      let hurtCool = 0;
+      let hurtCool = 0, chasing = false;
       const touchPlayer = (pl, info) => {
         if (hurtCool > 0 || g.ended) return;
         const h = self.body?.size?.y || 1;
@@ -448,7 +448,8 @@ export function makeGameBehavior(g, self, b, p) {
           hurtCool -= dt;
           const pl = g.sceneApi().player; if (!pl || pl === self) return;
           const d = self.distanceTo(pl);
-          if (d < p.range && d > 0.6) { const dir = self.directionTo(pl); self.move(dir.x, g.is2D ? (g.view2D === 'top' ? dir.y : 0) : dir.z, p.speed); self.face(pl, dt * 8); } else self.move(0, 0, 0);
+          const smart = p.smart !== false; chasing = d < p.range * (chasing && smart ? 1.5 : 1); // once it has seen the player, a way around may lead it a little farther off first
+          if (chasing && d > 0.6) self._seek(pl, p.speed, dt, smart); else self.move(0, 0, 0);
           if (hurtCool <= 0 && d < 3 && (pl._invUntil || 0) <= now(g) && g.physics.touching(self.body, pl.body)) touchPlayer(pl, null);
         },
         onCollision(other, info) { if (isPlayer(other)) touchPlayer(other, info); },

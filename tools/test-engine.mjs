@@ -2,8 +2,9 @@
 // cars, terrain and exact shapes, explosions), the physics blocks, every template, and the graphics (quality levels,
 // looks, time of day, shadows that follow the player, water, particle effects, sun rays, haze, sharpening, background blur),
 // controllers of every brand (pause menu, setup wizard, rumble, players), the on-screen controller and the Controls panel,
-// imported animations, the editor layouts, and 2D games (flat physics, sprites, tile maps, the 2D player, importing art).
-// Usage: node tools/test-engine.mjs [--shots dir] [--only 2d,levels,stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,animation,layouts]
+// imported animations, the editor layouts, 2D games (flat physics, sprites, tile maps, the 2D player, importing art), levels
+// and title screens, and paths around walls (chasers, enemies, self.moveTo, scene.findPath, the Walk to blocks).
+// Usage: node tools/test-engine.mjs [--shots dir] [--only 2d,levels,paths,stack,player,joints,car,shapes,boom,blocks,templates,quality,looks,time,shadows,water,particles,effects-editor,instancing,spawn,resolution,perf-check,health,doors,combat,rules,swim,gameblocks,controls,pads,gfx,controls-editor,camera,save,animation,layouts]
 import { startServer } from '../server/enterprise-server.js';
 import { createRequire } from 'node:module'; import { execSync } from 'node:child_process'; import path from 'node:path'; import fs from 'node:fs';
 const req = createRequire(import.meta.url);
@@ -1723,6 +1724,92 @@ if (want('levels')) {
   });
   check(JSON.stringify(cut.afterUnlink.names) === '["World 1","Boss room"]' && cut.afterUnlink.kept && cut.back && JSON.stringify(cut.relinked) === '["World 1","World 2","Boss room"]', 'a level can be taken out of the levels (the scene stays) and put back', cut);
   check(cut.gone && JSON.stringify(cut.afterDelete) === '["World 1","Boss room"]', 'deleting a level joins the level before it to the one after it', cut);
+}
+
+if (want('paths')) {
+  // Paths around walls: a Chase behavior gets out of a U-shaped wall and around to the player where a straight-line chase
+  // stays stuck; scene.findPath goes around walls (and finds no way into a closed room); a script walks up a ramp to a
+  // platform with self.moveTo and onArrive runs once; the Walk to blocks; an Enemy in a 2D game seen from above gets
+  // around a tile wall; 2D games seen from the side keep the straight chase.
+  const openHtml = async (html) => {
+    const q = await browser.newPage({ viewport: { width: 640, height: 400 } });
+    const logs = []; q.on('pageerror', (e) => logs.push('PAGEERROR ' + e.message)); q.on('console', (m) => { if (m.type() === 'error') logs.push(m.text()); });
+    await q.setContent(html); await q.waitForFunction(() => window.game?.physics && window.game.time.frame > 2, null, { timeout: 30000 });
+    q.logs = logs; q.until = (t) => q.waitForFunction((t) => window.game.time.elapsed >= t || window.game.ended, t, { timeout: 120000, polling: 50 }); return q;
+  };
+  const made = await page.evaluate(async () => {
+    const B = await import('/src/apps/three/build.js'); const G = await import('/src/apps/three/bundle.js'); const N = await import('/src/apps/three/nodes-core.js');
+    const graph = (blocks, links) => { const by = {}; const nodes = blocks.map(([k, type, values], i) => { const nd = N.newNode(type, i * 200, 0); Object.assign(nd.values, values || {}); by[k] = nd; return nd; }); return { nodes, links: links.map((l) => { const [a, b] = l.split('>'); return { id: 'l' + a + b, from: [by[a].id, 'next'], to: [by[b].id, 'in'] }; }) }; };
+    const walk = N.compileGraph(graph([['s', 'event.start'], ['w', 'act.walkTo', { target: 'Post' }], ['a', 'event.arrive'], ['sc', 'act.score'], ['st', 'act.stopWalking']], ['s>w', 'a>sc', 'sc>st']));
+    const chase = N.compileGraph(graph([['u', 'event.update'], ['w', 'act.walkTo', {}]], ['u>w']));
+    const s = B.newScene('Paths'); s.objects[0].geometry.params = { width: 44, depth: 44 };
+    const R = (k, o, x) => { const r = B.newRecord(k, o); Object.assign(r, x || {}); s.objects.push(r); return r; };
+    R('box', { name: 'Back', params: { width: 8, height: 2, depth: 0.5 }, position: [0, 1, 3] }); // a U open away from the player
+    R('box', { name: 'Left', params: { width: 0.5, height: 2, depth: 6 }, position: [-4, 1, 0.25] });
+    R('box', { name: 'Right', params: { width: 0.5, height: 2, depth: 6 }, position: [4, 1, 0.25] });
+    R('sphere', { name: 'Hero', params: { radius: 0.45 }, position: [0, 0.5, 7] }, { tags: ['player'], physics: { body: 'static' } });
+    R('sphere', { name: 'Smart', params: { radius: 0.45 }, position: [-1.5, 0.5, 0] }, { behaviors: [{ type: 'chase', speed: 3, range: 30 }], physics: { body: 'auto' } });
+    R('sphere', { name: 'Plain', params: { radius: 0.45 }, position: [1.5, 0.5, 0] }, { behaviors: [{ type: 'chase', speed: 3, range: 30, smart: false }], physics: { body: 'auto' } });
+    for (const [n, x, z, w, d] of [['Vault N', 0, -10, 4, 0.5], ['Vault S', 0, -14, 4, 0.5], ['Vault W', -2, -12, 0.5, 4], ['Vault E', 2, -12, 0.5, 4]]) R('box', { name: n, params: { width: w, height: 2, depth: d }, position: [x, 1, z] }); // a room with no door
+    R('box', { name: 'Platform', params: { width: 6, height: 1.5, depth: 6 }, position: [14, 0.75, 0] }); // only reached by the ramp
+    R('box', { name: 'Ramp', params: { width: 2.4, height: 0.2, depth: 4.6 }, position: [14, 0.7, -5.1], rotation: [-20, 0, 0] });
+    R('box', { name: 'Pad', params: { width: 1, height: 0.1, depth: 1 }, position: [14, 1.55, 1.5] }, { physics: { body: 'none' } });
+    R('box', { name: 'Shelf', params: { width: 4, height: 1.5, depth: 4 }, position: [-14, 0.75, -14] }); // as high, with no way up
+    R('capsule', { name: 'Climber', params: { radius: 0.3, length: 0.6 }, position: [14, 0.6, 6] }, { physics: { body: 'dynamic', upright: true }, scripts: [{ id: 'scr_c', name: 'Script', code: "function start() { game.state.first = self.moveTo('Pad', 3.5); }\nfunction onArrive(t) { game.state.arrived = (game.state.arrived || 0) + 1; game.state.at = t.name; }\n" }] });
+    R('box', { name: 'Fence', params: { width: 6, height: 2, depth: 0.4 }, position: [-12, 1, 0] });
+    R('box', { name: 'Post', params: { width: 0.3, height: 1, depth: 0.3 }, position: [-12, 0.5, 5] }, { physics: { body: 'none' } });
+    R('box', { name: 'Guard', params: { width: 0.6, height: 1.2, depth: 0.6 }, position: [-12, 0.6, -5] }, { physics: { body: 'dynamic', upright: true }, graphCode: walk.code });
+    const html = await G.gameHTML(s, { assets: [], getBlob: async () => null });
+    const t = B.newScene('Top'); t.settings.game2d = { on: true, view: 'top', height: 14 }; t.objects = t.objects.filter((o) => o.name !== 'Ground');
+    const cells = {}; for (let x = -3; x <= 3; x++) cells[`${x},2`] = 0; for (let y = -2; y <= 2; y++) { cells[`-3,${y}`] = 0; cells[`3,${y}`] = 0; } // a U of tiles, open at the bottom
+    const T = (k, o, x) => { const r = B.newRecord(k, o); Object.assign(r, x || {}); t.objects.push(r); return r; };
+    T('tilemap', { name: 'Walls', cells }); T('sprite', { art: 'hero', name: 'Hero', position: [0.5, 5.5, 0] }, { tags: ['player'], physics: { body: 'static' } });
+    T('sprite', { art: 'slime', name: 'Smart slime', position: [-0.5, 0.5, 0] }, { behaviors: [{ type: 'enemy', speed: 2.5, range: 20, stomp: false }], physics: { body: 'auto' } });
+    T('sprite', { art: 'slime', name: 'Plain slime', position: [1.5, 0.5, 0] }, { behaviors: [{ type: 'enemy', speed: 2.5, range: 20, stomp: false, smart: false }], physics: { body: 'auto' } });
+    const html2 = await G.gameHTML(t, { assets: [], getBlob: async () => null });
+    const sv = B.newScene('Side'); sv.settings.game2d = { on: true, view: 'side' }; sv.objects = sv.objects.filter((o) => o.name !== 'Ground');
+    const sc = {}; for (let x = -10; x < 10; x++) sc[`${x},-1`] = 0; sc['2,0'] = 0; sc['2,1'] = 0; // the floor and a wall two tiles high
+    const V = (k, o, x) => { const r = B.newRecord(k, o); Object.assign(r, x || {}); sv.objects.push(r); return r; };
+    V('tilemap', { name: 'Tiles', cells: sc }); V('sprite', { art: 'hero', name: 'Hero', position: [6.5, 0.5, 0] }, { tags: ['player'], physics: { body: 'static' } });
+    V('sprite', { art: 'slime', name: 'Slime', position: [-2.5, 0.5, 0] }, { behaviors: [{ type: 'chase', speed: 2.5, range: 20 }], physics: { body: 'auto' } });
+    const html3 = await G.gameHTML(sv, { assets: [], getBlob: async () => null });
+    return { html, html2, html3, walk: walk.code, chase: chase.code, warnings: [...walk.warnings, ...chase.warnings] };
+  });
+  check(!made.warnings.length && /self\.moveTo\(scene\.find\("Post"\), 3\)/.test(made.walk) && /function onArrive\(\)/.test(made.walk) && /self\.stopMoving\(\)/.test(made.walk) && /self\.moveTo\(scene\.player, 3\)/.test(made.chase), 'the Walk to, When it gets there and Stop walking blocks compile', made);
+  const insp = await page.evaluate(async () => {
+    const { shell } = await import('/src/core/shell.js'); const ed = shell.instance('engine').editor; ed.addScene();
+    const r = window.__B.newRecord('sphere', { name: 'Ghost', position: [0, 0.5, 0] }); r.behaviors = [{ type: 'chase', speed: 2.5, range: 14 }];
+    ed.addObject(r, { select: false }); ed.select(r.id); await new Promise((f) => setTimeout(f, 500));
+    const row = [...document.querySelectorAll('[data-behavior="chase"] label.row')].find((l) => /Finds a way around walls/.test(l.textContent));
+    const sw = row?.querySelector('input[role="switch"]'); const on = !!sw?.checked; sw?.click(); await new Promise((f) => setTimeout(f, 300));
+    const after = ed.rec(r.id)?.behaviors?.[0]?.smart; ed.select(null); return { row: !!row, on, after };
+  });
+  check(insp.row && insp.on && insp.after === false, 'the Chase settings show “Finds a way around walls”, on by default, and it can be turned off', insp);
+  const p = await openHtml(made.html);
+  let far = 0; const sample = () => p.evaluate(() => { const g = window.game, s = g.sceneApi(), h = s.find('Hero'); const at = (n) => { const e = s.find(n); return { x: e.position.x, y: e.position.y, z: e.position.z, d: e.distanceTo(h) }; }; return { t: g.time.elapsed, smart: at('Smart'), plain: at('Plain'), climber: at('Climber'), guard: at('Guard'), state: { ...g.gameApi().state }, score: g.gameApi().score, stats: { ...g.nav().stats } }; });
+  for (let t = 1; t <= 12; t++) { await p.until(t); const st = await sample(); far = Math.max(far, Math.abs(st.smart.x)); }
+  const end = await sample();
+  check(end.smart.d < 1.6 && far > 4.3, 'a chaser finds its way out of a U-shaped wall and around to the player', { end: end.smart, far });
+  check(end.plain.d > 3.5 && end.plain.z < 3, 'with "Finds a way around walls" off, a chaser still runs straight into the wall (as before)', end.plain);
+  const fp = await p.evaluate(() => {
+    const s = window.game.sceneApi(); const a = s.findPath(s.find('Plain'), s.find('Hero')); const inU = (q) => Math.abs(q.x) < 4.3 && q.z > -2.8 && q.z < 3.3 && !(Math.abs(q.x) < 3.7 && q.z < 2.7);
+    let len = 0, at = s.find('Plain').position; for (const q of a || []) { len += Math.hypot(q.x - at.x, q.z - at.z); at = q; }
+    return { n: a?.length, len, straight: s.find('Plain').distanceTo(s.find('Hero')), crosses: (a || []).some(inU), vault: s.findPath(s.find('Plain'), [0, 0, -12]), open: s.findPath([-8, 0, -8], [-8, 0, 8])?.length, shelf: s.findPath([-8, 0, -14], [-12.3, 1.5, -14]), top: s.findPath([0, 0, -6], [14, 1.5, 0])?.map((q) => +q.y.toFixed(1)) };
+  });
+  check(fp.n >= 2 && !fp.crosses && fp.len > fp.straight + 4 && fp.vault === null && fp.shelf === null && fp.open === 1, 'scene.findPath goes around walls (corners clear of them), straight when nothing is in the way, and finds no way into a closed room or up a ledge with no ramp', fp);
+  check(fp.top?.length >= 2 && fp.top[fp.top.length - 1] === 1.5 && fp.top.some((y) => y > 0 && y < 1.5), 'scene.findPath climbs a ramp to reach a platform', fp.top);
+  check(end.climber.y > 1.5 && end.state.arrived === 1 && end.state.at === 'Pad' && end.state.first === false, 'self.moveTo walks up the ramp onto the platform and onArrive runs once', { climber: end.climber, state: end.state });
+  check(end.score === 1 && Math.hypot(end.guard.x + 12, end.guard.z - 5) < 1.5, 'the Walk to blocks take a guard around a fence to its post, and When it gets there runs', { guard: end.guard, score: end.score });
+  check(end.stats.searches > 5 && end.stats.ms / end.stats.searches < 12, 'finding ways is quick (milliseconds per search, cells remembered)', end.stats);
+  check(!p.logs.length, 'the path game ran without errors', p.logs); await p.close();
+  const q = await openHtml(made.html2);
+  let d2 = 99; for (let t = 1; t <= 14; t++) { await q.until(t); const st = await q.evaluate(() => { const g = window.game, s = g.sceneApi(), h = s.find('Hero'); const a = s.find('Smart slime'), b = s.find('Plain slime'); return { ended: g.ended, d: Math.hypot(a.position.x - h.position.x, a.position.y - h.position.y), plainY: b.position.y, path: s.findPath(a, h)?.length }; }); d2 = Math.min(d2, st.d); if (st.ended || d2 < 1.2) { d2 = st.ended ? Math.min(d2, 1.1) : d2; break; } }
+  const st2 = await q.evaluate(() => { const g = window.game, s = g.sceneApi(); const b = s.find('Plain slime'); return { plainY: b.position.y, ended: g.ended, panel: g.endPanel?.textContent || '' }; });
+  check(d2 < 1.3 && st2.plainY < 2, 'in a 2D game seen from above, an Enemy gets around a tile wall to the player (a straight one stays stuck)', { d2, st2 });
+  check(!q.logs.length, 'the 2D path game ran without errors', q.logs); await q.close();
+  const r = await openHtml(made.html3);
+  await r.until(3); const sv = await r.evaluate(() => { const s = window.game.sceneApi(); const sl = s.find('Slime'); return { x: sl.position.x, y: sl.position.y, path: s.findPath(sl, s.find('Hero')) }; });
+  check(sv.x > -2.5 && sv.x < 2.1 && sv.path === null && !r.logs.length, 'in a 2D game seen from the side, a chaser still walks straight at the player (no paths there)', sv); await r.close();
 }
 
 check(!errors.length, 'the editor page had no errors', errors.slice(0, 5));

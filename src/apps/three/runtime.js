@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { buildObject, setupEnvironment, applyTimeOfDay, loadFont, newRecord, geometryCacheKey, PRIMITIVES, DEG } from './build.js';
 import { Physics, loadPhysics } from './physics.js';
+import { NavGrid } from './pathfind.js';
 import { createPipeline, applyQuality, pickQuality, ShadowFollower, QUALITY, QUALITY_ORDER, LOOKS } from './gfx.js';
 import { Emitter, PARTICLE_PRESETS, isWaterRecord, setWaterTime } from './fx.js';
 import { setupTouchControls } from './controls.js';
@@ -24,7 +25,7 @@ export const BEHAVIORS = {
   collectible: { label: 'Collectible (adds points)', icon: 'coins', params: { points: 1, sound: 'coin' } },
   goal: { label: 'Goal (next level, or the player wins)', badge: 'Goal', icon: 'trophy', params: { message: 'You win!', scene: '' }, labels: { message: 'Message when the game is won', scene: 'Go to scene (empty: the next level)' } },
   hazard: { label: 'Hazard (hurts the player)', icon: 'skull', params: { message: 'Ouch! Try again.', damage: 1 }, labels: { message: 'Message (without health)', damage: 'Damage (with health)' } },
-  chase: { label: 'Chase the player', badge: 'Chases', icon: 'ghost', params: { speed: 2.5, range: 14 } },
+  chase: { label: 'Chase the player', badge: 'Chases', icon: 'ghost', params: { speed: 2.5, range: 14, smart: true }, labels: { range: 'Sees the player within (m)', smart: 'Finds a way around walls' } },
   patrol: { label: 'Move back and forth', badge: 'Patrol', icon: 'move-horizontal', params: { axis: 'x', distance: 4, speed: 2 }, options: { axis: ['x', 'y', 'z'] } },
   spin: { label: 'Spin', icon: 'rotate-cw', params: { axis: 'y', speed: 90 }, options: { axis: ['x', 'y', 'z'] } },
   bob: { label: 'Float up and down', badge: 'Floats', icon: 'waves', params: { height: 0.25, speed: 0.5 } },
@@ -265,6 +266,70 @@ class Entity {
   lookAt(x, y, z) { const t = x?.object ? x.position : x?.isVector3 ? x : _v1.set(x, y, z); this.object.lookAt(t); }
   face(target, smooth = 1) { const t = target?.object ? target.position : target; if (this._g.is2D) { const dx = t.x - this.position.x; if (Math.abs(dx) > 0.05) this.flipX = dx < 0; return; } /* 2D: looks left or right */ const a = Math.atan2(t.x - this.position.x, t.z - this.position.z); let d = a - this.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); this.rotation.y += d * Math.min(1, smooth); }
   distanceTo(o) { return this.position.distanceTo(o?.object ? o.position : o); }
+  /**
+   * Walk to an object (or its name), the player or a point (vec3), finding a way around walls. It keeps following an object
+   * that moves. Returns true once it is there (then onArrive(target) runs). moveTo(null) or stopMoving() stops it.
+   * o: { stopAt: how close counts as there (m), smart: false to walk straight at it }
+   */
+  moveTo(target, speed = 3, o = {}) {
+    if (target == null || target === false) { this.stopMoving(); return false; }
+    if (typeof target === 'string') { const t = this._g.sceneApi().find(target); if (!t) { this._g.warnOnce('moveTo: there is no object called “' + target + '”'); return false; } target = t; }
+    const pt = target.object ? null : asPoint(target, this._g.is2D); if (!target.object && !pt) return false;
+    const stopAt = Math.max(0.05, +o.stopAt || (target.object ? 1.2 : 0.4)); const t = target.object ? target : pt;
+    if (pt && this._arrivedAt?.distanceToSquared(pt) < 1e-4 && this._gap(pt) <= stopAt) return true; // already there (onArrive ran)
+    this._arrivedAt = null; const w = this._goal;
+    const same = w && (target.object ? w.target === target : !w.target.object && w.target.distanceToSquared(pt) < 1e-4);
+    if (same) Object.assign(w, { speed: +speed || 3, stopAt, smart: o.smart !== false });
+    else this._goal = { target: t, speed: +speed || 3, stopAt, smart: o.smart !== false, arrived: false };
+    return this._gap(target.object ? target.position : pt) <= stopAt;
+  }
+  /** Stop walking (after moveTo). */
+  stopMoving() { const was = !!this._goal; this._goal = null; this._route = null; if (was) this._halt(); }
+  /** The corners it is walking through now (after moveTo, or chasing), the last one where it is going. */
+  get path() { const r = this._route; return r?.pts ? r.pts.slice(r.i).map((p) => p.clone()) : []; }
+  /** How far it is from a point, the way that counts for arriving (in 3D: across the ground, if it is about level with it). */
+  _gap(t) { const g = this._g, p = this.position; if (g.is2D) return g.view2D === 'top' ? Math.hypot(t.x - p.x, t.y - p.y) : Math.abs(t.x - p.x); return Math.hypot(t.x - p.x, t.z - p.z) + Math.max(0, Math.abs(t.y - p.y) - 1.5); }
+  _halt() { const b = this.body; if (b?.type !== 'dynamic') return; b.velocity.x = 0; if (!this._g.is2D) b.velocity.z = 0; else if (this._g.view2D === 'top') b.velocity.y = 0; if (b.upright) b.grip = 1; }
+  /** Each frame while it has somewhere to go (moveTo). */
+  _walk(dt) {
+    const w = this._goal; if (w.target.object && !w.target.alive) { this.stopMoving(); return; }
+    const tp = w.target.object ? w.target.position : w.target;
+    if (this._gap(tp) <= w.stopAt) {
+      this._halt(); if (w.arrived) return; w.arrived = true;
+      if (!w.target.object) { this._goal = null; this._route = null; this._arrivedAt = tp.clone(); }
+      this._g.call(this, 'onArrive', w.target.object ? w.target : tp.clone()); return;
+    }
+    w.arrived = false; this._seek(w.target, w.speed, dt, w.smart);
+  }
+  /** One frame of walking toward an object or point: around walls when one is in the way (smart), else straight at it. */
+  _seek(target, speed, dt, smart = true) {
+    const g = this._g; const tp = target.object ? target.position : target; const side = g.is2D && g.view2D !== 'top';
+    const wp = smart && !side ? this._waypoint(target, tp) : tp;
+    if (wp === tp) { const d = this.directionTo(tp); this.move(d.x, g.is2D ? (side ? 0 : d.y) : d.z, speed); } // nothing in the way: straight at it
+    else { const dx = wp.x - this.position.x, dy = g.is2D ? wp.y - this.position.y : wp.z - this.position.z, len = Math.hypot(dx, dy) || 1; this.move(dx / len, dy / len, speed); }
+    this.face(wp, dt * 8);
+  }
+  /** Where to head now: the target itself when nothing is in the way, or the next corner of a way around. */
+  _waypoint(target, tp) {
+    const g = this._g; if (!g.physics || g.physics.frame < 1) return tp;
+    const now = g.time.elapsed; let r = this._route;
+    if (r) { if (this.position.distanceToSquared(r.from) > 0.0225) { r.from.copy(this.position); r.still = now; } else if (now - r.still > 1) { r.due = 0; r.still = now; } } // stuck for a second: look again
+    const same = r && (target.object ? r.target === target : !r.target?.object && r.to.distanceToSquared(tp) < 1e-4);
+    if (!same || now >= r.due || r.to.distanceToSquared(tp) > Math.max(1, r.len * 0.2) ** 2) { // new target, time to look again, or it went somewhere else
+      const res = g.nav().route(this, tp);
+      if (res === undefined) { if (!same) return tp; r.due = now + 0.05; } // enough searching this frame: next frame
+      else {
+        let len = 0, at = this.position; for (const q of res?.points || []) { len += at.distanceTo(q); at = q; }
+        const tries = res?.cut ? (same ? (r.tries || 0) + 1 : 1) : 0; // a search cut short is tried again soon, then less often
+        r = this._route = { target, to: tp.clone(), pts: res ? res.points : null, i: 0, partial: !!res?.partial, len, from: this.position.clone(), still: now, tries,
+          due: now + (res?.direct ? 0.3 : res?.cut ? Math.min(1.6, 0.08 * 2 ** tries) : !res || res.partial ? 1.2 : 0.6) + Math.random() * 0.2 };
+      }
+    }
+    if (!r.pts) return tp; // it cannot move from here: straight at it, as before
+    const s = this.body?.size, reach = 0.3 + (s ? Math.min(0.2, Math.max(s.x, g.is2D ? s.y : s.z) * 0.125) : 0); // close enough to a corner to turn toward the next
+    while (r.i < r.pts.length - 1 && this._gap(r.pts[r.i]) < reach) r.i++;
+    return r.i === r.pts.length - 1 && !r.partial ? tp : r.pts[r.i];
+  }
   directionTo(o) { return _v2.subVectors(o?.object ? o.position : o, this.position).normalize().clone(); }
   /** Health (with the Health behavior, enemies, or after setting it). */
   get health() { return this._hp ?? null; } set health(v) { setHealth(this._g, this, +v, Math.max(this._maxHp ?? 0, +v)); }
@@ -358,9 +423,11 @@ class Entity {
   every(seconds, fn) { this._timers.push({ every: seconds, t: seconds, fn }); }
   after(seconds, fn) { this._timers.push({ t: seconds, fn, once: true }); }
 }
+/** A point from a vector, [x, y, z] or { x, y, z } (null if it is none of those). */
+function asPoint(v, flat) { if (v?.isVector3) return v; if (Array.isArray(v)) return new THREE.Vector3(+v[0] || 0, +v[1] || 0, flat ? 0 : +v[2] || 0); if (v && typeof v.x === 'number') return new THREE.Vector3(v.x, +v.y || 0, flat ? 0 : +v.z || 0); return null; }
 function setVec(v, x) { if (Array.isArray(x)) v.fromArray(x); else if (x?.isVector3) v.copy(x); else if (x && typeof x === 'object') v.set(x.x ?? v.x, x.y ?? v.y, x.z ?? v.z); }
 
-const HOOKS = ['start', 'update', 'onCollision', 'onTrigger', 'onTriggerExit', 'onClick', 'onKey', 'onMessage', 'onDestroy', 'onDamage', 'onDeath', 'onRespawn', 'onActivate', 'onAnimationEnd'];
+const HOOKS = ['start', 'update', 'onCollision', 'onTrigger', 'onTriggerExit', 'onClick', 'onKey', 'onMessage', 'onDestroy', 'onDamage', 'onDeath', 'onRespawn', 'onActivate', 'onAnimationEnd', 'onArrive'];
 const API_NAMES = ['self', 'scene', 'input', 'time', 'ui', 'audio', 'camera', 'game', 'net', 'THREE', 'vec3', 'random', 'log', 'wait', 'every', 'after'];
 export function compileScript(code, label = 'script') {
   const body = `"use strict";\n${code}\n;return {${HOOKS.map((k) => `${k}: typeof ${k} === 'function' ? ${k} : null`).join(', ')}};\n//# sourceURL=${String(label).replace(/[^\w.\- ]/g, '_')}.js`;
@@ -418,6 +485,8 @@ export class Game {
     if (json.length > 200000) throw new Error('Saved progress is too big: keep it under 200 KB');
     if (this.data.bridge) this.host?.send({ type: 'save', data: JSON.parse(json) }); else try { localStorage.setItem(this.saveKey, json); } catch { /* private browsing: progress lasts until the page closes */ }
   }
+  /** An error shown once, not every frame (a script asking for something that is not there, over and over). */
+  warnOnce(msg) { (this._warned ||= new Set()); if (this._warned.has(msg)) return; this._warned.add(msg); this.reportError(msg); }
   reportError(e, where) { const msg = `${where ? where + ': ' : ''}${e?.message || e}`; this.host?.send({ type: 'log', level: 'error', text: msg, stack: String(e?.stack || '').split('\n').slice(0, 4).join('\n') }); console.error(msg, e); }
   resize() {
     const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
@@ -588,6 +657,8 @@ export class Game {
       inst._label = label; e.scripts.push(inst);
     } catch (err) { this.reportError(err, `Script "${label}" has an error`); }
   }
+  /** Finds ways around walls (see pathfind.js); a new one for each level and restart. */
+  nav() { if (!this._nav || this._nav.physics !== this.physics) this._nav = new NavGrid(this); return this._nav; }
   call(e, hook, ...args) {
     if (!e.alive) return;
     for (const s of e.scripts) { const fn = s[hook]; if (!fn || s._dead) continue; try { const r = fn.apply(s, args); if (r?.catch) r.catch((err) => this.reportError(err, s._label)); } catch (err) { s._errors = (s._errors || 0) + 1; this.reportError(err, s._label || e.name); if (s._errors > 3) { s._dead = true; this.reportError(new Error('Stopped this script after repeated errors.'), s._label); } } }
@@ -598,6 +669,14 @@ export class Game {
     if (this._sceneApi) return this._sceneApi; const g = this;
     return (this._sceneApi = {
       find: (name) => g.entities.find((e) => e.alive && (e.name === name || e.name.toLowerCase() === String(name).toLowerCase())) || null,
+      /** The corners of the shortest way around walls from an object or point to another (ending there), or null when there is no way. Not in 2D games seen from the side. { radius, height }: the walker's size, if `from` is a point. */
+      findPath: (from, to, o = {}) => {
+        if (g.is2D && g.view2D !== 'top') return null;
+        const a = from?.object ? from.position : asPoint(from, g.is2D), b = to?.object ? to.position : asPoint(to, g.is2D); if (!a || !b) return null;
+        const nav = g.nav(); const opt = { ...o, budget: false };
+        const res = from?.object ? nav.route(from, b, opt) : nav.find(null, a, b, g.is2D ? opt : { ...opt, feet: nav.floor(a) ?? a.y, goalFeet: nav.floor(b) ?? b.y });
+        return res && !res.partial ? res.points.map((q) => q.clone()) : null;
+      },
       findAll: (tagOrName) => g.entities.filter((e) => e.alive && (e.has(tagOrName) || e.name === tagOrName)),
       get entities() { return g.entities.filter((e) => e.alive); },
       get player() { return g.entities.find((e) => e.alive && (e.has('player') || (e.rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'player2d'))) || null; },
@@ -1003,6 +1082,7 @@ export class Game {
       for (const e of this.entities.slice()) {
         if (!e.alive) continue;
         this.call(e, 'update', dt);
+        if (e._goal && e.alive) try { e._walk(dt); } catch (err) { e._goal = null; this.reportError(err, e.name); }
         if (e._timers.length) for (const t of e._timers.slice()) { t.t -= dt; if (t.t <= 0) { try { t.fn(); } catch (err) { this.reportError(err, e.name); } if (t.once) e._timers.splice(e._timers.indexOf(t), 1); else t.t += t.every; } }
         if (!e.body && e._vel && e._vel.lengthSq()) e.position.addScaledVector(e._vel, dt);
         if (e.rec.keys && e.keysOn !== false) applyAnimated(e.object, e.rec, kt);
@@ -1188,7 +1268,7 @@ function makeBehavior(g, self, b) {
       onCollision(other) { if (isPlayer(other)) hurtPlayer(g, other, +p.damage || 1, self, p.message); }, onTrigger(other) { this.onCollision(other); },
       update() { const pl = g.sceneApi().player; if (pl && pl._hp != null && !pl.invincible && self.body && pl.body && g.physics.touching(self.body, pl.body)) hurtPlayer(g, pl, +p.damage || 1, self, p.message); }, // still in it: hurts again
     };
-    case 'chase': return { _label: 'Chase', update(dt) { const pl = g.sceneApi().player; if (!pl || pl === self) return; const d = self.distanceTo(pl); if (d < p.range && d > 0.6) { const dir = self.directionTo(pl); self.move(dir.x, g.is2D ? (g.view2D === 'top' ? dir.y : 0) : dir.z, p.speed); self.face(pl, dt * 8); } else self.move(0, 0, 0); } };
+    case 'chase': { let on = false; return { _label: 'Chase', update(dt) { const pl = g.sceneApi().player; if (!pl || pl === self) return; const smart = p.smart !== false, d = self.distanceTo(pl); on = d < p.range * (on && smart ? 1.5 : 1); if (on && d > 0.6) self._seek(pl, p.speed, dt, smart); else self.move(0, 0, 0); } }; } // once it has seen the player, a way around may lead it a little farther off first
     case 'patrol': { let t = 0, stopped = false; const start = self.position.clone(); return { _label: 'Patrol', onActivate(on) { stopped = !(on ?? stopped); }, update(dt) { if (stopped) return; t += dt; const off = Math.sin((t * p.speed / Math.max(0.1, p.distance)) * Math.PI) * p.distance; const pos = start.clone(); pos[p.axis || 'x'] += off; if (g.is2D && (p.axis || 'x') === 'x' && Math.abs(pos.x - self.position.x) > 1e-4) self.flipX = pos.x < self.position.x; self.position.copy(pos); } }; }
     case 'spin': return { _label: 'Spin', update(dt) { self.rotation[p.axis || 'y'] += p.speed * DEG * dt; } };
     case 'bob': { let t = 0; return { _label: 'Float', update(dt) { const a = Math.sin(t * p.speed * Math.PI * 2); t += dt; self.position.y += (Math.sin(t * p.speed * Math.PI * 2) - a) * p.height; } }; }
