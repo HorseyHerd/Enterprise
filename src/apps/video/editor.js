@@ -2,7 +2,7 @@
 // clip operations. Both apps open the same sequence, so switching between them carries everything over.
 import { h, clear, injectCSS, fmtTime, clamp, isTyping, mod, uid, rafThrottle, drag as dragHelper } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
-import { button, iconBtn, select, segmented, dropdown, contextMenu, modal, toast, emptyState, splitter, spinner } from '../../core/ui.js';
+import { button, iconBtn, select, segmented, dropdown, contextMenu, modal, toast, emptyState, splitter, spinner, toggle } from '../../core/ui.js';
 import { Engine, TEXT_STYLES } from './engine.js';
 import { createTimeline, TL_CSS, TRIM_TOOLS } from './timeline.js';
 const TOOL_KEYS = Object.fromEntries(TRIM_TOOLS.map((t) => [t.key.toLowerCase(), t.id]));
@@ -12,6 +12,7 @@ import { EDITOR_CSS } from './editor-css.js';
 import { createScopes, SCOPES_CSS } from './scopes.js';
 import { seqTimecode, parseTimecode, frameAt, frameTime, projectRateFor, rateLabel, sameRate } from './rates.js';
 import { followVideo } from './sound-sync.js';
+import { proxiesOn, setProxiesOn, proxyState, proxyOf, makeProxy, cancelProxy, removeProxy, onProxyChange, wantsProxy } from './proxies.js';
 
 export async function createEditor(ctx, mode) {
   injectCSS('timeline', TL_CSS); injectCSS('editor', EDITOR_CSS); injectCSS('scopes', SCOPES_CSS);
@@ -21,7 +22,7 @@ export async function createEditor(ctx, mode) {
   const overlay = h('canvas.ed-overlay');
   const previewBox = h('div.ed-preview-box', preview, overlay);
   const previewArea = h('div.ed-preview', previewBox);
-  let engine = new Engine(preview, seqCtx, project);
+  let engine = new Engine(preview, seqCtx, project); engine.useProxies = proxiesOn();
   let clipboard = null; let tool = 'select';
   let inspectorInput = false, softDirty = false; // see renderInspector()
 
@@ -320,19 +321,68 @@ export async function createEditor(ctx, mode) {
   const mediaHost = h('div.ed-media');
   function renderMedia() {
     clear(mediaHost);
-    const assets = project.assets.list().filter((a) => ['video', 'audio', 'image'].includes(a.type)).reverse();
-    mediaHost.append(h('div.row', button({ label: 'Import media', icon: 'upload', variant: 'primary', size: 'sm', onClick: importMedia }), h('div.spacer'), h('span.small.muted', assets.length + ' items')));
+    const assets = project.assets.list().filter((a) => ['video', 'audio', 'image'].includes(a.type)).reverse(); tiles.clear();
+    const proxySwitch = assets.some((a) => a.type === 'video' && (proxyOf(project, a.id) || proxyState(project, a.id)))
+      ? toggle({ value: proxiesOn(), label: 'Proxies', title: 'Play the small copies of big videos while editing, for smooth playback. Export always uses the original files.', onChange: (v) => { setProxiesOn(v); toast(v ? 'The preview plays proxies where a video has one. Export still uses the originals.' : 'The preview plays the original files.', { ms: 3500 }); } }) : null;
+    mediaHost.append(h('div.row', button({ label: 'Import media', icon: 'upload', variant: 'primary', size: 'sm', onClick: importMedia }), h('div.spacer'), proxySwitch, h('span.small.muted', assets.length + ' items')));
     if (!assets.length) { mediaHost.append(h('div.ed-media-empty', icon('film', 26), h('div', 'Drag videos, music and photos here, or click Import.'))); return; }
     const grid = h('div.ed-media-grid');
     for (const a of assets) {
-      const tile = h('div.ed-tile', { draggable: true, dataset: { tip: a.name + ' · click to add at the playhead' }, onclick: () => addAsset(a.id), ondragstart: (e) => { e.dataTransfer.setData('application/x-enterprise-asset', a.id); e.dataTransfer.effectAllowed = 'copy'; }, oncontextmenu: (e) => contextMenu(e, [{ label: 'Add to timeline', icon: 'plus', onClick: () => addAsset(a.id) }, a.type === 'image' ? { label: 'Open in Photo', icon: 'image', onClick: () => shell.send('photo', { kind: 'asset', assetId: a.id }) } : null, { label: 'Remove from project', icon: 'trash-2', danger: true, onClick: () => project.assets.remove(a.id) }]) },
+      const tile = h('div.ed-tile', { draggable: true, dataset: { tip: a.name + ' · click to add at the playhead', asset: a.id }, onclick: () => addAsset(a.id), ondragstart: (e) => { e.dataTransfer.setData('application/x-enterprise-asset', a.id); e.dataTransfer.effectAllowed = 'copy'; }, oncontextmenu: (e) => contextMenu(e, [{ label: 'Add to timeline', icon: 'plus', onClick: () => addAsset(a.id) }, a.type === 'image' ? { label: 'Open in Photo', icon: 'image', onClick: () => shell.send('photo', { kind: 'asset', assetId: a.id }) } : null, ...(a.type === 'video' ? proxyMenu(a) : []), '-', { label: 'Remove from project', icon: 'trash-2', danger: true, onClick: () => project.assets.remove(a.id) }]) },
         h('div.ed-tile-thumb', icon(a.type === 'audio' ? 'music' : a.type === 'video' ? 'film' : 'image', 20)), h('div.ed-tile-name', a.name));
+      if (a.type === 'video') { tile.append(h('div.ed-proxy-bar', h('i')), h('span.ed-proxy-badge', 'Proxy')); tiles.set(a.id, { tile, name: a.name }); paintProxy(a.id); }
       grid.append(tile);
       const thumb = tile.firstChild;
       if (a.type === 'image') project.assets.url(a.id).then((u) => { if (u) thumb.style.backgroundImage = `url(${u})`; thumb.textContent = ''; });
       if (a.type === 'video') import('./sequence.js').then(({ videoThumbs }) => videoThumbs(project, a.id, 1).then((t) => { if (!t.frames[0]) return; const c = document.createElement('canvas'); c.width = t.w; c.height = t.h; c.getContext('2d').drawImage(t.frames[0], 0, 0); thumb.style.backgroundImage = `url(${c.toDataURL('image/jpeg', 0.7)})`; thumb.textContent = ''; }).catch(() => { }));
     }
     mediaHost.append(grid);
+  }
+  /* ---------- Proxies (small copies of big videos for a smooth preview; export uses the originals) ---------- */
+  const tiles = new Map(); // assetId -> { tile, name } of the media library's video tiles
+  function paintProxy(id) {
+    const t = tiles.get(id); if (!t) return; const st = proxyState(project, id); const pct = Math.round((st?.p || 0) * 100);
+    t.tile.classList.toggle('has-proxy', st?.state === 'ready'); t.tile.classList.toggle('making-proxy', !!st && st.state !== 'ready');
+    t.tile.querySelector('.ed-proxy-bar i').style.width = pct + '%';
+    t.tile.dataset.tip = t.name + ' · click to add at the playhead' + (st?.state === 'ready' ? ' · has a proxy: the preview plays a small copy, export uses this original' : st?.state === 'making' ? ` · making a proxy (${pct}%)` : st ? ' · waiting to make its proxy' : '');
+  }
+  function proxyMenu(a) {
+    const st = proxyState(project, a.id);
+    return ['-',
+      !st ? { label: 'Make proxy (smooth editing)', icon: 'zap', title: 'A small copy for smooth playback while editing; export always uses the original', onClick: () => startProxies([a.id]) } : null,
+      st && st.state !== 'ready' ? { label: st.state === 'making' ? `Stop making the proxy (${Math.round(st.p * 100)}%)` : 'Stop: don’t make its proxy', icon: 'x', onClick: () => cancelProxy(a.id) } : null,
+      st?.state === 'ready' ? { label: 'Remove proxy', icon: 'trash-2', onClick: () => removeProxy(project, a.id).then(() => toast('The proxy is removed; the preview plays the original.', { kind: 'ok' })) } : null,
+      { label: 'Make proxies for all big videos', icon: 'zap', onClick: () => startProxies(null) }];
+  }
+  /** Make proxies for these assets (null: every video bigger than 1080p without one), telling how it went at the end. */
+  async function startProxies(ids) {
+    let list = ids;
+    if (!list) { list = []; for (const a of project.assets.list('video')) if (await wantsProxy(project, a)) list.push(a.id); }
+    list = list.filter((id) => !proxyState(project, id));
+    if (!list.length) { toast(ids ? 'That video already has a proxy.' : 'Every video bigger than 1080p already has a proxy.', { kind: 'ok' }); return; }
+    toast(`Making ${list.length === 1 ? 'a proxy' : list.length + ' proxies'} in the background. You can keep editing; the preview switches to each proxy when it is ready.`, { ms: 5000 });
+    const res = await Promise.all(list.map((id) => makeProxy(project, id)));
+    const ok = res.filter((r) => r.ok).length, bad = res.filter((r) => !r.ok && r.reason !== 'cancelled');
+    if (ok) toast(`${ok === 1 ? 'The proxy is' : ok + ' proxies are'} ready. The preview plays ${ok === 1 ? 'it' : 'them'}; export still uses the original files.` + (res.some((r) => r.ok && r.hadAudio && !r.audio) ? ' One has no sound (this computer could not copy it), so that preview is silent.' : ''), { kind: 'ok', ms: 6000 });
+    if (bad.length) toast(bad[0].reason, { kind: 'warn', ms: 9000 });
+  }
+  onProxyChange((id) => {
+    engine.useProxies = proxiesOn(); engine.refreshProxies();
+    const needSwitch = !mediaHost.querySelector('label.toggle') && [...tiles.keys()].some((k) => proxyState(project, k)); // the Proxies switch appears with the first proxy
+    if (id == null || !tiles.has(id) || needSwitch) { if (shell.current === mode) renderMedia(); return; }
+    paintProxy(id);
+  });
+  // offer proxies when big camera files come in (once per batch, in the editor that is open)
+  const freshVideos = new Set(); let offerTimer = 0;
+  ctx.bus.on('assets:changed', (rec) => {
+    if (rec?.type !== 'video' || rec.internal || rec.removed || rec.meta?.proxy || Date.now() - (rec.created || 0) > 5000) return;
+    freshVideos.add(rec.id); clearTimeout(offerTimer); offerTimer = setTimeout(offerProxies, 700);
+  });
+  async function offerProxies() {
+    const ids = [...freshVideos]; freshVideos.clear(); if (shell.current !== mode) return;
+    const big = []; for (const id of ids) { const a = project.assets.get(id); if (a && (await wantsProxy(project, a))) big.push(a); }
+    if (!big.length) return;
+    toast(`${big.length === 1 ? '“' + big[0].name + '” is' : big.length + ' videos are'} bigger than 1080p. Make proxies (small copies) so playback stays smooth while editing? Export always uses the originals.`, { ms: 15000, action: { label: 'Make proxies', onClick: () => startProxies(big.map((a) => a.id)) } });
   }
   async function importMedia() { const files = await platform.openFiles({ accept: 'video/*,audio/*,image/*', multiple: true }); for (const f of files) await project.assets.add(f); if (files.length) toast(`Imported ${files.length} file${files.length > 1 ? 's' : ''}`, { kind: 'ok' }); }
   ctx.bus.on('assets:changed', () => { if (shell.current === mode) renderMedia(); });
@@ -390,7 +440,7 @@ export async function createEditor(ctx, mode) {
   function rebind() {
     unsub(); engine.dispose(); seqCtx = sequenceContext(project);
     const fresh = h('canvas.ed-canvas'); preview.replaceWith(fresh); Object.assign(E, {});
-    engine = new Engine(fresh, seqCtx, project); unsub = seqCtx.on(onSeqChange);
+    engine = new Engine(fresh, seqCtx, project); engine.useProxies = proxiesOn(); unsub = seqCtx.on(onSeqChange);
     location.reload(); // simplest robust reset of media elements and GPU state
   }
 

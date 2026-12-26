@@ -39,6 +39,14 @@ export const EDITOR_CSS = `
 .ed-tile:hover { border-color: var(--accent); }
 .ed-tile-thumb { aspect-ratio: 16/10; background: var(--bg-4) center/cover; display: grid; place-items: center; color: var(--text-3); }
 .ed-tile-name { font-size: 11px; padding: 4px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.ed-tile { position: relative; }
+.ed-proxy-badge { display: none; position: absolute; top: 5px; left: 5px; font-size: 9px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; padding: 1px 5px; border-radius: 4px; background: rgba(0,0,0,.62); color: #fff; pointer-events: none; }
+.ed-tile.has-proxy .ed-proxy-badge { display: block; }
+.ed-proxy-bar { display: none; position: absolute; left: 6px; right: 6px; bottom: 26px; height: 4px; border-radius: 2px; background: rgba(0,0,0,.45); overflow: hidden; pointer-events: none; }
+.ed-proxy-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+.ed-tile.making-proxy .ed-proxy-bar { display: block; }
+.ed-media .toggle { font-size: 12px; }
+.ed-media > .row > .small { white-space: nowrap; }
 .ed-media-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 30px 12px; color: var(--text-3); text-align: center; border: 1px dashed var(--line-2); border-radius: 10px; }
 .ed-inspector { display: flex; flex-direction: column; min-height: 100%; }
 .ed-insp-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }

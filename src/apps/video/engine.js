@@ -9,6 +9,10 @@ import { loadLimiter, masterLimit } from '../music/instruments.js';
 import { shapeSize, drawShape, drawMasks } from './shapes.js';
 import { EASES } from './easing.js';
 
+/** The size a video clip's picture stands for: the original file's, also while the preview plays its proxy (a smaller
+ * copy), so everything placed on the picture lands where it does in the export. [width, height]. */
+export const mediaSize = (m) => !m?.el ? [0, 0] : m.proxy ? [m.proxy.ow || m.el.videoWidth, m.proxy.oh || m.el.videoHeight] : [m.el.videoWidth, m.el.videoHeight];
+
 export class Engine {
   constructor(canvas, seqCtx, project) {
     this.seqCtx = seqCtx; this.project = project; this.canvas = canvas;
@@ -17,6 +21,7 @@ export class Engine {
     this.textCanvases = new Map(); this.particles = new Map(); this.masks = new Map(); this.data = new Map(); this.maskCanvases = new Map();
     this.playing = false; this.time = 0; this.rate = 1; this.loop = false; this.quality = 0.5;
     this.exporting = false; this.offline = null; // offline: { frames: Map(clipId -> {canvas, pts}) } while exporting
+    this.useProxies = true; // play a video's proxy (a smaller copy) in the preview where one exists; export never does
     this.comp = new Compositor(canvas, 960, 540); this.comp.project = project; this.comp.onAsync = () => this.requestRender();
     this.audio = null; this.listeners = new Set();
     this.applySize();
@@ -65,14 +70,33 @@ export class Engine {
   }
 
   /* ---------- Media management ---------- */
+  /** The proxy the preview plays for a video clip ({ id, ow, oh, ... }), or null to play the original. */
+  proxyOf(clip) {
+    if (!this.useProxies || clip.type !== 'video') return null; // (export decodes the originals itself)
+    const p = this.project.assets.get(clip.assetId)?.meta?.proxy;
+    return p?.id && this.project.assets.get(p.id) ? p : null;
+  }
+  /** Reload the players whose picture changed: proxies turned on or off, or a proxy made or removed. */
+  refreshProxies() {
+    let changed = false;
+    for (const [id, m] of [...this.media]) {
+      if (m.kind !== 'video') continue; const c = this.seq.clips.find((x) => x.id === id);
+      if (!c || (this.proxyOf(c)?.id || c.assetId) !== m.srcId) { this.dropMedia(id); changed = true; }
+    }
+    if (!changed) return;
+    // the new players start at their first frame: bring them to the playhead
+    if (this.playing) this.syncMedia(this.time, true); else this.seek(this.time).catch(() => this.requestRender());
+  }
   async mediaFor(clip) {
     let m = this.media.get(clip.id);
-    if (m && m.assetId === clip.assetId) return m;
+    const px = this.proxyOf(clip), srcId = px?.id || clip.assetId;
+    if (m && m.assetId === clip.assetId && m.srcId === srcId) return m;
     if (m) this.dropMedia(clip.id);
-    const url = await this.project.assets.url(clip.assetId); if (!url) return null;
+    const url = await this.project.assets.url(srcId); if (!url) return null;
+    if (this.media.get(clip.id)?.srcId === srcId) return this.media.get(clip.id); // made meanwhile by another call
     const el = document.createElement(clip.type === 'audio' ? 'audio' : 'video');
     el.src = url; el.preload = 'auto'; el.crossOrigin = 'anonymous'; el.playsInline = true; el.muted = false;
-    m = { el, assetId: clip.assetId, kind: clip.type, ready: false };
+    m = { el, assetId: clip.assetId, srcId, proxy: px, kind: clip.type, ready: false };
     el.addEventListener('loadeddata', () => { m.ready = true; this.requestRender(); });
     el.addEventListener('seeked', () => this.requestRender());
     if (clip.type === 'video' && 'requestVideoFrameCallback' in el) {
@@ -189,7 +213,7 @@ export class Engine {
   /** A clip's source size and how it is fitted: {sw, sh, fit} (the size the masks and the on-screen box use). */
   layerSize(c, local = 0) {
     const s = this.seq;
-    if (c.type === 'video') { const f = this.offline?.frames.get(c.id)?.canvas; const m = this.media.get(c.id); return { sw: f?.width || m?.el.videoWidth || c.camera?.vw || s.w, sh: f?.height || m?.el.videoHeight || c.camera?.vh || s.h, fit: c.fit || 'contain' }; }
+    if (c.type === 'video') { const f = this.offline?.frames.get(c.id)?.canvas; const [mw, mh] = mediaSize(this.media.get(c.id)); return { sw: f?.width || mw || c.camera?.vw || s.w, sh: f?.height || mh || c.camera?.vh || s.h, fit: c.fit || 'contain' }; }
     if (c.type === 'image') { const b = this.images.get(c.assetId); return { sw: b?.width || s.w, sh: b?.height || s.h, fit: c.fit || 'contain' }; }
     if (c.type === 'shape') { const [sw, sh] = shapeSize(this.evalShape(c, local)); return { sw, sh, fit: 'none' }; }
     if (c.type === 'text') return { sw: s.w, sh: s.h, fit: 'none' };
@@ -241,8 +265,8 @@ export class Engine {
   }
   /** Matrix from a video clip's normalized source coordinates to frame pixels (y up) at its local time. */
   sourcePixels(fc, local, srcT, shown = this.shownFrame(fc)) {
-    const m = this.media.get(fc.id); const f = this.offline?.frames.get(fc.id)?.canvas;
-    const sw = f?.width || m?.el.videoWidth || fc.camera?.vw || this.seq.w, sh = f?.height || m?.el.videoHeight || fc.camera?.vh || this.seq.h;
+    const [mw, mh] = mediaSize(this.media.get(fc.id)); const f = this.offline?.frames.get(fc.id)?.canvas;
+    const sw = f?.width || mw || fc.camera?.vw || this.seq.w, sh = f?.height || mh || fc.camera?.vh || this.seq.h;
     const Lf = { transform: this.clipTransform(fc, local), fit: fc.fit || 'contain', crop: fc.crop, sw, sh };
     Lf.pre = this.stabFor(fc, Lf, srcT, shown);
     return mul3(placeMatrix(Lf, this.seq.w, this.seq.h).A, sourceToQuad(Lf));
@@ -304,7 +328,8 @@ export class Engine {
         const m = await this.mediaFor(c); if (!m) continue;
         const el = m.el; if (!el.videoWidth) { continue; }
         const snap = m.snap && this.usesFrames(c.id) ? m.snap : null; // the exact frame shown, with motion data
-        Object.assign(L, { source: snap || el, sw: el.videoWidth, sh: el.videoHeight, dynamic: !snap });
+        const [mw, mh] = mediaSize(m); // a proxy is drawn at the original's size
+        Object.assign(L, { source: snap || el, sw: mw, sh: mh, dynamic: !snap });
       } else if (c.type === 'image') {
         const bmp = await this.imageFor(c.assetId); if (!bmp) continue;
         Object.assign(L, { source: bmp, sw: bmp.width, sh: bmp.height });

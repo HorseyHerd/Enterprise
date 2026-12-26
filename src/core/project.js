@@ -120,6 +120,12 @@ export const project = {
       if (urlCache.has(id)) { URL.revokeObjectURL(urlCache.get(id)); urlCache.delete(id); }
       project.touch(); bus.emit('assets:changed', rec); return rec;
     },
+    /** Change an asset's meta (a key set to null is removed). */
+    setMeta(id, patch) {
+      const rec = project.assets.get(id); if (!rec) return null;
+      rec.meta = { ...(rec.meta || {}), ...patch }; for (const k in patch) if (patch[k] == null) delete rec.meta[k];
+      project.touch(); bus.emit('assets:changed', rec); return rec;
+    },
     async blob(id) { return store.get('blobs', id); },
     async url(id) {
       if (urlCache.has(id)) return urlCache.get(id);
@@ -129,7 +135,9 @@ export const project = {
     urlSync(id) { return urlCache.get(id) || null; },
     async remove(id) {
       const list = project.current.assets; const i = list.findIndex((a) => a.id === id); if (i < 0) return;
+      const proxy = list[i].meta?.proxy?.id; // a video's proxy goes with it
       list.splice(i, 1); await store.del('blobs', id);
+      if (proxy && proxy !== id) await project.assets.remove(proxy);
       if (urlCache.has(id)) { URL.revokeObjectURL(urlCache.get(id)); urlCache.delete(id); }
       project.touch(); bus.emit('assets:changed', { id, removed: true });
     },

@@ -185,9 +185,11 @@ async function fileRate(project, asset) {
 const thumbCache = new Map();
 /** Returns an array of small frame images (dataURL-free ImageBitmaps) for a video asset. */
 export function videoThumbs(project, assetId, count = 12) {
-  const key = assetId + ':' + count; if (thumbCache.has(key)) return thumbCache.get(key);
+  // read from the video's proxy when it has one: a small copy is much quicker to pull pictures from
+  const px = project.assets.get(assetId)?.meta?.proxy?.id; const src = px && project.assets.get(px) ? px : assetId;
+  const key = src + ':' + count; if (thumbCache.has(key)) return thumbCache.get(key);
   const p = (async () => {
-    const url = await project.assets.url(assetId); const v = document.createElement('video'); v.src = url; v.muted = true; v.preload = 'auto';
+    const url = await project.assets.url(src); const v = document.createElement('video'); v.src = url; v.muted = true; v.preload = 'auto';
     await new Promise((r) => { v.onloadeddata = r; v.onerror = r; setTimeout(r, 8000); });
     const out = []; const d = await realDuration(v); const c = document.createElement('canvas'); c.height = 54; c.width = Math.round(54 * ((v.videoWidth || 16) / (v.videoHeight || 9)));
     const x = c.getContext('2d');

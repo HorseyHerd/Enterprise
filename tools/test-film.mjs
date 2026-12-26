@@ -4,7 +4,10 @@
 //     Project settings, every frame of a 23.976 export in place, 120 fps footage played as slow motion frame by
 //     frame, and a synced sound following its video when the video's speed changes,
 //  2. 16-bit color: a regraded gradient bands when kept in 8 bits between passes and stays smooth in 16, and the
-//     dithered output keeps the in-between shades.
+//     dithered output keeps the in-between shades,
+//  3. proxies: a file bigger than 1080p is offered a proxy on import; the proxy (1280 × 720, every frame, its sound,
+//     key frames every half second) is what the preview plays, placed as the original; the export reads the original;
+//     the Proxies switch, the assistant's view, removing and stopping.
 // Run: npm run test:film
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -178,6 +181,117 @@ ok(band.lo.depth === 8 && band.lo.jump >= 6, `kept in 8 bits between passes, a r
 ok(band.hi.jump <= 2.5 && band.hi.levels > 3 * band.lo.levels, `in 16 bits the same grade stays smooth (largest step ${band.hi.jump}, ${band.hi.levels} levels)`, band.hi);
 ok(band.hi.row > band.lo.row, `and the dithered 8-bit output keeps the in-between shades as fine grain (${band.hi.row} shades in a row against ${band.lo.row})`);
 ok(band.back.depth === 16 && Math.abs(band.back.jump - band.hi.jump) < 0.5, 'switching back gives the same result');
+
+/* ---------- 3. Proxies ---------- */
+// A "camera file" bigger than 1080p (2048 × 1152 with sound, each frame showing its number) gets a proxy: offered on
+// import, made in the background, played by the preview, never used by the export.
+const px = await E(async () => {
+  const M = window.__M, project = window.__project, E1 = window.__ed();
+  E1.edit('Reset', (s) => { s.clips = []; });
+  [...document.querySelectorAll('.app-view[data-app="effects"] .ed-left-tabs .tab')].find((t) => t.textContent.trim() === 'Media')?.click(); // the media library
+  const W = 2048, H = 1152, fps = 24, n = 48;
+  const out = new M.Output({ format: new M.WebMOutputFormat(), target: new M.BufferTarget() });
+  const cv = new OffscreenCanvas(W, H), g = cv.getContext('2d');
+  const vs = new M.CanvasSource(cv, { codec: 'vp8', bitrate: 3e6 }); out.addVideoTrack(vs, { frameRate: fps });
+  const as = new M.AudioBufferSource({ codec: 'opus', bitrate: 96000 }); out.addAudioTrack(as);
+  await out.start();
+  for (let i = 0; i < n; i++) { const a = (i % 32) * 8, b = Math.floor(i / 32) * 8; g.fillStyle = `rgb(${a},${a},${a})`; g.fillRect(0, 0, W / 2, H); g.fillStyle = `rgb(${b},${b},${b})`; g.fillRect(W / 2, 0, W / 2, H); await vs.add(i / fps, 1 / fps); }
+  const sr = 48000, buf = new AudioBuffer({ length: sr * 2, numberOfChannels: 2, sampleRate: sr }); for (let c = 0; c < 2; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] = 0.3 * Math.sin((2 * Math.PI * 440 * i) / sr); }
+  await as.add(buf); await out.finalize();
+  const seen = { toast: false, making: false };
+  const mo = new MutationObserver(() => { if (document.querySelector('.ed-tile.making-proxy')) seen.making = true; }); mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+  const rec = await project.assets.add(new File([out.target.buffer], 'A002_C007_4K.webm', { type: 'video/webm' }));
+  // the offer on import, and its button
+  let btn = null; for (let k = 0; k < 60 && !btn; k++) { await new Promise((r) => setTimeout(r, 100)); btn = [...document.querySelectorAll('.toast')].find((t) => /bigger than 1080p/.test(t.textContent))?.querySelector('button'); }
+  seen.toast = !!btn; btn?.click();
+  const P = await import('/src/apps/video/proxies.js'); const t0 = performance.now();
+  while (P.proxyState(project, rec.id)?.state !== 'ready' && performance.now() - t0 < 90000) await new Promise((r) => setTimeout(r, 100));
+  mo.disconnect();
+  const meta = project.assets.get(rec.id)?.meta?.proxy || null; const prox = meta && project.assets.get(meta.id);
+  const res = { seen, secs: +((performance.now() - t0) / 1000).toFixed(1), meta, internal: prox?.internal, listed: project.assets.list('video').some((a) => a.id === meta?.id) };
+  if (!prox) return res;
+  const blob = await project.assets.blob(meta.id); res.size = blob.size; res.mime = blob.type;
+  res.frames = (await window.__frames(blob)); res.frames.rate = +res.frames.rate.toFixed(3);
+  const input = new M.Input({ source: new M.BlobSource(blob), formats: M.ALL_FORMATS }); const v = await input.getPrimaryVideoTrack(); const au = await input.getPrimaryAudioTrack();
+  res.dims = [v.displayWidth, v.displayHeight]; res.audioCodec = au?.codec || null;
+  let keys = 0; for await (const p of new M.EncodedPacketSink(v).packets()) if (p.type === 'key') keys++; res.keys = keys;
+  const tile = document.querySelector(`.ed-tile[data-asset="${rec.id}"]`); res.tile = { badge: !!tile?.classList.contains('has-proxy'), tip: tile?.dataset.tip || '' };
+  res.toggle = !!document.querySelector('.ed-media label.toggle');
+  window.__big = rec.id;
+  return res;
+});
+ok(px.seen.toast, 'importing a file bigger than 1080p offers to make proxies');
+ok(px.meta && px.internal === true && !px.listed && px.meta.w === 1280 && px.meta.h === 720 && px.meta.ow === 2048 && px.meta.oh === 1152, `a 1280 × 720 proxy is made in the background (${px.secs} s), kept out of the media list`, px);
+ok(px.frames?.frames.length === 48 && px.frames.frames.every((f, i) => f === i) && Math.abs(px.frames.rate - 24) < 0.01, 'the proxy has every frame of the original at the same times', px.frames);
+ok(px.audioCodec && px.meta?.audio === true, `and its sound (${px.audioCodec})`, px);
+ok(px.keys >= 4, `with a key frame every half second for quick scrubbing (${px.keys} in 2 s)`);
+ok(px.tile?.badge && /has a proxy/.test(px.tile.tip) && px.toggle, 'the media library marks the video as having a proxy and shows the Proxies switch', px.tile);
+
+const view = await E(async () => {
+  const M = window.__M, project = window.__project, E1 = window.__ed(), eng = E1.engine, big = window.__big;
+  const c = await E1.addAsset(big, { start: 0 }); const proxyId = project.assets.get(big).meta.proxy.id;
+  // Swap the proxy's picture for solid red: the preview shows red, the export must still show the original's frames
+  const out = new M.Output({ format: new M.WebMOutputFormat(), target: new M.BufferTarget() });
+  const cv = new OffscreenCanvas(1280, 720), g = cv.getContext('2d'); g.fillStyle = '#ff0000'; g.fillRect(0, 0, 1280, 720);
+  const vs = new M.CanvasSource(cv, { codec: 'vp8', bitrate: 5e5 }); out.addVideoTrack(vs, { frameRate: 24 }); await out.start();
+  for (let i = 0; i < 48; i++) await vs.add(i / 24, 1 / 24); await out.finalize();
+  await project.assets.replace(proxyId, new Blob([out.target.buffer], { type: 'video/webm' })); eng.dropMedia(c.id);
+  const look = async () => {
+    let px = null, m = null;
+    for (let k = 0; k < 50; k++) {
+      await eng.renderFrame(1.0); m = eng.media.get(c.id);
+      if (m?.el.readyState >= 2 && !m.el.seeking) { await new Promise((r) => setTimeout(r, 60)); await eng.renderFrame(1.0); const o = new OffscreenCanvas(eng.comp.w, eng.comp.h), x = o.getContext('2d'); x.drawImage(eng.comp.canvas, 0, 0); px = [...x.getImageData(eng.comp.w * 0.25, eng.comp.h / 2, 1, 1).data.slice(0, 3)]; break; }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return { src: m?.srcId === proxyId ? 'proxy' : m?.srcId === big ? 'original' : m?.srcId, px, w: m?.el.videoWidth, size: eng.layerSize(c) };
+  };
+  const on = await look();
+  const { renderVideo } = await import('/src/apps/video/render.js');
+  const r = await renderVideo(E1, { format: 'webm', width: 64, height: 36, fps: 24, from: 0, to: 2, bitrate: 6e5 });
+  const exp = await window.__frames(r.blob);
+  document.querySelector('.ed-media label.toggle input').click(); await new Promise((r2) => setTimeout(r2, 50));
+  const off = await look();
+  document.querySelector('.ed-media label.toggle input').click(); await new Promise((r2) => setTimeout(r2, 50));
+  const on2 = await look();
+  const P = await import('/src/apps/video/proxies.js');
+  const status = await P.proxyAiTool(E1).run({ action: 'status' });
+  await P.removeProxy(project, big);
+  const gone = { asset: !project.assets.get(proxyId), meta: !project.assets.get(big).meta?.proxy };
+  const after = await look();
+  // a video's proxy goes when the video is removed from the project
+  const small = await window.__mk(24, 1, 'small.webm'); const fake = await project.assets.add(new Blob([new Uint8Array(8)], { type: 'video/webm' }), { name: 'p', type: 'video', internal: true });
+  project.assets.setMeta(small, { proxy: { id: fake.id, w: 2, h: 2 } }); await project.assets.remove(small);
+  // stopping one
+  const job = P.makeProxy(project, big); P.cancelProxy(big); const stopped = await job; const still = !!project.assets.get(big).meta?.proxy;
+  // the MP4 kind (H.264 on most computers; VP9 here, as this test browser has no H.264 encoder): written front to back
+  // in fragments, still seekable
+  await eng.seek(1.5);
+  const mp = await P.makeProxy(project, big, { codecs: ['vp9'] }); const mpMeta = project.assets.get(big).meta?.proxy;
+  const mpBlob = mpMeta && await project.assets.blob(mpMeta.id); const mpFrames = mpBlob ? (await window.__frames(mpBlob)).frames : [];
+  const seekAt = async (t, move = true) => {
+    for (let k = 0; k < 50; k++) {
+      if (move) await eng.seek(t); await eng.renderFrame(t); const m = eng.media.get(c.id);
+      if (m?.srcId === mpMeta?.id && m.el.readyState >= 2 && !m.el.seeking) { await new Promise((r) => setTimeout(r, 80)); await eng.renderFrame(t); const o = new OffscreenCanvas(eng.comp.w, eng.comp.h), x = o.getContext('2d'); x.drawImage(eng.comp.canvas, 0, 0); const L = x.getImageData(eng.comp.w * 0.25, eng.comp.h / 2, 1, 1).data[0], R2 = x.getImageData(eng.comp.w * 0.75, eng.comp.h / 2, 1, 1).data[0]; return Math.round(L / 8) + 32 * Math.round(R2 / 8); }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return null;
+  };
+  const landed = await seekAt(1.5, false); // the switch to the new proxy, with the playhead left alone
+  const mpSeek = [await seekAt(1.5), await seekAt(0.5), await seekAt(1.0)];
+  return { mp: { ok: mp.ok, reason: mp.reason, type: mpBlob?.type, frames: mpFrames, seek: mpSeek, landed }, on, off, on2, after, exp: exp.frames, status: status.videos.find((v) => v.name === 'A002_C007_4K.webm'), gone, fakeGone: !project.assets.get(fake.id), stopped, still };
+});
+const red = (p) => p && p[0] > 200 && p[1] < 60 && p[2] < 60;
+ok(view.on.src === 'proxy' && red(view.on.px) && view.on.w === 1280, 'with proxies on, the preview plays the proxy', view.on);
+ok(view.on.size.sw === 2048 && view.on.size.sh === 1152, 'and places it as the original (2048 × 1152), so everything on top of the picture lines up the same', view.on.size);
+ok(view.exp.length === 48 && view.exp.every((f, i) => f === i), 'the export reads the original file, frame for frame, never the proxy', view.exp.slice(0, 12));
+ok(view.off.src === 'original' && !red(view.off.px) && view.on2.src === 'proxy' && red(view.on2.px), 'the Proxies switch flips the preview between the original and the proxy', [view.off, view.on2]);
+ok(view.status?.proxy === 'ready', 'the assistant can see which videos have proxies', view.status);
+ok(view.gone.asset && view.gone.meta && view.after.src === 'original', 'removing a proxy deletes the copy and the preview plays the original again', [view.gone, view.after.src]);
+ok(view.fakeGone, 'removing a video from the project also removes its proxy');
+ok(view.stopped?.ok === false && view.stopped.reason === 'cancelled' && !view.still, 'making a proxy can be stopped', view.stopped);
+ok(view.mp.ok && view.mp.type === 'video/mp4' && view.mp.frames.length === 48 && view.mp.frames.every((f, i) => f === i), 'an MP4 proxy (written front to back in fragments) has every frame', view.mp);
+ok(view.mp.landed === 36, 'when a proxy is ready, the preview switches to it on the frame under the playhead', view.mp.landed);
+ok(view.mp.seek.join() === '36,12,24', `and the preview jumps to the right frame in it (frames ${view.mp.seek.join(', ')} at 1.5 s, 0.5 s, 1.0 s)`, view.mp.seek);
 
 ok(errors.length === 0, 'no errors in the page', errors.slice(0, 5));
 await browser.close(); await srv.close?.();

@@ -14,6 +14,7 @@ import { proColorSection } from './color-pro.js';
 import { createMixer, evenOutLoudness, MIXER_CSS } from './mixer.js';
 import { detachAudio } from './audio-tools.js';
 import { openSyncDialog, syncSection, syncAiTool, listenBoth, syncedSound } from './sound-sync.js';
+import { proxyAiTool } from './proxies.js';
 import { clipEnd, makeClip, findGap, splitClip, DUCK, linkGroup } from './sequence.js';
 import { ai } from '../../ai/ai.js';
 import { learn } from '../../core/learn.js';
@@ -227,10 +228,11 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for help with your edit…',
     aiSuggestions: ['Add a title that says “Summer Trip” at the start', 'Make every clip a bit warmer', 'How do I add captions?', 'Give me ideas for an intro'],
-    aiGuide: 'You can change the timeline with tools: add titles, set colors, add transitions, split clips, set the frame rate (set_frame_rate; film is usually 23.976 or 24), and line up sound from a separate recorder with sync_sound. Times are in seconds.',
+    aiGuide: 'You can change the timeline with tools: add titles, set colors, add transitions, split clips, set the frame rate (set_frame_rate; film is usually 23.976 or 24), and line up sound from a separate recorder with sync_sound. For big camera files (4K and up) the proxies tool makes small copies for smooth editing; export always uses the originals. Times are in seconds.',
     getContext: () => { const s = E.seq; return `Timeline ${s.w}x${s.h} @${rateLabel(s.fps)}fps, length ${fmtTime(E.engine.duration())}, playhead ${fmtTime(E.engine.time)}. Clips: ${s.clips.slice(0, 40).map((c) => `[${c.id}] ${c.type} "${c.name || c.text?.content?.slice(0, 30) || ''}" ${c.start.toFixed(1)}-${(c.start + c.dur).toFixed(1)}s`).join('; ')}. Selected: ${(s.selection || []).join(', ') || 'none'}. Tracks: ${s.tracks.map((t) => `[${t.id}] ${t.name}${t.volume != null && t.volume !== 1 ? ` ${(20 * Math.log10(Math.max(1e-4, t.volume))).toFixed(1)} dB` : ''}${t.pan ? ` pan ${t.pan.toFixed(2)}` : ''}${t.muted ? ' muted' : ''}${t.solo ? ' solo' : ''}`).join('; ')}.${s.master?.volume != null && s.master.volume !== 1 ? ` Master ${(20 * Math.log10(Math.max(1e-4, s.master.volume))).toFixed(1)} dB.` : ''}`; },
     aiTools: () => [
       { ...syncAiTool(E), mutates: true },
+      proxyAiTool(E),
       tool_('set_frame_rate', 'Set the frame rate', 'Set the project frame rate in frames per second: 23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94 or 60 (film is usually 23.976 or 24; TV 25 or 29.97). drop_frame chooses drop-frame timecode at 29.97 and 59.94.', { fps: { type: 'number' }, drop_frame: { type: 'boolean' } }, async (a) => {
         const r = RATES.find((x) => Math.abs(x.fps - Number(a.fps)) < 0.002); if (!r) return { error: 'Use one of ' + RATES.map((x) => x.label).join(', ') };
         E.edit('AI frame rate', (s) => { s.fps = r.fps; if (a.drop_frame != null && canDropFrame(r.fps)) s.dropFrame = !!a.drop_frame; });

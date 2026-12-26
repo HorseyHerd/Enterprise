@@ -7,13 +7,15 @@ import { smartImageFor, currentEngine } from '../../vision/aiselect.js';
 import { maskPolys, smartLive } from '../../vision/smartselect.js';
 import { maskTint, maskOutline, outlinePath, drawAnts } from '../../vision/outline.js';
 import { placeMatrix } from './compositor.js';
+import { mediaSize } from './engine.js';
 import { clipEnd } from './sequence.js';
 import { trackSubject } from './ai-video.js';
 
 /** How a video clip sits on the preview: source pixels <-> sequence pixels (y down), crop and flip included. */
 export function clipPlacement(E, c) {
-  const s = E.seq; const m = E.engine.media.get(c.id); const vw = m?.el.videoWidth || s.w, vh = m?.el.videoHeight || s.h;
-  const { A, inv } = placeMatrix({ sw: vw, sh: vh, transform: c.transform, fit: c.fit || 'contain', crop: c.crop }, s.w, s.h);
+  // vw × vh: pixels of the player's picture (a proxy is smaller); placed at the original's size, as the preview draws it
+  const s = E.seq; const m = E.engine.media.get(c.id); const vw = m?.el.videoWidth || s.w, vh = m?.el.videoHeight || s.h; const [mw, mh] = mediaSize(m);
+  const { A, inv } = placeMatrix({ sw: mw || vw, sh: mh || vh, transform: c.transform, fit: c.fit || 'contain', crop: c.crop }, s.w, s.h);
   const cr = c.crop || {}; const cl = (cr.l || 0) / 100, crr = (cr.r || 0) / 100, ct = (cr.t || 0) / 100, cb = (cr.b || 0) / 100;
   const flip = !!c.transform?.flipH; const ox = flip ? 1 - cl : cl, zx = (1 - cl - crr) * (flip ? -1 : 1), zy = 1 - ct - cb;
   return {
