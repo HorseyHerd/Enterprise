@@ -1,11 +1,12 @@
 // Enterprise desktop app (Electron main process).
-import { app, BrowserWindow, Menu, shell, dialog, ipcMain, nativeTheme, session } from 'electron';
+import { app, BrowserWindow, Menu, shell, dialog, ipcMain, nativeTheme, session, net } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server/enterprise-server.js';
 import { htmlToPDF } from './print.js';
+import { createUpdater, finishUpdateHandoff, cleanupAfterUpdate } from './updater.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isMac = process.platform === 'darwin';
@@ -27,6 +28,8 @@ function loadShellPath() {
 // Let 3D, Video and games fall back to software graphics when the GPU or its driver cannot be used
 // (virtual machines, remote desktops, very old or blocklisted graphics chips). Enterprise only loads its own pages.
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+// Right after an update the previous version may still be closing: wait for it so the lock below goes to this one.
+finishUpdateHandoff();
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 app.setName('Enterprise');
@@ -79,6 +82,21 @@ async function createWindow() {
   win.on('closed', () => { win = null; });
   await win.loadURL(service.url);
 }
+
+/* ---------- Updates from the GitHub releases (desktop/updater.js; the icon is on Home) ---------- */
+const updater = createUpdater({
+  version: app.getVersion(), isPackaged: app.isPackaged, arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
+  tmpDir: app.getPath('temp'), fetch: (url, opts) => net.fetch(url, opts),
+  onState: (s) => win?.webContents.send('enterprise:update', s),
+  quit: () => { quitting = true; app.quit(); },
+  openPath: (p) => shell.openPath(p), openExternal: (u) => shell.openExternal(u), showItem: (p) => shell.showItemInFolder(p),
+});
+ipcMain.handle('enterprise:update-state', () => updater.state());
+ipcMain.handle('enterprise:update-check', () => updater.check());
+ipcMain.handle('enterprise:update-download', () => updater.download());
+ipcMain.handle('enterprise:update-cancel', () => updater.cancel());
+ipcMain.handle('enterprise:update-install', () => updater.install());
+ipcMain.handle('enterprise:update-page', () => updater.openPage());
 
 /* ---------- IPC bridge (used by desktop/preload.cjs) ---------- */
 ipcMain.on('enterprise:config', (e) => { e.returnValue = { token: service?.token, version: app.getVersion(), platform: process.platform, port: service?.port, unstablePort: !!service?.unstablePort }; });
@@ -168,6 +186,7 @@ function setupPermissions() {
 app.whenReady().then(async () => {
   setupPermissions();
   buildMenu();
+  cleanupAfterUpdate({ tmpDir: app.getPath('temp') }).catch(() => { });
   try { await createWindow(); }
   catch (e) { dialog.showErrorBox('Enterprise could not start', String(e?.stack || e)); app.quit(); }
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });

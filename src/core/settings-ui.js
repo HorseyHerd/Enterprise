@@ -7,6 +7,8 @@ import { platform } from './platform.js';
 import { storageEstimate, persistent } from './store.js';
 import { commands } from './commands.js';
 import { learn, QUESTIONS } from './learn.js';
+import { updates } from './updates.js';
+import { bus } from './bus.js';
 
 const TABS = [
   { id: 'general', label: 'General', icon: 'settings' },
@@ -108,9 +110,34 @@ const PAGES = {
     return [
       h('div.about-hero', icon('enterprise', 40), h('div', h('div.about-name', 'Enterprise'), h('div.muted', 'Version ' + platform.version))),
       h('p', platform.describe()),
+      updates.supported ? updatesSection() : null,
       svc ? h('div.stack', h('div.info-row', h('span.muted', 'Local service'), h('span', 'Running on port ' + svc.port)), h('div.info-row', h('span.muted', 'System'), h('span', `${svc.os} ${svc.arch} · ${svc.cpus} cores · ${fmtBytes(svc.memory)} RAM`))) : null,
       h('h3', 'Open source components'),
       h('p.muted', 'three.js (MIT), CodeMirror (MIT), Anthropic TypeScript SDK (MIT), node-llama-cpp (MIT), Lucide icons (ISC), Inter and JetBrains Mono fonts (OFL). Local AI models are made by their respective authors and carry their own licenses, shown when you download them.'),
     ];
   },
 };
+
+/* Settings → About → Updates. The update itself happens from the icon on Home. */
+function updatesSection() {
+  const status = h('div.small.muted');
+  const paint = () => {
+    const st = updates.state, u = st.update;
+    clear(status);
+    if (st.status === 'checking') status.append('Checking GitHub for a newer version…');
+    else if (u && ['available', 'ready', 'downloading', 'installing'].includes(st.status)) {
+      status.append(`Enterprise ${u.version} is available. `, button({ label: 'Show on Home', size: 'sm', variant: 'ghost', onClick: async () => {
+        status.closest('.settings-modal')?.querySelector('.modal-head button[aria-label="Close"]')?.click();
+        const { shell } = await import('./shell.js'); await shell.open('home'); setTimeout(() => bus.emit('updates:open'), 150);
+      } }));
+    } else if (st.status === 'none') status.append(`You have the latest version${st.latest ? ' (' + st.latest + ')' : ''}.`);
+    else if (st.status === 'error') status.append(st.error || 'The update check did not work.');
+    else status.append(updates.auto() ? 'Enterprise checks GitHub for updates when it starts and every few hours.' : 'Automatic checks are off.');
+  };
+  const off = bus.on('updates:changed', () => { if (!status.isConnected) { off?.(); return; } paint(); });
+  paint();
+  return h('div.stack',
+    h('h3', 'Updates'),
+    field('Check for updates automatically', toggle({ value: updates.auto(), onChange: (v) => { updates.setAuto(v); paint(); } }), { hint: 'Only the version list on github.com/HorseyHerd/Enterprise is read; nothing about you or this device is sent. An icon on Home offers the update.' }),
+    h('div.row', button({ label: 'Check now', icon: 'refresh-cw', size: 'sm', cls: 'upd-check-now', onClick: () => updates.check({ manual: true }) }), status));
+}

@@ -32,6 +32,8 @@
     "test:keying": "node tools/test-keying.mjs",
     "test:sync": "node tools/test-sync.mjs",
     "test:film": "node tools/test-film.mjs",
+    "test:updates": "node tools/test-updates.mjs",
+    "test:updates:electron": "electron tools/test-updates-electron.mjs",
     "test:print": "electron tools/test-print.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",

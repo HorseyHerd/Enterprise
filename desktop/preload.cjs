@@ -16,4 +16,14 @@ contextBridge.exposeInMainWorld('enterpriseDesktop', {
   saveCopy: (opts) => ipcRenderer.invoke('enterprise:save-copy', opts),
   onMenu: (fn) => { ipcRenderer.on('enterprise:menu', (_e, action) => fn(action)); },
   quitReady: () => ipcRenderer.send('enterprise:quit-ready'),
+  // Updates from the GitHub releases. The main process decides what to download; the page only asks.
+  updates: {
+    state: () => ipcRenderer.invoke('enterprise:update-state'),
+    check: () => ipcRenderer.invoke('enterprise:update-check'),
+    download: () => ipcRenderer.invoke('enterprise:update-download'),
+    cancel: () => ipcRenderer.invoke('enterprise:update-cancel'),
+    install: () => ipcRenderer.invoke('enterprise:update-install'),
+    openPage: () => ipcRenderer.invoke('enterprise:update-page'),
+    onState: (fn) => { ipcRenderer.on('enterprise:update', (_e, s) => fn(s)); },
+  },
 });

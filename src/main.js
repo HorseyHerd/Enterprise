@@ -8,6 +8,7 @@ import { toast } from './core/ui.js';
 import { APPS, appById } from './apps/registry.js';
 import { initAI } from './ai/ai.js';
 import { native } from './core/native.js';
+import { updates, updatedSince } from './core/updates.js';
 
 function applyTheme() {
   let t = settings.get('theme');
@@ -37,6 +38,7 @@ async function boot() {
 
   setupDragAndDrop();
   setupDesktopBridge();
+  setupUpdates();
   setupPhoneApp();
 }
 
@@ -95,6 +97,13 @@ function setupDragAndDrop() {
       toast(`Added “${f.name}” to the media library`, { kind: 'ok', action: target ? { label: 'Open', onClick: () => shell.send(target, { kind: 'asset', assetId: rec.id }) } : null });
     }
   });
+}
+
+/* Updates from the GitHub releases: checks run in the background, the icon shows on Home only (core/update-ui.js). */
+function setupUpdates() {
+  const done = updatedSince();
+  if (done) setTimeout(() => toast(`Enterprise is updated to ${done.to}.`, { kind: 'ok', ms: 9000, action: { label: 'What’s new', onClick: () => platform.openExternal(done.page) } }), 1500);
+  updates.start();
 }
 
 /* Native menu items from the desktop app. */

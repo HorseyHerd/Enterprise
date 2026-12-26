@@ -24,3 +24,5 @@ These builds are not code-signed yet, so your computer will ask before opening t
 On phones and tablets, every app is there, with your work kept on the device (use **Export project file** in the project menu to move it elsewhere). A few things need the desktop app for Windows, macOS or Linux: Enterprise's own local AI models (add a key from an AI provider instead), running and building code in languages other than JavaScript and Python, Enterprise Server, and the Terminal.
 
 To use local AI on a computer, open Settings → AI models after installing and download a model, or add a key from an AI provider.
+
+**Updating:** from 2.0.0-dev.7 on, the desktop app checks for new versions by itself and shows a small icon on its Home page when one is out: click it, then **Update and restart**. (You can turn the check off in Settings → About.)

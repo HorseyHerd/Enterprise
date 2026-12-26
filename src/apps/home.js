@@ -4,11 +4,15 @@ import { icon } from '../core/icons.js';
 import { button, iconBtn, toast } from '../core/ui.js';
 import { APPS } from './registry.js';
 import { ai } from '../ai/ai.js';
+import { updates } from '../core/updates.js';
+import { updateSlot } from '../core/update-ui.js';
+import { commands } from '../core/commands.js';
 
 const CSS = `
 .home { overflow-y: auto; height: 100%; }
 .home-inner { max-width: 1180px; margin: 0 auto; padding: 34px 28px 48px; display: flex; flex-direction: column; gap: 30px; }
 .home-hero { display: flex; flex-direction: column; gap: 14px; }
+.home-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .home-hello { font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; margin: 0; }
 .home-sub { color: var(--text-2); font-size: 14px; margin: 0; }
 .home-ask { display: flex; align-items: center; gap: 10px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 16px; padding: 8px 8px 8px 16px; max-width: 760px; box-shadow: var(--shadow-sm); }
@@ -62,6 +66,8 @@ export default async function create(ctx) {
   injectCSS('home', CSS);
   const { shell, project, bus } = ctx;
   const el = h('div.home');
+  // The update icon lives on Home only. It is made once and moved into each fresh render.
+  const upd = updates.supported ? updateSlot({ onExport: () => commands.run('project.export') }) : null;
   const askInput = h('input', { placeholder: 'Ask anything, or describe what you want to make…', spellcheck: false, onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter' && askInput.value.trim()) { shell.send('ai', { kind: 'ask', text: askInput.value.trim() }); askInput.value = ''; } } });
 
   const render = async () => {
@@ -72,7 +78,7 @@ export default async function create(ctx) {
     const status = ai.status();
     clear(el).append(h('div.home-inner',
       h('div.home-hero',
-        h('h1.home-hello', hello + (hello.endsWith('?') ? ' ' : '. ') + 'What will you make today?'),
+        h('div.home-top', h('h1.home-hello', hello + (hello.endsWith('?') ? ' ' : '. ') + 'What will you make today?'), upd),
         h('p.home-sub', 'Every app shares your project, so you can move between them and everything comes with you.'),
         h('div.home-ask', icon('sparkles', 18), askInput, button({ label: 'Ask', variant: 'primary', onClick: () => askInput.value.trim() && shell.send('ai', { kind: 'ask', text: askInput.value.trim() }) })),
         h('div.home-chips', QUICK.map((q) => h('button.chip', { type: 'button', onclick: () => shell.send(q.app, q.payload) }, icon(q.icon, 14), q.label)))),
