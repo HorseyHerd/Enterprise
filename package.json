@@ -30,6 +30,7 @@
     "test:learn": "node tools/test-learn.mjs",
     "test:music": "node tools/test-music.mjs",
     "test:keying": "node tools/test-keying.mjs",
+    "test:sync": "node tools/test-sync.mjs",
     "test:print": "electron tools/test-print.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",

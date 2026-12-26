@@ -444,7 +444,9 @@ export class Engine {
     const s = this.seq; const io = this.loop && this.playEnd == null && s.inPoint != null && s.outPoint != null && s.outPoint > s.inPoint + 0.05 ? [s.inPoint, s.outPoint] : null;
     if (io && (this.time < io[0] || this.time >= io[1] - 0.02)) this.time = io[0];
     else if (this.time >= this.duration() - 0.02) this.time = 0;
-    this.playing = true; this.t0 = performance.now(); this.start0 = this.time; this.emit({ type: 'play' });
+    this.playing = true; this.emit({ type: 'play' }); const token = (this.playToken = (this.playToken || 0) + 1);
+    await this.primeMedia(this.time); if (!this.playing || token !== this.playToken) return; // paused (or played again) while getting ready
+    this.t0 = performance.now(); this.start0 = this.time;
     const tick = async () => {
       if (!this.playing) return;
       const t = this.start0 + ((performance.now() - this.t0) / 1000) * this.rate;
@@ -455,8 +457,23 @@ export class Engine {
       this.emit({ type: 'time', t });
       this.raf = requestAnimationFrame(tick);
     };
-    this.syncMedia(this.time, true);
+    this.syncMedia(this.time);
     this.raf = requestAnimationFrame(tick);
+  }
+  /** Before playing: puts the video and sound that play at t in place and waits (briefly) until they can start, so
+   * they all start together. */
+  async primeMedia(t) {
+    const waits = [];
+    const once = (el, ev) => new Promise((res) => { const done = () => { el.removeEventListener(ev, done); res(); }; el.addEventListener(ev, done); });
+    for (const c of this.seq.clips) {
+      if ((c.type !== 'video' && c.type !== 'audio') || t < c.start || t >= c.start + c.dur) continue;
+      const m = await this.mediaFor(c).catch(() => null); if (!m) continue;
+      const el = m.el, target = (c.in || 0) + (t - c.start) * (c.speed || 1);
+      el.playbackRate = (c.speed || 1) * this.rate; m.steer = 0;
+      if (Math.abs(el.currentTime - target) > 0.003) { el.currentTime = target; waits.push(once(el, 'seeked')); }
+      else if (el.readyState < 3) waits.push(once(el, 'canplay'));
+    }
+    if (waits.length) await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, 350))]);
   }
   pause() {
     this.playing = false; cancelAnimationFrame(this.raf);
@@ -478,9 +495,16 @@ export class Engine {
           if (m.track !== c.track) { try { m.gain.disconnect(); } catch { } m.gain.connect(this.bus(c.track).gain); m.track = c.track; } // moved to another track
           m.gain.gain.value = heard ? clipGainAt(s, c, Math.max(t, c.start)) : 0;
         } else el.muted = !heard;
-        el.playbackRate = (c.speed || 1) * this.rate;
-        if (local < 0) { if (Math.abs(el.currentTime - (c.in || 0)) > 0.05) el.currentTime = c.in || 0; return; }
-        if (force || Math.abs(el.currentTime - target) > 0.18) el.currentTime = target;
+        const base = (c.speed || 1) * this.rate;
+        if (local < 0) { el.playbackRate = base; m.steer = 0; if (Math.abs(el.currentTime - (c.in || 0)) > 0.05) el.currentTime = c.in || 0; return; }
+        const err = el.currentTime - target; // + = ahead of the timeline
+        if (force || Math.abs(err) > 0.25) { el.currentTime = target; m.steer = 0; el.playbackRate = base; }
+        else if (this.playing && !el.paused && !el.seeking) {
+          // A little ahead or behind: steer the speed by up to 3% until it is back within 10 ms, instead of jumping
+          // (a jump is heard as a click and takes a moment). Keeps picture and separately recorded sound together.
+          const steer = Math.abs(err) < 0.01 ? 0 : Math.max(-0.03, Math.min(0.03, Math.round((-err * 2) / 0.005) * 0.005));
+          if (steer !== (m.steer || 0) || Math.abs(el.playbackRate - base * (1 + steer)) > 1e-9) { m.steer = steer; el.playbackRate = base * (1 + steer); }
+        } else if (Math.abs(el.playbackRate - base) > 1e-9) { m.steer = 0; el.playbackRate = base; }
         if (el.paused && this.playing) el.play().catch(() => { });
       });
     }

@@ -6,7 +6,7 @@ import { button, iconBtn, select, segmented, dropdown, contextMenu, modal, toast
 import { Engine, TEXT_STYLES } from './engine.js';
 import { createTimeline, TL_CSS, TRIM_TOOLS } from './timeline.js';
 const TOOL_KEYS = Object.fromEntries(TRIM_TOOLS.map((t) => [t.key.toLowerCase(), t.id]));
-import { sequenceContext, makeClip, findGap, splitClip, rippleDelete, clipEnd, probeMedia, evalProp, hasKeyframes, setKeyframe } from './sequence.js';
+import { sequenceContext, makeClip, findGap, splitClip, rippleDelete, clipEnd, probeMedia, evalProp, hasKeyframes, setKeyframe, relink } from './sequence.js';
 import { placeMatrix } from './compositor.js';
 import { EDITOR_CSS } from './editor-css.js';
 import { createScopes, SCOPES_CSS } from './scopes.js';
@@ -247,12 +247,19 @@ export async function createEditor(ctx, mode) {
   }
   function duplicateSelected() {
     const sel = E.selected(); if (!sel.length) return;
-    seqCtx.edit('Duplicate', (sq) => { const news = sel.map((c) => { const n = JSON.parse(JSON.stringify(c)); n.id = uid('clip'); n.start = findGap(sq, c.track, clipEnd(c), c.dur); return n; }); sq.clips.push(...news); sq.selection = news.map((n) => n.id); });
+    seqCtx.edit('Duplicate', (sq) => {
+      // linked clips (video + synced sound) are copied together and keep the same distance, so they stay in sync
+      const ids = new Map(), shift = new Map();
+      const news = sel.map((c) => { const n = JSON.parse(JSON.stringify(c)); n.id = uid('clip'); ids.set(c.id, n.id); const k = c.link || c.id; if (!shift.has(k)) shift.set(k, findGap(sq, c.track, clipEnd(c), c.dur) - c.start); n.start = c.start + shift.get(k); return n; });
+      relink(news, ids);
+      for (const n of news) n.start = findGap(sq, n.track, n.start, n.dur);
+      sq.clips.push(...news); sq.selection = news.map((n) => n.id);
+    });
   }
   function copySel() { clipboard = JSON.parse(JSON.stringify(E.selected())); if (clipboard.length) toast(`Copied ${clipboard.length} clip${clipboard.length > 1 ? 's' : ''}`, { ms: 1200 }); }
   function pasteClips() {
     if (!clipboard?.length) return; const base = Math.min(...clipboard.map((c) => c.start));
-    seqCtx.edit('Paste', (sq) => { const news = clipboard.map((c) => { const n = JSON.parse(JSON.stringify(c)); n.id = uid('clip'); n.start = findGap(sq, n.track, engine.time + (c.start - base), n.dur); return n; }); sq.clips.push(...news); sq.selection = news.map((n) => n.id); });
+    seqCtx.edit('Paste', (sq) => { const ids = new Map(); const news = clipboard.map((c) => { const n = JSON.parse(JSON.stringify(c)); n.id = uid('clip'); ids.set(c.id, n.id); n.start = findGap(sq, n.track, engine.time + (c.start - base), n.dur); return n; }); relink(news, ids); sq.clips.push(...news); sq.selection = news.map((n) => n.id); });
   }
   function setSpeed(c, sp) { seqCtx.edit('Speed', () => { const srcLen = c.dur * (c.speed || 1); c.speed = sp; c.dur = srcLen / sp; }); }
   async function frameBlob(t = engine.time) {

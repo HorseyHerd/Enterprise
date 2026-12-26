@@ -57,8 +57,26 @@ export function splitClip(seq, clip, t) {
   for (const k of Object.keys(right.keyframes || {})) right.keyframes[k] = right.keyframes[k].map((kf) => ({ ...kf, t: kf.t - cut })).filter((kf) => kf.t >= -0.001);
   for (const k of Object.keys(clip.keyframes || {})) clip.keyframes[k] = clip.keyframes[k].filter((kf) => kf.t <= cut + 0.001);
   clip.dur = cut; if (clip.anim) clip.anim = { ...clip.anim, out: 'none' }; if (right.anim) right.anim = { ...right.anim, in: 'none' };
+  // linked clips cut at the same time stay linked piece by piece: the right-hand pieces share a new link
+  if (clip.link) right.link = clip.link.replace(/@.*$/, '') + '@' + Math.round(t * 1e4);
   seq.clips.push(right);
+  if (right.link) { // a synced sound and its video cut together: the right-hand sound belongs to the right-hand video
+    const v = seq.clips.find((x) => x.type === 'video' && x.link === right.link);
+    for (const x of seq.clips) if (x.sync && x.link === right.link) { if (v) x.sync = { ...x.sync, clip: v.id }; else if (x === right) x.sync = { ...x.sync, clip: null }; }
+  }
   return right;
+}
+/** The clips linked with c (c first), e.g. a video clip and the sound synced to it. */
+export function linkGroup(seq, c) { return !c ? [] : c.link ? [c, ...seq.clips.filter((x) => x !== c && x.link === c.link)] : [c]; }
+/** After copying clips: give each copied group its own link, point copied synced sound at the copied video, and
+ * turn a synced sound copied without its video into a plain sound clip. idMap: old clip id -> new clip id. */
+export function relink(news, idMap) {
+  const links = new Map();
+  for (const n of news) if (n.link) { if (!links.has(n.link)) links.set(n.link, uid('lnk')); n.link = links.get(n.link); }
+  for (const n of news) {
+    if (n.sync) { const v = idMap.get(n.sync.clip); if (v) n.sync = { ...n.sync, clip: v }; else { delete n.sync; delete n.link; } }
+  }
+  for (const n of news) if (n.link && news.filter((x) => x.link === n.link).length < 2) delete n.link;
 }
 export function rippleDelete(seq, ids) {
   const removed = seq.clips.filter((c) => ids.includes(c.id));

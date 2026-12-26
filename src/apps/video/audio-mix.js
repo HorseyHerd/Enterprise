@@ -35,6 +35,10 @@ export function panGains(p) {
   return p <= 0 ? { ll: 1, rl: gl, lr: 0, rr: gr } : { ll: gl, rl: 0, lr: gr, rr: 1 }; // outL = ll*L + rl*R, outR = lr*L + rr*R
 }
 
+/** Below this much speed change (0.25%, about 4 cents), sound plays faster or slower as tape would, without
+ * time-stretching: inaudible, and exact. Sound sync uses tiny speeds like 1.00002 to undo clock drift. */
+export const VARISPEED = 0.0025;
+
 /* ---------- Reading a clip's sound in order ---------- */
 let MB = null; export const mediabunny = async () => (MB ||= await import('mediabunny'));
 const toStereo = (chs) => {
@@ -60,7 +64,7 @@ export class ClipAudio {
       const wf = await waveform(project, c.assetId).catch(() => null); if (!wf?.buffer) return null;
       const b = wf.buffer; a.rate = b.sampleRate; a.full = toStereo([...Array(b.numberOfChannels)].map((_, i) => b.getChannelData(i)));
     }
-    if (a.speed !== 1) await a.stretchAll();
+    if (Math.abs(a.speed - 1) >= VARISPEED) await a.stretchAll(); // a tiny speed change (clock drift) plays as varispeed
     return a;
   }
   /** Source time (seconds in the file) heard at clip-local time `local`. */

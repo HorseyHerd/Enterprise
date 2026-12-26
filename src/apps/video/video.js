@@ -12,7 +12,8 @@ import { exportDialog } from './export.js';
 import { proColorSection } from './color-pro.js';
 import { createMixer, evenOutLoudness, MIXER_CSS } from './mixer.js';
 import { detachAudio } from './audio-tools.js';
-import { clipEnd, makeClip, findGap, splitClip, DUCK } from './sequence.js';
+import { openSyncDialog, syncSection, syncAiTool, listenBoth, syncedSound } from './sound-sync.js';
+import { clipEnd, makeClip, findGap, splitClip, DUCK, linkGroup } from './sequence.js';
 import { ai } from '../../ai/ai.js';
 import { learn } from '../../core/learn.js';
 
@@ -43,6 +44,7 @@ export default async function create(ctx) {
       { label: 'Auto captions', icon: 'captions', hint: 'Whisper', onClick: () => autoCaptions(E, c || firstOf('video', 'audio'), { ai }) },
       { label: 'Remove silences', icon: 'audio-lines', hint: 'jump cuts', onClick: () => removeSilences(E, c || firstOf('video', 'audio')) },
       { label: 'Split at scene changes', icon: 'scissors', onClick: () => detectScenes(E, c || firstOf('video')) },
+      { label: 'Sync sound from a separate recorder…', icon: 'audio-waveform', hint: 'on device', onClick: () => openSyncDialog(E) },
       { label: 'Mark music beats', icon: 'drum', onClick: () => markBeats(E, c || firstOf('audio')) },
       { label: 'Auto color', icon: 'palette', onClick: () => autoColor(E, c || firstOf('video', 'image')) },
       { label: 'Smart reframe', icon: 'smartphone', submenu: [['Vertical 9:16', 9 / 16], ['Square 1:1', 1], ['Portrait 4:5', 4 / 5]].map(([l, a]) => ({ label: l, onClick: () => smartReframe(E, a) })) },
@@ -85,15 +87,16 @@ export default async function create(ctx) {
   E.renderInspector = (host) => {
     const sel = E.selected();
     if (!sel.length) { host.append(projectSettings(E)); return; }
-    if (sel.length > 1) { const snd = sel.filter((c) => c.type === 'video' || c.type === 'audio'); host.append(h('div.ed-insp-head', icon('layers', 16), `${sel.length} clips selected`), h('div.pad.stack', snd.length > 1 ? button({ label: 'Even out loudness', icon: 'circle-gauge', onClick: () => evenOutLoudness(E, snd) }) : null, snd.length > 1 ? h('div.small.muted', 'Sets each clip’s volume so they all sound about as loud.') : null, button({ label: 'Delete clips', icon: 'trash-2', onClick: () => E.deleteSelected() }))); return; }
-    const c = sel[0]; host.append(inspectorHeader(E, c));
+    const grp = linkGroup(E.seq, E.primary()); // a video clip and its synced sound, picked together, show as the one clicked
+    if (sel.length > 1 && !sel.every((c) => grp.includes(c))) { const snd = sel.filter((c) => c.type === 'video' || c.type === 'audio'); host.append(h('div.ed-insp-head', icon('layers', 16), `${sel.length} clips selected`), h('div.pad.stack', snd.length > 1 ? button({ label: 'Even out loudness', icon: 'circle-gauge', onClick: () => evenOutLoudness(E, snd) }) : null, snd.length > 1 ? h('div.small.muted', 'Sets each clip’s volume so they all sound about as loud.') : null, button({ label: 'Delete clips', icon: 'trash-2', onClick: () => E.deleteSelected() }))); return; }
+    const c = sel.length > 1 ? E.primary() : sel[0]; host.append(inspectorHeader(E, c));
     const secs = [];
     if (c.type === 'text') secs.push(textSection(E, c));
     const el = elementSection(E, c); if (el) secs.push(el);
     if (c.type !== 'audio') secs.push(transformSection(E, c));
     if (['video', 'image', 'adjustment', 'color', 'particles'].includes(c.type)) secs.push(colorSection(E, c, { onAuto: () => autoColor(E, c) }));
     if (['video', 'image', 'adjustment'].includes(c.type)) secs.push(proColorSection(E, c));
-    if (c.type === 'video' || c.type === 'audio') secs.push(audioSection(E, c), speedSection(E, c));
+    if (c.type === 'video' || c.type === 'audio') { const ss = syncSection(E, c); if (ss) secs.push(ss); secs.push(audioSection(E, c), speedSection(E, c)); }
     if (c.type === 'video' || c.type === 'image') secs.push(cropSection(E, c));
     if (c.type === 'video') secs.push(stabilizeSection(E, c));
     else if (c.follow) secs.push(cameraSection(E, c, {}));
@@ -102,8 +105,14 @@ export default async function create(ctx) {
     host.append(...secs.filter(Boolean));
   };
 
-  E.extraClipMenu = (c) => c.type === 'video' ? ['-', { label: 'Detach audio', icon: 'audio-lines', onClick: () => detachAudio(E, c) }, { label: c.stab ? 'Stabilize again' : 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } },
+  E.extraClipMenu = (c) => c.type === 'audio' ? soundSyncItems(c) : c.type === 'video' ? ['-', ...soundSyncItems(c), { label: 'Detach audio', icon: 'audio-lines', onClick: () => detachAudio(E, c) }, { label: c.stab ? 'Stabilize again' : 'Stabilize', icon: 'focus', onClick: async () => { await stabilizeClip(E, c); E.refresh(); } },
     ...(c.mask?.assetId ? [{ label: 'Invert the AI selection', icon: 'contrast', checked: !!c.mask.invert, title: 'AI effects use everything except the subject you picked with AI Select', onClick: () => { const v = !c.mask.invert; E.edit(v ? 'Invert selection' : 'Selection back to the subject', () => { c.mask = { ...c.mask, invert: v }; }, { merge: false }); toast(v ? 'Selection inverted: AI effects now use everything except the subject.' : 'Selection is the subject again.'); } }] : [])] : [];
+  /** Clip menu items for sound sync. */
+  function soundSyncItems(c) {
+    const synced = c.type === 'audio' ? (c.sync ? c : null) : syncedSound(E.seq, c);
+    return [c.type === 'audio' ? '-' : null, { label: synced ? 'Sync sound again…' : c.type === 'audio' ? 'Sync with video…' : 'Sync sound…', icon: 'audio-waveform', title: 'Line up sound from a separate recorder by matching the camera’s own sound', onClick: () => openSyncDialog(E) },
+      synced ? { label: 'Listen to both together', icon: 'headphones', onClick: () => listenBoth(E, synced) } : null].filter(Boolean);
+  }
   /** Invert selection (Ctrl+Shift+I): select every clip that is not selected, and nothing that is. */
   function invertSelection() {
     const s = E.seq; const sel = new Set(s.selection || []); const ids = s.clips.filter((c) => !sel.has(c.id)).map((c) => c.id);
@@ -205,6 +214,7 @@ export default async function create(ctx) {
       { id: 'video.split', title: 'Split clip at playhead', icon: 'scissors', keywords: ['cut', 'razor'], run: () => E.splitAtPlayhead() },
       { id: 'video.addTitle', title: 'Add a title', icon: 'type', keywords: ['text', 'caption', 'heading'], takesText: true, run: (a) => E.addText('title', a?.text ? { content: a.text } : {}) },
       { id: 'video.captions', title: 'Auto captions', icon: 'captions', keywords: ['subtitles', 'transcribe'], run: () => autoCaptions(E, E.primary() || firstOf('video', 'audio'), { ai }) },
+      { id: 'video.syncsound', title: 'Sync sound from a separate recorder', icon: 'audio-waveform', keywords: ['sync audio', 'audio sync', 'dual-system sound', 'external audio', 'field recorder', 'slate', 'clap', 'line up sound', 'merge clips'], run: () => openSyncDialog(E) },
       { id: 'video.silence', title: 'Remove silences', icon: 'audio-lines', keywords: ['jump cut', 'pauses'], run: () => removeSilences(E, E.primary() || firstOf('video', 'audio')) },
       { id: 'video.scenes', title: 'Split at scene changes', keywords: ['scene detect', 'cuts'], run: () => detectScenes(E, E.primary() || firstOf('video')) },
       { id: 'video.autocolor', title: 'Auto color clip', icon: 'palette', keywords: ['color correct', 'white balance', 'fix colors'], run: () => autoColor(E, E.primary() || firstOf('video', 'image')) },
@@ -215,9 +225,10 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for help with your edit…',
     aiSuggestions: ['Add a title that says “Summer Trip” at the start', 'Make every clip a bit warmer', 'How do I add captions?', 'Give me ideas for an intro'],
-    aiGuide: 'You can change the timeline with tools: add titles, set colors, add transitions, split clips. Times are in seconds.',
+    aiGuide: 'You can change the timeline with tools: add titles, set colors, add transitions, split clips, and line up sound from a separate recorder with sync_sound. Times are in seconds.',
     getContext: () => { const s = E.seq; return `Timeline ${s.w}x${s.h} @${s.fps}fps, length ${fmtTime(E.engine.duration())}, playhead ${fmtTime(E.engine.time)}. Clips: ${s.clips.slice(0, 40).map((c) => `[${c.id}] ${c.type} "${c.name || c.text?.content?.slice(0, 30) || ''}" ${c.start.toFixed(1)}-${(c.start + c.dur).toFixed(1)}s`).join('; ')}. Selected: ${(s.selection || []).join(', ') || 'none'}. Tracks: ${s.tracks.map((t) => `[${t.id}] ${t.name}${t.volume != null && t.volume !== 1 ? ` ${(20 * Math.log10(Math.max(1e-4, t.volume))).toFixed(1)} dB` : ''}${t.pan ? ` pan ${t.pan.toFixed(2)}` : ''}${t.muted ? ' muted' : ''}${t.solo ? ' solo' : ''}`).join('; ')}.${s.master?.volume != null && s.master.volume !== 1 ? ` Master ${(20 * Math.log10(Math.max(1e-4, s.master.volume))).toFixed(1)} dB.` : ''}`; },
     aiTools: () => [
+      { ...syncAiTool(E), mutates: true },
       tool_('add_title', 'Add a title', 'Add a text clip. style: ' + TEXT_STYLES.map((s) => s.id).join(', ') + '. start/duration in seconds.', { text: { type: 'string' }, style: { type: 'string' }, start: { type: 'number' }, duration: { type: 'number' } }, async (a) => { if (a.start != null) await E.engine.seek(a.start); const c = E.addText(a.style || 'title', { content: a.text, dur: a.duration || 4, focus: false }); return { ok: true, id: c.id }; }, ['text']),
       tool_('set_clip_color', 'Change clip color', 'Set color-grade values on a clip (exposure -3..3; others -100..100). Use clip ids from the context, or "all".', { clip: { type: 'string' }, values: { type: 'object' } }, async (a) => { const targets = a.clip === 'all' ? E.seq.clips.filter((c) => c.type === 'video' || c.type === 'image') : E.seq.clips.filter((c) => c.id === a.clip); E.edit('AI color', () => { for (const c of targets) c.color = { ...(c.color || {}), ...a.values }; }); return { ok: true, changed: targets.length }; }, ['clip', 'values']),
       tool_('add_transition', 'Add a transition', 'Set the start transition of a clip. type: fade, dissolve, dip, wipe-right, slide-left, zoom, circle, pixel.', { clip: { type: 'string' }, type: { type: 'string' }, duration: { type: 'number' } }, async (a) => { const c = E.seq.clips.find((x) => x.id === a.clip); if (!c) return { error: 'No such clip' }; E.edit('AI transition', () => { c.transitionIn = { type: a.type, dur: a.duration || 0.6 }; }); return { ok: true }; }, ['clip', 'type']),

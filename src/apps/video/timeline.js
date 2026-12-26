@@ -2,7 +2,7 @@
 import { h, clear, fmtTime, clamp, drag as dragHelper, uid } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { iconBtn, contextMenu } from '../../core/ui.js';
-import { clipEnd, trackClips, videoThumbs, waveform, makeClip, findGap, probeMedia, splitClip, evalProp, setKeyframe, removeKeyframe, rippleRemoveRange } from './sequence.js';
+import { clipEnd, trackClips, videoThumbs, waveform, makeClip, findGap, probeMedia, splitClip, linkGroup, evalProp, setKeyframe, removeKeyframe, rippleRemoveRange } from './sequence.js';
 
 const HEAD_W = 158;
 /** Timeline tools. Each has a one-letter key, like other video editors. */
@@ -83,7 +83,7 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
     const fxCount = (c.effects || []).length + (c.color && Object.entries(c.color).some(([k, v]) => v && !k.endsWith('Tint')) ? 1 : 0);
     const e = h('div', { class: 'tl-clip ' + c.type + (sel ? ' sel' : '') + (c.muted ? ' muted' : ''), dataset: { id: c.id }, style: { left: c.start * pps + 'px', width: Math.max(4, c.dur * pps) + 'px', '--c': TYPE_COLOR[c.type] || '#555' } },
       h('div.tl-clip-media'),
-      h('div.tl-clip-label', c.type === 'text' ? icon('type', 11) : null, h('span', label), c.speed && c.speed !== 1 ? h('em', c.speed + '×') : null, fxCount ? h('span.tl-fx', 'fx') : null, c.mask?.assetId ? h('span.tl-fx', 'AI') : null),
+      h('div.tl-clip-label', c.type === 'text' ? icon('type', 11) : null, c.link ? h('span.tl-link', { title: c.sync ? 'Synced sound, linked to its video clip (Alt+click to pick it on its own)' : 'Linked: moves with its partner (Alt+click to pick it on its own)' }, icon('link-2', 10)) : null, h('span', label), c.speed && Math.abs(c.speed - 1) >= 0.0005 ? h('em', +c.speed.toFixed(3) + '×') : null, c.sync ? h('span.tl-fx', { title: 'Lined up by Sync sound' }, 'sync') : null, fxCount ? h('span.tl-fx', 'fx') : null, c.mask?.assetId ? h('span.tl-fx', 'AI') : null),
       c.transitionIn && c.transitionIn.type !== 'none' ? h('div.tl-trans', { style: { width: c.transitionIn.dur * pps + 'px' }, title: 'Transition: ' + c.transitionIn.type }) : null,
       h('div.tl-handle.l'), h('div.tl-handle.r'));
     if (mode === 'effects') {
@@ -93,7 +93,7 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
     if (volLines && (c.type === 'audio' || c.type === 'video')) e.append(volumeLine(c));
     paintMedia(c, e.querySelector('.tl-clip-media'));
     e.addEventListener('pointerdown', (ev) => clipPointer(ev, c, tr, e));
-    e.addEventListener('contextmenu', (ev) => { ev.preventDefault(); if (!(s.selection || []).includes(c.id)) select([c.id]); onContext?.(c, ev); });
+    e.addEventListener('contextmenu', (ev) => { ev.preventDefault(); if (!(s.selection || []).includes(c.id)) select(ev.altKey ? [c.id] : linkGroup(s, c).map((x) => x.id)); onContext?.(c, ev); });
     e.addEventListener('dblclick', () => onSelect?.([c.id], { focus: true }));
     return e;
   }
@@ -140,9 +140,10 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
     if (ev.button !== 0) return; ev.stopPropagation();
     const s = seq(); if (tr.locked) { select([c.id]); return; }
     const handle = ev.target.classList.contains('tl-handle') ? (ev.target.classList.contains('l') ? 'l' : 'r') : null;
-    if (tool === 'blade') { const r = e.getBoundingClientRect(); const t = snap(c.start + (ev.clientX - r.left) / pps, snapPoints([c.id])); seqCtx.edit('Cut clip', (sq) => { const cl = sq.clips.find((x) => x.id === c.id); if (cl) splitClip(sq, cl, t); }); return; }
-    if (ev.shiftKey) { const cur = new Set(s.selection || []); cur.has(c.id) ? cur.delete(c.id) : cur.add(c.id); select([...cur]); return; }
-    if (!(s.selection || []).includes(c.id)) select([c.id]);
+    if (tool === 'blade') { const r = e.getBoundingClientRect(); const t = snap(c.start + (ev.clientX - r.left) / pps, snapPoints([c.id])); seqCtx.edit('Cut clip', (sq) => { const cl = sq.clips.find((x) => x.id === c.id); if (!cl) return; for (const p of ev.altKey ? [cl] : linkGroup(sq, cl)) if (t > p.start + 0.03 && t < clipEnd(p) - 0.03) splitClip(sq, p, t); }); return; }
+    const grp = ev.altKey ? [c.id] : linkGroup(s, c).map((x) => x.id); // linked clips are picked together; Alt picks one
+    if (ev.shiftKey) { const cur = new Set(s.selection || []); const on = !cur.has(c.id); for (const id of grp) on ? cur.add(id) : cur.delete(id); select([...cur]); return; }
+    if (ev.altKey ? (s.selection || []).join() !== c.id : !(s.selection || []).includes(c.id)) select(grp);
     srcLen(c); const nb = neighbors(c); if (nb.prev) srcLen(nb.prev); if (nb.next) srcLen(nb.next);
     // what this drag does
     let op = handle ? 'trim' : 'move';
@@ -153,6 +154,10 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
     const labels = { trim: 'Trim clip', move: 'Move clip', ripple: 'Ripple trim', roll: 'Roll edit', slip: 'Slip clip', slide: 'Slide clip' };
     const ids = handle || op !== 'move' ? [c.id] : [...(s.selection || [c.id])];
     const orig = new Map(ids.map((id) => { const x = s.clips.find((cc) => cc.id === id); return [id, snapshot(x)]; }));
+    // a plain trim also trims linked clips whose edge lines up with this one (within a frame), e.g. synced sound
+    const edgeOf = (x) => (handle === 'l' ? x.start : clipEnd(x));
+    const partners = op === 'trim' && !ev.altKey ? linkGroup(s, c).slice(1).filter((x) => Math.abs(edgeOf(x) - edgeOf(c)) <= 1 / (s.fps || 30) + 1e-6).map((x) => (srcLen(x), [x, snapshot(x)])) : [];
+    const sameGroup = ids.length > 1 && ids.every((id) => linkGroup(s, c).some((x) => x.id === id));
     const later = op === 'ripple' ? trackClips(s, c.track).filter((x) => x !== c && x.start >= clipEnd(c) - 0.001).map((x) => [x, x.start]) : [];
     const oc = snapshot(c), op_ = nb.prev && snapshot(nb.prev), on = nb.next && snapshot(nb.next);
     const pts = snapPoints(ids.concat(op === 'roll' || op === 'slide' ? [nb.prev?.id, nb.next?.id].filter(Boolean) : [])); let moved = false; const maxDur = () => srcLen(c);
@@ -194,16 +199,18 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
       } else if (handle === 'l') {
         const o = orig.get(c.id); let ns = snap(o.start + dt, pts); ns = clamp(ns, Math.max(0, o.start - o.in / (c.speed || 1)), o.start + o.dur - 0.1);
         c.in = o.in + (ns - o.start) * (c.speed || 1); c.dur = o.dur - (ns - o.start); c.start = ns;
+        for (const [x, ox] of partners) { const sp2 = x.speed || 1; const d = clamp(ns - o.start, -ox.in / sp2, ox.dur - 0.1); x.start = ox.start + d; x.in = ox.in + d * sp2; x.dur = ox.dur - d; }
       } else if (handle === 'r') {
         const o = orig.get(c.id); let ne = snap(o.start + o.dur + dt, pts); let nd = Math.max(0.1, ne - o.start);
         if (isFinite(maxDur())) nd = Math.min(nd, (maxDur() - o.in) / (c.speed || 1)); c.dur = nd;
+        for (const [x, ox] of partners) { let xd = Math.max(0.1, ox.dur + (nd - o.dur)); const L = srcLen(x); if (isFinite(L)) xd = Math.min(xd, (L - ox.in) / (x.speed || 1)); x.dur = xd; }
       } else {
         const o0 = orig.get(c.id); let ns = o0.start + dt; const sn = snap(ns, pts); const sne = snap(ns + o0.dur, pts) - o0.dur;
         ns = Math.abs(sn - ns) <= Math.abs(sne - ns) ? sn : sne; const shift = Math.max(-Math.min(...[...orig.values()].map((o) => o.start)), ns - o0.start);
         // vertical: move to the row under the pointer if compatible
         const hit = rows.find((r) => mev.clientY >= r.rect.top && mev.clientY < r.rect.bottom);
         const kindOf = (cl) => (cl.type === 'audio' ? 'audio' : 'video');
-        for (const id of ids) { const cl = s.clips.find((x) => x.id === id); const o = orig.get(id); cl.start = Math.max(0, o.start + shift); if (ids.length === 1 && hit && hit.kind === kindOf(cl) && !s.tracks.find((t) => t.id === hit.id)?.locked) cl.track = hit.id; }
+        for (const id of ids) { const cl = s.clips.find((x) => x.id === id); const o = orig.get(id); cl.start = Math.max(0, o.start + shift); if ((ids.length === 1 || (sameGroup && cl === c)) && hit && hit.kind === kindOf(cl) && !s.tracks.find((t) => t.id === hit.id)?.locked) cl.track = hit.id; }
       }
       render(); onChange?.('drag');
     }, () => { showTip(null); if (moved) seqCtx.changed('move'); else onSelect?.(seq().selection || []); });
@@ -232,7 +239,7 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
     const onLine = ev.target.closest('.tl-vol-kf, .tl-vol-hit'); if (!onLine) return; // the rest of the clip still moves it
     ev.stopPropagation(); ev.preventDefault();
     const r = host.getBoundingClientRect(); const kfEl = ev.target.closest('.tl-vol-kf'); const list = c.keyframes?.volume || []; // measure before select() redraws the timeline
-    if (!(seq().selection || []).includes(c.id)) select([c.id]);
+    if (!(seq().selection || []).includes(c.id)) select(ev.altKey ? [c.id] : linkGroup(seq(), c).map((x) => x.id));
     const k = kfEl ? list[+kfEl.dataset.i] : null; const i = kfEl ? +kfEl.dataset.i : -1;
     const startPos = (y) => 1 - (y - r.top) / r.height;
     const o = { vol: c.volume ?? 1, kfs: list.map((x) => ({ ...x })) }; let moved = false;
@@ -400,6 +407,7 @@ export const TL_CSS = `
 .tl-clip-label span { overflow: hidden; text-overflow: ellipsis; }
 .tl-clip-label em { font-style: normal; background: rgba(0,0,0,.4); padding: 0 4px; border-radius: 4px; }
 .tl-fx { background: rgba(255,255,255,.22); padding: 0 4px; border-radius: 4px; font-size: 10px; }
+.tl-link { display: inline-flex; align-items: center; opacity: .85; flex: none; }
 .tl-handle { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 3; }
 .tl-handle.l { left: 0; } .tl-handle.r { right: 0; }
 .tl-clip:hover .tl-handle { background: rgba(255,255,255,.25); }
