@@ -100,13 +100,13 @@ export function updateSlot({ onExport } = {}) {
 
     if (s.status === 'downloading') {
       const p = pct();
-      return h('div.upd-pop', head(['Downloading ', ver, '…'], `${Math.round(p * 100)}% · ${fmtBytes(s.received)} of ${fmtBytes(s.total)}`),
+      return h('div.upd-pop', head(['Downloading ', h('span.upd-v', u.version + '…')], `${Math.round(p * 100)}% · ${fmtBytes(s.received)} of ${fmtBytes(s.total)}`),
         h('div.upd-bar', h('i', { style: { width: (p * 100).toFixed(1) + '%' } })),
         h('div.small.muted', 'You can keep working. The file is checked against GitHub’s checksum before anything is installed.'),
         h('div.upd-actions', button({ label: 'Cancel', size: 'sm', onClick: () => updates.cancel() })));
     }
     if (s.status === 'installing' || (s.status === 'ready' && !s.error && !s.note)) {
-      return h('div.upd-pop', head(['Installing ', ver, '…'], null),
+      return h('div.upd-pop', head(['Installing ', h('span.upd-v', u.version + '…')], null),
         h('div.row', spinner(16), h('div.small', s.note || 'Your work is saved first. Enterprise closes and opens again by itself.')));
     }
     const out = h('div.upd-pop', head([ver, ' is available'], sub));
@@ -138,7 +138,7 @@ export function updateSlot({ onExport } = {}) {
   function open(anchor) {
     if (pop?.el.isConnected) { pop.close(); return; }
     body = h('div', panel());
-    pop = popover(anchor, body, { placement: 'bottom', width: Math.min(360, innerWidth - 16), cls: 'upd-popover', onClose: () => { pop = null; body = null; } });
+    pop = popover(anchor, body, { placement: 'bottom', align: 'end', width: Math.min(360, innerWidth - 16), cls: 'upd-popover', onClose: () => { pop = null; body = null; } });
   }
   const refresh = () => { if (body?.isConnected) { clear(body).append(panel()); } };
 

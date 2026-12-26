@@ -372,7 +372,7 @@ export function syncSection(E, c) {
       button({ label: '−¼', size: 'sm', title: 'Sound a quarter frame earlier', onClick: () => nudgeSync(E, a, -fr / 4) }),
       button({ label: '+¼', size: 'sm', title: 'Sound a quarter frame later', onClick: () => nudgeSync(E, a, fr / 4) }),
       button({ label: '+1 fr', size: 'sm', title: 'Sound one frame later', onClick: () => nudgeSync(E, a, fr) })),
-    h('div.row', h('span.small.grow', ms ? `Nudged ${Math.abs(ms)} ms ${ms > 0 ? 'later' : 'earlier'} (${(Math.abs(nudge) * fps).toFixed(2)} frames)` : 'Where the match put it'),
+    h('div.row', h('span.small.grow', ms ? `Nudged ${Math.abs(ms)} ms ${ms > 0 ? 'later' : 'earlier'} (${(Math.abs(nudge) * fps).toFixed(2)} frames)` : 'Not nudged: the sound is where the match put it'),
       ms ? button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => nudgeSync(E, a, -nudge) }) : null),
     v ? h('div.row', button({ label: 'Listen to both', icon: 'headphones', size: 'sm', title: 'Plays 6 seconds of the camera’s own sound and this sound together, at the same loudness. In sync they sound like one; off, they sound hollow or doubled.', onClick: () => listenBoth(E, a) }),
       button({ label: 'Stop', size: 'sm', variant: 'ghost', onClick: stopListening })) : null,

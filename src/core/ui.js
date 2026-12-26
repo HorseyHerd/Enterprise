@@ -250,12 +250,13 @@ let menuW = innerWidth;
 window.addEventListener('resize', () => { if (innerWidth !== menuW) { menuW = innerWidth; closeMenus(); } });
 
 /* ---------------- Popover ---------------- */
-export function popover(anchor, content, { placement = 'bottom', width, onClose, cls = '' } = {}) {
+export function popover(anchor, content, { placement = 'bottom', align = 'center', width, onClose, cls = '' } = {}) {
   closePopovers();
   const el = h('div', { class: 'popover ' + cls, style: width ? { width: width + 'px' } : {} }, content);
   document.body.appendChild(el);
-  const r = anchor.getBoundingClientRect(), pr = el.getBoundingClientRect();
-  let left = r.left + r.width / 2 - pr.width / 2, top = placement === 'top' ? r.top - pr.height - 8 : r.bottom + 8;
+  // Layout size, not getBoundingClientRect: the opening animation starts scaled down, which would place it too near the edge.
+  const r = anchor.getBoundingClientRect(), pr = { width: el.offsetWidth, height: el.offsetHeight };
+  let left = align === 'end' ? r.right - pr.width : r.left + r.width / 2 - pr.width / 2, top = placement === 'top' ? r.top - pr.height - 8 : r.bottom + 8;
   if (placement === 'right') { left = r.right + 8; top = r.top; }
   if (placement === 'left') { left = r.left - pr.width - 8; top = r.top; }
   left = clamp(left, 8, innerWidth - pr.width - 8); top = clamp(top, 8, innerHeight - pr.height - 8);
