@@ -10,6 +10,8 @@ import { sequenceContext, makeClip, findGap, splitClip, rippleDelete, clipEnd, p
 import { placeMatrix } from './compositor.js';
 import { EDITOR_CSS } from './editor-css.js';
 import { createScopes, SCOPES_CSS } from './scopes.js';
+import { seqTimecode, parseTimecode, frameAt, frameTime, projectRateFor, rateLabel, sameRate } from './rates.js';
+import { followVideo } from './sound-sync.js';
 
 export async function createEditor(ctx, mode) {
   injectCSS('timeline', TL_CSS); injectCSS('editor', EDITOR_CSS); injectCSS('scopes', SCOPES_CSS);
@@ -36,8 +38,29 @@ export async function createEditor(ctx, mode) {
 
   /* ---------- Transport ---------- */
   const playBtn = button({ icon: 'play', variant: 'primary', title: 'Play / pause (Space)', onClick: () => engine.toggle(), cls: 'ed-play' });
-  const timeEl = h('span.ed-time', '0:00:00');
-  const durEl = h('span.ed-dur', '/ 0:00:00');
+  // Timecode (hours:minutes:seconds:frames at the project's frame rate). Click it to type where to jump.
+  const tcH = h('span.ed-tc-h.zero', '00:'), tcRest = h('span', '00:00:00');
+  const timeEl = h('span.ed-time', { title: 'Timecode. Click to type one to jump to (or +12 / -12 frames from here).' }, tcH, tcRest);
+  const durEl = h('span.ed-dur', '/ 00:00:00:00');
+  const showTime = (t) => { const s = seqTimecode(seqCtx.seq, t, true); tcH.textContent = s.slice(0, 3); tcH.classList.toggle('zero', s.startsWith('00:')); tcRest.textContent = s.slice(3); };
+  const showDur = () => { durEl.textContent = '/ ' + seqTimecode(seqCtx.seq, engine.duration(), true); };
+  timeEl.addEventListener('click', () => {
+    if (timeEl.querySelector('input')) return;
+    const was = seqTimecode(seqCtx.seq, engine.time, true);
+    const inp = h('input.ed-time-input', { value: was, spellcheck: false, 'aria-label': 'Go to timecode' });
+    let done = false;
+    const finish = (go) => {
+      if (done) return; done = true;
+      const t = go ? parseTimecode(inp.value, seqCtx.seq, engine.time) : null;
+      timeEl.replaceChildren(tcH, tcRest);
+      if (go && t == null && inp.value.trim() && inp.value.trim() !== was) toast('Type a timecode like 01:02:03:04, or +12 to move 12 frames.', { kind: 'warn' });
+      if (t != null) { engine.pause(); engine.seek(Math.min(t, Math.max(engine.duration(), t))); }
+      showTime(engine.time);
+    };
+    inp.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') finish(true); else if (ev.key === 'Escape') finish(false); });
+    inp.addEventListener('blur', () => finish(true));
+    timeEl.replaceChildren(inp); inp.focus(); inp.select();
+  });
   const quality = select({ options: [{ value: '1', label: 'Full quality' }, { value: '0.5', label: 'Half (smooth)' }, { value: '0.25', label: 'Quarter (fastest)' }], value: '0.5', onChange: (v) => { engine.applySize(+v); fitPreview(); engine.requestRender(); }, cls: 'ed-quality', title: 'Preview quality' });
   const scopes = createScopes(E);
   const scopesBtn = iconBtn('activity', 'Scopes: waveform, RGB parade, vectorscope and histogram', () => scopes.toggle(), { size: 'sm', cls: 'ed-scopes-btn' });
@@ -51,7 +74,7 @@ export async function createEditor(ctx, mode) {
     h('div.ed-timebox', timeEl, durEl), h('div.spacer'), loopBtn, scopesBtn, quality,
     iconBtn('camera', 'Save this frame to the media library', () => saveFrame(), { size: 'sm' }),
     iconBtn('maximize', 'Full-screen preview', () => previewArea.requestFullscreen?.(), { size: 'sm' }));
-  const step = (n) => { engine.pause(); engine.seek(engine.time + n / seqCtx.seq.fps); };
+  const step = (n) => { engine.pause(); const fps = seqCtx.seq.fps || 30; engine.seek(frameTime(Math.max(0, frameAt(engine.time, fps) + n), fps)); };
 
   /* ---------- Layout ---------- */
   const left = h('aside.app-side.ed-left');
@@ -80,7 +103,7 @@ export async function createEditor(ctx, mode) {
 
   /* ---------- Engine events ---------- */
   engine.on((ev) => {
-    if (ev.type === 'time' || ev.type === 'frame') { timeEl.textContent = fmtTime(engine.time, seqCtx.seq.fps); if (ev.type === 'time') timeline.setTime(engine.time, engine.playing); seqCtx.seq.playhead = engine.time; overlayDraw(); }
+    if (ev.type === 'time' || ev.type === 'frame') { showTime(engine.time); if (ev.type === 'time') timeline.setTime(engine.time, engine.playing); seqCtx.seq.playhead = engine.time; overlayDraw(); }
     if (ev.type === 'frame') scopes.onFrame();
     if (ev.type === 'time') E.onTime?.(engine.time);
     if (ev.type === 'play') { clear(playBtn).append(icon('pause', 16)); }
@@ -89,7 +112,7 @@ export async function createEditor(ctx, mode) {
   // the project size can change (settings, Smart reframe, undo): keep the engine and the preview box in step
   let sizeKey = '';
   const syncSize = () => { const s = seqCtx.seq; const k = s.w + 'x' + s.h; if (k === sizeKey) return; sizeKey = k; engine.applySize(); fitPreview(); };
-  const onSeqChange = (reason, opts) => { if (shell.current !== mode) return; syncSize(); durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); if (reason !== 'drag') timeline.render(); engine.requestRender(); if (opts?.soft) softDirty = true; else renderInspector(); updateEmpty(); overlayDraw(); E.onSeqChange?.(reason, opts); };
+  const onSeqChange = (reason, opts) => { if (shell.current !== mode) return; syncSize(); showDur(); showTime(engine.time); if (reason !== 'drag') timeline.render(); engine.requestRender(); if (opts?.soft) softDirty = true; else renderInspector(); updateEmpty(); overlayDraw(); E.onSeqChange?.(reason, opts); };
   let unsub = seqCtx.on(onSeqChange);
 
   /* ---------- Preview sizing & on-canvas transform ---------- */
@@ -209,9 +232,11 @@ export async function createEditor(ctx, mode) {
     let st = start ?? (s.clips.length ? engine.time : 0);
     st = findGap(s, tr.id, st, dur);
     const c = makeClip(type, { track: tr.id, start: st, dur, assetId, name: a.name.replace(/\.\w+$/, ''), fit: 'contain', ...props });
-    // First video sets the project size and frame rate if the timeline is empty.
-    if (!s.clips.length && type === 'video' && info.w && info.h) { s.w = Math.round(info.w / 2) * 2; s.h = Math.round(info.h / 2) * 2; engine.applySize(); fitPreview(); }
-    seqCtx.edit('Add clip', (sq) => { sq.clips.push(c); sq.selection = [c.id]; });
+    // The first video on an empty timeline sets the project's size and frame rate, so the edit matches the footage.
+    const match = !s.clips.length && type === 'video' && info.w && info.h ? { w: Math.round(info.w / 2) * 2, h: Math.round(info.h / 2) * 2, fps: projectRateFor(info.fps) || s.fps } : null;
+    const changed = match && (match.w !== s.w || match.h !== s.h || !sameRate(match.fps, s.fps));
+    seqCtx.edit('Add clip', (sq) => { if (match) Object.assign(sq, match); sq.clips.push(c); sq.selection = [c.id]; });
+    if (changed) toast(`The project now matches this clip: ${match.w} × ${match.h} at ${rateLabel(match.fps)} frames per second. You can change that in Project settings, shown when no clip is selected.`, { kind: 'info', ms: 6000 });
     if (!engine.playing) engine.seek(st + 0.001);
     return c;
   }
@@ -261,7 +286,7 @@ export async function createEditor(ctx, mode) {
     if (!clipboard?.length) return; const base = Math.min(...clipboard.map((c) => c.start));
     seqCtx.edit('Paste', (sq) => { const ids = new Map(); const news = clipboard.map((c) => { const n = JSON.parse(JSON.stringify(c)); n.id = uid('clip'); ids.set(c.id, n.id); n.start = findGap(sq, n.track, engine.time + (c.start - base), n.dur); return n; }); relink(news, ids); sq.clips.push(...news); sq.selection = news.map((n) => n.id); });
   }
-  function setSpeed(c, sp) { seqCtx.edit('Speed', () => { const srcLen = c.dur * (c.speed || 1); c.speed = sp; c.dur = srcLen / sp; }); }
+  function setSpeed(c, sp) { seqCtx.edit('Speed', (sq) => { const srcLen = c.dur * (c.speed || 1); c.speed = sp; c.dur = srcLen / sp; followVideo(sq, c); }); }
   async function frameBlob(t = engine.time) {
     const was = engine.quality; if (was !== 1) { engine.applySize(1); }
     await engine.seek(t); const b = await engine.comp.snapshot('image/png');
@@ -371,7 +396,7 @@ export async function createEditor(ctx, mode) {
 
   const api = {
     E, el, toolbar, left, right, previewArea, timeline, tlWrap, mediaHost, empty, renderMedia, renderInspector, fitPreview, overlayDraw, clipMenu, importMedia, editFrameInPhoto,
-    show() { seqCtx = sequenceContext(project); fitPreview(); timeline.render(); renderMedia(); renderInspector(); updateEmpty(); durEl.textContent = '/ ' + fmtTime(engine.duration(), seqCtx.seq.fps); engine.seek(seqCtx.seq.playhead || 0); },
+    show() { seqCtx = sequenceContext(project); fitPreview(); timeline.render(); renderMedia(); renderInspector(); updateEmpty(); showDur(); engine.seek(seqCtx.seq.playhead || 0); },
     hide() { engine.pause(); },
     undo() { const l = seqCtx.history.undo(); if (l) toast('Undid ' + l, { ms: 1200 }); },
     redo() { const l = seqCtx.history.redo(); if (l) toast('Redid ' + l, { ms: 1200 }); },

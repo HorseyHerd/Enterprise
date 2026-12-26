@@ -1,5 +1,8 @@
 // GPU compositor for Enterprise Video / Effects (WebGL2).
 // Each layer: place (transform) -> color grade -> effect passes -> composite (blend + transition).
+// Color between the passes is kept in 16-bit floating point where the graphics allow it (nearly all do), so grades,
+// curves and effects stacked on each other do not band; the finished frame is dithered down to 8 bits for the screen
+// and the video file. Without 16-bit support it all runs in 8 bits, as before.
 import { effectById } from './effects-lib.js';
 import { defaultAdjust } from '../../vision/adjust.js';
 import { hexToRgb } from '../../core/dom.js';
@@ -16,7 +19,22 @@ uniform sampler2D u_mask; uniform vec4 u_maskCell; uniform float u_hasMask; unif
 float rand(vec2 co) { return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453); }
 float maskAt(vec2 fuv) { if (u_hasMask < 0.5) return 1.0; vec3 s3 = u_srcFromFrame * vec3(fuv, 1.0); vec2 s = s3.xy / s3.z; if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 0.0; float m = texture(u_mask, u_maskCell.xy + s * u_maskCell.zw).a; return u_maskInv > 0.5 ? 1.0 - m : m; }
 `;
-const COPY_FS = HEAD + `uniform float u_alpha; void main() { vec2 uv = v_uv; vec4 c = texture(u_tex, uv); out_c = vec4(c.rgb, c.a * u_alpha); }`;
+// The finished frame to the 8-bit screen and file: with 16-bit color, a fixed pattern of noise a little smaller than one
+// 8-bit step (triangular, so it averages out exactly) turns banding in smooth gradients into invisible grain.
+const PRESENT_FS = HEAD + `uniform float u_dither;
+uint hsh(uvec2 p) { uint x = p.x * 0x8da6b343u ^ p.y * 0xd8163841u; x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+void main() {
+  vec4 c = texture(u_tex, v_uv);
+  if (u_dither > 0.5) { uint r = hsh(uvec2(gl_FragCoord.xy)); c.rgb += ((float(r & 0xffffu) + float(r >> 16u)) / 65535.0 - 1.0) / 255.0; }
+  out_c = vec4(c.rgb, 1.0);
+}`;
+// Every pass ends by clamping its color to 0-1 (8-bit buffers did that by themselves) and turning a NaN into 0, so
+// effects written for 8 bits behave the same in 16-bit buffers.
+const finishPass = (src) => !src.includes('out vec4 out_c;') ? src
+  : src.replace('out vec4 out_c;', 'vec4 out_c; layout(location = 0) out vec4 out_final;').replace(/void\s+main\s*\(\s*\)/, 'void main_()')
+    + '\nvoid main() { out_c = vec4(0.0); main_(); out_final = clamp(mix(out_c, vec4(0.0), isnan(out_c)), 0.0, 1.0); }';
+/** Largest frame kept in 16-bit buffers (8 bytes a pixel, four buffers): 4K on computers, 1080p on phones. */
+const FLOAT_MAX_PX = (typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 1920 * 1088 : 4096 * 2304);
 // Extra inputs for effects with several passes (keying): the pass number, the clean plate and the picture underneath.
 const FX_HEAD = `uniform int u_pass; uniform sampler2D u_plate; uniform float u_hasPlate; uniform vec2 u_plateScale; uniform sampler2D u_under; uniform float u_hasUnder;\n`;
 /*
@@ -164,6 +182,7 @@ export class Compositor {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true });
     if (!gl) throw new Error('This computer’s graphics do not support WebGL2, which Enterprise Video needs.');
     this.gl = gl; this.programs = new Map(); this.texCache = new WeakMap(); this.keyTex = new Map();
+    this.canFloat = !!gl.getExtension('EXT_color_buffer_float'); this.float = false; // 16-bit float color between passes
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]), gl.STATIC_DRAW);
     this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     this.blank = this.makeTex(1, 1, new Uint8Array([0, 0, 0, 0]));
@@ -173,7 +192,9 @@ export class Compositor {
     const gl = this.gl; this.w = Math.max(2, Math.round(w)); this.h = Math.max(2, Math.round(h)); this.vw = vw || this.w; this.vh = vh || this.h;
     this.canvas.width = this.w; this.canvas.height = this.h;
     for (const f of this.fbos || []) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); }
+    this.float = this.canFloat && this.w * this.h <= FLOAT_MAX_PX;
     this.fbos = [0, 1, 2, 3].map(() => this.makeFbo(this.w, this.h));
+    if (this.fbos.some((f) => f.float !== this.float)) { for (const f of this.fbos) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); } this.fbos = [0, 1, 2, 3].map(() => this.makeFbo(this.w, this.h)); }
     for (const l of this.plateLv || []) for (const f of [l.P, l.Q]) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); }
     this.plateLv = null;
   }
@@ -183,11 +204,25 @@ export class Compositor {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data || null); return t;
   }
-  makeFbo(w, h) { const gl = this.gl; const tex = this.makeTex(w, h); const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0); return { fb, tex }; }
+  /** A render target: 16-bit float when this.float (falling back to 8 bits for good if the graphics refuse it). */
+  makeFbo(w, h) {
+    const gl = this.gl; let tex;
+    if (this.float) {
+      tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    } else tex = this.makeTex(w, h);
+    const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (this.float && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { gl.deleteFramebuffer(fb); gl.deleteTexture(tex); this.float = this.canFloat = false; return this.makeFbo(w, h); }
+    return { fb, tex, float: this.float };
+  }
+  /** Bits of color between passes: 16 (floating point) or 8. */
+  get depth() { return this.float ? 16 : 8; }
   program(key, fsSrc) {
     if (this.programs.has(key)) return this.programs.get(key);
     const gl = this.gl; const mk = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('Shader error (' + key + '): ' + gl.getShaderInfoLog(s)); return s; };
-    const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, VS)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fsSrc)); gl.bindAttribLocation(p, 0, 'a_pos'); gl.linkProgram(p);
+    const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, VS)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, finishPass(fsSrc))); gl.bindAttribLocation(p, 0, 'a_pos'); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Link error: ' + gl.getProgramInfoLog(p));
     const info = { p, u: new Map() }; this.programs.set(key, info); return info;
   }
@@ -278,8 +313,8 @@ export class Compositor {
       this.set1('u_opacity', L.transform?.opacity ?? 1); this.seti('u_blend', BLEND[L.blend] || 0);
       this.drawTo(B, L1.tex); [A, B] = [B, A];
     }
-    // final copy to screen
-    this.use(this.program('copy', COPY_FS)); this.common(time); this.set1('u_alpha', 1); this.drawTo(null, A.tex);
+    // the finished frame to the screen (and the export), dithered to 8 bits when the passes ran in 16
+    this.use(this.program('present', PRESENT_FS)); this.common(time); this.set1('u_dither', this.float ? 1 : 0); this.drawTo(null, A.tex);
   }
   /** The clean plate for keying a layer (see PLATE_SEED_FS): { tex, sx, sy } (sx, sy: frame uv to plate uv). */
   buildPlate(src, keyHex, protect) { // protect: the AI-selected subject's mask placement, left out of the screen

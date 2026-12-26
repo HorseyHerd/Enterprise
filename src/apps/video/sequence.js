@@ -4,6 +4,7 @@ import { uid } from '../../core/dom.js';
 import { JsonHistory, restoreInto } from '../../core/history.js';
 import { easeOf, lerpValue } from './easing.js';
 import { bus } from '../../core/bus.js';
+import { footageRate } from './rates.js';
 
 export function newSequence() {
   return {
@@ -162,9 +163,23 @@ export async function probeMedia(project, asset) {
     const el = document.createElement(asset.type === 'audio' ? 'audio' : 'video'); el.preload = 'metadata'; el.src = url;
     await new Promise((r) => { el.onloadedmetadata = r; el.onerror = r; setTimeout(r, 8000); });
     const d = await realDuration(el);
-    return { w: el.videoWidth || 0, h: el.videoHeight || 0, duration: d, hasAudio: true };
+    const fps = asset.type === 'video' ? footageRate(await fileRate(project, asset)) : null;
+    return { w: el.videoWidth || 0, h: el.videoHeight || 0, duration: d, hasAudio: true, fps };
   })();
   probeCache.set(asset.id, p); return p;
+}
+/** A video file's own frame rate, from the timing of its frames in the file (nothing is decoded, so it works for any
+ * camera's codec). null when the file cannot be read. */
+async function fileRate(project, asset) {
+  try {
+    const M = await import('mediabunny'); const blob = await project.assets.blob(asset.id); if (!blob) return null;
+    const input = new M.Input({ source: new M.BlobSource(blob), formats: M.ALL_FORMATS });
+    try {
+      const v = await input.getPrimaryVideoTrack(); if (!v) return null;
+      if (v.computeFrameRateMetrics) { const m = await v.computeFrameRateMetrics({ targetPacketCount: 240 }); return m.bestGuessFrameRate || m.averageFrameRate || null; }
+      return (await v.computePacketStats(240)).averagePacketRate || null;
+    } finally { input.dispose?.(); }
+  } catch { return null; }
 }
 
 const thumbCache = new Map();

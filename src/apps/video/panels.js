@@ -1,17 +1,19 @@
 // Inspector sections shared by Enterprise Video and Enterprise Effects.
-import { h, clear, fmtTime, clamp } from '../../core/dom.js';
+import { h, clear, clamp } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, slider, select, toggle, segmented, colorInput, section, field, textArea, num, toast } from '../../core/ui.js';
 import { ADJ, PRESETS, presetParams, defaultAdjust } from '../../vision/adjust.js';
 import { TEXT_STYLES, TEXT_ANIMATORS } from './engine.js';
-import { evalProp, setKeyframe, removeKeyframe, hasKeyframes, DUCK, duckName } from './sequence.js';
+import { evalProp, setKeyframe, removeKeyframe, hasKeyframes, DUCK, duckName, probeMedia } from './sequence.js';
 import { evenOutLoudness } from './mixer.js';
+import { RATES, rateLabel, canDropFrame, dropFrame, seqTimecode, sameRate } from './rates.js';
+import { followVideo } from './sound-sync.js';
 
 const TYPE_ICON = { video: 'film', image: 'image', audio: 'music', text: 'type', color: 'square', particles: 'sparkles', adjustment: 'sliders-horizontal', shape: 'shapes' };
 
 export function inspectorHeader(E, c) {
   const name = c.name || (c.type === 'text' ? 'Text' : c.type);
-  return h('div.ed-insp-head', icon(TYPE_ICON[c.type] || 'film', 16), h('span.grow', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, name), h('span.small.muted', fmtTime(c.dur)), iconBtn('trash-2', 'Delete clip', () => E.deleteSelected(false), { size: 'sm' }));
+  return h('div.ed-insp-head', icon(TYPE_ICON[c.type] || 'film', 16), h('span.grow', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, name), h('span.small.muted', { title: 'Length (timecode)' }, seqTimecode(E.seq, c.dur)), iconBtn('trash-2', 'Delete clip', () => E.deleteSelected(false), { size: 'sm' }));
 }
 
 /** A slider bound to a clip property, with optional keyframe toggle (Effects). */
@@ -121,8 +123,35 @@ export function audioSection(E, c) {
   ], { open: c.type === 'audio' });
 }
 
+/** A video clip's own frame rate. When it differs from the project's, some frames repeat or are skipped; one click
+ * plays every frame instead (24 on 23.976: 99.9% speed; 120 on 24: slow motion at 20%). */
+export function clipRateNote(E, c) {
+  const a = c.type === 'video' && c.assetId ? E.ctx.project.assets.get(c.assetId) : null; if (!a) return null;
+  const box = h('div.ed-rate-note');
+  probeMedia(E.ctx.project, a).then((info) => {
+    const cf = info?.fps, pf = E.seq.fps || 30; if (!cf) return;
+    const every = pf / cf, sp = c.speed || 1;
+    if (sameRate(cf, pf)) return; // the usual case: nothing to say
+    if (Math.abs(sp / every - 1) < 1e-4) { box.append(h('div.small.muted', `Shot at ${rateLabel(cf)} fps; every frame plays at the project’s ${rateLabel(pf)} fps (${(every * 100).toFixed(every > 0.98 && every < 1.02 ? 1 : 0)}% speed).`)); return; }
+    const pct = (every * 100).toFixed(every > 0.98 && every < 1.02 ? 1 : 0);
+    box.append(h('div.small.muted', `Shot at ${rateLabel(cf)} fps; the project is ${rateLabel(pf)} fps, so ${cf > pf ? 'some frames are skipped' : 'some frames show twice'} at this speed.`),
+      button({ label: every < 0.75 ? `Slow motion: play every frame (${pct}% speed)` : `Play every frame (${pct}% speed)`, icon: 'film', size: 'sm', onClick: () => conformClip(E, c, every) }));
+  });
+  return box;
+}
+/** Plays every frame of video clip c, one per project frame (speed = project rate / clip rate), keeping the part of
+ * the file it shows; it stops short of the next clip on its track, and its synced sound follows. */
+export function conformClip(E, c, sp) {
+  E.edit('Play every frame', (sq) => {
+    const src = c.dur * (c.speed || 1); c.speed = Math.round(sp * 1e9) / 1e9; let dur = src / c.speed;
+    const next = sq.clips.filter((x) => x.track === c.track && x !== c && x.start >= c.start + 1e-6).sort((x, y) => x.start - y.start)[0];
+    if (next) dur = Math.min(dur, next.start - c.start);
+    c.dur = Math.max(0.05, dur); followVideo(sq, c);
+  });
+}
+
 export function speedSection(E, c) {
-  const set = (sp) => E.edit('Speed', () => { const src = c.dur * (c.speed || 1); c.speed = sp; c.dur = src / sp; });
+  const set = (sp) => E.edit('Speed', (sq) => { const src = c.dur * (c.speed || 1); c.speed = sp; c.dur = src / sp; followVideo(sq, c); });
   return section('Speed', [segmented({ options: [0.25, 0.5, 1, 1.5, 2, 4].map((v) => ({ value: String(v), label: v + '×' })), value: String(c.speed || 1), onChange: (v) => set(+v) })], { open: false });
 }
 
@@ -155,11 +184,15 @@ export function elementSection(E, c) {
 
 export function projectSettings(E) {
   const s = E.seq;
-  const sizes = [['1920x1080', 'Landscape HD 1920×1080'], ['3840x2160', 'Landscape 4K'], ['1280x720', 'Landscape 720p'], ['1080x1920', 'Vertical 9:16 (Shorts, Reels, TikTok)'], ['1080x1080', 'Square 1:1'], ['1080x1350', 'Portrait 4:5']];
+  const sizes = [['1920x1080', 'Landscape HD 1920×1080'], ['3840x2160', 'Landscape 4K (UHD) 3840×2160'], ['4096x2160', 'Cinema 4K (DCI) 4096×2160'], ['2048x1080', 'Cinema 2K (DCI) 2048×1080'], ['1280x720', 'Landscape 720p'], ['1080x1920', 'Vertical 9:16 (Shorts, Reels, TikTok)'], ['1080x1080', 'Square 1:1'], ['1080x1350', 'Portrait 4:5']];
   return h('div', h('div.ed-insp-head', icon('settings', 16), 'Project settings'),
     h('div.pad.stack',
       field('Size', select({ options: sizes.map(([v, l]) => ({ value: v, label: l })).concat(sizes.some(([v]) => v === `${s.w}x${s.h}`) ? [] : [{ value: `${s.w}x${s.h}`, label: `Custom ${s.w}×${s.h}` }]), value: `${s.w}x${s.h}`, onChange: (v) => { const [w, hh] = v.split('x').map(Number); E.edit('Project size', () => { s.w = w; s.h = hh; }); E.engine.applySize(); E.refresh(); } }), { inline: false }),
-      field('Frame rate', select({ options: [24, 25, 30, 50, 60].map((f) => ({ value: String(f), label: f + ' fps' })), value: String(s.fps), onChange: (v) => E.edit('Frame rate', () => { s.fps = +v; }) })),
+      field('Frame rate', select({ options: RATES.map((r) => ({ value: r.label, label: `${r.label} fps · ${r.hint}` })).concat(RATES.some((r) => r.label === rateLabel(s.fps)) ? [] : [{ value: rateLabel(s.fps), label: `${rateLabel(s.fps)} fps` }]),
+        value: rateLabel(s.fps), onChange: (v) => E.edit('Frame rate', () => { s.fps = RATES.find((r) => r.label === v)?.fps ?? s.fps; }) })),
+      canDropFrame(s.fps) ? field('Timecode', segmented({ options: [{ value: 'df', label: 'Drop-frame' }, { value: 'ndf', label: 'Non-drop' }], value: dropFrame(s) ? 'df' : 'ndf', onChange: (v) => E.edit('Timecode', () => { s.dropFrame = v === 'df'; }) }),
+        { hint: 'Drop-frame timecode skips frame numbers (never frames) so it keeps pace with the clock. Shown with ; before the frames.' }) : null,
       field('Background', colorInput({ value: s.background || '#000000', onInput: (v) => E.edit('Background', () => { s.background = v; }, { merge: true }) })),
+      h('div.small.muted', E.engine?.comp?.depth === 16 ? 'Color: worked in 16-bit floating point, so grades and effects do not band, then dithered for the 8-bit screen and video file.' : 'Color: worked in 8 bits (this device’s graphics cannot do 16-bit).'),
       h('div.small.muted', 'Select a clip on the timeline to edit it.')));
 }

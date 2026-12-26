@@ -3,7 +3,7 @@
 // adjustment clips. Curves and the color mixer use the same editors and math as Enterprise Photo.
 import { h, clamp } from '../../core/dom.js';
 import { slider, section, button, toast, iconBtn } from '../../core/ui.js';
-import { HSL_GLSL, MIXER_GLSL, buildLUT, defaultParams } from '../../vision/colorops.js';
+import { HSL_GLSL, MIXER_GLSL, curvesTableF, defaultParams } from '../../vision/colorops.js';
 import { adjEditor, ADJ_CSS } from '../photo/adjust-ui.js';
 import { injectCSS } from '../../core/dom.js';
 
@@ -34,8 +34,9 @@ uniform float hH[8]; uniform float hS[8]; uniform float hL[8];
 float sm(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
 ${HSL_GLSL}
 ${MIXER_GLSL}
+const float CURVE_N = 1024.0;
 vec3 curveAt(vec3 c) {
-  vec3 x = (clamp(c, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+  vec3 x = (clamp(c, 0.0, 1.0) * (CURVE_N - 1.0) + 0.5) / CURVE_N;
   return vec3(texture(u_curve, vec2(x.r, 0.5)).r, texture(u_curve, vec2(x.g, 0.5)).g, texture(u_curve, vec2(x.b, 0.5)).b);
 }
 vec3 proGrade(vec3 col) {
@@ -68,9 +69,9 @@ export function parseCube(text) {
   }
   if (!(size >= 2 && size <= 129)) throw new Error('No LUT_3D_SIZE in this file.');
   if (vals.length < size * size * size * 3) throw new Error(`The file has ${vals.length / 3} colors; a ${size}³ LUT needs ${size ** 3}.`);
-  const n = size ** 3; const data = new Uint8Array(n * 4);
-  for (let i = 0; i < n; i++) { for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.round(clamp((vals[i * 3 + c] - min[c]) / ((max[c] - min[c]) || 1), 0, 1) * 255); data[i * 4 + 3] = 255; }
-  return { size, data, title };
+  const n = size ** 3; const data = new Uint8Array(n * 4), fdata = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) { for (let c = 0; c < 3; c++) { const v = clamp((vals[i * 3 + c] - min[c]) / ((max[c] - min[c]) || 1), 0, 1); fdata[i * 4 + c] = v; data[i * 4 + c] = Math.round(v * 255); } data[i * 4 + 3] = 255; fdata[i * 4 + 3] = 1; }
+  return { size, data, fdata, title };
 }
 
 /* ---------- GPU state (textures cached per curve and per LUT file) ---------- */
@@ -82,7 +83,7 @@ export class ProGPU {
       const gl = this.comp.gl; t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(buildLUT({ kind: 'curves', params: curves }).buffer));
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 1024, 1, 0, gl.RGBA, gl.FLOAT, curvesTableF(curves, 1024)); // float: smooth in 16-bit color
       if (this.curves.size > 32) { for (const v of this.curves.values()) gl.deleteTexture(v); this.curves.clear(); }
       this.curves.set(key, t);
     }
@@ -100,7 +101,7 @@ export class ProGPU {
       this.pending.set(assetId, project.assets.blob(assetId).then((b) => b?.text()).then((txt) => {
         const cube = parseCube(txt || ''); const gl = this.comp.gl; const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_3D, t);
         for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
-        gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, cube.size, cube.size, cube.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, cube.data);
+        gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, cube.size, cube.size, cube.size, 0, gl.RGBA, gl.FLOAT, cube.fdata); // the file's full precision
         this.luts.set(assetId, { tex: t, size: cube.size });
       }).catch((e) => { console.warn('LUT', e); this.luts.set(assetId, { tex: null, size: 0 }); }).finally(() => this.pending.delete(assetId)));
     }

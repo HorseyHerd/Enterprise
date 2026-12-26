@@ -6,7 +6,7 @@ import { button, iconBtn, dropdown, contextMenu, tabs, textInput, toggle, select
 import { createEditor } from './editor.js';
 import { EFFECTS, EFFECT_CATEGORIES, EFFECT_PRESETS, AI_LOOKS, KEY_PRESETS, effectById, defaultParams } from './effects-lib.js';
 import { learn } from '../../core/learn.js';
-import { inspectorHeader, textSection, transformSection, propSlider, colorSection, elementSection } from './panels.js';
+import { inspectorHeader, textSection, transformSection, propSlider, colorSection, elementSection, clipRateNote, projectSettings } from './panels.js';
 import { autoColor } from './ai-video.js';
 import { trackCamera, stabilizeClip, pinToSurface, drawTrackPoints, cameraSection } from './camera.js';
 import { exportDialog } from './export.js';
@@ -298,8 +298,9 @@ export default async function create(ctx) {
   /* ---------- Inspector: effect stack with keyframes ---------- */
   E.renderInspector = (host) => {
     const c = E.primary();
-    if (!c) { host.append(h('div.ed-insp-head', icon('wand-sparkles', 16), 'Effects'), h('div.ed-insp-empty', 'Select a clip on the timeline, then click an effect on the left to add it.', h('br'), h('br'), 'Use AI Select to track a person for AI effects like background blur.')); return; }
+    if (!c) { host.append(h('div.ed-insp-head', icon('wand-sparkles', 16), 'Effects'), h('div.ed-insp-empty', 'Select a clip on the timeline, then click an effect on the left to add it.', h('br'), h('br'), 'Use AI Select to track a person for AI effects like background blur.'), projectSettings(E)); return; }
     host.append(inspectorHeader(E, c));
+    const rn = clipRateNote(E, c); if (rn) host.append(rn);
     if (graphOn) graph.render();
     const ss = syncSection(E, c); if (ss) host.append(ss);
     if (c.type === 'audio') {

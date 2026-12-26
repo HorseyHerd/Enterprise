@@ -91,7 +91,7 @@ const save = (r, name) => { if (PICS && r.pic) fs.writeFileSync(path.join(PICS, 
   // the preview views
   const views = await E(() => {
     const s = window.__s.home; const tones = (v) => { const out = window.KB.keyShot(s, [{ id: 'chromakey', params: { key: s.key, view: v } }]); const K = out.K, W = out.Wt; let gray = true, opaque = true, greenish = 0; const set = new Set();
-      for (let i = 0; i < K.length; i += 4) { if (Math.abs(K[i] - K[i + 1]) > 2 || Math.abs(K[i + 1] - K[i + 2]) > 10) gray = false; if (Math.abs(K[i] - W[i]) > 2) opaque = false; if (K[i + 1] > K[i] + 20 && K[i + 1] > K[i + 2] + 20) greenish++; set.add(K[i] >> 3); }
+      for (let i = 0; i < K.length; i += 4) { if (Math.abs(K[i] - K[i + 1]) > 2 || Math.abs(K[i + 1] - K[i + 2]) > 10) gray = false; if (Math.abs(K[i] - W[i]) > 2) opaque = false; if (K[i + 1] > K[i] + 20 && K[i + 1] > K[i + 2] + 20) greenish++; set.add(Math.round(K[i] / 8)); } // nearest step of 8: the output's dither (±1 level) stays in its tone
       return { gray, opaque, tones: set.size, greenish: greenish / (K.length / 4) }; };
     return { matte: tones(1), status: tones(2), screen: tones(3) };
   });

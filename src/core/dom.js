@@ -67,15 +67,14 @@ export function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-/** 75.5 -> "1:15.50" ; with fps -> "1:15:12" frames */
+/** 75.5 -> "1:15.50" ; with fps -> "1:15:12", timecode: frames counted at the whole-number rate (23.976 counts 0-23
+ * and its timecode seconds are 1.001 real ones), so it agrees with video timecode at film and TV rates. */
 export function fmtTime(sec, fps) {
   if (!isFinite(sec)) sec = 0;
   const neg = sec < 0; sec = Math.abs(sec);
+  if (fps) { const base = Math.round(fps), n = Math.floor(sec * fps + 1e-6), s = Math.floor(n / base); return (neg ? '-' : '') + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + ':' + String(n % base).padStart(2, '0'); }
   const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
-  let tail;
-  if (fps) tail = ':' + String(Math.floor((sec % 1) * fps + 1e-6)).padStart(2, '0');
-  else tail = '.' + String(Math.floor((sec % 1) * 100)).padStart(2, '0');
-  return (neg ? '-' : '') + m + ':' + String(s).padStart(2, '0') + tail;
+  return (neg ? '-' : '') + m + ':' + String(s).padStart(2, '0') + '.' + String(Math.floor((sec % 1) * 100)).padStart(2, '0');
 }
 export function fmtBytes(n) {
   if (!n) return '0 B';

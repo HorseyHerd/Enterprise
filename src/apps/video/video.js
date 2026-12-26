@@ -5,7 +5,8 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, dropdown, tabs, emptyState, toast, ask, sep, modal, textArea, segmented, field } from '../../core/ui.js';
 import { createEditor } from './editor.js';
 import { TEXT_STYLES } from './engine.js';
-import { inspectorHeader, textSection, transformSection, cropSection, colorSection, audioSection, speedSection, transitionSection, elementSection, projectSettings } from './panels.js';
+import { RATES, rateLabel, canDropFrame, dropFrame } from './rates.js';
+import { inspectorHeader, textSection, transformSection, cropSection, colorSection, audioSection, speedSection, transitionSection, elementSection, projectSettings, clipRateNote } from './panels.js';
 import { detectScenes, removeSilences, markBeats, autoColor, autoCaptions, smartReframe } from './ai-video.js';
 import { stabilizeSection, stabilizeClip, cameraSection } from './camera.js';
 import { exportDialog } from './export.js';
@@ -90,6 +91,7 @@ export default async function create(ctx) {
     const grp = linkGroup(E.seq, E.primary()); // a video clip and its synced sound, picked together, show as the one clicked
     if (sel.length > 1 && !sel.every((c) => grp.includes(c))) { const snd = sel.filter((c) => c.type === 'video' || c.type === 'audio'); host.append(h('div.ed-insp-head', icon('layers', 16), `${sel.length} clips selected`), h('div.pad.stack', snd.length > 1 ? button({ label: 'Even out loudness', icon: 'circle-gauge', onClick: () => evenOutLoudness(E, snd) }) : null, snd.length > 1 ? h('div.small.muted', 'Sets each clip’s volume so they all sound about as loud.') : null, button({ label: 'Delete clips', icon: 'trash-2', onClick: () => E.deleteSelected() }))); return; }
     const c = sel.length > 1 ? E.primary() : sel[0]; host.append(inspectorHeader(E, c));
+    const rn = clipRateNote(E, c); if (rn) host.append(rn);
     const secs = [];
     if (c.type === 'text') secs.push(textSection(E, c));
     const el = elementSection(E, c); if (el) secs.push(el);
@@ -225,10 +227,15 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for help with your edit…',
     aiSuggestions: ['Add a title that says “Summer Trip” at the start', 'Make every clip a bit warmer', 'How do I add captions?', 'Give me ideas for an intro'],
-    aiGuide: 'You can change the timeline with tools: add titles, set colors, add transitions, split clips, and line up sound from a separate recorder with sync_sound. Times are in seconds.',
-    getContext: () => { const s = E.seq; return `Timeline ${s.w}x${s.h} @${s.fps}fps, length ${fmtTime(E.engine.duration())}, playhead ${fmtTime(E.engine.time)}. Clips: ${s.clips.slice(0, 40).map((c) => `[${c.id}] ${c.type} "${c.name || c.text?.content?.slice(0, 30) || ''}" ${c.start.toFixed(1)}-${(c.start + c.dur).toFixed(1)}s`).join('; ')}. Selected: ${(s.selection || []).join(', ') || 'none'}. Tracks: ${s.tracks.map((t) => `[${t.id}] ${t.name}${t.volume != null && t.volume !== 1 ? ` ${(20 * Math.log10(Math.max(1e-4, t.volume))).toFixed(1)} dB` : ''}${t.pan ? ` pan ${t.pan.toFixed(2)}` : ''}${t.muted ? ' muted' : ''}${t.solo ? ' solo' : ''}`).join('; ')}.${s.master?.volume != null && s.master.volume !== 1 ? ` Master ${(20 * Math.log10(Math.max(1e-4, s.master.volume))).toFixed(1)} dB.` : ''}`; },
+    aiGuide: 'You can change the timeline with tools: add titles, set colors, add transitions, split clips, set the frame rate (set_frame_rate; film is usually 23.976 or 24), and line up sound from a separate recorder with sync_sound. Times are in seconds.',
+    getContext: () => { const s = E.seq; return `Timeline ${s.w}x${s.h} @${rateLabel(s.fps)}fps, length ${fmtTime(E.engine.duration())}, playhead ${fmtTime(E.engine.time)}. Clips: ${s.clips.slice(0, 40).map((c) => `[${c.id}] ${c.type} "${c.name || c.text?.content?.slice(0, 30) || ''}" ${c.start.toFixed(1)}-${(c.start + c.dur).toFixed(1)}s`).join('; ')}. Selected: ${(s.selection || []).join(', ') || 'none'}. Tracks: ${s.tracks.map((t) => `[${t.id}] ${t.name}${t.volume != null && t.volume !== 1 ? ` ${(20 * Math.log10(Math.max(1e-4, t.volume))).toFixed(1)} dB` : ''}${t.pan ? ` pan ${t.pan.toFixed(2)}` : ''}${t.muted ? ' muted' : ''}${t.solo ? ' solo' : ''}`).join('; ')}.${s.master?.volume != null && s.master.volume !== 1 ? ` Master ${(20 * Math.log10(Math.max(1e-4, s.master.volume))).toFixed(1)} dB.` : ''}`; },
     aiTools: () => [
       { ...syncAiTool(E), mutates: true },
+      tool_('set_frame_rate', 'Set the frame rate', 'Set the project frame rate in frames per second: 23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94 or 60 (film is usually 23.976 or 24; TV 25 or 29.97). drop_frame chooses drop-frame timecode at 29.97 and 59.94.', { fps: { type: 'number' }, drop_frame: { type: 'boolean' } }, async (a) => {
+        const r = RATES.find((x) => Math.abs(x.fps - Number(a.fps)) < 0.002); if (!r) return { error: 'Use one of ' + RATES.map((x) => x.label).join(', ') };
+        E.edit('AI frame rate', (s) => { s.fps = r.fps; if (a.drop_frame != null && canDropFrame(r.fps)) s.dropFrame = !!a.drop_frame; });
+        return { ok: true, fps: r.label, timecode: dropFrame(E.seq) ? 'drop-frame' : 'non-drop' };
+      }, ['fps']),
       tool_('add_title', 'Add a title', 'Add a text clip. style: ' + TEXT_STYLES.map((s) => s.id).join(', ') + '. start/duration in seconds.', { text: { type: 'string' }, style: { type: 'string' }, start: { type: 'number' }, duration: { type: 'number' } }, async (a) => { if (a.start != null) await E.engine.seek(a.start); const c = E.addText(a.style || 'title', { content: a.text, dur: a.duration || 4, focus: false }); return { ok: true, id: c.id }; }, ['text']),
       tool_('set_clip_color', 'Change clip color', 'Set color-grade values on a clip (exposure -3..3; others -100..100). Use clip ids from the context, or "all".', { clip: { type: 'string' }, values: { type: 'object' } }, async (a) => { const targets = a.clip === 'all' ? E.seq.clips.filter((c) => c.type === 'video' || c.type === 'image') : E.seq.clips.filter((c) => c.id === a.clip); E.edit('AI color', () => { for (const c of targets) c.color = { ...(c.color || {}), ...a.values }; }); return { ok: true, changed: targets.length }; }, ['clip', 'values']),
       tool_('add_transition', 'Add a transition', 'Set the start transition of a clip. type: fade, dissolve, dip, wipe-right, slide-left, zoom, circle, pixel.', { clip: { type: 'string' }, type: { type: 'string' }, duration: { type: 'number' } }, async (a) => { const c = E.seq.clips.find((x) => x.id === a.clip); if (!c) return { error: 'No such clip' }; E.edit('AI transition', () => { c.transitionIn = { type: a.type, dur: a.duration || 0.6 }; }); return { ok: true }; }, ['clip', 'type']),

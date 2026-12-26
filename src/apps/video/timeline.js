@@ -1,7 +1,8 @@
 // Timeline UI shared by Enterprise Video and Enterprise Effects.
-import { h, clear, fmtTime, clamp, drag as dragHelper, uid } from '../../core/dom.js';
+import { h, clear, clamp, drag as dragHelper, uid } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { iconBtn, contextMenu } from '../../core/ui.js';
+import { seqTimecode } from './rates.js';
 import { clipEnd, trackClips, videoThumbs, waveform, makeClip, findGap, probeMedia, splitClip, linkGroup, evalProp, setKeyframe, removeKeyframe, rippleRemoveRange } from './sequence.js';
 
 const HEAD_W = 158;
@@ -156,6 +157,9 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
     const orig = new Map(ids.map((id) => { const x = s.clips.find((cc) => cc.id === id); return [id, snapshot(x)]; }));
     // a plain trim also trims linked clips whose edge lines up with this one (within a frame), e.g. synced sound
     const edgeOf = (x) => (handle === 'l' ? x.start : clipEnd(x));
+    // a slip moves linked clips' sources the same way, so a synced pair stays in sync (Alt: just this clip)
+    const slips = op === 'slip' && !ev.altKey ? linkGroup(s, c).slice(1).map((x) => [x, { in: x.in || 0, cam: x.sync?.cam ? [...x.sync.cam] : null }]) : [];
+    const slip0 = { in: c.in || 0, cam: c.sync?.cam ? [...c.sync.cam] : null };
     const partners = op === 'trim' && !ev.altKey ? linkGroup(s, c).slice(1).filter((x) => Math.abs(edgeOf(x) - edgeOf(c)) <= 1 / (s.fps || 30) + 1e-6).map((x) => (srcLen(x), [x, snapshot(x)])) : [];
     const sameGroup = ids.length > 1 && ids.every((id) => linkGroup(s, c).some((x) => x.id === id));
     const later = op === 'ripple' ? trackClips(s, c.track).filter((x) => x !== c && x.start >= clipEnd(c) - 0.001).map((x) => [x, x.start]) : [];
@@ -170,21 +174,27 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
       if (op === 'ripple' && handle === 'r') {
         const nd = clamp(snap(oc.start + oc.dur + dt, pts) - oc.start, 0.1, (srcLen(c) - oc.in) / sp); const d = nd - oc.dur;
         c.dur = nd; for (const [x, st] of later) x.start = st + d;
-        showTip(`Ripple ${d >= 0 ? '+' : '−'}${fmtTime(Math.abs(d), seq().fps)}`, mev.clientX, mev.clientY);
+        showTip(`Ripple ${d >= 0 ? '+' : '−'}${seqTimecode(seq(), Math.abs(d))}`, mev.clientX, mev.clientY);
       } else if (op === 'ripple') { // head: the clip keeps its place, its start in the file moves, later clips follow
         const d = clamp(dt, -oc.in / sp, oc.dur - 0.1);
         c.in = oc.in + d * sp; c.dur = oc.dur - d; c.start = oc.start; for (const [x, st] of later) x.start = st - d;
-        showTip(`Ripple ${d <= 0 ? '+' : '−'}${fmtTime(Math.abs(d), seq().fps)}`, mev.clientX, mev.clientY);
+        showTip(`Ripple ${d <= 0 ? '+' : '−'}${seqTimecode(seq(), Math.abs(d))}`, mev.clientX, mev.clientY);
       } else if (op === 'roll') {
         const left = handle === 'r' ? c : nb.prev, right = handle === 'r' ? nb.next : c; const ol = handle === 'r' ? oc : op_, or = handle === 'r' ? on : oc;
         const cut = ol.start + ol.dur; const rs = right.speed || 1, ls = left.speed || 1;
         const lo = Math.max(0.1 - ol.dur, -or.in / rs), hi = Math.min(or.dur - 0.1, (srcLen(left) - ol.in) / ls - ol.dur);
         const d = clamp(snap(cut + dt, pts) - cut, lo, Math.max(lo, hi));
         left.dur = ol.dur + d; right.start = or.start + d; right.in = or.in + d * rs; right.dur = or.dur - d;
-        showTip(`Roll ${d >= 0 ? '+' : '−'}${fmtTime(Math.abs(d), seq().fps)}`, mev.clientX, mev.clientY);
+        showTip(`Roll ${d >= 0 ? '+' : '−'}${seqTimecode(seq(), Math.abs(d))}`, mev.clientX, mev.clientY);
       } else if (op === 'slip') {
         c.in = clamp(oc.in - dt * sp, 0, Math.max(0, srcLen(c) - oc.dur * sp));
-        showTip(`Starts at ${fmtTime(c.in, seq().fps)} in the file`, mev.clientX, mev.clientY);
+        const d = c.in - oc.in;
+        for (const [x, ox] of slips) x.in = Math.max(0, ox.in + d * ((x.speed || 1) / sp));
+        for (const [x, ox] of [[c, slip0], ...slips]) {
+          if (!ox.cam) continue; const v = s.clips.find((y) => y.id === x.sync.clip), o = v === c ? slip0 : slips.find(([y]) => y === v)?.[1];
+          if (v && o) x.sync = { ...x.sync, cam: [ox.cam[0] + (v.in - o.in), ox.cam[1] + (v.in - o.in)] };
+        }
+        showTip(`Starts at ${seqTimecode(seq(), c.in)} in the file`, mev.clientX, mev.clientY);
       } else if (op === 'slide') {
         const list = trackClips(s, c.track); const before = list.filter((x) => x !== c && x !== nb.prev && clipEnd(x) <= oc.start + 0.05), after = list.filter((x) => x !== c && x !== nb.next && x.start >= oc.start + oc.dur - 0.05);
         let lo = nb.prev ? Math.max(0.1 - op_.dur, -oc.start) : -(oc.start - Math.max(0, ...before.map(clipEnd)));
@@ -195,7 +205,7 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
         d = clamp(d, lo, Math.max(lo, hi));
         c.start = oc.start + d; if (nb.prev) nb.prev.dur = op_.dur + d;
         if (nb.next) { const ns = nb.next.speed || 1; nb.next.start = on.start + d; nb.next.in = on.in + d * ns; nb.next.dur = on.dur - d; }
-        showTip(`Slide ${d >= 0 ? '+' : '−'}${fmtTime(Math.abs(d), seq().fps)}`, mev.clientX, mev.clientY);
+        showTip(`Slide ${d >= 0 ? '+' : '−'}${seqTimecode(seq(), Math.abs(d))}`, mev.clientX, mev.clientY);
       } else if (handle === 'l') {
         const o = orig.get(c.id); let ns = snap(o.start + dt, pts); ns = clamp(ns, Math.max(0, o.start - o.in / (c.speed || 1)), o.start + o.dur - 0.1);
         c.in = o.in + (ns - o.start) * (c.speed || 1); c.dur = o.dur - (ns - o.start); c.start = ns;
@@ -318,13 +328,18 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
     ruler.width = w * dpr; ruler.height = hgt * dpr; ruler.style.width = w + 'px'; ruler.style.height = hgt + 'px';
     const x = ruler.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, hgt);
     const css = getComputedStyle(el); x.fillStyle = css.getPropertyValue('--text-3') || '#888'; x.strokeStyle = css.getPropertyValue('--line-2') || '#444';
-    const left = scroll.scrollLeft; const steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]; const major = steps.find((s) => s * pps >= 80) || 600; const minor = major / 5;
+    // Ticks fall on frames and read in timecode, so they agree with the playhead at any frame rate (at 23.976 a
+    // timecode second is 1.001 real seconds).
+    const left = scroll.scrollLeft, fps = seq().fps || 30, base = Math.round(fps);
+    const cands = [1, 2, 5, 10, Math.round(base / 2), base, 2 * base, 5 * base, 10 * base, 15 * base, 30 * base, 60 * base, 120 * base, 300 * base, 600 * base];
+    const major = cands.find((f) => (f / fps) * pps >= 80) || 1200 * base;
+    const minor = [5, 4, 3, 2].map((d) => major / d).find((m) => Number.isInteger(m)) || 1, per = Math.round(major / minor);
     x.font = '10.5px Inter, sans-serif';
-    const t0 = Math.floor(tOf(left + HEAD_W) / minor) * minor;
-    for (let t = t0; xOf(t) - left < w + HEAD_W; t += minor) {
-      const px = xOf(t) - left - HEAD_W; if (px < 0) continue; const isMajor = Math.abs(t / major - Math.round(t / major)) < 1e-6;
+    for (let k = Math.max(0, Math.floor((tOf(left + HEAD_W) * fps) / minor)); ; k++) {
+      const t = (k * minor) / fps, px = xOf(t) - left - HEAD_W; if (px >= w) break; if (px < 0) continue;
+      const isMajor = k % per === 0;
       x.beginPath(); x.moveTo(px + 0.5, isMajor ? 10 : 18); x.lineTo(px + 0.5, hgt); x.stroke();
-      if (isMajor) x.fillText(fmtTime(t).replace(/\.\d+$/, major < 1 ? fmtTime(t).match(/\.\d+$/)?.[0] || '' : ''), px + 4, 10);
+      if (isMajor) { const tc = seqTimecode(seq(), t); x.fillText(major % base === 0 ? tc.replace(/[:;]\d+$/, '') : tc, px + 4, 10); }
     }
     for (const m of seq().markers || []) { const px = xOf(m.t) - left - HEAD_W; x.fillStyle = '#f7b93e'; x.beginPath(); x.moveTo(px - 5, 0); x.lineTo(px + 5, 0); x.lineTo(px, 8); x.fill(); }
     // In and Out points: a band with brackets
@@ -339,7 +354,7 @@ export function createTimeline({ seqCtx, engine, project, mode = 'video', onSele
     if (ip != null && op != null) { rangeEl.style.left = xOf(ip) + 'px'; rangeEl.style.width = (op - ip) * pps + 'px'; }
   }
   function setTime(t, autoscroll = true) {
-    playhead.style.transform = `translateX(${xOf(t)}px)`; timeLabel.textContent = fmtTime(t, seq().fps);
+    playhead.style.transform = `translateX(${xOf(t)}px)`; timeLabel.textContent = seqTimecode(seq(), t);
     if (autoscroll) { const x = xOf(t); if (x > scroll.scrollLeft + scroll.clientWidth - 40) scroll.scrollLeft = x - HEAD_W - 40; else if (x < scroll.scrollLeft + HEAD_W) scroll.scrollLeft = Math.max(0, x - HEAD_W - 40); }
   }
   const seekAt = (clientX) => { const r = scroll.getBoundingClientRect(); const t = tOf(clientX - r.left + scroll.scrollLeft); engine.seek(Math.min(t, engine.duration() || t), { exact: false }); };

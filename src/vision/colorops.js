@@ -72,11 +72,11 @@ export const CURVE_PRESETS = [
 
 /* ---------- Lookup tables ---------- */
 /** 256-entry table through the points (monotone cubic, so the curve never overshoots). Points are [x, y] in 0..255. */
-export function curveLUT(points) {
+/** The monotone cubic through tone-curve points (0-255): { xs, ys, m } (tangents), or null for fewer than two points. */
+function curveSpline(points) {
   const p = [...(points || [])].map(([x, y]) => [Math.max(0, Math.min(255, x)), Math.max(0, Math.min(255, y))]).sort((a, b) => a[0] - b[0])
     .filter((q, i, arr) => i === 0 || q[0] > arr[i - 1][0]);
-  const lut = new Uint8ClampedArray(256);
-  if (p.length < 2) { for (let i = 0; i < 256; i++) lut[i] = p.length ? p[0][1] : i; return lut; }
+  if (p.length < 2) return { p, xs: null };
   const n = p.length, xs = p.map((q) => q[0]), ys = p.map((q) => q[1]); const d = [], m = new Array(n);
   for (let i = 0; i < n - 1; i++) d[i] = (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]);
   m[0] = d[0]; m[n - 1] = d[n - 2];
@@ -86,14 +86,37 @@ export function curveLUT(points) {
     const a = m[i] / d[i], b = m[i + 1] / d[i]; const s = a * a + b * b;
     if (s > 9) { const t = 3 / Math.sqrt(s); m[i] = t * a * d[i]; m[i + 1] = t * b * d[i]; }
   }
-  let k = 0;
+  return { p, xs, ys, m, n };
+}
+const hermite = (S, k, x) => { const { xs, ys, m } = S, hh = xs[k + 1] - xs[k], t = (x - xs[k]) / hh, t2 = t * t, t3 = t2 * t; return (2 * t3 - 3 * t2 + 1) * ys[k] + (t3 - 2 * t2 + t) * hh * m[k] + (-2 * t3 + 3 * t2) * ys[k + 1] + (t3 - t2) * hh * m[k + 1]; };
+export function curveLUT(points) {
+  const S = curveSpline(points), lut = new Uint8ClampedArray(256);
+  if (!S.xs) { for (let i = 0; i < 256; i++) lut[i] = S.p.length ? S.p[0][1] : i; return lut; }
+  const { xs, ys, n } = S; let k = 0;
   for (let x = 0; x < 256; x++) {
     if (x <= xs[0]) { lut[x] = ys[0]; continue; } if (x >= xs[n - 1]) { lut[x] = ys[n - 1]; continue; }
     while (k < n - 2 && x > xs[k + 1]) k++;
-    const hh = xs[k + 1] - xs[k], t = (x - xs[k]) / hh, t2 = t * t, t3 = t2 * t;
-    lut[x] = Math.round((2 * t3 - 3 * t2 + 1) * ys[k] + (t3 - 2 * t2 + t) * hh * m[k] + (-2 * t3 + 3 * t2) * ys[k + 1] + (t3 - t2) * hh * m[k + 1]);
+    lut[x] = Math.round(hermite(S, k, x));
   }
   return lut;
+}
+/** The same curve as a function on 0-255 without rounding (for 16-bit work). */
+export function curveFn(points) {
+  const S = curveSpline(points);
+  if (!S.xs) { const y0 = S.p.length ? S.p[0][1] : null; return (x) => (y0 == null ? x : y0); }
+  const { xs, ys, n } = S;
+  return (x) => {
+    if (x <= xs[0]) return ys[0]; if (x >= xs[n - 1]) return ys[n - 1];
+    let lo = 0, hi = n - 1; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (xs[mid] <= x) lo = mid; else hi = mid; }
+    return hermite(S, lo, x);
+  };
+}
+/** Curves (master, then each channel) as a float table for the GPU: n RGBA entries in 0-1, so a steep curve stays
+ * smooth in 16-bit color instead of stepping at 256 levels. */
+export function curvesTableF(p = {}, n = 1024) {
+  const m = curveFn(p.rgb), ch = [curveFn(p.r), curveFn(p.g), curveFn(p.b)], out = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) { const y = m((i / (n - 1)) * 255); for (let c = 0; c < 3; c++) out[i * 4 + c] = Math.max(0, Math.min(255, ch[c](y))) / 255; out[i * 4 + 3] = 1; }
+  return out;
 }
 export function levelsLUT(l = flatLevels()) {
   const lut = new Uint8ClampedArray(256); const inB = l.inB ?? 0, inW = Math.max(inB + 1, l.inW ?? 255), g = Math.max(0.05, l.gamma ?? 1);

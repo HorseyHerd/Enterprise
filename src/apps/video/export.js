@@ -3,6 +3,7 @@
 import { h, fmtTime, fmtBytes } from '../../core/dom.js';
 import { modal, segmented, field, toast, select, progress } from '../../core/ui.js';
 import { fastExportAvailable, pickCodecs, renderVideo, renderAudio, CODEC_NAMES } from './render.js';
+import { RATES, rateLabel, sameRate } from './rates.js';
 
 const even = (v) => Math.max(2, Math.round(v / 2) * 2);
 /** Output sizes for this project, by the length of its short side (never more than 8K). */
@@ -39,7 +40,7 @@ export async function exportDialog(E) {
     for (const el of videoOnly) el.style.display = sound() ? 'none' : '';
     info.textContent = sound()
       ? `${fmtTime(d)} of sound · about ${fmtBytes(st.format === 'wav' ? d * 48000 * 4 : d * 32000)}`
-      : `${w} × ${hh} · ${st.fps} fps · ${fmtTime(d)} · about ${fmtBytes(((br + 192000) / 8) * d)}`;
+      : `${w} × ${hh} · ${rateLabel(st.fps)} fps · ${fmtTime(d)} · about ${fmtBytes(((br + 192000) / 8) * d)}`;
     if (!fast || sound()) { codecLine.textContent = !fast && !sound() ? 'This computer records the preview as it plays, so exporting takes as long as the video.' : ''; return; }
     const id = ++check; const c = await pickCodecs(st.format, { width: w, height: hh, bitrate: br }).catch(() => ({}));
     if (id !== check) return;
@@ -47,10 +48,12 @@ export async function exportDialog(E) {
       : `This computer cannot make ${st.format.toUpperCase()} files at this size. Try ${st.format === 'mp4' ? 'WebM' : 'MP4'} or a smaller size, or it will record the preview in real time.`;
   };
   const sizeSel = select({ options: sizes, value: st.size, onChange: (v) => { st.size = v; upd(); } });
-  const fpsOpts = [...new Set([seq.fps, 24, 25, 30, 50, 60])].sort((a, b) => a - b).map((f) => ({ value: String(f), label: f === seq.fps ? `${f} fps (project)` : `${f} fps` }));
+  // The project's own rate first; film and TV rates (23.976, 29.97, 59.94…) are written with exact frame timing.
+  const fpsOpts = [seq.fps, ...RATES.map((r) => r.fps).filter((f) => !sameRate(f, seq.fps))].map((f) => ({ value: rateLabel(f), label: sameRate(f, seq.fps) ? `${rateLabel(f)} fps (project)` : `${rateLabel(f)} fps` }));
+  const rateOf = (label) => (sameRate(+label, seq.fps) || label === rateLabel(seq.fps) ? seq.fps : RATES.find((r) => r.label === label)?.fps ?? +label);
   const videoOnly = [
     field('Size', sizeSel),
-    field('Frame rate', select({ options: fpsOpts, value: String(st.fps), onChange: (v) => { st.fps = +v; upd(); } })),
+    field('Frame rate', select({ options: fpsOpts, value: rateLabel(st.fps), onChange: (v) => { st.fps = rateOf(v); upd(); } })),
     field('Quality', select({ options: QUALITIES, value: st.quality, onChange: (v) => { st.quality = v; upd(); } })),
   ];
   const fmts = [{ value: 'mp4', label: 'MP4' }, { value: 'webm', label: 'WebM' }, { value: 'wav', label: 'Sound (WAV)' }];

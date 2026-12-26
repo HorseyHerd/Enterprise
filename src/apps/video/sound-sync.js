@@ -109,6 +109,14 @@ function sectionOf(v, a) {
   const from = Math.max(v.start, T(cam[0])), to = Math.min(clipEnd(v), T(cam[1]));
   return to > from + 0.05 ? { from, to } : { from: v.start, to: clipEnd(v) };
 }
+/** Puts the sound synced to video clip v back under it after v changed speed (call inside the same edit). */
+export function followVideo(s, v) {
+  for (const a of s.clips) {
+    if (a.type !== 'audio' || a.sync?.clip !== v.id) continue;
+    const sec = sectionOf(v, a), p = placement(v, a.sync, a.sync.rec, sec.from, sec.to);
+    if (p) Object.assign(a, p);
+  }
+}
 /** The audio clip synced to video clip v (linked to it), if any. */
 export function syncedSound(s, v) { return s.clips.find((c) => c.type === 'audio' && c.sync?.clip === v.id && (!v.link || c.link === v.link)) || null; }
 

@@ -18,13 +18,17 @@ export const EDITOR_CSS = `
 .ed-transport > * { flex-shrink: 0; }
 /* Narrow previews (phones, tablets with panels open): the length and the scopes button go first, so the time never
    runs into the buttons next to it; anything that still doesn't fit scrolls sideways. */
-@container ed-transport (max-width: 560px) { .ed-dur { display: none; } .ed-timebox { margin-left: 4px; } .ed-transport .ed-scopes-btn { display: none; } }
+@container ed-transport (max-width: 560px) { .ed-dur, .ed-tc-h.zero { display: none; } .ed-timebox { margin-left: 4px; } .ed-transport .ed-scopes-btn { display: none; } }
 @container ed-transport (max-width: 440px) { .ed-transport .ed-skip { display: none; } .ed-transport .ed-quality { width: 114px; } .ed-transport .ed-timebox { margin-left: 2px; } }
 @media (max-width: 760px) { .ed-transport { gap: 1px; padding-left: 6px; padding-right: 6px; } }
 .ed-play { width: 36px !important; height: 32px; border-radius: 8px; }
 .ed-timebox { display: flex; align-items: baseline; gap: 6px; margin-left: 10px; font-family: var(--mono); flex: none; white-space: nowrap; }
-.ed-time { font-size: 14px; font-weight: 600; color: var(--text); }
-.ed-dur { font-size: 12px; color: var(--text-3); }
+.ed-time { font-size: 14px; font-weight: 600; color: var(--text); cursor: text; border-radius: 4px; padding: 1px 3px; margin: -1px -3px; font-variant-numeric: tabular-nums; }
+.ed-time:hover { background: var(--bg-3); }
+.ed-time-input { width: 12ch; font: inherit; color: inherit; background: var(--bg-1); border: 1px solid var(--accent); border-radius: 4px; padding: 0 3px; outline: none; }
+.ed-dur { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.ed-rate-note { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.ed-rate-note:empty { display: none; }
 .ed-quality { width: 140px; height: 28px; font-size: 12px; }
 .ed-timeline { height: 260px; flex: none; border-top: 1px solid var(--line); min-height: 140px; }
 /* Short screens (phones held sideways): the timeline gives the preview more of the height. */

@@ -1,6 +1,7 @@
 // The keyframe graph editor for Enterprise Effects: every animated value of the selected clip as a curve you can
 // shape (drag keyframes, pull bezier handles, pick an ease), plus a simpler "Keyframes" view with one row per value.
-import { h, clear, clamp, fmtTime, isTyping } from '../../core/dom.js';
+import { h, clear, clamp, isTyping } from '../../core/dom.js';
+import { seqTimecode } from './rates.js';
 import { icon } from '../../core/icons.js';
 import { iconBtn, segmented, toast } from '../../core/ui.js';
 import { evalProp, setKeyframe } from './sequence.js';
@@ -89,7 +90,7 @@ export function createGraphEditor(E, { onClose } = {}) {
     x.fillStyle = 'rgba(255,255,255,.04)'; x.fillRect(tx(0), 0, tx(c.dur) - tx(0), H); // the clip's own time
     for (let t = Math.ceil(view.t0 / step) * step; t <= view.t1; t += step) {
       const X = tx(t); x.strokeStyle = 'rgba(255,255,255,.07)'; x.beginPath(); x.moveTo(X, PAD.t); x.lineTo(X, H); x.stroke();
-      x.fillStyle = '#8b95a7'; x.fillText(fmtTime(c.start + t, E.seq.fps).replace(/^0:/, ''), X, 11);
+      x.fillStyle = '#8b95a7'; x.fillText(seqTimecode(E.seq, c.start + t).replace(/^0:/, ''), X, 11);
     }
     x.strokeStyle = 'rgba(255,255,255,.12)'; x.beginPath(); x.moveTo(0, PAD.t - 0.5); x.lineTo(W, PAD.t - 0.5); x.stroke();
     if (mode === 'graph') {
