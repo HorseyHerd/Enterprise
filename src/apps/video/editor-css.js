@@ -54,6 +54,15 @@ export const EDITOR_CSS = `
 .ed-fx-item { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); margin-bottom: 8px; }
 .ed-fx-head { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 10px; font-weight: 600; font-size: 12.5px; }
 .ed-fx-body { padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+.ed-fx-more-head { display: flex; align-items: center; gap: 6px; align-self: flex-start; background: none; border: 0; padding: 2px 0; color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer; }
+.ed-fx-more-head:hover { color: var(--text); }
+.ed-fx-more-head svg { transition: transform .15s; }
+.ed-fx-more-head.open svg { transform: rotate(90deg); }
+.ed-fx-more { display: none; flex-direction: column; gap: 10px; padding-left: 8px; border-left: 2px solid var(--line); }
+.ed-fx-more.open { display: flex; }
+.ed-key-tools { gap: 6px; }
+.ed-key-view { flex: 1; }
+.ed-key-view button { flex: 1; }
 .ed-fx-browser .list-row { font-size: 12.5px; }
 .ed-fx-cat { font-size: 11px; font-weight: 700; color: var(--text-3); padding: 10px 12px 4px; letter-spacing: .02em; }
 .ed-ai-hint { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; margin: 10px 12px; border-radius: 10px; background: rgba(var(--accent-rgb), .1); border: 1px solid rgba(var(--accent-rgb), .3); font-size: 12.5px; color: var(--text-2); }

@@ -29,6 +29,7 @@
     "test:floorplan": "node tools/test-floorplan.mjs",
     "test:learn": "node tools/test-learn.mjs",
     "test:music": "node tools/test-music.mjs",
+    "test:keying": "node tools/test-keying.mjs",
     "test:print": "electron tools/test-print.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",

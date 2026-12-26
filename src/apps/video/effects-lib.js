@@ -8,33 +8,139 @@ const P = (id, label, min, max, value, step) => ({ id, label, min, max, value, s
 const C = (id, label, value) => ({ id, label, value, type: 'color' });
 
 export const EFFECTS = [
-  { id: 'chromakey', name: 'Chroma key (green screen)', cat: 'Keying', icon: 'droplet', params: [C('key', 'Key color', '#22c34a'), P('tolerance', 'Tolerance', 0, 100, 32), P('softness', 'Edge softness', 0, 100, 14), P('spill', 'Spill removal', 0, 100, 60), P('choke', 'Choke', -20, 20, 0),
-    // Exclude the subject picked with AI Select: green light reflected on a person is not keyed out (or tinted)
-    { id: 'protect', label: 'Keep the AI-selected subject whole', type: 'bool', value: false, tip: 'Nothing inside the person, animal or object you picked with AI Select is removed, even green light reflected on them' },
-    { ...P('protectEdge', 'Keyed edge on the subject', 0, 30, 4), showIf: (q) => !!q.protect, tip: 'How far in from the subject\'s outline the green screen still works, for clean edges (pixels)' },
-    { id: 'protectSpill', label: 'Still remove the green tint on the subject', type: 'bool', value: false, showIf: (q) => !!q.protect }],
+  // Green (or blue) screen. Three passes on the GPU, after a "clean plate" (the screen's own color at every pixel,
+  // filled in behind the subject from the screen around it; see Compositor.buildPlate):
+  //   0: the matte from how much greener (bluer) than the rest each pixel is, measured against the plate, so dark
+  //      corners, bright patches, wrinkles and shadows on the screen all key the same; then clean-up levels and gamma;
+  //      see-through pixels get the screen's light taken out (what is left is the subject's own color); spill removal.
+  //   1: lone specks and pinholes, shrinking or growing the edge.   2: edge softness, light wrap, and the preview views.
+  { id: 'chromakey', name: 'Chroma key (green screen)', cat: 'Keying', icon: 'droplet', passes: 4, plate: true, under: true,
+    params: [C('key', 'Screen color', '#22c34a'),
+      { ...P('gamma', 'Gamma', 0, 100, 50), tip: 'How much of the see-through haze the screen leaves is removed. Higher removes more; lower keeps soft edges such as hair, motion blur and glass more solid. 50 leaves it as it is.' },
+      { ...P('clean', 'Clean up the background', 0, 100, 10), tip: 'Clears faint leftovers of the screen: specks, wrinkles and light patches' },
+      { ...P('solid', 'Solid subject', 0, 100, 10), tip: 'Fills see-through spots in the subject, such as green-tinted clothes or reflections' },
+      { ...P('spill', 'Spill removal', 0, 100, 70), tip: 'Takes away the green (or blue) light that bounced onto the subject' },
+      { ...P('feather', 'Edge softness', 0, 10, 0.5, 0.5), tip: 'Softens the cut-out edge (pixels)' },
+      { ...P('shrink', 'Shrink edges', -10, 10, 0, 0.5), tip: 'Pulls the edge in to drop a green outline. Below zero it grows the edge instead (pixels)' },
+      { id: 'plate', label: 'Even out the screen’s light', type: 'bool', value: true, more: true, tip: 'Finds the screen’s color everywhere, so dark corners, bright patches, wrinkles and shadows on the screen come out clean' },
+      { ...P('strength', 'Strength', 0, 100, 50), more: true, tip: 'How strongly colors close to the screen color count as screen' },
+      { ...P('balance', 'Screen balance', 0, 100, 50), more: true, tip: 'Which of the other two colors decides what is screen. Try it when skin or clothes go see-through' },
+      { ...P('denoise', 'Noise reduction', 0, 100, 30), more: true, tip: 'Smooths camera noise before the screen is measured, for steadier edges' },
+      { ...P('despot', 'Remove specks', 0, 10, 2, 0.5), more: true, tip: 'Removes lone specks and fills pinholes up to this size (pixels). Hair is kept' },
+      { id: 'keepLight', label: 'Keep brightness when removing spill', type: 'bool', value: true, more: true },
+      { ...P('wrap', 'Light wrap', 0, 100, 0), more: true, tip: 'Lets the light of what is behind spill over the subject’s edge, so it sits in the new scene' },
+      // Exclude the subject picked with AI Select: green light reflected on a person is not keyed out (or tinted)
+      { id: 'protect', label: 'Keep the AI-selected subject whole', type: 'bool', value: false, tip: 'Nothing inside the person, animal or object you picked with AI Select is removed, even green light reflected on them' },
+      { ...P('protectEdge', 'Keyed edge on the subject', 0, 30, 4), showIf: (q) => !!q.protect, tip: 'How far in from the subject\'s outline the green screen still works, for clean edges (pixels)' },
+      { id: 'protectSpill', label: 'Still remove the green tint on the subject', type: 'bool', value: false, showIf: (q) => !!q.protect },
+      // what the preview shows (set from the panel, never saved into exports)
+      { id: 'view', label: 'Show', type: 'select', value: 0, hidden: true, options: [['0', 'Result'], ['1', 'Matte'], ['2', 'Status'], ['3', 'Screen']] }],
+    skipPass: (i, q) => (i === 2 ? !(+q.despot > 0) && !+q.shrink : i === 3 ? !(+q.feather > 0) && !(+q.wrap > 0) && !(+q.view > 0) : false),
+    head: `
+      int kDom() { return (p_key.g >= p_key.r && p_key.g >= p_key.b) ? 1 : (p_key.b >= p_key.r ? 2 : 0); }
+      vec3 kPerm(vec3 c, int d) { return d == 1 ? c.grb : (d == 2 ? c.brg : c); }
+      vec3 kUnperm(vec3 q, int d) { return d == 1 ? q.yxz : (d == 2 ? q.yzx : q); }
+      float kAvg(vec3 q) { float b = p_balance / 100.0; return q.y * b + q.z * (1.0 - b); }
+      float kMax(vec3 q) { float b = p_balance / 100.0; return max(q.y * min(1.0, 2.0 * b), q.z * min(1.0, 2.0 - 2.0 * b)); }
+      float kDiff(vec3 c, int d) { vec3 q = kPerm(c, d); return q.x - kMax(q); }
+      vec3 kPlate(vec2 uv) { return u_hasPlate > 0.5 ? texture(u_plate, uv * u_plateScale).rgb : p_key; }
+      // How clearly a pixel is not the screen: its hue (color without brightness) far from the screen's there.
+      float kCore(vec2 uv) { vec3 c = texture(u_tex, uv + 0.5 / res).rgb, s = kPlate(uv); float cs = c.r + c.g + c.b; if (cs < 0.03) return 1.0; // (2x2 average: less noise)
+        float lo = 0.12 - p_solid * 0.0006; return smoothstep(lo, lo + 0.08, distance(c / cs, s / max(s.r + s.g + s.b, 0.001))); }
+    `,
     glsl: `
-      vec4 c = texture(u_tex, uv);
-      vec3 k = p_key;
-      float Y = dot(c.rgb, vec3(0.299,0.587,0.114)); float Cb = (c.b - Y) * 0.565; float Cr = (c.r - Y) * 0.713;
-      float kY = dot(k, vec3(0.299,0.587,0.114)); float kCb = (k.b - kY) * 0.565; float kCr = (k.r - kY) * 0.713;
-      float d = distance(vec2(Cb, Cr), vec2(kCb, kCr)) * 4.0;
-      float tol = p_tolerance / 100.0 * 0.9 + p_choke * 0.01; float soft = p_softness / 100.0 * 0.6 + 0.001;
-      float a = smoothstep(tol, tol + soft, d);
-      // spill suppression: limit the key's dominant channel
-      vec3 col = c.rgb;
-      if (k.g >= k.r && k.g >= k.b) col.g = mix(col.g, min(col.g, max(col.r, col.b)), p_spill / 100.0);
-      else if (k.b >= k.r) col.b = mix(col.b, min(col.b, max(col.r, col.g)), p_spill / 100.0);
-      else col.r = mix(col.r, min(col.r, max(col.g, col.b)), p_spill / 100.0);
-      // the excluded subject: fully kept, shrunk a little so its outline is still keyed cleanly
-      if (p_protect > 0.5 && u_hasMask > 0.5) {
-        float m = maskAt(uv); vec2 px = 1.0 / res;
-        if (p_protectEdge > 0.0 && m > 0.0) for (int i = 0; i < 8; i++) { float an = float(i) * 0.7853982; m = min(m, maskAt(uv + vec2(cos(an), sin(an)) * p_protectEdge * px)); }
-        float keep = smoothstep(0.4, 0.9, m);
-        a = max(a, keep);
+      int d = kDom(); vec2 px = 1.0 / res;
+      if (u_pass == 0) { // the matte: how much greener (bluer) than the rest each pixel is, against the screen's own color there
+        vec4 c = texture(u_tex, uv); vec3 s = kPlate(uv);
+        vec3 m = c.rgb; // measured on a smoothed picture (less camera noise); the colors come from the sharp one later
+        if (p_denoise > 0.0) { // edge-safe: only neighbors of nearly the same color are averaged, so hair strands stay sharp
+          vec3 acc = c.rgb; float ws = 1.0, h = 0.0015 + p_denoise * 0.00008;
+          for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+            if (i == 0 && j == 0) continue;
+            vec3 t = texture(u_tex, uv + vec2(float(i), float(j)) * px).rgb, dd = t - c.rgb;
+            float w = exp(-dot(dd, dd) / h - float(i * i + j * j) * 0.22); acc += t * w; ws += w;
+          }
+          m = acc / ws;
+        }
+        float raw = 1.0 - clamp(kDiff(m, d) * (0.5 + p_strength / 100.0) / max(kDiff(s, d), 0.03), 0.0, 1.0);
+        out_c = vec4(c.rgb, raw * c.a);
+      } else if (u_pass == 1) { // clean-up levels, solid insides, gamma; see-through pixels get the screen's light taken out; spill
+        vec4 c = texture(u_tex, uv); vec3 s = kPlate(uv); float raw = c.a;
+        float lo = p_clean / 100.0 * 0.6, hi = 1.0 - p_solid / 100.0 * 0.6;
+        float a = clamp((raw - lo) / max(hi - lo, 0.02), 0.0, 1.0);
+        // Inside the subject a flat, even area whose color is clearly not the screen's (bluish clothes on blue, teal on green)
+        // is solid, even if it looks partly like the screen. Gradients (motion blur, soft focus) and thin hair are left as measured.
+        float gate = smoothstep(0.4 - p_solid * 0.002, 0.55 - p_solid * 0.002, raw);
+        if (gate > 0.0) {
+          float n = 1.0, sum = raw, sq = raw * raw, hue = kCore(uv);
+          for (int i = 0; i < 8; i++) {
+            float an = float(i) * 0.7853982; vec2 dir = vec2(cos(an), sin(an));
+            hue += kCore(uv + dir * 3.0 * px) + kCore(uv + dir * 1.5 * px); // the color: away from the screen's all around
+            float r1 = texture(u_tex, uv + dir * 3.0 * px).a, r2 = texture(u_tex, uv + dir * 6.0 * px).a; // the matte: even, not a gradient
+            if (r1 < 0.92 && r1 > 0.15) { n += 1.0; sum += r1; sq += r1 * r1; } // clearly screen or clearly solid: not part of the area
+            if (r2 < 0.92 && r2 > 0.15) { n += 1.0; sum += r2; sq += r2 * r2; }
+          }
+          float mean = sum / n, sd = sqrt(max(sq / n - mean * mean, 0.0));
+          a = max(a, smoothstep(0.75, 0.95, hue / 17.0) * gate * (1.0 - smoothstep(0.06, 0.11, sd)));
+        }
+        a = pow(a, exp2((p_gamma - 50.0) / 25.0)); // gamma 0..100: x4 more solid .. x4 more removed, 50 = as is
+        float keep = 0.0;
+        if (p_protect > 0.5 && u_hasMask > 0.5) { // the excluded subject: fully kept, shrunk a little so its outline is still keyed cleanly
+          float mm = maskAt(uv);
+          if (p_protectEdge > 0.0 && mm > 0.0) for (int i = 0; i < 8; i++) { float an = float(i) * 0.7853982; mm = min(mm, maskAt(uv + vec2(cos(an), sin(an)) * p_protectEdge * px)); }
+          keep = smoothstep(0.4, 0.9, mm); a = max(a, keep);
+        }
+        vec3 col = a > 0.02 ? clamp((c.rgb - (1.0 - a) * s) / a, 0.0, 1.0) : c.rgb; // see-through: the screen's light taken out
+        vec3 q = kPerm(col, d);
+        // screen light that bounced onto the subject: on green down to the average of the other two; on blue, where blue clothes
+        // are common and spill is weaker, more gently (down to the larger of the two, and a little less of it)
+        float sp = d == 2 ? max(0.0, q.x - kMax(q)) * p_spill / 125.0 : max(0.0, q.x - kAvg(q)) * p_spill / 100.0;
+        q.x -= sp; col = kUnperm(q, d);
+        if (p_keepLight > 0.5) col += sp * (d == 1 ? 0.587 : (d == 2 ? 0.114 : 0.299));
         col = mix(col, c.rgb, keep * (1.0 - p_protectSpill));
-      }
-      out_c = vec4(col, c.a * a);` },
+        out_c = vec4(clamp(col, 0.0, 1.0), a);
+      } else if (u_pass == 2) { // lone specks and pinholes; shrinking or growing the edge
+        vec4 c = texture(u_tex, uv); float a = c.a; vec3 col = c.rgb;
+        if (p_despot > 0.0) {
+          float mx = 0.0, mn = 1.0;
+          for (int i = 0; i < 16; i++) { float an = float(i) * 0.3926991; float sa = texture(u_tex, uv + vec2(cos(an), sin(an)) * p_despot * px).a; mx = max(mx, sa); mn = min(mn, sa); }
+          if (mx < 0.04 || (a < 0.4 && mx < 0.12)) a = 0.0; else if (mn > 0.96) a = 1.0; // a lone speck (nothing around it) / a pinhole (solid all around)
+        }
+        if (p_shrink != 0.0) {
+          float r = abs(p_shrink); float e = a;
+          for (int i = 0; i < 12; i++) {
+            float an = float(i) * 0.5235988; vec2 o = vec2(cos(an), sin(an)) * r * px;
+            vec4 s1 = texture(u_tex, uv + o), s2 = texture(u_tex, uv + o * 0.5);
+            if (p_shrink > 0.0) e = min(e, min(s1.a, s2.a));
+            else { if (s1.a > e) { e = s1.a; col = s1.rgb; } if (s2.a > e) { e = s2.a; col = s2.rgb; } } // grown: the color it grew from
+          }
+          a = e;
+        }
+        out_c = vec4(col, a);
+      } else { // edge softness, light wrap, and what the preview shows
+        vec4 c = texture(u_tex, uv); float a = c.a; vec3 col = c.rgb;
+        if (p_feather > 0.0) {
+          float sa = a, ws = 1.0; vec3 sc = c.rgb * a;
+          for (int i = 0; i < 16; i++) {
+            float t = (float(i) + 0.5) / 16.0, an = float(i) * 2.3999632, w = 1.0 - t * 0.8;
+            vec4 s1 = texture(u_tex, uv + vec2(cos(an), sin(an)) * p_feather * sqrt(t) * px);
+            sa += s1.a * w; sc += s1.rgb * s1.a * w; ws += w;
+          }
+          if (sa > 0.0) col = mix(sc / sa, c.rgb, smoothstep(0.0, 0.6, c.a)); // the edge takes its color from the subject next to it
+          a = sa / ws;
+        }
+        if (p_wrap > 0.0 && u_hasUnder > 0.5) { // the light of what is behind, over the subject's edge
+          float outside = 0.0; vec3 bg = vec3(0.0);
+          for (int i = 0; i < 12; i++) { float an = float(i) * 0.5235988 + 0.26; vec2 o = vec2(cos(an), sin(an)) * 9.0 * px; outside += 1.0 - texture(u_tex, uv + o).a; bg += texture(u_under, uv + o).rgb; }
+          float w = clamp(outside / 12.0 * 1.6, 0.0, 1.0) * p_wrap / 100.0; bg /= 12.0;
+          col = mix(col, 1.0 - (1.0 - col) * (1.0 - bg), w);
+        }
+        if (p_view > 0.5) {
+          if (p_view < 1.5) out_c = vec4(vec3(a), 1.0);
+          else if (p_view < 2.5) out_c = vec4(vec3(a >= 0.98 ? 1.0 : (a <= 0.02 ? 0.0 : 0.5)), 1.0);
+          else out_c = vec4(kPlate(uv), 1.0);
+        } else out_c = vec4(col, a);
+      }` },
   { id: 'lumakey', name: 'Luma key', cat: 'Keying', icon: 'contrast', params: [P('threshold', 'Threshold', 0, 100, 20), P('softness', 'Softness', 0, 100, 10), { id: 'invert', label: 'Key out bright areas', type: 'bool', value: false }],
     glsl: `vec4 c = texture(u_tex, uv); float L = dot(c.rgb, vec3(0.299,0.587,0.114)); float t = p_threshold/100.0; float s = p_softness/100.0 + 0.001; float a = smoothstep(t, t + s, L); if (p_invert > 0.5) a = 1.0 - smoothstep(1.0 - t - s, 1.0 - t, L); out_c = vec4(c.rgb, c.a * a);` },
   { id: 'blur', name: 'Gaussian blur', cat: 'Blur & Sharpen', icon: 'droplet', twoPass: true, params: [P('radius', 'Radius', 0, 60, 8)],
@@ -148,6 +254,14 @@ export const AI_LOOKS = {
   ai_glow: { subtle: { size: 7, intensity: 70 }, strong: { size: 20, intensity: 165 } },
   ai_spotlight: { subtle: { dim: 35 }, strong: { dim: 82 } },
 };
+
+/** Starting points for the green screen (Chroma key) effect: they set its sliders, which can be changed after. */
+export const KEY_PRESETS = [
+  { id: 'studio', name: 'Even studio screen', tip: 'A smooth, evenly lit screen: the finest edges', params: { gamma: 50, clean: 6, solid: 8, denoise: 20, despot: 1, feather: 0.5, shrink: 0, plate: true } },
+  { id: 'uneven', name: 'Home or uneven screen', tip: 'Wrinkles, shadows, dark corners or a cheap backdrop', params: { gamma: 55, clean: 16, solid: 14, denoise: 55, despot: 3, feather: 0.5, shrink: 0, plate: true } },
+  { id: 'hair', name: 'Hair and fine detail', tip: 'Keeps wispy hair, fur, motion blur and see-through things', params: { gamma: 42, clean: 4, solid: 8, denoise: 30, despot: 0, feather: 0, shrink: 0, plate: true } },
+  { id: 'hard', name: 'Hard edges (objects, graphics)', tip: 'Crisp, solid cut-outs for products, logos and screens', params: { gamma: 60, clean: 25, solid: 30, denoise: 40, despot: 4, feather: 1, shrink: 0.5, plate: true } },
+];
 
 export const EFFECT_PRESETS = [
   { id: 'cyberpunk', name: 'Cyberpunk', stack: [['huecycle', { speed: 0, shift: 300 }], ['glow', { threshold: 55, intensity: 140, radius: 14, color: '#ff4fd8' }], ['rgbsplit', { amount: 18 }], ['scanlines', { amount: 25, density: 360 }]], grade: { contrast: 20, shadowTint: 265, shadowAmt: 45, highlightTint: 185, highlightAmt: 30 } },

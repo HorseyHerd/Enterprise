@@ -2,9 +2,9 @@
 // Opens the same timeline as Enterprise Video.
 import { h, clear, uid, fmtTime, clamp, injectCSS, drag as dragHelper } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
-import { button, iconBtn, dropdown, contextMenu, tabs, textInput, toggle, select, colorInput, section, emptyState, toast, sep, slider } from '../../core/ui.js';
+import { button, iconBtn, dropdown, contextMenu, tabs, textInput, toggle, select, colorInput, section, emptyState, toast, sep, slider, segmented } from '../../core/ui.js';
 import { createEditor } from './editor.js';
-import { EFFECTS, EFFECT_CATEGORIES, EFFECT_PRESETS, AI_LOOKS, effectById, defaultParams } from './effects-lib.js';
+import { EFFECTS, EFFECT_CATEGORIES, EFFECT_PRESETS, AI_LOOKS, KEY_PRESETS, effectById, defaultParams } from './effects-lib.js';
 import { learn } from '../../core/learn.js';
 import { inspectorHeader, textSection, transformSection, propSlider, colorSection, elementSection } from './panels.js';
 import { autoColor } from './ai-video.js';
@@ -95,10 +95,9 @@ export default async function create(ctx) {
   }
 
   /* ---------- Green screen helper ---------- */
-  async function greenScreen() {
-    const c = target(); if (!c) return; if (c.type !== 'video' && c.type !== 'image') return toast('Pick a video or image clip filmed in front of a green or blue screen.');
-    // Sample the frame's borders to find the screen color.
-    // The clip's own picture, not the finished frame: a key that is already on would show what is behind it.
+  /** The screen color of a clip, from the borders of its own picture (not the finished frame: a key that is already on
+      would show what is behind it). { key, found }. */
+  async function detectScreen(c) {
     let src = null;
     if (c.type === 'video') { const m = await E.engine.mediaFor(c); if (m?.el?.videoWidth) src = m.el; }
     else if (c.assetId) src = await E.engine.imageFor(c.assetId);
@@ -106,12 +105,34 @@ export default async function create(ctx) {
     const cv = new OffscreenCanvas(160, 90); const x = cv.getContext('2d', { willReadFrequently: true }); x.drawImage(src, 0, 0, 160, 90);
     const d = x.getImageData(0, 0, 160, 90).data; let r = 0, g = 0, b = 0, n = 0;
     for (let yy = 0; yy < 90; yy++) for (let xx = 0; xx < 160; xx++) { if (xx > 12 && xx < 148 && yy > 8) continue; const i = (yy * 160 + xx) * 4; const R = d[i], G = d[i + 1], B = d[i + 2]; if (G > R * 1.15 && G > B * 1.1 || B > R * 1.2 && B > G * 1.05) { r += R; g += G; b += B; n++; } }
-    const key = n ? '#' + [r, g, b].map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join('') : '#22c34a';
+    return { key: n ? '#' + [r, g, b].map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join('') : '#22c34a', found: n > 0 };
+  }
+  async function greenScreen() {
+    const c = target(); if (!c) return; if (c.type !== 'video' && c.type !== 'image') return toast('Pick a video or image clip filmed in front of a green or blue screen.');
+    const { key, found: n } = await detectScreen(c);
     E.edit('Green screen', () => {
       const old = (c.effects || []).find((e) => e.type === 'chromakey')?.params || {}; const keepProtect = { protect: !!old.protect, protectEdge: old.protectEdge ?? 4, protectSpill: !!old.protectSpill };
       c.effects = (c.effects || []).filter((e) => e.type !== 'chromakey'); c.effects.unshift({ id: uid('fx'), type: 'chromakey', params: { ...defaultParams(effectById('chromakey')), ...keepProtect, key }, enabled: true });
     }, { merge: false });
-    E.select([c.id]); toast((n ? 'Screen color detected and removed. Put a background on the track below.' : 'Chroma key added. Pick the screen color in the effect.') + ' Green reflected on a person removed too? Right-click them in the preview → Exclude from green screen.', { kind: 'ok', ms: 7000 });
+    E.select([c.id]); toast((n ? 'Screen color detected and removed. Put a background on the track below.' : 'Chroma key added. Pick the screen color in the effect.') + ' Fine-tune it with Gamma, Presets and Show: Status in the effect. Green reflected on a person removed too? Right-click them in the preview → Exclude from green screen.', { kind: 'ok', ms: 8000 });
+  }
+
+  /** Green screen tools at the top of its effect: find the screen color again, presets, and what the preview shows. */
+  const moreOpen = new Set(); // effects whose More settings are open
+  function keyTools(c, fxi) {
+    const views = (E.engine.fxView ||= new Map()); const view = views.get(fxi.id) || 0;
+    const setView = (v) => { if (+v) views.set(fxi.id, +v); else views.delete(fxi.id); E.engine.requestRender(); E.refresh(); };
+    const hints = { 1: 'White is kept, black is removed, gray is see-through.', 2: 'White: kept. Black: removed. Gray: see-through. Gray inside the subject means holes (raise Solid subject); gray in the background means leftovers (raise Clean up the background).', 3: 'The screen as Enterprise sees it everywhere, behind the subject too. It should be smooth.' };
+    return [
+      h('div.row.ed-key-tools',
+        button({ label: 'Auto', icon: 'pipette', size: 'sm', title: 'Find the screen color again from the clip', onClick: async () => { const r = await detectScreen(c); if (!r.found) return toast('No green or blue screen found at the edges of the picture. Pick the screen color below.'); E.edit('Screen color', () => { fxi.params.key = r.key; }, { merge: false }); toast('Screen color found.', { kind: 'ok' }); } }),
+        button({ label: 'Presets', icon: 'sliders-horizontal', iconRight: 'chevron-down', size: 'sm', title: 'Starting points for different screens and subjects', onClick: (e) => dropdown(e.currentTarget, KEY_PRESETS.map((pr) => ({ label: pr.name, title: pr.tip, onClick: () => E.edit('Green screen: ' + pr.name, () => { Object.assign(fxi.params, pr.params); }, { merge: false }) })), { minWidth: 250 }) }),
+        h('span.grow')),
+      h('div.row', h('span.field-label', 'Show'), segmented({ cls: 'ed-key-view', value: view, onChange: setView, options: [
+        { value: 0, label: 'Result' }, { value: 1, label: 'Matte', title: 'Black and white: what is kept and what is removed (preview only)' },
+        { value: 2, label: 'Status', title: 'Kept, removed and see-through areas in three tones, to find holes and leftovers (preview only)' }, { value: 3, label: 'Screen', title: 'The screen Enterprise found, filled in behind the subject (preview only)' }] })),
+      view ? h('div.small.muted', hints[view] + ' Exports always show the result.') : null,
+    ].filter(Boolean);
   }
 
   /* ---------- AI Select on the preview ---------- */
@@ -290,16 +311,26 @@ export default async function create(ctx) {
     ], { open: true }));
     // Effect stack
     const stack = h('div.pad');
+    const views = E.engine.fxView; if (views) for (const id of [...views.keys()]) if (!(c.effects || []).some((e) => e.id === id)) { views.delete(id); E.engine.requestRender(); } // a Matte view ends with another clip
     (c.effects || []).forEach((fxi, idx) => {
       const fx = effectById(fxi.type); if (!fx) return;
-      const body = h('div.ed-fx-body');
+      const body = h('div.ed-fx-body'); const more = [];
+      fxi.params ||= {}; for (const p of fx.params) if (fxi.params[p.id] === undefined) fxi.params[p.id] = p.value; // settings an older project does not have yet
+      if (fxi.type === 'chromakey') body.append(...keyTools(c, fxi));
       for (const p of fx.params) {
-        if (p.showIf && !p.showIf(fxi.params || {})) continue;
-        const path = `fx.${fxi.id}.${p.id}`;
-        if (p.type === 'color') body.append(h('div.row', h('span.field-label.grow', p.label), colorInput({ value: fxi.params[p.id], onInput: (v) => E.edit(fx.name, () => { fxi.params[p.id] = v; }, { merge: true }) })));
-        else if (p.type === 'bool') body.append(toggle({ label: p.label, value: !!fxi.params[p.id], title: p.tip, onChange: (v) => { if (fxi.type === 'chromakey' && p.id === 'protect' && v && !c.mask?.assetId) return excludeFromKey(c, true); E.edit(fx.name, () => { fxi.params[p.id] = v; }); } }));
-        else if (p.type === 'select') body.append(h('div.row', h('span.field-label.grow', p.label), select({ options: p.options.map(([value, label]) => ({ value, label })), value: String(fxi.params[p.id]), onChange: (v) => E.edit(fx.name, () => { fxi.params[p.id] = +v; }) })));
-        else body.append(propSlider(E, c, path, p.label, { min: p.min, max: p.max, step: p.step || 1, keyframes: true, base: () => fxi.params[p.id], set: (v) => { fxi.params[p.id] = v; } }));
+        if (p.hidden || (p.showIf && !p.showIf(fxi.params))) continue;
+        const path = `fx.${fxi.id}.${p.id}`; let row;
+        if (p.type === 'color') row = h('div.row', h('span.field-label.grow', p.label), colorInput({ value: fxi.params[p.id], onInput: (v) => E.edit(fx.name, () => { fxi.params[p.id] = v; }, { merge: true }) }));
+        else if (p.type === 'bool') row = toggle({ label: p.label, value: !!fxi.params[p.id], title: p.tip, onChange: (v) => { if (fxi.type === 'chromakey' && p.id === 'protect' && v && !c.mask?.assetId) return excludeFromKey(c, true); E.edit(fx.name, () => { fxi.params[p.id] = v; }); } });
+        else if (p.type === 'select') row = h('div.row', h('span.field-label.grow', p.label), select({ options: p.options.map(([value, label]) => ({ value, label })), value: String(fxi.params[p.id]), onChange: (v) => E.edit(fx.name, () => { fxi.params[p.id] = +v; }) }));
+        else row = propSlider(E, c, path, p.label, { min: p.min, max: p.max, step: p.step || 1, keyframes: true, base: () => fxi.params[p.id], set: (v) => { fxi.params[p.id] = v; } });
+        if (p.tip && p.type !== 'bool' && !row.dataset.tip) row.dataset.tip = p.tip;
+        if (p.more) more.push(row); else body.append(row);
+      }
+      if (more.length) {
+        const box = h('div.ed-fx-more', more); const open = moreOpen.has(fxi.id); box.classList.toggle('open', open);
+        const head = h('button.ed-fx-more-head', { type: 'button', 'aria-expanded': String(open), onclick: () => { const o = !moreOpen.has(fxi.id); if (o) moreOpen.add(fxi.id); else moreOpen.delete(fxi.id); box.classList.toggle('open', o); head.classList.toggle('open', o); head.setAttribute('aria-expanded', String(o)); } }, icon('chevron-right', 14), h('span', 'More settings'));
+        head.classList.toggle('open', open); body.append(head, box);
       }
       if (fxi.type === 'chromakey' && fxi.params?.protect && !c.mask?.assetId) body.append(h('div.ed-ai-hint', { style: 'margin:0' }, icon('info', 14), h('span.grow', 'Pick the subject to keep with AI Select.'), button({ label: 'Pick', icon: 'ai-select', size: 'sm', onClick: () => excludeFromKey(c, true) })));
       if (fx.needsMask && !c.mask?.assetId) body.prepend(h('div.ed-ai-hint', { style: 'margin:0' }, icon('info', 14), 'Track the subject with AI Select to see this effect.'));
@@ -386,15 +417,19 @@ export default async function create(ctx) {
           if (maskActive(c)) { const v = a.inverted ?? !c.maskInvert; if (!!c.maskInvert !== v) E.edit('Invert masks', () => { c.maskInvert = v; }, { merge: false }); return { ok: true, what: 'masks', inverted: !!c.maskInvert }; }
           return { error: 'Nothing is selected in this clip. Use AI Select on a person, animal or object, or add a mask (add_mask), then invert it.' };
         } },
-      { name: 'green_screen', title: 'Remove the green screen', description: 'Detect the screen color of the selected video or image clip (or the one under the playhead) and remove it. keep_subject: true keeps the subject picked with AI Select whole, so green light reflected on a person is not removed or tinted; false applies the key to everything again.',
-        parameters: { type: 'object', properties: { keep_subject: { type: 'boolean' } } }, mutates: true,
+      { name: 'green_screen', title: 'Remove the green screen', description: 'Detect the screen color of the selected video or image clip (or the one under the playhead) and remove it. keep_subject: true keeps the subject picked with AI Select whole, so green light reflected on a person is not removed or tinted; false applies the key to everything again. Fine-tuning, each 0-100 and optional: gamma (50 leaves the matte as measured; higher removes more of the see-through haze the screen leaves, lower keeps hair, motion blur and glass more solid), clean_background (clears faint leftovers such as specks and wrinkles), solid_subject (fills see-through spots in the subject), spill (removes green or blue light that bounced onto the subject). preset: ' + KEY_PRESETS.map((pr) => `${pr.id} (${pr.name.toLowerCase()})`).join(', ') + '. Change only what the person asked for.',
+        parameters: { type: 'object', properties: { keep_subject: { type: 'boolean' }, preset: { type: 'string', enum: KEY_PRESETS.map((pr) => pr.id) }, gamma: { type: 'number' }, clean_background: { type: 'number' }, solid_subject: { type: 'number' }, spill: { type: 'number' } } }, mutates: true,
         run: async (a) => {
           const c = target(); if (!c || (c.type !== 'video' && c.type !== 'image')) return { error: 'Select a video or image clip filmed in front of a green or blue screen' };
           if (!c.effects?.some((e) => e.type === 'chromakey')) await greenScreen();
           let note;
           if (a.keep_subject === true && !c.mask?.assetId) note = 'The subject has not been picked yet. Tell the person to right-click them in the preview and choose Exclude from green screen (it asks them to click the subject), or use AI Select first.';
           else if (a.keep_subject != null) excludeFromKey(c, !!a.keep_subject);
-          const fx = c.effects?.find((e) => e.type === 'chromakey'); return { ok: !!fx, key: fx?.params.key, keep_subject: !!fx?.params.protect, ...(note ? { note } : {}) };
+          const fx = c.effects?.find((e) => e.type === 'chromakey');
+          const pr = KEY_PRESETS.find((q) => q.id === a.preset); const num = (v) => (Number.isFinite(+v) && v !== null && v !== '' ? Math.max(0, Math.min(100, +v)) : undefined);
+          const set = { ...(pr?.params || {}), ...Object.fromEntries([['gamma', a.gamma], ['clean', a.clean_background], ['solid', a.solid_subject], ['spill', a.spill]].map(([k, v]) => [k, num(v)]).filter(([, v]) => v !== undefined)) };
+          if (fx && Object.keys(set).length) E.edit('Green screen settings', () => { Object.assign(fx.params, set); }, { merge: false });
+          return { ok: !!fx, key: fx?.params.key, keep_subject: !!fx?.params.protect, gamma: fx?.params.gamma, clean_background: fx?.params.clean, solid_subject: fx?.params.solid, spill: fx?.params.spill, ...(pr ? { preset: pr.name } : {}), ...(note ? { note } : {}) };
         } },
       { name: 'add_shape', title: 'Add a shape', description: 'Add a shape layer at the playhead. kind: ' + SHAPE_KINDS.map((k) => k.id).join(', ') + '. x, y: center in pixels from the frame center (y down). width, height in pixels. fill and outline: #rrggbb (giving outline turns the outline on). roundness: corner radius px. draw_on: animate it drawing itself on. duration: seconds (default 5).',
         parameters: { type: 'object', properties: { kind: { type: 'string', enum: SHAPE_KINDS.map((k) => k.id) }, x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' }, fill: { type: 'string' }, outline: { type: 'string' }, outline_width: { type: 'number' }, roundness: { type: 'number' }, draw_on: { type: 'boolean' }, duration: { type: 'number' } }, required: ['kind'] }, mutates: true,

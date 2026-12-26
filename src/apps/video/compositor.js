@@ -17,6 +17,40 @@ float rand(vec2 co) { return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5
 float maskAt(vec2 fuv) { if (u_hasMask < 0.5) return 1.0; vec3 s3 = u_srcFromFrame * vec3(fuv, 1.0); vec2 s = s3.xy / s3.z; if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 0.0; float m = texture(u_mask, u_maskCell.xy + s * u_maskCell.zw).a; return u_maskInv > 0.5 ? 1.0 - m : m; }
 `;
 const COPY_FS = HEAD + `uniform float u_alpha; void main() { vec2 uv = v_uv; vec4 c = texture(u_tex, uv); out_c = vec4(c.rgb, c.a * u_alpha); }`;
+// Extra inputs for effects with several passes (keying): the pass number, the clean plate and the picture underneath.
+const FX_HEAD = `uniform int u_pass; uniform sampler2D u_plate; uniform float u_hasPlate; uniform vec2 u_plateScale; uniform sampler2D u_under; uniform float u_hasUnder;\n`;
+/*
+ * The clean plate: the screen's own color at every pixel, as if the subject were not there. Pixels that look like the
+ * screen (close to its color, at any brightness, so shadows and dark corners count) are averaged into a quarter-size
+ * picture, then halved again and again, and the gaps (the subject) are filled from the coarser levels on the way back up
+ * (pull-push). It is smooth, follows uneven light and costs a few small passes.
+ */
+const PLATE_SEED_FS = HEAD + `uniform vec3 u_key; uniform vec2 u_size; uniform float u_protect;
+float screenLike(vec4 c, vec2 fuv) {
+  float s = c.r + c.g + c.b; if (c.a < 0.5 || s < 0.06) return 0.0;
+  vec3 nk = u_key / max(u_key.r + u_key.g + u_key.b, 0.001);
+  float w = 1.0 - smoothstep(0.035, 0.1, distance(c.rgb / s, nk));
+  if (u_protect > 0.5) w *= 1.0 - maskAt(fuv);
+  return w;
+}
+void main() {
+  ivec2 o = ivec2(gl_FragCoord.xy) * 4; ivec2 mx = ivec2(u_size) - 1; vec4 acc = vec4(0.0);
+  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) { ivec2 q = min(o + ivec2(i, j), mx); vec4 c = texelFetch(u_tex, q, 0); float w = screenLike(c, (vec2(q) + 0.5) / u_size); acc += vec4(c.rgb * w, w); }
+  out_c = acc.a > 0.0 ? vec4(acc.rgb / acc.a, acc.a / 16.0) : vec4(0.0);
+}`;
+const PLATE_PULL_FS = HEAD + `uniform vec2 u_size;
+void main() {
+  ivec2 o = ivec2(gl_FragCoord.xy) * 2; ivec2 mx = ivec2(u_size) - 1; vec4 acc = vec4(0.0);
+  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { vec4 t = texelFetch(u_tex, min(o + ivec2(i, j), mx), 0); acc += vec4(t.rgb * t.a, t.a); }
+  out_c = acc.a > 0.0 ? vec4(acc.rgb / acc.a, acc.a / 4.0) : vec4(0.0);
+}`;
+const PLATE_PUSH_FS = HEAD + `uniform sampler2D u_base; uniform vec3 u_key; uniform vec2 u_coarse; uniform float u_top;
+void main() {
+  vec4 f = texelFetch(u_tex, ivec2(gl_FragCoord.xy), 0);
+  if (u_top > 0.5) { out_c = vec4(mix(u_key, f.rgb, clamp(f.a * 16.0, 0.0, 1.0)), 1.0); return; }
+  vec3 cc = texture(u_base, gl_FragCoord.xy * 0.5 / u_coarse).rgb;
+  out_c = vec4(mix(cc, f.rgb, clamp(f.a * 2.5, 0.0, 1.0)), 1.0);
+}`;
 // Shape masks live in the layer's own (source) space, so they move, scale and turn with it.
 const SMASK = `uniform sampler2D u_smask; uniform float u_hasSMask; float smaskAt(vec2 s) { return u_hasSMask > 0.5 ? texture(u_smask, s).a : 1.0; }`;
 const PLACE_FS = HEAD + SMASK + `uniform vec4 u_crop; void main() { vec2 uv = v_uv; vec2 s = u_crop.xy + uv * u_crop.zw; vec4 c = texture(u_tex, s); c.a *= smaskAt(s); out_c = c; }`;
@@ -140,6 +174,8 @@ export class Compositor {
     this.canvas.width = this.w; this.canvas.height = this.h;
     for (const f of this.fbos || []) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); }
     this.fbos = [0, 1, 2, 3].map(() => this.makeFbo(this.w, this.h));
+    for (const l of this.plateLv || []) for (const f of [l.P, l.Q]) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); }
+    this.plateLv = null;
   }
   makeTex(w, h, data) {
     const gl = this.gl; const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
@@ -212,13 +248,19 @@ export class Compositor {
       if (L.pro && !isNeutralPro(L.pro)) { this.use(this.program('pro', PRO_FS)); this.common(time); (this.pro ||= new ProGPU(this)).apply(L.pro, this.project, this.onAsync); this.drawTo(L2, L1.tex); [L1, L2] = [L2, L1]; }
       // 3) effects
       if (L.mask) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, L.mask.tex); }
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, A.tex); gl.activeTexture(gl.TEXTURE0); // what is underneath (light wrap)
       for (const e of L.effects || []) {
         const fx = effectById(e.id); if (!fx || e.enabled === false) continue;
         if (fx.needsMask && !L.mask) continue;
-        const prog = this.program('fx:' + fx.id, HEAD + effectUniforms(fx) + 'void main() { vec2 uv = v_uv;\n' + fx.glsl + '\n}');
-        const passes = fx.twoPass ? [[1, 0], [0, 1]] : [[0, 0]];
-        for (const [dx, dy] of passes) {
-          this.use(prog); this.common(time); this.set2('u_dir', dx, dy);
+        const prog = this.program('fx:' + fx.id, HEAD + FX_HEAD + effectUniforms(fx) + (fx.head || '') + 'void main() { vec2 uv = v_uv;\n' + fx.glsl + '\n}');
+        const val = (id) => e.params?.[id] ?? fx.params.find((p) => p.id === id)?.value;
+        const plate = fx.plate && val('plate') ? this.buildPlate(L1.tex, val('key'), val('protect') && L.mask ? { cell: L.mask.cell, inv, invert: !!L.mask.invert } : null) : null;
+        const passes = fx.twoPass ? [[1, 0], [0, 1]] : Array.from({ length: fx.passes || 1 }, () => [0, 0]);
+        for (let pi = 0; pi < passes.length; pi++) {
+          const [dx, dy] = passes[pi]; if (fx.skipPass?.(pi, { ...Object.fromEntries(fx.params.map((p) => [p.id, p.value])), ...e.params })) continue;
+          this.use(prog); this.common(time); this.set2('u_dir', dx, dy); this.seti('u_pass', pi);
+          this.seti('u_under', 3); this.set1('u_hasUnder', 1); this.seti('u_plate', 4); this.set1('u_hasPlate', plate ? 1 : 0);
+          if (plate) { this.set2('u_plateScale', plate.sx, plate.sy); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, plate.tex); gl.activeTexture(gl.TEXTURE0); }
           this.set1('u_hasMask', L.mask ? 1 : 0); this.set1('u_maskInv', L.mask?.invert ? 1 : 0); if (L.mask) { const c = L.mask.cell; this.set4('u_maskCell', c[0], c[1], c[2], c[3]); this.setM('u_srcFromFrame', inv); }
           for (const p of fx.params) {
             const v = e.params?.[p.id] ?? p.value;
@@ -238,6 +280,30 @@ export class Compositor {
     }
     // final copy to screen
     this.use(this.program('copy', COPY_FS)); this.common(time); this.set1('u_alpha', 1); this.drawTo(null, A.tex);
+  }
+  /** The clean plate for keying a layer (see PLATE_SEED_FS): { tex, sx, sy } (sx, sy: frame uv to plate uv). */
+  buildPlate(src, keyHex, protect) { // protect: the AI-selected subject's mask placement, left out of the screen
+    const gl = this.gl;
+    if (!this.plateLv) {
+      const lv = []; let w = Math.ceil(this.w / 4), h = Math.ceil(this.h / 4);
+      for (;;) { lv.push({ w, h, P: this.makeFbo(w, h), Q: this.makeFbo(w, h) }); if (Math.max(w, h) <= 6) break; w = Math.ceil(w / 2); h = Math.ceil(h / 2); }
+      this.plateLv = lv;
+    }
+    const lv = this.plateLv; const [kr, kg, kb] = hexToRgb(keyHex || '#22c34a').map((v) => v / 255);
+    const pass = (fbo, w, h, tex) => { gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fb); gl.viewport(0, 0, w, h); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.drawArrays(gl.TRIANGLES, 0, 6); };
+    this.use(this.program('plate-seed', PLATE_SEED_FS)); this.common(0); this.set3('u_key', kr, kg, kb); this.set2('u_size', this.w, this.h); this.set1('u_protect', protect ? 1 : 0); this.set1('u_hasMask', protect ? 1 : 0);
+    if (protect) { const c = protect.cell; this.set4('u_maskCell', c[0], c[1], c[2], c[3]); this.setM('u_srcFromFrame', protect.inv); this.set1('u_maskInv', protect.invert ? 1 : 0); }
+    pass(lv[0].P, lv[0].w, lv[0].h, src);
+    this.use(this.program('plate-pull', PLATE_PULL_FS)); this.common(0);
+    for (let i = 1; i < lv.length; i++) { this.set2('u_size', lv[i - 1].w, lv[i - 1].h); pass(lv[i].P, lv[i].w, lv[i].h, lv[i - 1].P.tex); }
+    this.use(this.program('plate-push', PLATE_PUSH_FS)); this.common(0); this.set3('u_key', kr, kg, kb);
+    for (let i = lv.length - 1; i >= 0; i--) {
+      this.set1('u_top', i === lv.length - 1 ? 1 : 0);
+      if (i < lv.length - 1) { this.set2('u_coarse', lv[i + 1].w, lv[i + 1].h); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lv[i + 1].Q.tex); }
+      pass(lv[i].Q, lv[i].w, lv[i].h, lv[i].P.tex);
+    }
+    gl.viewport(0, 0, this.w, this.h);
+    return { tex: lv[0].Q.tex, sx: this.w / 4 / lv[0].w, sy: this.h / 4 / lv[0].h };
   }
   setGrade(g) {
     const p = { ...defaultAdjust(), ...g };

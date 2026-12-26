@@ -13,7 +13,7 @@ export class Engine {
   constructor(canvas, seqCtx, project) {
     this.seqCtx = seqCtx; this.project = project; this.canvas = canvas;
     this.media = new Map();   // clipId -> {el, kind, src, gain, node}
-    this.images = new Map();  // assetId -> ImageBitmap
+    this.images = new Map();  // assetId -> the picture (a canvas, see imageFor)
     this.textCanvases = new Map(); this.particles = new Map(); this.masks = new Map(); this.data = new Map(); this.maskCanvases = new Map();
     this.playing = false; this.time = 0; this.rate = 1; this.loop = false; this.quality = 0.5;
     this.exporting = false; this.offline = null; // offline: { frames: Map(clipId -> {canvas, pts}) } while exporting
@@ -104,7 +104,12 @@ export class Engine {
   async imageFor(assetId) {
     if (this.images.has(assetId)) return this.images.get(assetId);
     const b = await this.project.assets.blob(assetId); if (!b) return null;
-    const bmp = await createImageBitmap(b); this.images.set(assetId, bmp); return bmp;
+    // A canvas, not the decoded ImageBitmap itself: WebGL leaves an ImageBitmap the way up it was decoded (it ignores
+    // UNPACK_FLIP_Y_WEBGL there), so image clips came out upside down. A canvas is turned over like video frames are.
+    const bmp = await createImageBitmap(b);
+    const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(bmp.width, bmp.height) : Object.assign(document.createElement('canvas'), { width: bmp.width, height: bmp.height });
+    cv.getContext('2d').drawImage(bmp, 0, 0); bmp.close?.();
+    this.images.set(assetId, cv); return cv;
   }
   async maskFor(clip, wait = false) { return clip.mask?.assetId ? this.maskTex(clip.mask.assetId, wait) : null; }
   /**
@@ -279,7 +284,7 @@ export class Engine {
     for (const a of this.activeClips(t)) {
       const c = a.clip; const local = a.local;
       const tr = this.clipTransform(c, local); // includes intro & outro animations
-      const L = { key: c.id, transform: tr, fit: c.fit || 'contain', crop: c.crop, blend: c.blend || 'normal', grade: c.color || null, pro: c.colorPro || null, effects: (c.effects || []).map((e) => ({ id: e.type, enabled: e.enabled, params: resolveParams(c, e, local) })) };
+      const L = { key: c.id, transform: tr, fit: c.fit || 'contain', crop: c.crop, blend: c.blend || 'normal', grade: c.color || null, pro: c.colorPro || null, effects: (c.effects || []).map((e) => { const params = resolveParams(c, e, local); const view = !forExport && !this.exporting && this.fxView?.get(e.id); return { id: e.type, enabled: e.enabled, params: view ? { ...params, view } : params }; }) }; // view: the Matte / Status preview of a green screen
       const slideOf = (ty) => ({ slide: [1, 0], 'slide-left': [1, 0], 'slide-right': [-1, 0], 'slide-up': [0, 1] }[ty] || [1, 0]);
       const adjust = (tr0, lt) => { // the transition's movement at local time lt (for motion blur samples)
         if (a.transP == null) return tr0; const ty = c.transitionIn.type; const p = easeInOut(Math.max(0, Math.min(1, lt / c.transitionIn.dur)));
