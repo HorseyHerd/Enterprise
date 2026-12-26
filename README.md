@@ -96,7 +96,7 @@ An all-in-one creative and productivity suite for **Windows, macOS and Linux**, 
 - **Presets**: Even studio screen, Home or uneven screen, Hair and fine detail, and Hard edges (objects, graphics). **Auto** finds the screen color again.
 - **Show**: Result, **Matte** (what stays in white, what goes in black), **Status** (kept, removed and see-through areas in three tones, so holes and leftovers stand out) and **Screen** (the screen Enterprise worked out). These change only the preview: exports always get the result.
 - Right-click a person in the preview → **Exclude from green screen** keeps them whole, even where they wear green or green light falls on them.
-- `npm run test:keying` checks the keyer on test shots with known answers (an even studio screen, a wrinkled home screen with dark corners, a blue screen). On those shots the edges come out 1.6 to 3.7 times closer to the truth than with the keyer of 2.0.0-dev.5.
+- `npm run test:keying` checks the keyer on test shots with known answers (an even studio screen, a wrinkled home screen with dark corners, a blue screen). On those shots the edges come out 1.8 to 4 times closer to the truth than with the keyer of 2.0.0-dev.5.
 
 ## AI in Enterprise — what's really included
 

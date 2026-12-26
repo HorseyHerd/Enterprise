@@ -17,7 +17,7 @@ export const EFFECTS = [
   { id: 'chromakey', name: 'Chroma key (green screen)', cat: 'Keying', icon: 'droplet', passes: 4, plate: true, under: true,
     params: [C('key', 'Screen color', '#22c34a'),
       { ...P('gamma', 'Gamma', 0, 100, 50), tip: 'How much of the see-through haze the screen leaves is removed. Higher removes more; lower keeps soft edges such as hair, motion blur and glass more solid. 50 leaves it as it is.' },
-      { ...P('clean', 'Clean up the background', 0, 100, 10), tip: 'Clears faint leftovers of the screen: specks, wrinkles and light patches' },
+      { ...P('clean', 'Clean up the background', 0, 100, 5), tip: 'Clears faint leftovers of the screen: specks, wrinkles and light patches' },
       { ...P('solid', 'Solid subject', 0, 100, 10), tip: 'Fills see-through spots in the subject, such as green-tinted clothes or reflections' },
       { ...P('spill', 'Spill removal', 0, 100, 70), tip: 'Takes away the green (or blue) light that bounced onto the subject' },
       { ...P('feather', 'Edge softness', 0, 10, 0.5, 0.5), tip: 'Softens the cut-out edge (pixels)' },
@@ -257,8 +257,8 @@ export const AI_LOOKS = {
 
 /** Starting points for the green screen (Chroma key) effect: they set its sliders, which can be changed after. */
 export const KEY_PRESETS = [
-  { id: 'studio', name: 'Even studio screen', tip: 'A smooth, evenly lit screen: the finest edges', params: { gamma: 50, clean: 6, solid: 8, denoise: 20, despot: 1, feather: 0.5, shrink: 0, plate: true } },
-  { id: 'uneven', name: 'Home or uneven screen', tip: 'Wrinkles, shadows, dark corners or a cheap backdrop', params: { gamma: 55, clean: 16, solid: 14, denoise: 55, despot: 3, feather: 0.5, shrink: 0, plate: true } },
+  { id: 'studio', name: 'Even studio screen', tip: 'A smooth, evenly lit screen: the finest edges', params: { gamma: 50, clean: 3, solid: 8, denoise: 20, despot: 1, feather: 0.5, shrink: 0, plate: true } },
+  { id: 'uneven', name: 'Home or uneven screen', tip: 'Wrinkles, shadows, dark corners or a cheap backdrop', params: { gamma: 50, clean: 12, solid: 14, denoise: 55, despot: 3, feather: 0.5, shrink: 0, plate: true } },
   { id: 'hair', name: 'Hair and fine detail', tip: 'Keeps wispy hair, fur, motion blur and see-through things', params: { gamma: 42, clean: 4, solid: 8, denoise: 30, despot: 0, feather: 0, shrink: 0, plate: true } },
   { id: 'hard', name: 'Hard edges (objects, graphics)', tip: 'Crisp, solid cut-outs for products, logos and screens', params: { gamma: 60, clean: 25, solid: 30, denoise: 40, despot: 4, feather: 1, shrink: 0.5, plate: true } },
 ];

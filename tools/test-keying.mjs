@@ -157,12 +157,12 @@ const save = (r, name) => { if (PICS && r.pic) fs.writeFileSync(path.join(PICS, 
   await E(() => { const E1 = window.__ed(); const fx = E1.primary().effects.find((e) => e.type === 'chromakey'); E1.edit('old', () => { fx.params = { key: '#2aad40', tolerance: 32, softness: 14, spill: 60, choke: 0, protect: false, protectEdge: 4, protectSpill: false }; }); E1.refresh(); });
   await page.waitForTimeout(400);
   const old = await fxState();
-  ok(old.params.gamma === 50 && old.params.clean === 10 && old.params.plate === true && old.params.spill === 60 && old.params.key === '#2aad40', 'a project from the earlier keyer opens with the new settings at their defaults, keeping its screen color and spill', old.params);
+  ok(old.params.gamma === 50 && old.params.clean === 5 && old.params.plate === true && old.params.spill === 60 && old.params.key === '#2aad40', 'a project from the earlier keyer opens with the new settings at their defaults, keeping its screen color and spill', old.params);
   // the AI tool
   const ai = await E(async () => { const t = window.__inst().aiTools().find((x) => x.name === 'green_screen'); return t ? JSON.parse(JSON.stringify(await t.run({ gamma: 65, solid_subject: 25 }))) : { error: 'no tool' }; });
   ok(ai.ok && ai.gamma === 65 && ai.solid_subject === 25 && (await fxState()).params.gamma === 65, 'the AI tool can fine-tune gamma and the other settings when asked', ai);
   const ai2 = await E(async () => { const t = window.__inst().aiTools().find((x) => x.name === 'green_screen'); return JSON.parse(JSON.stringify(await t.run({ preset: 'uneven' }))); });
-  ok(ai2.ok && ai2.preset === 'Home or uneven screen' && (await fxState()).params.clean === 16, 'the AI tool can apply a preset', ai2);
+  ok(ai2.ok && ai2.preset === 'Home or uneven screen' && (await fxState()).params.clean === 12, 'the AI tool can apply a preset', ai2);
   // image clips are the right way up (WebGL does not turn a decoded ImageBitmap over; the engine hands it a canvas)
   const upright = await E(async () => {
     const { project } = await import('/src/core/project.js'); const E1 = window.__ed();
