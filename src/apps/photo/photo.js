@@ -1370,7 +1370,8 @@ export default async function create(ctx) {
       const t = thumbOf(); const fg = [1, 3, 5].map((i) => parseInt((T.fg || '#000000').slice(i, i + 2), 16) || 0);
       let samples = [fg], mode = selPrefs.crMode, fuzz = selPrefs.fuzz, invert = false, how = doc.selection ? selPrefs.combine : 'new', show = 'mask', pick = 'set';
       const cv = h('canvas.photo-selprev', { width: t.w, height: t.h, dataset: { tip: 'Click to pick a color. Shift+click adds a color, Alt+click takes one away.' } });
-      const redraw = () => drawSelPreview(cv, t, colorRangeSelect(t.img, { mode, samples, fuzz, invert }), show);
+      const skinTip = h('div.small.muted', doc.selection ? 'Skin tones picks colors like skin, so wood, sand or warm light can come too. To keep only people\'s skin, choose Intersect below with the people selected.' : 'Skin tones picks colors like skin, so wood, sand or warm light can come too. To keep only people\'s skin, select the people first (Select > Subject), then use Color range with Intersect.');
+      const redraw = () => { skinTip.hidden = mode !== 'skin'; drawSelPreview(cv, t, colorRangeSelect(t.img, { mode, samples, fuzz, invert }), show); };
       const modeSel = select({ options: COLOR_RANGES.map(([value, label]) => ({ value, label })), value: mode, onChange: (v) => { mode = v; redraw(); } });
       cv.addEventListener('pointerdown', (e) => {
         const r = cv.getBoundingClientRect(); const px = clamp(Math.floor(((e.clientX - r.left) / r.width) * t.w), 0, t.w - 1), py = clamp(Math.floor(((e.clientY - r.top) / r.height) * t.h), 0, t.h - 1);
@@ -1384,7 +1385,7 @@ export default async function create(ctx) {
       });
       redraw();
       modal({ title: 'Color range', icon: 'pipette', width: 460, body: h('div.stack',
-        field('Select', modeSel),
+        field('Select', modeSel), skinTip,
         h('div.row', segmented({ options: [{ value: 'set', label: 'Pick', icon: 'pipette' }, { value: 'add', label: 'Add', icon: 'plus' }, { value: 'remove', label: 'Remove', icon: 'minus' }], value: pick, onChange: (v) => { pick = v; } }), h('div.spacer'),
           segmented({ options: [{ value: 'mask', label: 'Selection' }, { value: 'pic', label: 'Picture' }], value: show, onChange: (v) => { show = v; redraw(); } })),
         h('div.photo-selprev-wrap', cv),
@@ -2770,7 +2771,7 @@ export default async function create(ctx) {
           const r = filterSettingsFor(f, settings); if (r.error) return r;
           const l = addFilterLayer(f, r.params); return l ? { ok: true, layer: l.name, settings: r.params } : { error: 'Could not add the filter layer.' };
         }, { required: ['filter'], summarize: (a) => (filterById(a.filter)?.name || a.filter) + ' layer' }),
-      tool_('select_area', 'Select an area', 'Select part of the picture: sky, all, none (deselect), reselect (bring back the last selection), in_focus (the sharp part of a shallow-focus photo), a color family (reds, yellows, greens, cyans, blues, magentas), tones (highlights, midtones, shadows) or skin (skin tones). fuzz 0-200 widens a color or tone selection. combine: new (default), add, subtract or intersect with the current selection. For people or the main object use select_subject.',
+      tool_('select_area', 'Select an area', 'Select part of the picture: sky, all, none (deselect), reselect (bring back the last selection), in_focus (the sharp part of a shallow-focus photo), a color family (reds, yellows, greens, cyans, blues, magentas), tones (highlights, midtones, shadows) or skin (skin-like colors; wood or sand can come too, so for only the skin of people call select_subject first, then skin with combine intersect). fuzz 0-200 widens a color or tone selection. combine: new (default), add, subtract or intersect with the current selection. For people or the main object use select_subject.',
         { what: { type: 'string', enum: SEL_AREAS }, fuzz: { type: 'number', minimum: 0, maximum: 200 }, combine: { type: 'string', enum: ['new', 'add', 'subtract', 'intersect'] } },
         async ({ what, fuzz, combine = 'new' }) => {
           if (!SEL_AREAS.includes(what)) return { error: `Unknown area "${what}"`, fix: 'Use one of: ' + SEL_AREAS.join(', ') };
