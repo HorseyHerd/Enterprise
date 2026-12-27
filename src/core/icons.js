@@ -7,9 +7,14 @@ const ALIAS = {
   'circle-help': 'circle-question-mark', 'circle-alert': 'circle-exclamation-point', 'triangle-alert': 'triangle-exclamation-point', filter: 'list-filter',
   waves: 'waves-horizontal', 'play-circle': 'circle-play', 'stop-circle': 'circle-stop', 'pause-circle': 'circle-pause', 'indent-increase': 'list-indent-increase',
   'indent-decrease': 'list-indent-decrease', 'wrap-text': 'text-wrap', text: 'type', 'wand-2': 'wand', 'link-2': 'link-horizontal', unlink: 'link-off',
-  'person-standing': 'person-arms-spread',
+  'person-standing': 'person-arms-spread', smile: 'face-slightly-smiling',
 };
 const CUSTOM = {
+  // glyphs for Enterprise Character (drawn for Enterprise, 24×24 strokes)
+  'paw-print': '<circle cx="6.5" cy="10" r="1.8"/><circle cx="10" cy="5.8" r="1.8"/><circle cx="14.5" cy="5.8" r="1.8"/><circle cx="18" cy="10" r="1.8"/><path d="M8.2 18.2c0-2.8 1.9-5.7 4-5.7s4 2.9 4 5.7c0 1.5-1.3 2.3-2.6 1.9-.9-.3-1.9-.3-2.8 0-1.3.4-2.6-.4-2.6-1.9z"/>',
+  shirt: '<path d="M9 3.5 4 6l-1.5 5 3 1.2L7 10v10.5h10V10l1.5 2.2 3-1.2L20 6l-5-2.5a3 3 0 0 1-6 0z"/>',
+  character: '<circle cx="12" cy="7" r="3.6"/><path d="M5 21v-1.5A6.5 6.5 0 0 1 11.5 13h1A6.5 6.5 0 0 1 19 19.5V21"/><path d="M9.2 5.6c1.6.9 4 1 5.6 0"/>',
+  scar: '<path d="M5 18 19 6"/><path d="m7.5 13.5 2.5 3"/><path d="m11 10.5 2.5 3"/><path d="m14.5 7.5 2.5 3"/>',
   // furniture and building glyphs for Enterprise Floor Plan (drawn for Enterprise, 24×24 strokes)
   'floor-plan': '<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M12 3v6"/><path d="M12 14v7"/><path d="M12 14h9"/><path d="M12 9a5 5 0 0 1 5 5"/>',
   sofa: '<path d="M5 11V8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3"/><path d="M3 12a2 2 0 0 1 3 1.7V15h12v-1.3a2 2 0 1 1 3 1.7V18H3v-2.6A2 2 0 0 1 3 12z"/><path d="M5 18v2"/><path d="M19 18v2"/>',

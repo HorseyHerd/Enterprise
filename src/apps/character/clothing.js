@@ -1,0 +1,208 @@
+// Enterprise Character: clothes made from the body itself. A garment is the part of the body's surface it
+// covers, lifted off the skin by the cloth's thickness and smoothed so small body details (fingers of
+// muscle, the navel) don't show through, with a turned-in hem at every edge. Skirts and dresses add a
+// tube that hangs from the waist. Garments keep the body's texture layout and bone weights, so they bend
+// with the body. Plain math: it runs in the mesh worker next to the body's distance field.
+import { lerp, clamp, smoothstep } from './rigmath.js';
+
+/** Garment kinds: how thick and loose the cloth is (m) and which texture it gets (0 knit, 1 woven, 2 denim, 3 fleece, 4 stretch). */
+export const GARMENTS = {
+  tshirt: { sleeve: 0.5, thick: 0.004, loose: 0.006, fabric: 0, neck: 'crew' },
+  longsleeve: { sleeve: 1.93, thick: 0.004, loose: 0.005, fabric: 0, neck: 'crew' },
+  tank: { sleeve: 0, thick: 0.003, loose: 0.004, fabric: 0, neck: 'scoop', armhole: true },
+  sweater: { sleeve: 1.95, thick: 0.008, loose: 0.01, fabric: 3, neck: 'crew' },
+  hoodie: { sleeve: 1.95, thick: 0.009, loose: 0.012, fabric: 3, neck: 'crew', hood: true },
+  shirt: { sleeve: 1.93, thick: 0.004, loose: 0.007, fabric: 1, neck: 'collar' },
+  dress: { sleeve: 0.32, thick: 0.004, loose: 0.005, fabric: 1, neck: 'scoop', dress: true },
+  pants: { leg: 1.94, thick: 0.004, loose: 0.009, fabric: 1 },
+  jeans: { leg: 1.94, thick: 0.004, loose: 0.006, fabric: 2 },
+  shorts: { leg: 0.5, thick: 0.004, loose: 0.009, fabric: 1 },
+  leggings: { leg: 1.96, thick: 0.0015, loose: 0, fabric: 4 },
+  skirt: { skirt: true, thick: 0.004, fabric: 1 },
+};
+
+/**
+ * Build the clothes for a human. mesh: buildMesh's result (with weld and ev); scene: the build's scene (parts,
+ * bones); marks: places on the body. Returns [{ name, garment, fabric, position, normal, uv, skinIndex, skinWeight, index }].
+ */
+export function buildClothes(p, mesh, scene, marks) {
+  const out = [];
+  const names = scene.parts.map((x) => x.name);
+  const top = GARMENTS[p.top], bottom = GARMENTS[p.bottom];
+  if (bottom) {
+    if (bottom.skirt) { out.push(lift('bottom', p.bottom, mesh, names, marks, coverBottom(mesh, names, marks, { leg: -1 }), bottom, 0.0035)); out.push(skirtTube('skirt', p.bottom, mesh, scene, marks, p.skirtLength, bottom, marks.hipY + 0.07 * marks.H)); }
+    else out.push(lift('bottom', p.bottom, mesh, names, marks, coverBottom(mesh, names, marks, bottom), bottom, 0));
+  }
+  if (top) {
+    const lay = bottom && !bottom.skirt ? 0.003 : 0.0015;
+    out.push(lift('top', p.top, mesh, names, marks, coverTop(mesh, names, marks, top), top, lay));
+    if (top.dress) out.push(skirtTube('dress', p.top, mesh, scene, marks, p.skirtLength, top, marks.waistY + 0.01 * marks.H));
+  }
+  return out.filter(Boolean);
+}
+
+/* ---------- where a garment ends: a smooth field, inside > 0 (edges are cut where it crosses 0) ---------- */
+function coverTop(m, names, M, g) {
+  const nv = m.position.length / 3; const s = new Float32Array(nv); const H = M.H;
+  const hemY = g.dress ? M.waistY : M.hipY + 0.035 * H;
+  const nb = M.neckBase; const neckR = M.neckW * (g.neck === 'collar' ? 1.2 : 1.4);
+  const scoop = g.neck === 'scoop' ? 0.06 * H : 0.016 * H;
+  for (let i = 0; i < nv; i++) {
+    const n = names[m.part[i]]; const x = m.position[i * 3], y = m.position[i * 3 + 1], z = m.position[i * 3 + 2];
+    if (n === 'head' || n === 'lidL' || n === 'lidR' || n === 'earL' || n === 'earR') { s[i] = -1; continue; }
+    const arm = m.coords[i * 6], leg = m.coords[i * 6 + 1], front = Math.max(0, m.coords[i * 6 + 5]);
+    let v = y - hemY;
+    const r = Math.hypot(x - nb[0], z - nb[2]); const yN = nb[1] - 0.006 * H - front * scoop;
+    v = Math.min(v, Math.max(yN - y, r - neckR - front * (scoop * 0.6 + 0.01 * H)));
+    v = Math.min(v, (g.sleeve + 0.02 - arm) * 0.1);
+    if (leg > 0.05) v = Math.min(v, -0.01);
+    if (g.armhole) v = Math.min(v, Math.max(M.chestHW * 0.8 - Math.abs(x), M.chestY - 0.035 * H - y));
+    s[i] = v;
+  }
+  return s;
+}
+function coverBottom(m, names, M, g) {
+  const nv = m.position.length / 3; const s = new Float32Array(nv); const H = M.H;
+  const band = M.hipY + 0.085 * H;
+  for (let i = 0; i < nv; i++) {
+    const n = names[m.part[i]]; const y = m.position[i * 3 + 1];
+    const arm = m.coords[i * 6], leg = m.coords[i * 6 + 1];
+    let v = band - y;
+    if (arm > 0.02 || n === 'tail') v = Math.min(v, -0.01);
+    v = Math.min(v, ((g.leg > 0 ? g.leg : 0.04) - leg) * 0.1);
+    s[i] = v;
+  }
+  return s;
+}
+
+/* ---------- lifting the covered surface off the skin ---------- */
+function lift(name, garment, m, names, M, cover, g, layer) {
+  const ev = m.ev; const P = m.position, N = m.normal, UV = m.uv, SI = m.skinIndex, SW = m.skinWeight, Wd = m.weld, idx = m.index;
+  // the garment's points: body points inside it, plus new points where its edge cuts the body's triangles
+  const V = { pos: [], nrm: [], uv: [], si: [], sw: [], w: [] }; const outMap = new Map(), weldMap = new Map(), edgeMap = new Map();
+  const wid = (key) => { let k = weldMap.get(key); if (k === undefined) { k = weldMap.size; weldMap.set(key, k); } return k; };
+  const pushV = (pos, nrm, uv, wfrom) => { V.pos.push(...pos); V.nrm.push(...nrm); V.uv.push(...uv); for (let j = 0; j < 4; j++) { V.si.push(SI[wfrom * 4 + j]); V.sw.push(SW[wfrom * 4 + j]); } return V.w.length; };
+  const orig = (v) => { let r = outMap.get(v); if (r !== undefined) return r; r = pushV([P[v * 3], P[v * 3 + 1], P[v * 3 + 2]], [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]], [UV[v * 2], UV[v * 2 + 1]], v); V.w.push(wid(Wd[v])); outMap.set(v, r); return r; };
+  const cut = (a, b) => { // a inside, b outside
+    const key = a < b ? a * 4194304 + b : b * 4194304 + a; let r = edgeMap.get(key); if (r !== undefined) return r;
+    const t = cover[a] / (cover[a] - cover[b]); const L = (A, B, k) => A + (B - A) * t;
+    const pos = [0, 1, 2].map((k) => L(P[a * 3 + k], P[b * 3 + k])); const nrm = [0, 1, 2].map((k) => L(N[a * 3 + k], N[b * 3 + k])); const uv = [0, 1].map((k) => L(UV[a * 2 + k], UV[b * 2 + k]));
+    r = pushV(pos, nrm, uv, t < 0.5 ? a : b); const wa = Wd[a], wb = Wd[b]; V.w.push(wid(wa < wb ? 'e' + wa + ',' + wb : 'e' + wb + ',' + wa)); edgeMap.set(key, r); return r;
+  };
+  const tris = [];
+  for (let t = 0; t < idx.length; t += 3) {
+    let a = idx[t], b = idx[t + 1], c = idx[t + 2]; const ia = cover[a] > 0, ib = cover[b] > 0, ic = cover[c] > 0; const n = ia + ib + ic;
+    if (n === 0) continue;
+    if (n === 3) { tris.push(orig(a), orig(b), orig(c)); continue; }
+    if (n === 1) { if (ib) [a, b, c] = [b, c, a]; else if (ic) [a, b, c] = [c, a, b]; tris.push(orig(a), cut(a, b), cut(a, c)); continue; }
+    if (!ia) [a, b, c] = [b, c, a]; else if (!ib) [a, b, c] = [c, a, b];
+    const q = cut(b, c), r = cut(a, c); tris.push(orig(a), orig(b), q, orig(a), q, r);
+  }
+  if (tris.length < 30) return null;
+  const nv = V.w.length; const wOf = Int32Array.from(V.w); const nw = weldMap.size; const rep = new Int32Array(nw).fill(-1);
+  for (let v = 0; v < nv; v++) if (rep[wOf[v]] < 0) rep[wOf[v]] = v;
+  const pos = new Float64Array(nw * 3); const nrm = new Float64Array(nw * 3);
+  const edges = new Map(); const nb = Array.from({ length: nw }, () => new Set());
+  for (let t = 0; t < tris.length; t += 3) for (let k = 0; k < 3; k++) {
+    const a = wOf[tris[t + k]], b = wOf[tris[t + ((k + 1) % 3)]]; if (a === b) continue; nb[a].add(b); nb[b].add(a);
+    const key = a < b ? a * 4194304 + b : b * 4194304 + a; edges.set(key, (edges.get(key) || 0) + 1);
+  }
+  const onEdge = new Uint8Array(nw); const rimEdges = [];
+  for (let t = 0; t < tris.length; t += 3) for (let k = 0; k < 3; k++) {
+    const va = tris[t + k], vb = tris[t + ((k + 1) % 3)]; const a = wOf[va], b = wOf[vb]; if (a === b) continue; const key = a < b ? a * 4194304 + b : b * 4194304 + a;
+    if (edges.get(key) === 1) { onEdge[a] = 1; onEdge[b] = 1; rimEdges.push(va, vb); }
+  }
+  const H = M.H;
+  for (let k = 0; k < nw; k++) {
+    const v = rep[k]; const y = V.pos[v * 3 + 1];
+    let off = g.thick + layer + (g.loose || 0) * (0.6 + 0.4 * smoothstep(M.hipY - 0.1 * H, M.chestY, y));
+    if (onEdge[k]) off *= 0.85;
+    for (let a = 0; a < 3; a++) pos[k * 3 + a] = V.pos[v * 3 + a] + V.nrm[v * 3 + a] * off;
+  }
+  // smooth: inner points with all neighbors, edge points only along the edge (keeps hems straight)
+  const tmp = new Float64Array(nw * 3); const iters = g.fabric === 4 ? 2 : 6;
+  for (let it = 0; it < iters; it++) {
+    for (let k = 0; k < nw; k++) {
+      let sx = 0, sy = 0, sz = 0, c = 0;
+      for (const j of nb[k]) { if (onEdge[k] && !onEdge[j]) continue; sx += pos[j * 3]; sy += pos[j * 3 + 1]; sz += pos[j * 3 + 2]; c++; }
+      if (!c) { tmp[k * 3] = pos[k * 3]; tmp[k * 3 + 1] = pos[k * 3 + 1]; tmp[k * 3 + 2] = pos[k * 3 + 2]; continue; }
+      const lam = onEdge[k] ? 0.3 : 0.5;
+      tmp[k * 3] = pos[k * 3] + (sx / c - pos[k * 3]) * lam; tmp[k * 3 + 1] = pos[k * 3 + 1] + (sy / c - pos[k * 3 + 1]) * lam; tmp[k * 3 + 2] = pos[k * 3 + 2] + (sz / c - pos[k * 3 + 2]) * lam;
+    }
+    pos.set(tmp);
+    const minOff = g.thick * 0.6 + layer;
+    for (let k = 0; k < nw; k++) {
+      const x = pos[k * 3], y = pos[k * 3 + 1], z = pos[k * 3 + 2]; const d = ev.dist(x, y, z);
+      if (d < minOff) { const gr = [0, 0, 0]; ev.grad(x, y, z, 0.002, gr); const l = Math.hypot(gr[0], gr[1], gr[2]) || 1; const s = (minOff - d) / l; pos[k * 3] += gr[0] * s; pos[k * 3 + 1] += gr[1] * s; pos[k * 3 + 2] += gr[2] * s; }
+    }
+  }
+  for (let t = 0; t < tris.length; t += 3) {
+    const a = wOf[tris[t]] * 3, b = wOf[tris[t + 1]] * 3, c = wOf[tris[t + 2]] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2], vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    for (const q of [a, b, c]) { nrm[q] += nx; nrm[q + 1] += ny; nrm[q + 2] += nz; }
+  }
+  for (let k = 0; k < nw; k++) { const l = Math.hypot(nrm[k * 3], nrm[k * 3 + 1], nrm[k * 3 + 2]) || 1; nrm[k * 3] /= l; nrm[k * 3 + 1] /= l; nrm[k * 3 + 2] /= l; }
+  const map = new Map(); const o = new Out();
+  const vert = (v, inset) => {
+    const key = inset ? -1 - v : v; let r = map.get(key); if (r !== undefined) return r;
+    const k = wOf[v]; r = o.n++;
+    const s = inset ? -(g.thick + layer + 0.0012) : 0;
+    o.pos.push(pos[k * 3] + nrm[k * 3] * s, pos[k * 3 + 1] + nrm[k * 3 + 1] * s, pos[k * 3 + 2] + nrm[k * 3 + 2] * s);
+    o.nrm.push(nrm[k * 3], nrm[k * 3 + 1], nrm[k * 3 + 2]); o.uv.push(V.uv[v * 2], V.uv[v * 2 + 1]);
+    for (let j = 0; j < 4; j++) { o.si.push(V.si[v * 4 + j]); o.sw.push(V.sw[v * 4 + j]); }
+    map.set(key, r); return r;
+  };
+  for (let t = 0; t < tris.length; t++) o.idx.push(vert(tris[t], false));
+  for (let e = 0; e < rimEdges.length; e += 2) {
+    const a = rimEdges[e], b = rimEdges[e + 1];
+    const A = vert(a, false), B = vert(b, false), A2 = vert(a, true), B2 = vert(b, true);
+    o.idx.push(B, A, A2, B, A2, B2);
+  }
+  return o.result(name, garment, g.fabric);
+}
+
+/* ---------- skirts: a tube hanging from the waist ---------- */
+function skirtTube(name, garment, m, scene, M, lengthPct, g, topY) {
+  const ev = m.ev; const H = M.H; const segs = 56;
+  const hemY = lerp(M.crotchY - 0.03 * H, M.ankleY + 0.03 * H, clamp((lengthPct ?? 45) / 100, 0, 1));
+  const rings = Math.max(6, Math.round((topY - hemY) / (0.012 * H)));
+  const cz = M.neckBase[2] * 0.3; const radii = new Float64Array(segs);
+  const bones = scene.bones; const bi = (n) => Math.max(0, bones.findIndex((b) => b.name === n));
+  const hips = bi('hips'), legL = bi('upperLegL'), legR = bi('upperLegR');
+  const o = new Out(); const rowsIdx = [];
+  for (let r = 0; r <= rings; r++) {
+    const t = r / rings; const y = lerp(topY, hemY, t); const row = [];
+    for (let s = 0; s < segs; s++) {
+      const a = (s / segs) * Math.PI * 2; const dx = Math.sin(a), dz = Math.cos(a);
+      // how far out the body reaches in this direction at this height (march in from outside)
+      let lo = 0, hi = 0.35 * H / 1.75;
+      for (let k = 0; k < 18; k++) { const mid = (lo + hi) / 2; const d = ev.dist(dx * mid, y, cz + dz * mid); if (d > 0.004) hi = mid; else lo = mid; }
+      const need = hi + g.thick + 0.004 + 0.02 * smoothstep(0.1, 1, t) * (0.6 + 0.4 * Math.abs(dz));
+      radii[s] = r === 0 ? need : Math.max(need, radii[s] + 0.0015 * smoothstep(0, 0.3, t));
+    }
+    // even out round the ring
+    const sm = Float64Array.from(radii); for (let s = 0; s < segs; s++) sm[s] = (radii[(s + segs - 1) % segs] + 2 * radii[s] + radii[(s + 1) % segs]) / 4; radii.set(sm);
+    for (let s = 0; s <= segs; s++) {
+      const a = (s / segs) * Math.PI * 2; const rr = radii[s % segs]; const x = Math.sin(a) * rr, z = cz + Math.cos(a) * rr;
+      o.pos.push(x, y, z); o.nrm.push(Math.sin(a), 0.15, Math.cos(a)); o.uv.push(s / segs, t);
+      const legW = 0.55 * smoothstep(0.05, 1, t); const left = x > 0 ? 1 : 0;
+      o.si.push(hips, left ? legL : legR, 0, 0); o.sw.push(1 - legW, legW, 0, 0);
+      row.push(o.n++);
+    }
+    rowsIdx.push(row);
+  }
+  for (let r = 0; r < rings; r++) for (let s = 0; s < segs; s++) { const a = rowsIdx[r][s], b = rowsIdx[r][s + 1], c = rowsIdx[r + 1][s], d = rowsIdx[r + 1][s + 1]; o.idx.push(a, c, b, b, c, d); }
+  // turned-in hem and a lining so the inside is not see-through
+  const last = rowsIdx[rings]; const inner = [];
+  for (let s = 0; s <= segs; s++) { const v = last[s]; const x = o.pos[v * 3], y = o.pos[v * 3 + 1], z = o.pos[v * 3 + 2]; const a = (s / segs) * Math.PI * 2; o.pos.push(x - Math.sin(a) * 0.004, y + 0.012, z - Math.cos(a) * 0.004); o.nrm.push(-Math.sin(a), 0, -Math.cos(a)); o.uv.push(o.uv[v * 2], o.uv[v * 2 + 1]); for (let j = 0; j < 4; j++) { o.si.push(o.si[v * 4 + j]); o.sw.push(o.sw[v * 4 + j]); } inner.push(o.n++); }
+  for (let s = 0; s < segs; s++) { const a = last[s], b = last[s + 1], c = inner[s], d = inner[s + 1]; o.idx.push(a, b, c, b, d, c); }
+  return o.result(name, garment, g.fabric, true);
+}
+
+class Out {
+  constructor() { this.pos = []; this.nrm = []; this.uv = []; this.si = []; this.sw = []; this.idx = []; this.n = 0; }
+  result(name, garment, fabric, ownUV = false) {
+    return { name, garment, fabric, ownUV, position: Float32Array.from(this.pos), normal: Float32Array.from(this.nrm), uv: Float32Array.from(this.uv), skinIndex: Uint16Array.from(this.si), skinWeight: Float32Array.from(this.sw), index: Uint32Array.from(this.idx) };
+  }
+}
