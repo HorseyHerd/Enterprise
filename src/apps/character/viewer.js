@@ -40,7 +40,7 @@ export function createViewer(host, opts = {}) {
 
   const root = new THREE.Group(); root.name = 'Character'; scene.add(root);
   const S = { skeleton: null, bones: [], byName: new Map(), body: null, eyes: [], hair: null, clothes: [], marks: null, H: 1.75, pose: 'bind', poseData: null, anim: null, t0: performance.now(), turntable: false, light: 'studio', params: null, scars: [], quality: 1, kind: 'human' };
-  const mats = { skin: new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.2, sheenRoughness: 0.6, specularIntensity: 0.38, bumpScale: 0.006 }), hair: hairMaterial(), eye: null };
+  const mats = { skin: new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.2, sheenRoughness: 0.6, specularIntensity: 0.38 }), hair: hairMaterial(), eye: null };
   let dirty = true, raf = 0, disposed = false;
 
   /* ---------- building ---------- */
@@ -100,8 +100,8 @@ export function createViewer(host, opts = {}) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(piece.position, 3)); g.setAttribute('normal', new THREE.BufferAttribute(piece.normal, 3)); g.setAttribute('uv', new THREE.BufferAttribute(piece.uv, 2));
       g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(piece.skinIndex, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(piece.skinWeight, 4));
-      g.setIndex(new THREE.BufferAttribute(piece.index, 1));
-      const mat = new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.35, sheenRoughness: 0.85, specularIntensity: 0.4, bumpScale: 0.004, side: piece.ownUV ? THREE.DoubleSide : THREE.FrontSide });
+      g.setIndex(new THREE.BufferAttribute(piece.index, 1)); withTangents(g);
+      const mat = new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.35, sheenRoughness: 0.85, specularIntensity: 0.4, side: piece.ownUV ? THREE.DoubleSide : THREE.FrontSide });
       const m = new THREE.SkinnedMesh(g, mat); m.name = { top: 'Top', bottom: 'Bottom', skirt: 'Skirt', dress: 'Dress skirt' }[piece.name] || piece.name; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
       m.userData.piece = { name: piece.name, garment: piece.garment, fabric: piece.fabric, ownUV: piece.ownUV }; m.userData.ownMat = true;
       root.add(m); m.bind(S.skeleton, IDENTITY); S.clothes.push(m);
@@ -116,7 +116,7 @@ export function createViewer(host, opts = {}) {
     S.params = p; S.scars = scars;
     if (!S.body || S.kind !== 'human') return;
     const t = baker.skin(S.body.geometry, skinSettings(p, S.marks, scars), texSize());
-    mats.skin.map = t.color.texture; mats.skin.roughnessMap = t.data.texture; mats.skin.bumpMap = t.data.texture;
+    mats.skin.map = t.color.texture; mats.skin.roughnessMap = t.data.texture; mats.skin.normalMap = t.normal.texture;
     mats.skin.sheenColor.set(p.skinColor).multiplyScalar(0.6); mats.skin.needsUpdate = true;
     request();
   }
@@ -124,7 +124,7 @@ export function createViewer(host, opts = {}) {
     S.params = p;
     for (const m of S.clothes) {
       const piece = m.userData.piece; const t = baker.cloth(m.name, m.geometry, clothSettings(p, S.marks, piece), piece.ownUV ? 512 : 1024);
-      m.material.map = t.color.texture; m.material.roughnessMap = t.data.texture; m.material.bumpMap = t.data.texture;
+      m.material.map = t.color.texture; m.material.roughnessMap = t.data.texture; m.material.normalMap = t.normal.texture;
       m.material.sheenColor.set(piece.name === 'top' || piece.name === 'dress' ? p.topColor : p.bottomColor); m.material.needsUpdate = true;
     }
     request();
@@ -319,8 +319,11 @@ function bodyGeometry(m) {
   g.setAttribute('slots', new THREE.BufferAttribute(m.slots, 4));
   const ib = new THREE.InterleavedBuffer(m.coords, 6); g.setAttribute('coordsA', new THREE.InterleavedBufferAttribute(ib, 3, 0)); g.setAttribute('coordsB', new THREE.InterleavedBufferAttribute(ib, 3, 3));
   g.setIndex(new THREE.BufferAttribute(m.index, 1)); g.computeBoundingSphere(); g.computeBoundingBox();
+  withTangents(g);
   return g;
 }
+/** Tangents along the texture's u direction, which the painted normal maps are measured against. */
+function withTangents(g) { try { g.computeTangents(); } catch { /* the normal maps then fall back to screen-space tangents */ } return g; }
 function radialTexture() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d');
   const gr = x.createRadialGradient(128, 128, 10, 128, 128, 128); gr.addColorStop(0, 'rgba(255,255,255,0.10)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 256, 256);

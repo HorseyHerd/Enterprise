@@ -21,7 +21,7 @@ export function typicalHeight(age, sex) {
  * mesher needs, rig the skeleton and marks the places other parts need (eyes, mouth, scalp, hems...).
  */
 /** How high the front of the hairline sits, in head units above the eyes (the hair and the painted scalp use it). */
-export const hairlineOf = (p) => 0.3 + clamp((p.hairlineHeight ?? 0) / 100, -1.5, 1.5) * 0.05;
+export const hairlineOf = (p) => 0.3 + 0.05 * (1 - smoothstep(3, 16, clamp(p.age ?? 30, 1, 110))) + clamp((p.hairlineHeight ?? 0) / 100, -1.5, 1.5) * 0.05;
 
 export function buildHuman(p) {
   const masc0 = clamp(p.sex / 100, 0, 1), age = clamp(p.age, 1, 110);
@@ -307,10 +307,31 @@ function rotate2(v, axis, a) {
 /* ============================== The head and face ============================== */
 // Measurements in units of head height (h), from the point between the eyeballs' centers: x to the
 // character's left, y up, z forward. Each face slider moves or scales the shapes it names.
+// The face each person starts from, by sex and age: men have a heavier brow, a wider squarer jaw and chin and a
+// bigger nose; women finer noses, fuller lips and higher arched brows; children short faces under big
+// foreheads, small upturned noses, small mouths and chins and round cheeks. The face sliders move from there.
+// S: factors on the percent sliders; Q: offsets on the -100..100 sliders (as -1..1). m, f: how masculine or
+// feminine the grown face is (0..1, 0 for both at the middle of the gender slider); c: how childlike.
+const FACE_S = {
+  faceLength: [0.03, -0.02, -0.13], faceWidth: [0.02, -0.03, 0.02], headWidth: [0, 0, 0.04], jawWidth: [0.08, -0.08, -0.14],
+  chinWidth: [0.1, -0.12, -0.12], cheekbones: [-0.05, 0.06, 0], cheeks: [-0.04, 0.08, 0.1], noseLength: [0.07, -0.05, -0.22],
+  noseWidth: [0.08, -0.1, -0.12], noseBridgeWidth: [0.06, -0.1, -0.08], noseTip: [0.06, -0.08, -0.15], mouthWidth: [0.02, -0.04, -0.15],
+  lipUpper: [-0.15, 0.12, -0.05], lipLower: [-0.12, 0.12, 0], cupidsBow: [0, 0.1, 0], eyeSize: [-0.03, 0.04, 0], earSize: [0.06, -0.04, 0],
+  eyeSpacing: [0, 0, 0.03],
+};
+const FACE_Q = {
+  browRidge: [0.75, -0.55, -0.8], foreheadSlope: [0.5, -0.4, -0.8], forehead: [0, 0.1, 0.45], jawShape: [0.5, -0.4, -0.5], jawHeight: [0.2, 0, 0],
+  chinLength: [0.3, -0.15, -0.5], chinForward: [0.25, 0, -0.3], noseBridge: [0.3, -0.2, -0.9], noseTipAngle: [-0.1, 0.25, 0.6],
+  noseProjection: [0.2, -0.1, -0.7], browHeight: [-0.35, 0.35, 0], browArch: [-0.35, 0.55, 0], eyeOpen: [0, 0.15, 0.15], cheekboneHeight: [0, 0.2, 0],
+};
 function buildHead(ctx) {
-  const { p, h, R, sx, fem, puberty, old, child, fat, cone, ell, sph, part, partIx, B, S, Q } = ctx;
+  const { p, h, R, sx, fem, puberty, old, child, fat, cone, ell, sph, part, partIx, B, S: S0, Q: Q0 } = ctx;
+  const g = (sx - 0.5) * 2 * puberty, fm = Math.max(0, g), ff = Math.max(0, -g);
+  const base = (t) => t[0] * fm + t[1] * ff + t[2] * child;
+  const S = (k) => S0(k) * (FACE_S[k] ? 1 + base(FACE_S[k]) : 1), Q = (k) => Q0(k) + (FACE_Q[k] ? base(FACE_Q[k]) : 0);
   const hp = part('head', 'neck', 0.06 * h);
-  const O = R.at('head', [0, 0.22 * h, 0.32 * h]);
+  // a child's face sits lower under a bigger skull
+  const O = R.at('head', [0, (0.22 - 0.05 * child) * h, 0.32 * h]);
   const F = (x, y, z) => [O[0] + x * h, O[1] + y * h, O[2] + z * h];
   const hb = B('head'), jb = B('jaw');
   const A = (rx = 0, ry = 0, rz = 0) => { const M = rotEuler(rx, ry, rz); return { u: [M[0], M[3], M[6]], v: [M[1], M[4], M[7]], w: [M[2], M[5], M[8]] }; };
@@ -324,7 +345,8 @@ function buildHead(ctx) {
 
   // cranium (its front is the forehead), a fuller upper forehead, the back of the head
   const fh = Q('forehead'), fs = Q('foreheadSlope');
-  Hell(F(0, 0.12 + fh * 0.02, -0.33), [0.335 * cw, 0.4 + fh * 0.02, 0.44], A(-8), o({ k: 0.05 * h }));
+  const kid = 1 + 0.06 * child;
+  Hell(F(0, 0.12 + 0.05 * child + fh * 0.02, -0.33), [0.335 * cw * kid, (0.4 + fh * 0.02) * kid, 0.44 * kid], A(-8), o({ k: 0.05 * h }));
   Hell(F(0, 0.26 + fh * 0.03, -0.13 - fs * 0.05), [0.25 * cw, 0.18, 0.2], A(-12), o({ k: 0.07 * h }));
   Hell(F(0, 0.02, -0.52), [0.27 * cw, 0.3, 0.22], A(), o({ k: 0.06 * h }));
   // face: the main mass under the eyes, the upper jaw under the nose
@@ -364,8 +386,9 @@ function buildHead(ctx) {
   const fold = clamp(p.lidFold / 100, 0, 1);
   for (const s of [1, -1]) {
     const c = eyeC(s);
-    sph(c, eyeR * 1.09 * h, o({ op: 'sub', k: 0.012 * h, tag: 2, w: 0 }));
-    ell(add(c, [s * 0.004 * h, -0.066 * h, 0.026 * h]), [0.062 * h, 0.022 * h, 0.026 * h], A(0, 0, s * 8), o({ k: 0.03 * h })); // under the eye
+    ell(c, [eyeR * 1.09 * 1.16 * h, eyeR * 1.09 * h, eyeR * 1.09 * h], A(0, 0, s * tilt * 0.5), o({ op: 'sub', k: 0.012 * h, tag: 2, w: 0 }));
+    const bag = 0.7 + 0.45 * old; // the fullness under the eye shows more with age
+    ell(add(c, [s * 0.004 * h, -0.07 * h, 0.02 * h]), [0.064 * h, 0.022 * h * bag, 0.024 * h * bag], A(0, 0, s * 8), o({ k: 0.036 * h })); // under the eye
     const lp = part('lid' + (s > 0 ? 'L' : 'R'), 'head', 0.012 * h);
     const rm = (eyeR + 0.009) * h;
     ell(add(c, [0, 0, 0.002 * h]), [rm * 1.17, rm * 1.02, rm], A(0, 0, s * tilt * 0.5), { part: lp, bone: hb, k: 0.004 * h, shell: 0.0058 * h });
@@ -438,8 +461,8 @@ function buildHead(ctx) {
     O, eyeL: eyeC(1), eyeR: eyeC(-1), eyeRadius: eyeR * h, tilt, thU, thL, lidR: (eyeR + 0.009) * h,
     noseTip: nTip, mouth, mouthW: 0.11 * mw * h, mouthCornerL: F(0.105 * mw, my + cornerUp, mz - 0.02), mouthCornerR: F(-0.105 * mw, my + cornerUp, mz - 0.02),
     chin: F(0, chinY, chinZ), browL: add(eyeC(1), [0.01 * h, 0.1 * h, 0.05 * h]), browR: add(eyeC(-1), [-0.01 * h, 0.1 * h, 0.05 * h]),
-    cheekL: F(0.16 * fw, -0.16, 0.08), cheekR: F(-0.16 * fw, -0.16, 0.08), forehead: F(0, 0.28, 0.06), crownTop: F(0, 0.5, -0.2),
-    headCenter: F(0, 0.1, -0.3), headRadius: 0.42 * h, jawL: gon(1), jawR: gon(-1), mouthOpen: mOpen, smile,
+    cheekL: F(0.16 * fw, -0.16, 0.08), cheekR: F(-0.16 * fw, -0.16, 0.08), forehead: F(0, 0.28, 0.06), crownTop: F(0, 0.5 + 0.08 * child, -0.2),
+    headCenter: F(0, 0.1 + 0.05 * child, -0.3), headRadius: 0.42 * h * (1 + 0.06 * child), jawL: gon(1), jawR: gon(-1), mouthOpen: mOpen, smile,
     hairline: hairlineOf(p), ...ears,
   };
 }

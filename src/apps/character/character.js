@@ -72,7 +72,7 @@ export default async function create(ctx) {
       pump();
     };
     w.addEventListener('message', onMsg);
-    w.postMessage({ id, kind: ch.kind, params: ch.params, shape, quality, hairQuality: Math.min(quality, job.hairQ ?? 1), want });
+    w.postMessage({ id, kind: ch.kind, params: ch.params, shape, quality, hairQuality: Math.min(quality, job.hairQ ?? 2), want });
   }
   /** Resolves true once the open character's body is on screen and nothing is still building (false after a wait). */
   async function ready(timeout = 90000) {

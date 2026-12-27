@@ -47,8 +47,11 @@ export const CSS = `
 .char-canvas { display: block; touch-action: none; outline: none; }
 .char-center.placing .char-canvas { cursor: crosshair; }
 
-.char-tabs { flex: none; padding: 8px 8px 0; display: flex; gap: 2px; flex-wrap: wrap; }
-.char-tabs .tab { padding: 0 8px; height: 30px; font-size: 12.5px; }
+.char-tabs { flex: none; padding: 6px 8px 0; }
+.char-tabs .tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(46px, 1fr)); gap: 2px; padding: 0; overflow: visible; }
+.char-tabs .tab { flex-direction: column; justify-content: center; gap: 3px; height: 46px; padding: 4px 2px 3px; font-size: 11.5px; min-width: 0; border-radius: 8px 8px 0 0; }
+.char-tabs .tab span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.char-tabs .tab:hover { background: var(--bg-3); }
 .char-search { flex: none; margin: 8px 10px 4px; display: flex; align-items: center; gap: 6px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 0 8px; color: var(--text-3); }
 .char-search input { flex: 1; height: 30px; background: transparent; border: 0; outline: none; color: var(--text); min-width: 0; }
 .char-panel { flex: 1; overflow-y: auto; min-height: 0; padding: 0 0 24px; }

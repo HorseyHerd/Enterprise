@@ -7,7 +7,7 @@ import { GLTFExporter } from 'three/addons';
 import { CYCLES } from './viewer.js';
 
 const IDENTITY = new THREE.Matrix4();
-const KEEP = ['position', 'normal', 'uv', 'skinIndex', 'skinWeight', 'color'];
+const KEEP = ['position', 'normal', 'uv', 'skinIndex', 'skinWeight', 'color', 'tangent'];
 
 /** A copy of a geometry with only what a model file needs. */
 function cleanGeometry(g, keep = KEEP) {
@@ -68,7 +68,7 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
   if (skinT) {
     const color = baker.canvasOf(skinT.color), data = baker.canvasOf(skinT.data);
     skinMat.map = canvasTexture(color, true, 'image/jpeg'); skinMat.roughnessMap = canvasTexture(data, false, 'image/png');
-    if (normalMaps) { skinMat.normalMap = canvasTexture(normalFromHeight(data, texelSize(S.body.geometry, data.width), 1), false, 'image/png'); skinMat.normalScale.set(1, 1); }
+    if (normalMaps) { skinMat.normalMap = canvasTexture(skinT.normal ? baker.canvasOf(skinT.normal) : normalFromHeight(data, texelSize(S.body.geometry, data.width), 1), false, 'image/png'); skinMat.normalScale.set(1, 1); }
   } else skinMat.color.set(S.params?.skinColor || '#c78a60');
   skinned(cleanGeometry(S.body.geometry), skinMat, 'Body');
 
@@ -79,7 +79,7 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
     if (t) {
       const color = baker.canvasOf(t.color), data = baker.canvasOf(t.data);
       mat.map = canvasTexture(color, true, 'image/jpeg'); mat.roughnessMap = canvasTexture(data, false, 'image/png');
-      if (normalMaps) mat.normalMap = canvasTexture(normalFromHeight(data, texelSize(c.geometry, data.width), 0.8), false, 'image/png');
+      if (normalMaps) mat.normalMap = canvasTexture(t.normal ? baker.canvasOf(t.normal) : normalFromHeight(data, texelSize(c.geometry, data.width), 0.8), false, 'image/png');
     }
     skinned(cleanGeometry(c.geometry), mat, c.name);
   }

@@ -434,7 +434,6 @@ export function atlasLayout(m, size = 2048, texelHint = 0) {
     }
     const l = Math.hypot(sx, sy, sz) || 1; patches.push({ tris: tl, n: [sx / l, sy / l, sz / l], area });
   }
-  // Tiny patches (a lone triangle or two) join a neighbor when it stays flat enough: fewer seams.
   // Lay each patch flat
   const remap = []; const uvs = []; const outIdx = new Uint32Array(idx.length);
   const pp = patches.map((P) => {
@@ -452,11 +451,15 @@ export function atlasLayout(m, size = 2048, texelHint = 0) {
   // pack (shelves), shrinking the scale until everything fits
   const pad = size >= 2048 ? 4 : size >= 1024 ? 3 : 2; let sumA = 0; for (const p of pp) sumA += (p.w + 1e-4) * (p.h + 1e-4);
   let scale = texelHint || Math.sqrt((size * size * 0.62) / sumA); const order = pp.map((_, i) => i).sort((a, b) => pp[b].h - pp[a].h);
+  // A patch smaller than a couple of texels would get no paint at all (and show as a dark speck), so tiny
+  // patches are stretched to at least MIN texels each way; at that size the stretch can't be seen.
+  const MIN = 2.5, ku = new Float64Array(pp.length), kv = new Float64Array(pp.length);
+  const stretch = () => { for (let i = 0; i < pp.length; i++) { ku[i] = Math.min(16, Math.max(1, MIN / Math.max(1e-9, pp[i].w * scale))); kv[i] = Math.min(16, Math.max(1, MIN / Math.max(1e-9, pp[i].h * scale))); } };
   let place;
   for (let tries = 0; tries < 40; tries++) {
-    place = new Array(pp.length); let x = 0, y = 0, rowH = 0, ok = true;
+    place = new Array(pp.length); let x = 0, y = 0, rowH = 0, ok = true; stretch();
     for (const i of order) {
-      const w = Math.ceil(pp[i].w * scale) + pad * 2, h = Math.ceil(pp[i].h * scale) + pad * 2;
+      const w = Math.ceil(pp[i].w * scale * ku[i]) + pad * 2, h = Math.ceil(pp[i].h * scale * kv[i]) + pad * 2;
       if (x + w > size) { x = 0; y += rowH; rowH = 0; }
       if (y + h > size || w > size) { ok = false; break; }
       place[i] = [x, y]; x += w; rowH = Math.max(rowH, h);
@@ -469,7 +472,7 @@ export function atlasLayout(m, size = 2048, texelHint = 0) {
       const vi = idx[t * 3 + k]; let o = map.get(vi);
       if (o === undefined) {
         o = remap.length; map.set(vi, o); remap.push(vi); const [lu, lv] = P.local.get(vi);
-        uvs.push((px + pad + (lu - P.minU) * scale) / size, (py + pad + (lv - P.minV) * scale) / size);
+        uvs.push((px + pad + (lu - P.minU) * scale * ku[i]) / size, (py + pad + (lv - P.minV) * scale * kv[i]) / size);
       }
       outIdx[t * 3 + k] = o;
     }

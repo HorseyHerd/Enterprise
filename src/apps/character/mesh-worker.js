@@ -32,7 +32,8 @@ self.onmessage = async (e) => {
     const full = kind === 'human' ? fillHuman(params) : params;
     if (kind === 'human') msg.marks = { ...body.marks, hairline: hairlineOf(full) }; // the hairline is not part of the body's shape
     const marks = msg.marks;
-    if (want.hair) msg.hair = buildHair(full, marks, body.mesh.ev, body.scene.bones, { quality: Math.min(quality, 1) });
+    // hair can be lighter than the body (while a slider is dragged) or denser (High detail)
+    if (want.hair) msg.hair = buildHair(full, marks, body.mesh.ev, body.scene.bones, { quality: m.hairQuality ?? Math.min(quality, 1) });
     if (want.clothes) msg.clothes = buildClothes(full, body.mesh, body.scene, marks);
     msg.ms = Math.round(performance.now() - t0);
     const list = transfers(msg.mesh); transfers(msg.hair, list); for (const c of msg.clothes || []) transfers(c, list);

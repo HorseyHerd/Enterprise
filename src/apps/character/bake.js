@@ -33,7 +33,7 @@ float segDist(vec3 p, vec3 a, vec3 b) { vec3 ab = b - a; float t = clamp(dot(p -
 const VERT = /* glsl */`
 attribute vec4 slots; attribute vec3 coordsA; attribute vec3 coordsB;
 varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB;
-void main() { vP = position; vN = normal; vS = slots; vCA = coordsA; vCB = coordsB; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); }
+void main() { vP = position; vN = normal; vS = slots; vCA = coordsA; vCB = coordsB; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); gl_PointSize = 2.0; }
 `;
 
 const SKIN_FRAG = /* glsl */`
@@ -318,6 +318,31 @@ void main() {
 }
 `;
 
+// A tangent-space normal map from the painted height, worked out texel by texel in texture space. (Working it
+// out on screen while drawing goes wrong where two patches of the texture meet and shows as dark specks.)
+const NORMAL_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uK; varying vec2 vUv;
+float H(vec2 o) { return (texture2D(uSrc, vUv + o * uTexel).r - 0.5) / 200.0; }
+void main() {
+  float du = (H(vec2(1.0, 0.0)) - H(vec2(-1.0, 0.0))) * uK, dv = (H(vec2(0.0, 1.0)) - H(vec2(0.0, -1.0))) * uK;
+  gl_FragColor = vec4(normalize(vec3(-du, -dv, 1.0)) * 0.5 + 0.5, 1.0);
+}
+`;
+
+/** Metres of surface per unit of texture coordinate (the atlas packs every patch at the same scale). */
+export function metresPerUV(g) {
+  if (g.userData.mPerUV) return g.userData.mPerUV;
+  const P = g.getAttribute('position'), U = g.getAttribute('uv'), I = g.index; if (!P || !U || !I) return 1;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(); let area = 0, uvArea = 0;
+  for (let i = 0; i < I.count; i += 3) {
+    const i0 = I.getX(i), i1 = I.getX(i + 1), i2 = I.getX(i + 2);
+    a.fromBufferAttribute(P, i0); b.fromBufferAttribute(P, i1); c.fromBufferAttribute(P, i2); area += b.sub(a).cross(c.sub(a)).length() / 2;
+    const u0 = U.getX(i0), v0 = U.getY(i0); uvArea += Math.abs((U.getX(i1) - u0) * (U.getY(i2) - v0) - (U.getX(i2) - u0) * (U.getY(i1) - v0)) / 2;
+  }
+  return (g.userData.mPerUV = uvArea > 0 ? Math.sqrt(area / uvArea) : 1);
+}
+
 const lin = (hex) => new THREE.Color(hex || '#000000'); // THREE.Color converts sRGB hex to linear
 const v3 = (a) => new THREE.Vector3(...(a || [0, 0, 0]));
 
@@ -330,25 +355,32 @@ export class Baker {
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }', fragmentShader: DILATE_FRAG, depthTest: false, depthWrite: false,
     }));
     this.quad.frustumCulled = false; this.quadScene = new THREE.Scene(); this.quadScene.add(this.quad);
+    this.nquad = new THREE.Mesh(this.quad.geometry, new THREE.ShaderMaterial({
+      uniforms: { uSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uK: { value: 1 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }', fragmentShader: NORMAL_FRAG, depthTest: false, depthWrite: false,
+    }));
+    this.nquad.frustumCulled = false; this.normalScene = new THREE.Scene(); this.normalScene.add(this.nquad);
     this.skinMat = new THREE.ShaderMaterial({ uniforms: skinUniforms(), vertexShader: VERT, fragmentShader: SKIN_FRAG, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
     this.clothMat = new THREE.ShaderMaterial({ uniforms: clothUniforms(), vertexShader: VERT, fragmentShader: CLOTH_FRAG, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
-    this.targets = new Map(); this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.skinMat); this.mesh.frustumCulled = false; this.scene.add(this.mesh);
+    this.targets = new Map(); this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.skinMat); this.mesh.frustumCulled = false; this.mesh.renderOrder = 1; this.scene.add(this.mesh);
+    // every point also paints its own texel first, so even a sliver the triangles miss gets color to spread from
+    this.points = new THREE.Points(this.mesh.geometry, this.skinMat); this.points.frustumCulled = false; this.points.renderOrder = 0; this.scene.add(this.points);
   }
   /** A pair of textures (color and surface) of a size, kept under a name. */
   target(name, size) {
     let t = this.targets.get(name);
     if (t && t.size === size) return t;
-    if (t) { t.color.dispose(); t.data.dispose(); t.tmp.dispose(); }
+    if (t) { t.color.dispose(); t.data.dispose(); t.tmp.dispose(); t.tmpLin.dispose(); t.normal.dispose(); }
     // the finished textures have mipmaps; the scratch ones used while spreading edges are read texel by texel
     const mk = (srgb, mips) => new THREE.WebGLRenderTarget(size, size, { type: THREE.UnsignedByteType, colorSpace: srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace, generateMipmaps: mips, minFilter: mips ? THREE.LinearMipmapLinearFilter : THREE.NearestFilter, magFilter: mips ? THREE.LinearFilter : THREE.NearestFilter, depthBuffer: false });
-    t = { size, color: mk(true, true), data: mk(false, true), tmp: mk(true, false), tmpLin: mk(false, false) };
-    for (const x of [t.color, t.data]) { x.texture.anisotropy = 4; x.texture.wrapS = x.texture.wrapT = THREE.ClampToEdgeWrapping; }
+    t = { size, color: mk(true, true), data: mk(false, true), tmp: mk(true, false), tmpLin: mk(false, false), normal: mk(false, true) };
+    for (const x of [t.color, t.data, t.normal]) { x.texture.anisotropy = 4; x.texture.wrapS = x.texture.wrapT = THREE.ClampToEdgeWrapping; }
     this.targets.set(name, t); return t;
   }
-  run(geometry, material, t) {
+  run(geometry, material, t, strength = 1) {
     const r = this.r; const prevRT = r.getRenderTarget(); const prevClear = r.getClearColor(new THREE.Color()); const prevAlpha = r.getClearAlpha(); const prevAuto = r.autoClear; const prevXR = r.xr.enabled;
     r.xr.enabled = false; r.autoClear = false; r.setClearColor(0x000000, 0);
-    this.mesh.geometry = geometry; this.mesh.material = material;
+    this.mesh.geometry = geometry; this.mesh.material = material; this.points.geometry = geometry; this.points.material = material;
     for (const [mode, rt, tmp] of [[0, t.color, t.tmp], [1, t.data, t.tmpLin]]) {
       material.uniforms.uMode.value = mode;
       r.setRenderTarget(rt); r.clear(); r.render(this.scene, this.cam);
@@ -357,8 +389,12 @@ export class Baker {
       for (let i = 0; i < 6; i++) { this.quad.material.uniforms.uSrc.value = src.texture; this.quad.material.uniforms.uTexel.value.set(1 / t.size, 1 / t.size); r.setRenderTarget(dst); r.clear(); r.render(this.quadScene, this.cam); const k = src; src = dst; dst = k; }
       // six passes end where they started
     }
+    // the normal map from the finished height
+    const texelM = metresPerUV(geometry) / t.size; const nu = this.nquad.material.uniforms;
+    nu.uSrc.value = t.data.texture; nu.uTexel.value.set(1 / t.size, 1 / t.size); nu.uK.value = strength / (2 * Math.max(1e-6, texelM));
+    r.setRenderTarget(t.normal); r.clear(); r.render(this.normalScene, this.cam);
     r.setRenderTarget(prevRT); r.setClearColor(prevClear, prevAlpha); r.autoClear = prevAuto; r.xr.enabled = prevXR;
-    this.mesh.geometry = new THREE.BufferGeometry();
+    this.mesh.geometry = this.points.geometry = new THREE.BufferGeometry();
     return t;
   }
   /** Paint the skin. g: the body geometry (with slots, coordsA, coordsB); u: settings from skinSettings(). */
@@ -369,7 +405,7 @@ export class Baker {
   /** Paint one garment. name: which texture pair to use. */
   cloth(name, g, u, size = 1024) {
     const U = this.clothMat.uniforms; for (const [k, v] of Object.entries(u)) { if (!U[k]) continue; if (U[k].value?.copy && (v?.isColor || v?.isVector3)) U[k].value.copy(v); else U[k].value = v; }
-    return this.run(g, this.clothMat, this.target('cloth:' + name, size));
+    return this.run(g, this.clothMat, this.target('cloth:' + name, size), 0.8);
   }
   /** A painted texture as a canvas (for saving the model), flipped the way image files are stored. */
   canvasOf(rt) {
@@ -379,7 +415,7 @@ export class Baker {
     for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
     ctx.putImageData(img, 0, 0); return c;
   }
-  dispose() { for (const t of this.targets.values()) { t.color.dispose(); t.data.dispose(); t.tmp.dispose(); t.tmpLin.dispose(); } this.targets.clear(); this.skinMat.dispose(); this.clothMat.dispose(); this.quad.material.dispose(); this.quad.geometry.dispose(); }
+  dispose() { for (const t of this.targets.values()) { t.color.dispose(); t.data.dispose(); t.tmp.dispose(); t.tmpLin.dispose(); t.normal.dispose(); } this.targets.clear(); this.skinMat.dispose(); this.clothMat.dispose(); this.quad.material.dispose(); this.nquad.material.dispose(); this.quad.geometry.dispose(); }
 }
 
 function skinUniforms() {

@@ -92,6 +92,7 @@ function growScalp(p, st, marks, ev, out, rand, scale) {
   const width = (st.locs ? 0.011 : st.afro ? 0.011 : 0.0078) * (0.75 + 0.5 * density) * h / 0.23;
   const offBase = 0.0015 + st.lift; const volOff = st.flat ? 0.0015 : 0.0025 + vol * (st.afro ? 0.05 : 0.008);
   const gathers = gatherPoints(st, marks, ev);
+  const face = faceZone(marks, ev); const earZ = (marks.earL[2] + marks.earR[2]) / 2;
   const chinY = marks.chin[1], browY = (marks.browL[1] + marks.browR[1]) / 2;
   const golden = Math.PI * (3 - Math.sqrt(5));
   // directions spread evenly over the upper part of a sphere round the middle of the head; keep those where
@@ -122,7 +123,8 @@ function growScalp(p, st, marks, ev, out, rand, scale) {
     if (st.sides != null) L *= lerp(1, st.sides, side) * lerp(1, st.back ?? 1, back);
     L *= lerp(0.55, 1, edge);
     const rnd = rand();
-    const ctx = { p, st, marks, ev, root, nrm, d, az, el, L, curl, frizz, vol, rand, partX, chinY, browY, gathers, h, off: offBase + volOff * rand() };
+    const sideX = Math.sign(root[0] - Hc[0] - partX) || (rand() < 0.5 ? -1 : 1);
+    const ctx = { p, st, marks, ev, root, nrm, d, az, el, L, curl, frizz, vol, rand, partX, chinY, browY, gathers, h, off: offBase + volOff * rand(), face, sideX, sideZ: root[2] > earZ - 0.02 * h ? 1 : -1 };
     const isBang = bangs > 0.02 && Math.abs(az) < 15 + 50 * bangs && el < frontEl + 6 + 22 * bangs && !st.gather;
     const pts = isBang ? growBang(ctx, bangs) : st.gather ? growGathered(ctx) : st.afro ? growAfro(ctx) : growFree(ctx);
     if (!pts || pts.length < 2) continue;
@@ -142,7 +144,8 @@ function growFree(c) {
   let D = norm(add(mul(nrm, up ? 0.5 : 0.18 + st.stiff * 0.12), mul(combAt(c, root, nrm), 1)));
   const grav = (1 - st.stiff) * 0.9;
   // combed hair stays in a layer over the head: it may lift off the scalp only as far as the volume allows
-  const offMax = c.off + 0.003 + c.vol * 0.008; const neckY = c.marks.neckBase[1];
+  // below the chin hair is past the head: it no longer hugs it, and what lands on the shoulders slides off them
+  const offMax = c.off + 0.003 + c.vol * 0.008; const lowY = c.marks.chin[1] - 0.01 * h; let rest = 0;
   for (let i = 1; i <= segs; i++) {
     const t = i / segs; const n = gradAt(ev, P);
     const comb = combAt(c, P, n);
@@ -150,7 +153,21 @@ function growFree(c) {
     if (frizz > 0) D = norm(add(D, [(rand() - 0.5) * frizz * 0.5, (rand() - 0.5) * frizz * 0.5, (rand() - 0.5) * frizz * 0.5]));
     let Q = add(P, mul(D, seg));
     Q = keepOut(ev, Q, c.off * lerp(1, 1.6, t));
-    if (!up && !st.quiffFront && Q[1] > neckY) { const d = ev.dist(Q[0], Q[1], Q[2]); const lim = offMax * lerp(1, 1.3, t); if (d > lim) { const g = gradAt(ev, Q); Q = sub(Q, mul(g, (d - lim) * 0.8)); } }
+    if (!up && !st.quiffFront && Q[1] > lowY && !inFront(c.face, Q)) { const d = ev.dist(Q[0], Q[1], Q[2]); const lim = offMax * lerp(1, 1.3, t); if (d > lim) { const g = gradAt(ev, Q); Q = sub(Q, mul(g, (d - lim) * 0.8)); } }
+    if (!up) {
+      // hair parts round the face and hangs beside it; on the shoulders it slides off to the front or the back
+      const F2 = guardFace(c.face, Q, c.sideX); if (F2 !== Q) Q = keepOut(ev, F2, c.off);
+      if (Q[1] < lowY) {
+        const d = ev.dist(Q[0], Q[1], Q[2]);
+        if (d < c.off * 3) {
+          const g = gradAt(ev, Q);
+          if (g[1] > 0.3) { // resting on top of a shoulder: slide over it to the front or back, not out along it
+            const out = Q[0] - P[0]; Q = keepOut(ev, [P[0] + out * 0.25, Q[1], Q[2] + c.sideZ * seg * 1.4 * g[1]], c.off);
+            if (++rest > (L < 0.36 ? 3 : 12)) { D = norm(sub(Q, P)); P = Q; pts.push(P); break; }
+          }
+        }
+      }
+    }
     if (st.cut === 'chin' && Q[1] < c.chinY - 0.01 * h / 0.23) break;
     D = norm(sub(Q, P)); P = Q; pts.push(P);
   }
@@ -176,7 +193,11 @@ function combAt(c, P, n) {
   const { st, partX, marks } = c; let v;
   switch (st.comb) {
     case 'back': v = [0, -0.15, -1]; break;
-    case 'down': v = [0, -1, -0.25]; break;
+    case 'down': {
+      const Hc = marks.headCenter; const front = smoothstep(0.15, 0.75, (P[2] - Hc[2]) / marks.headRadius);
+      const s = c.sideX || Math.sign(P[0] - Hc[0] - partX) || 1;
+      v = add(mul([0, -1, -0.25], 1 - front), mul([s * 0.85, -0.55, -0.35], front)); break;
+    }
     case 'up': v = [0, 1, 0]; return norm(add(n, [0, 0.6, 0]));
     case 'out': return n;
     case 'quiff': { const front = smoothstep(-0.05, 0.08, P[2] - marks.headCenter[2] - 0.12 * marks.h); v = add(mul([0, 0.9, -0.5], front), mul([0, -0.2, -1], 1 - front)); break; }
@@ -184,6 +205,42 @@ function combAt(c, P, n) {
     default: v = [0, -1, 0];
   }
   return tangentTo(v, n) || tangentTo([0, -1, 0], n) || [0, -1, 0];
+}
+/* ---------- the face: long hair hangs beside it, not over it ---------- */
+/** The face as a region free-falling hair keeps out of (bangs are grown on their own and stop above the brows). */
+function faceZone(marks, ev) {
+  const h = marks.h, O = marks.O;
+  const z0 = (marks.earL[2] + marks.earR[2]) / 2 + 0.06 * h, top = (marks.browL[1] + marks.browR[1]) / 2 + 0.02 * h, bottom = marks.chin[1] - 0.05 * h;
+  // measure the face's width at several heights: going in from far out, the first x where the head or face is
+  // in front of the ears (so sliders like face width, jaw width and weight are all followed)
+  const ys = [], ws = []; const N = 9;
+  for (let i = 0; i < N; i++) {
+    const y = top - (top - bottom) * (i / (N - 1)); let w = 0.08 * h;
+    for (const s of [1, -1]) {
+      for (let x = 0.5 * h; x > 0.08 * h; x -= 0.01 * h) {
+        let hit = false;
+        for (let z = z0; z < z0 + 0.45 * h && !hit; z += 0.03 * h) hit = ev.dist(O[0] + s * x, y, z) < 0.004 * h;
+        if (hit) { w = Math.max(w, x); break; }
+      }
+    }
+    ys.push(y); ws.push(w + 0.035 * h);
+  }
+  return { x0: O[0], z0, top, bottom, ys, ws };
+}
+/** Is a point in front of the face (between the brows and just under the chin)? */
+function inFront(z, Q) { return !!z && Q[2] > z.z0 && Q[1] < z.top && Q[1] > z.bottom; }
+/** Half the face's width at a height. */
+function faceHalfWidth(z, y) {
+  const { ys, ws } = z; if (y >= ys[0]) return ws[0];
+  for (let i = 1; i < ys.length; i++) if (y >= ys[i]) return lerp(ws[i], ws[i - 1], (y - ys[i]) / (ys[i - 1] - ys[i]));
+  return ws[ws.length - 1];
+}
+/** Move a point that is in front of the face out to its side (the side of the part the strand grows on). */
+function guardFace(z, Q, side) {
+  if (!inFront(z, Q)) return Q;
+  const hw = faceHalfWidth(z, Q[1]); const dx = Q[0] - z.x0;
+  if (Math.abs(dx) >= hw && Math.sign(dx) === side) return Q;
+  return [z.x0 + side * hw, Q[1], Q[2]];
 }
 /** Keep a point at least `off` outside the body. */
 function keepOut(ev, Q, off) {
