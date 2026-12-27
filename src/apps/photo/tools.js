@@ -21,6 +21,7 @@ export class Viewport {
     this.zoom = 1; this.panX = 0; this.panY = 0; this.doc = null; this.overlay = null; this.underlay = null; this.onDraw = null; this.hover = null;
     this.sel = null; // cached outline of the selection: {for, polys, k, path, screen, sx}
     this.tintOn = false; this.tint = null; this.painting = false; // selection tint (Selection brush)
+    this.channel = null; // 'r', 'g' or 'b': show only that color channel, in gray
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(host);
     const tick = (t) => {
       if ((this.doc?.selection || this.hover?.animate) && this.host.isConnected && this.host.offsetParent && !document.hidden) this.drawOverlay(t);
@@ -60,9 +61,18 @@ export class Viewport {
       for (let yy = sy - ((sy - y) % (cs * 2)); yy < ey; yy += cs) for (let xx = sx - ((sx - x) % (cs * 2)) + (((yy - y) / cs) % 2 ? cs : 0); xx < ex; xx += cs * 2) ctx.fillRect(xx, yy, cs, cs);
       ctx.restore();
       ctx.imageSmoothingEnabled = this.zoom < 2; ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(doc.composite, x, y, w, hh);
+      ctx.drawImage(this.channel ? this.channelImage() : doc.composite, x, y, w, hh);
     }
     this.drawOverlay(); this.onDraw?.();
+  }
+  /** One color channel of the picture, in gray (made again only when the picture changes). */
+  channelImage() {
+    const d = this.doc; const key = d.id + ':' + (d.renders || 0) + ':' + this.channel + ':' + d.w + 'x' + d.h;
+    if (this._chKey === key && this._chCanvas) return this._chCanvas;
+    const c = this._chCanvas?.width === d.w && this._chCanvas?.height === d.h ? this._chCanvas : makeCanvas(d.w, d.h);
+    const img = d.composite.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, d.w, d.h); const s = img.data; const o = { r: 0, g: 1, b: 2 }[this.channel] ?? 0;
+    for (let j = 0; j < s.length; j += 4) { const v = s[j + o]; s[j] = v; s[j + 1] = v; s[j + 2] = v; }
+    c.getContext('2d').putImageData(img, 0, 0); this._chCanvas = c; this._chKey = key; return c;
   }
   /** The AI Select preview: {tint (canvas), path (Path2D in doc pixels), label, box, pending, subtract, at} or null. */
   setHover(hv) { this.hover = hv; this.drawOverlay(); }

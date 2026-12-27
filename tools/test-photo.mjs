@@ -22,7 +22,9 @@
 //     layer masks and in Quick mask),
 //  6. the app: filter layers (added from the panel or the Layer menu, kept results, editing with undo, masks,
 //     clipping, placing a center, merging down, saving),
-//  7. the app: selection tools (Modify with a live preview, Reselect, Grow, Similar, Color range, saved selections).
+//  7. the app: selection tools (Modify with a live preview, Reselect, Grow, Similar, Color range, saved selections),
+//  8. the app: copy and paste (in place, into a selection), Stroke, content-aware resize, Duplicate, Trim, Crop to
+//     selection, Auto contrast, matting, Navigator, Info and Channels.
 // Run: npm run test:photo
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -862,6 +864,82 @@ const round = await sdoc(async (d) => {
   return { n: d2.channels.length, name: c?.name, a };
 });
 ok(loaded.join() === '1,0' && chs.join() === 'Red square:800:600' && round.n === 1 && round.name === 'Red square' && round.a === 255, 'Save selection and Load selection; saved selections are kept with the project', { loaded, chs, round });
+}
+
+/* ---------- 8. The app: copy and paste, stroke, content-aware resize, trim, auto tone, matting, channels ---------- */
+{
+const sdoc = (fn, a) => E(async ([src, a]) => { const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo'); return (0, eval)(src)(inst.doc, a, inst); }, [fn.toString(), a]);
+const last = () => sdoc((d) => d.history.undoStack.at(-1)?.label);
+const rectSel = (x0, y0, x1, y1) => sdoc((d, r) => { const m = new Float32Array(d.w * d.h); for (let y = r[1]; y < r[3]; y++) for (let x = r[0]; x < r[2]; x++) m[y * d.w + x] = 1; d.setSelection(m, 'Rect'); }, [x0, y0, x1, y1]);
+await E(async () => {
+  const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo');
+  const c = document.createElement('canvas'); c.width = 900; c.height = 600; const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, 600); g.addColorStop(0, '#5b8fd8'); g.addColorStop(1, '#b8d4f2'); x.fillStyle = g; x.fillRect(0, 0, 900, 600);
+  x.fillStyle = '#4a7a3a'; x.fillRect(0, 470, 900, 130); x.fillStyle = '#c0392b'; x.beginPath(); x.arc(250, 330, 110, 0, Math.PI * 2); x.fill(); x.fillStyle = '#f1c40f'; x.fillRect(560, 250, 140, 220);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  await inst.receive({ kind: 'image', blob, name: 'Utilities' }); await new Promise((r) => setTimeout(r, 300)); inst.view.fit();
+});
+await page.waitForTimeout(300);
+await rectSel(140, 220, 360, 440);
+await page.keyboard.press('Control+KeyC'); await page.waitForTimeout(200);
+await page.keyboard.press('Control+Shift+KeyV'); await page.waitForTimeout(300);
+const pip = await sdoc((d) => { const x = d.active.canvas.getContext('2d'); return { name: d.active.name, at: Array.from(x.getImageData(250, 330, 1, 1).data), out: x.getImageData(100, 100, 1, 1).data[3], n: d.layers.length }; });
+await rectSel(560, 260, 700, 460);
+await page.keyboard.press('Control+Alt+Shift+KeyV'); await page.waitForTimeout(300);
+const into = await sdoc((d) => ({ name: d.active.name, mi: d.active.mask?.getContext('2d').getImageData(630, 360, 1, 1).data[3], mo: d.active.mask?.getContext('2d').getImageData(450, 360, 1, 1).data[3] }));
+ok(pip.name === 'Pasted' && pip.at.join() === '192,57,43,255' && pip.out === 0 && into.name === 'Pasted into selection' && into.mi === 255 && into.mo === 0,
+  'Copy, Paste in place (same spot, new layer) and Paste into selection (the selection becomes its mask)', { pip, into });
+await sdoc((d) => { d.activeId = d.layers[0].id; }); await rectSel(0, 0, 100, 100);
+await page.keyboard.press('Control+KeyX'); await page.waitForTimeout(200);
+const cut = await sdoc((d) => ({ a: d.layers[0].canvas.getContext('2d').getImageData(50, 50, 1, 1).data[3] }));
+const cutLabel = await last(); await sdoc((d) => d.history.undo());
+await rectSel(200, 300, 300, 360); await page.keyboard.press('Control+Shift+KeyC'); await page.waitForTimeout(200);
+await sdoc((d) => d.setSelection(null, 'Deselect')); await menuOpen('Edit'); await page.locator('.menu .menu-item').filter({ hasText: /^\s*Paste\s*Ctrl\+V\s*$/ }).first().click(); await page.waitForTimeout(300);
+const merged = await sdoc((d) => ({ name: d.active.name, n: d.layers.length }));
+ok(cut.a === 0 && cutLabel === 'Cut' && merged.name === 'Pasted', 'Cut takes the pixels out; Copy merged and Edit > Paste', { cut, cutLabel, merged });
+await sdoc((d) => { while (d.layers.length > 1) d.removeLayers([d.layers[d.layers.length - 1].id]); d.activeId = d.layers[0].id; });
+await rectSel(400, 100, 520, 200);
+await menuPath('Edit', 'Stroke…'); await page.waitForTimeout(300);
+await setRange('.modal input[type=range]', 10);
+await page.locator('.modal .segmented button', { hasText: 'Inside' }).click(); await page.waitForTimeout(150);
+await page.locator('.modal .btn', { hasText: 'Stroke' }).last().click(); await page.waitForTimeout(400);
+const st = await sdoc((d) => { const x = d.active.canvas.getContext('2d'); const a = (X, Y) => x.getImageData(X, Y, 1, 1).data[3]; return { name: d.active.name, edge: a(401, 150), in9: a(409, 150), in11: a(411, 150), mid: a(460, 150), out: a(398, 150) }; });
+ok(st.name === 'Stroke' && st.edge === 255 && st.in9 === 255 && st.in11 === 0 && st.mid === 0 && st.out === 0, 'Edit > Stroke draws a line of the chosen width along the selection (inside)', st);
+await sdoc((d) => { d.removeLayers([d.active.id]); d.setSelection(null, 'Deselect'); d.activeId = d.layers[0].id; });
+await menuPath('Image', 'Content-aware resize…'); await page.waitForTimeout(400);
+await page.locator('.modal .btn', { hasText: 'Square' }).click(); await page.waitForTimeout(600);
+await page.locator('.modal .btn', { hasText: 'Resize' }).last().click(); await page.waitForTimeout(3500);
+const ca = await sdoc((d) => { const row = d.layers[0].canvas.getContext('2d').getImageData(0, 330, d.w, 1).data; let red = 0, yel = 0; for (let X = 0; X < d.w; X++) { const o = X * 4; if (row[o] > 150 && row[o + 1] < 90 && row[o + 2] < 90) red++; if (row[o] > 200 && row[o + 1] > 150 && row[o + 2] < 80) yel++; } return { w: d.w, h: d.h, red, yel, label: d.history.undoStack.at(-1)?.label }; });
+await sdoc((d) => d.history.undo()); const caUndo = await sdoc((d) => [d.w, d.h]);
+ok(ca.w === 600 && ca.h === 600 && ca.red >= 214 && ca.yel >= 136 && ca.label === 'Content-aware resize' && caUndo.join() === '900,600',
+  `Content-aware resize to a square keeps the circle and the sign their full width (${ca.red} and ${ca.yel}px of 220 and 140)`, { ca, caUndo });
+await menuPath('Image', 'Duplicate image'); await page.waitForTimeout(400);
+const dup = await sdoc((d) => ({ name: d.name, n: d.layers.length, w: d.w }));
+await sdoc((d) => { const x = d.layers[0].canvas.getContext('2d'); x.clearRect(0, 0, d.w, 40); x.clearRect(0, 0, 30, d.h); d.render(); });
+await menuPath('Image', 'Trim…'); await page.waitForTimeout(300); await page.locator('.modal .btn', { hasText: 'Trim' }).last().click(); await page.waitForTimeout(400);
+const trim = await sdoc((d) => [d.w, d.h]);
+await rectSel(100, 100, 400, 300); await menuPath('Image', 'Crop to selection'); await page.waitForTimeout(300);
+const cropSel = await sdoc((d) => [d.w, d.h, d.history.undoStack.at(-1)?.label]);
+ok(dup.name === 'Utilities copy' && dup.n === 1 && dup.w === 900 && trim.join() === '870,560' && cropSel.join() === '300,200,Crop to selection', 'Duplicate image, Trim (see-through edges) and Crop to selection', { dup, trim, cropSel });
+await sdoc((d) => { const l = d.layers[0]; const x = l.canvas.getContext('2d'); const id = x.getImageData(0, 0, d.w, d.h); for (let i = 0; i < id.data.length; i += 4) { const v = 90 + ((i / 4) % d.w) / d.w * 70; id.data[i] = v; id.data[i + 1] = v * 0.95; id.data[i + 2] = v * 0.9; id.data[i + 3] = 255; } x.putImageData(id, 0, 0); d.setSelection(null, 'Deselect'); d.render(); });
+await menuPath('Image', 'Auto contrast'); await page.waitForTimeout(300);
+const ac = await sdoc((d) => { const id = d.layers[0].canvas.getContext('2d').getImageData(0, 0, d.w, d.h).data; let mn = 255, mx = 0; for (let i = 0; i < id.length; i += 4) for (let c = 0; c < 3; c++) { if (id[i + c] < mn) mn = id[i + c]; if (id[i + c] > mx) mx = id[i + c]; } return { mn, mx, label: d.history.undoStack.at(-1)?.label }; });
+ok(ac.mn <= 4 && ac.mx >= 250 && ac.label === 'Auto contrast', 'Auto contrast stretches a flat picture to the full range', ac);
+await sdoc((d) => { const l = d.addLayer({ name: 'Cutout' }); const x = l.canvas.getContext('2d'); const id = x.createImageData(d.w, d.h); for (let i = 0; i < d.w * d.h; i++) { const X = i % d.w; const a = X < 100 ? 255 : X < 140 ? 128 : 0; id.data.set([200 * (a / 255), 40 * (a / 255), 40 * (a / 255), a], i * 4); } x.putImageData(id, 0, 0); d.render(); });
+await menuPath('Layer', 'Matting', 'Remove black matte'); await page.waitForTimeout(300);
+const matte = await sdoc((d) => ({ px: Array.from(d.active.canvas.getContext('2d').getImageData(120, 50, 1, 1).data), label: d.history.undoStack.at(-1)?.label }));
+ok(Math.abs(matte.px[0] - 200) <= 3 && Math.abs(matte.px[1] - 40) <= 3 && matte.label === 'Remove black matte', 'Layer > Matting > Remove black matte takes out a dark halo', matte);
+await menuPath('View', 'Navigator'); await menuPath('View', 'Info'); await page.waitForTimeout(200);
+const stb = await page.locator('.photo-stage').boundingBox(); await page.mouse.move(stb.x + stb.width / 2, stb.y + stb.height / 2); await page.waitForTimeout(250);
+const info = await page.locator('.photo-info-grid').innerText(); const navShown = await page.locator('.photo-nav').isVisible();
+await page.locator('.tabs button, .tab', { hasText: 'Channels' }).first().click(); await page.waitForTimeout(250);
+await page.locator('.photo-chanlist .list-row', { hasText: 'Green' }).click(); await page.waitForTimeout(250);
+const chip = await page.locator('.photo-chanchip').innerText(); const chanView = await E(async () => (await import('/src/core/shell.js')).shell.instance('photo').view.channel);
+await page.locator('.photo-chanchip').click(); await page.waitForTimeout(150);
+await page.locator('.photo-chanlist .list-row', { hasText: 'RGB' }).locator('button').click(); await page.waitForTimeout(250);
+const lum = await last();
+await menuPath('View', 'Navigator'); await menuPath('View', 'Info');
+ok(/R G B/.test(info) && /\d+ \d+ \d+/.test(info) && navShown && chanView === 'g' && /green/.test(chip) && lum === 'Select from brightness', 'Navigator, Info (colors under the pointer), Channels (one color on its own) and selecting by brightness', { info, navShown, chip, chanView, lum });
 }
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));

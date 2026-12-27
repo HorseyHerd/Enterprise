@@ -47,12 +47,21 @@ export function contractSelection(mask, w, h, px, { edges = false } = {}) {
   for (let i = 0; i < out.length; i++) out[i] = mask[i] >= 0.5 ? Math.min(mask[i] >= 0.999 ? 1 : mask[i] * 2, clamp01(d[i] - px)) : 0;
   return out;
 }
-/** A band px pixels wide along the selection's edge (half inside, half outside). */
-export function borderSelection(mask, w, h, px) {
+/** A band px pixels wide along the selection's edge (half inside, half outside). With `edges`, the picture's
+ * edges count as the edge of the selection too. */
+export function borderSelection(mask, w, h, px, { edges = false } = {}) {
   if (!(px > 0)) return new Float32Array(w * h);
   const din = distanceTo(outside(mask), w, h), dout = distanceTo(inside(mask), w, h); const half = px / 2; const out = new Float32Array(w * h);
+  if (edges) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; din[i] = Math.min(din[i], x + 1, y + 1, w - x, h - y); }
   for (let i = 0; i < out.length; i++) { const s = mask[i] >= 0.5 ? din[i] - 0.5 : dout[i] - 0.5; out[i] = Number.isFinite(s) ? clamp01(half - s + 0.5) : 0; }
   return out;
+}
+/** Where a stroke of px pixels along the selection's edge goes: 'inside', 'center' or 'outside' the edge. */
+export function strokeBand(mask, w, h, px, where = 'center') {
+  const out = new Float32Array(w * h);
+  if (where === 'inside') { const c = contractSelection(mask, w, h, px, { edges: true }); for (let i = 0; i < out.length; i++) out[i] = clamp01((mask[i] >= 0.5 ? 1 : mask[i]) - c[i]); return out; }
+  if (where === 'outside') { const e = expandSelection(mask, w, h, px); for (let i = 0; i < out.length; i++) out[i] = clamp01(e[i] - (mask[i] >= 0.5 ? 1 : mask[i])); return out; }
+  return borderSelection(mask, w, h, px, { edges: true });
 }
 /** Round off jagged edges and drop specks smaller than about px pixels. */
 export function smoothSelection(mask, w, h, px) {

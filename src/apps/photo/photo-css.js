@@ -95,6 +95,20 @@ export const CSS = `
 .photo-fcard { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg-2); }
 .photo-fcard-title { font-weight: 600; }
 .photo-fwhere { display: flex; align-items: center; gap: 6px; color: var(--accent); }
+.photo-nav, .photo-info { position: absolute; right: 12px; z-index: 3; background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-2, 0 6px 24px rgba(0,0,0,.25)); padding: 6px 8px 8px; }
+.photo-nav { bottom: 12px; }
+.photo-info { top: 12px; min-width: 190px; }
+.photo-stage-wrap.rulers-on .photo-info { top: 32px; }
+.photo-float-head { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+.photo-nav-pic { display: block; margin: 0 auto; cursor: crosshair; border-radius: 4px; background: var(--bg-2); touch-action: none; }
+.photo-nav-row { display: flex; align-items: center; gap: 2px; margin-top: 6px; }
+.photo-nav-zoom { flex: 1; min-width: 0; }
+.photo-info-grid { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.photo-chanchip { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 3; background: var(--accent); color: #fff; }
+.photo-stage-wrap.rulers-on .photo-chanchip { top: 32px; }
+.photo-chanlist .list-row { gap: 8px; }
+.photo-chanthumb { display: inline-flex; width: 44px; height: 30px; align-items: center; justify-content: center; background: var(--bg-2); border-radius: 4px; overflow: hidden; flex: none; }
+.photo-chanthumb canvas { max-width: 44px; max-height: 30px; }
 .photo-selprev-wrap { display: flex; justify-content: center; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
 .photo-selprev { max-width: 100%; max-height: 260px; cursor: crosshair; image-rendering: auto; border-radius: 4px; }
 .ai-action { display: flex; gap: 12px; align-items: flex-start; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); }

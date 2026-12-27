@@ -9,6 +9,7 @@ export const VIEW_DEFAULTS = {
   rulers: false, grid: false, guides: true, pixelGrid: true, lockGuides: false,
   snap: true, snapGuides: true, snapGrid: true, snapLayers: true, snapDoc: true,
   gridSize: 100, gridSub: 4, gridColor: '#3d8bff', guideColor: '#16c2f5',
+  navigator: false, info: false,
 };
 export const viewPrefs = () => ({ ...VIEW_DEFAULTS, ...(settings.get('photo.view') || {}) });
 export const setViewPref = (k, v) => settings.patch('photo.view', { [k]: v });

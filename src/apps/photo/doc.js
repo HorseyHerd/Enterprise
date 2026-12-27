@@ -483,6 +483,7 @@ export class PhotoDoc {
 
   /** Composite all visible layers into this.composite. */
   render() {
+    this.renders = (this.renders || 0) + 1; // lets views know the picture changed
     const c = this.composite; if (c.width !== this.w || c.height !== this.h) { c.width = this.w; c.height = this.h; this._below = null; }
     const x = c.getContext('2d'); this._proxyUsed = false;
     const kids = this.childMap(); const top = kids.get('') || []; const units = this.unitsOf(top);

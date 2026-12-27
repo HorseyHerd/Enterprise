@@ -1,5 +1,5 @@
 // Enterprise Photo: layered photo editing with presets and AI that helps (AI Select, heal, enhance…).
-import { h, clear, injectCSS, debounce, makeCanvas, canvasToBlob, loadImage, kbd, isTyping, mod, uid, clamp, rafThrottle } from '../../core/dom.js';
+import { h, clear, injectCSS, debounce, makeCanvas, canvasToBlob, loadImage, kbd, isTyping, mod, uid, clamp, rafThrottle, hexToRgb } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, slider, select, toggle, segmented, colorInput, tabs, section, contextMenu, dropdown, modal, ask, toast, progress, emptyState, num, textInput, sep, field, swatchRow } from '../../core/ui.js';
 import { PhotoDoc, cloneCanvas, renderTextLayer, makeMask, isGroup, hasPixels, touch, adjName } from './doc.js';
@@ -21,7 +21,8 @@ import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FI
 import { ALL_FILTERS, FILTER_GROUPS, filterById, groupOf, runFilter, scaleParams as scaleFilterParams, filterLayerAdj, filterLayerBox, renderFilterAdj } from './filterlayer.js';
 import { selectObject, selectSky } from '../../vision/segment.js';
 import { morph, feather, resizeMask } from '../../vision/core.js';
-import { expandSelection, contractSelection, borderSelection, smoothSelection, featherSelection, growSelection, similarSelection, colorRangeSelect, COLOR_RANGES, focusArea } from '../../vision/selectops.js';
+import { expandSelection, contractSelection, borderSelection, smoothSelection, featherSelection, growSelection, similarSelection, colorRangeSelect, COLOR_RANGES, focusArea, strokeBand } from '../../vision/selectops.js';
+import { planContentAware, applyContentAware } from '../../vision/seamscale.js';
 import { inpaint } from '../../vision/inpaint.js';
 import { runAISelect, engineMenu, engineLabel, currentEngine, smartImageFor } from '../../vision/aiselect.js';
 import { smartLive, maskPolys, unionMasks, fullMask } from '../../vision/smartselect.js';
@@ -136,7 +137,8 @@ export default async function create(ctx) {
   const rulers = new Rulers(stageWrap, view, { onDown: (e, axis, el) => rulerDown(e, axis, el) });
   T.snap = new Snapper(() => doc, view);
   function setPref(k, v) { setViewPref(k, v); vp = viewPrefs(); applyView(); }
-  function applyView() { const on = !!(vp.rulers && doc); stageWrap.classList.toggle('rulers-on', on); rulers.show(on); view.drawOverlay(); }
+  var floatsOn = null; // the Navigator and Info boxes (set up further down)
+  function applyView() { const on = !!(vp.rulers && doc); stageWrap.classList.toggle('rulers-on', on); rulers.show(on); view.drawOverlay(); floatsOn?.(); }
   view.underlay = (c, v) => {
     drawGrid(c, v, vp); drawGuides(c, v, vp, { active: guideDrag?.g || null });
     if (layoutPreview) { const W = v.over.width / (v.dpr || 1), H = v.over.height / (v.dpr || 1); c.save(); c.strokeStyle = vp.guideColor; c.setLineDash([6, 4]); c.lineWidth = 1; c.beginPath(); for (const g of layoutPreview) { if (g.axis === 'x') { const X = Math.round(v.panX + g.pos * v.zoom) + 0.5; c.moveTo(X, 0); c.lineTo(X, H); } else { const Y = Math.round(v.panY + g.pos * v.zoom) + 0.5; c.moveTo(0, Y); c.lineTo(W, Y); } } c.stroke(); c.restore(); }
@@ -285,6 +287,10 @@ export default async function create(ctx) {
       { label: 'Clear guides', icon: 'trash-2', disabled: !doc?.guides.length, onClick: () => withDoc(() => setGuides(doc, [], 'Clear guides')) },
       '-',
       { label: 'Grid and guide settings…', icon: 'settings', onClick: viewSettingsDialog },
+      '-',
+      { label: 'Navigator', icon: 'compass', checked: vp.navigator, onClick: tg('navigator') },
+      { label: 'Info (colors under the pointer)', icon: 'info', checked: vp.info, onClick: tg('info') },
+      { label: 'Channels', icon: 'layers', disabled: !doc, onClick: () => { panel = 'channels'; renderPanel(); } },
     ];
   }
 
@@ -300,7 +306,7 @@ export default async function create(ctx) {
     const t = e.button === 1 || spaceHand ? 'hand' : tool; tools[t].down?.(e, view.toDoc(e));
   });
   view.canvas.addEventListener('pointermove', (e) => {
-    if (!doc || guideDrag) return; const p = view.toDoc(e); if (rulers.on) rulers.setCursor(p);
+    if (!doc || guideDrag) return; const p = view.toDoc(e); if (rulers.on) rulers.setCursor(p); showInfoAt(p);
     if (centerDrag) { setFilterCenter(p); return; }
     // A filter's center is being placed: a crosshair, and the tool doesn't react to hovering.
     const placing = filterHasCenter() && !pointerDown;
@@ -311,7 +317,7 @@ export default async function create(ctx) {
   });
   view.canvas.addEventListener('pointerup', (e) => { if (!doc || guideDrag) return; if (centerDrag) { centerDrag = false; if (centerLayer()) setFilterCenter(view.toDoc(e), true); return; } pointerDown = false; doc.interactive = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); sharpen(); });
   view.canvas.addEventListener('pointercancel', () => { pointerDown = false; if (doc) { doc.interactive = false; tools[tool].abort?.(); sharpen(); } });
-  view.canvas.addEventListener('pointerleave', () => { T.cursor = null; rulers.setCursor(null); if (tool === 'aiselect') smartHover(null); view.draw(); });
+  view.canvas.addEventListener('pointerleave', () => { T.cursor = null; rulers.setCursor(null); showInfoAt(null); if (tool === 'aiselect') smartHover(null); view.draw(); });
   view.canvas.addEventListener('dblclick', (e) => { if (!doc || tool !== 'move' || !vp.guides) return; const g = guideUnder(e); if (g) guideDialog(g); });
   view.canvas.addEventListener('wheel', (e) => {
     if (!doc) return; e.preventDefault(); const r = view.canvas.getBoundingClientRect();
@@ -331,6 +337,9 @@ export default async function create(ctx) {
     if (e.key === 'Enter' && mod(e) && tool === 'pen') { e.preventDefault(); const p = activePath(doc); if (p) pathToSelection(p, e); return; }
     if (e.key === 'Enter' && tools[tool].apply) { tools[tool].apply(); return; }
     if (e.key === 'Escape' && tools[tool].cancel) { tools[tool].cancel(); return; }
+    if (mod(e) && doc && e.code === 'KeyC' && !e.altKey) { e.preventDefault(); copyPixels({ merged: e.shiftKey }); return; }
+    if (mod(e) && doc && e.code === 'KeyX' && !e.altKey && !e.shiftKey) { e.preventDefault(); copyPixels({ cut: true }); return; }
+    if (mod(e) && e.code === 'KeyV' && e.shiftKey) { e.preventDefault(); pasteCommand(e.altKey ? 'into' : 'inplace'); return; }
     if (mod(e) || e.altKey) return;
     if (tool === 'move' && doc && e.key.startsWith('Arrow')) { const k = e.shiftKey ? 10 : 1; const d = { ArrowLeft: [-k, 0], ArrowRight: [k, 0], ArrowUp: [0, -k], ArrowDown: [0, k] }[e.key]; if (d) { e.preventDefault(); tools.move.nudge(...d); return; } }
     if (e.key === '[') { if (tool === 'pencil') T.pencilSize = Math.max(1, T.pencilSize <= 10 ? T.pencilSize - 1 : Math.round(T.pencilSize * 0.85)); else if (tool === 'liquify') T.liquifySize = Math.max(10, Math.round(T.liquifySize * 0.85)); else if (tool === 'selbrush') T.selBrush.size = Math.max(2, Math.round(T.selBrush.size * 0.85)); else T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
@@ -356,10 +365,13 @@ export default async function create(ctx) {
   window.addEventListener('keydown', modsChanged); window.addEventListener('keyup', modsChanged);
   window.addEventListener('paste', async (e) => {
     if (shell.current !== 'photo' || isTyping(e)) return;
-    const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/')); if (!f) return;
+    const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/'));
+    // Enterprise's own copy wins when the computer's clipboard could not take it and nothing else was copied since.
+    if (doc && clip && !clip.sys && (!f || !clip.left)) { e.preventDefault(); pasteClip('normal'); return; }
+    if (!f) return;
     e.preventDefault(); if (!doc) return openDoc(await PhotoDoc.fromImage(f, 'Pasted image'));
-    const img = await loadImage(f); const l = doc.addLayer({ name: 'Pasted' }); const s = Math.min(1, doc.w / img.width, doc.h / img.height);
-    l.canvas.getContext('2d').drawImage(img, (doc.w - img.width * s) / 2, (doc.h - img.height * s) / 2, img.width * s, img.height * s); doc.render(); view.draw();
+    const img = await loadImage(f);
+    if (clip && sameAsClip(img)) pasteClip('normal'); else pasteImage(img);
   });
 
   /* ---------- Tools column ---------- */
@@ -608,6 +620,7 @@ export default async function create(ctx) {
   function docStatus() { const d = doc; const t = d ? `${d.name} · ${d.w} × ${d.h}px · ${d.layers.length} layer${d.layers.length > 1 ? 's' : ''}` : ''; if (t !== lastStatus) { lastStatus = t; ctx.setStatus(t); } }
   function activate_(d) {
     if (d !== doc) tools[tool]?.leave?.();
+    if (view.channel) { view.channel = null; chanChip.style.display = 'none'; }
     doc = d; previewSrc = null; adjust = defaultAdjust(); filterSel = null; T.cropRect = null; T.cropQuad = null; tools.pen.reset?.();
     view.setDoc(d); applyView(); zoomLabel.textContent = Math.round(view.zoom * 100) + '%'; if (d) tools[tool]?.enter?.();
     empty.style.display = d ? 'none' : ''; zoomLabel.style.display = d ? '' : 'none';
@@ -876,6 +889,396 @@ export default async function create(ctx) {
     if (!doc.selection) { toast('Nothing is selected yet. Select an area first (AI Select, the marquee or lasso), then invert it to get everything else.', { ms: 4500 }); return; }
     doc.setSelection(Float32Array.from(doc.selection, (v) => 1 - v), 'Invert selection'); view.draw();
   }
+  /* ---------- Copy and paste ---------- */
+  // Enterprise keeps its own copy of what was copied (and where it came from, for Paste in place) and also puts the
+  // picture on the computer's clipboard for other apps. `left`: the window lost focus since (something else may have
+  // been copied); `sys`: the computer's clipboard took the picture.
+  let clip = null;
+  window.addEventListener('blur', () => { if (clip) clip.left = true; });
+  /** The box around a selection (values above t), or null when it is empty. */
+  function maskBounds(m, w, hh, t = 0.004) {
+    let x0 = w, y0 = hh, x1 = -1, y1 = -1;
+    for (let y = 0; y < hh; y++) {
+      const o = y * w; let a = -1, b = -1;
+      for (let x = 0; x < w; x++) if (m[o + x] > t) { a = x; break; }
+      if (a < 0) continue; for (let x = w - 1; x >= a; x--) if (m[o + x] > t) { b = x; break; }
+      if (a < x0) x0 = a; if (b > x1) x1 = b; if (y < y0) y0 = y; y1 = y;
+    }
+    return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  }
+  /** Copy (or cut) the selected pixels of the active layer, or of everything you see with `merged`. */
+  function copyPixels({ merged = false, cut = false } = {}) {
+    withDoc(() => {
+      const l = doc.active;
+      if (!merged && !hasPixels(l)) { toast(isGroup(l) ? 'This is a folder. Choose a layer inside it, or use Copy merged (Ctrl+Shift+C) to copy what you see.' : 'This layer holds settings, not pixels. Use Copy merged (Ctrl+Shift+C) to copy what you see.', { kind: 'warn', ms: 4500 }); return; }
+      if (cut && (merged || !T.canPaint())) return;
+      const b = doc.selection ? maskBounds(doc.selection, doc.w, doc.h) : { x: 0, y: 0, w: doc.w, h: doc.h };
+      if (!b) { toast('The selection is empty.', { kind: 'warn' }); return; }
+      if (merged) doc.render();
+      const c = makeCanvas(b.w, b.h); const x = c.getContext('2d'); x.drawImage(merged ? doc.composite : l.canvas, -b.x, -b.y);
+      if (doc.selection) { x.globalCompositeOperation = 'destination-in'; x.drawImage(selectionCanvas(doc), -b.x, -b.y); x.globalCompositeOperation = 'source-over'; }
+      const cl = clip = { canvas: c, x: b.x, y: b.y, sys: false, left: false };
+      canvasToBlob(c, 'image/png').then((blob) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])).then(() => { cl.sys = true; }).catch(() => {});
+      if (cut) clearSelectionArea('Cut');
+      toast(`${cut ? 'Cut' : 'Copied'} ${b.w} × ${b.h}px${merged ? ' of everything you see' : ''}. Paste with Ctrl+V.`, { ms: 2200 });
+    });
+  }
+  /** Is a picture from the clipboard the one copied here (so Paste can put it back where it was)? */
+  function sameAsClip(img) {
+    if (!clip) return false; const w = clip.canvas.width, hh = clip.canvas.height;
+    if ((img.naturalWidth || img.width) !== w || (img.naturalHeight || img.height) !== hh) return false;
+    const t = makeCanvas(w, hh); const tx = t.getContext('2d', { willReadFrequently: true }); tx.drawImage(img, 0, 0);
+    const cx = clip.canvas.getContext('2d', { willReadFrequently: true });
+    for (let k = 0; k < 48; k++) {
+      const x = Math.floor((((k * 29) % 48) + 0.5) / 48 * w), y = Math.floor((k + 0.5) / 48 * hh);
+      const a = tx.getImageData(x, y, 1, 1).data, b = cx.getImageData(x, y, 1, 1).data;
+      if (Math.abs(a[3] - b[3]) > 6) return false;
+      if (b[3] > 32 && (Math.abs(a[0] - b[0]) > 8 || Math.abs(a[1] - b[1]) > 8 || Math.abs(a[2] - b[2]) > 8)) return false;
+    }
+    return true;
+  }
+  /** The part of the picture you can see. */
+  function visibleRect() {
+    const r = stage.getBoundingClientRect(); const ax = -view.panX / view.zoom, ay = -view.panY / view.zoom;
+    const x0 = clamp(ax, 0, doc.w), y0 = clamp(ay, 0, doc.h), x1 = clamp(ax + r.width / view.zoom, 0, doc.w), y1 = clamp(ay + r.height / view.zoom, 0, doc.h);
+    return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+  }
+  /** Put copied pixels on a new layer. mode: 'normal' (where they were, if that is in view; else the middle of the
+   * view), 'inplace' (exactly where they were) or 'into' (inside the selection, which becomes the layer's mask). */
+  function pasteClip(mode = 'normal', src = clip) {
+    if (!src || !doc) return;
+    const cw = src.canvas.width, ch = src.canvas.height; let x = src.x ?? 0, y = src.y ?? 0;
+    const sel = mode === 'into' ? doc.selection && maskBounds(doc.selection, doc.w, doc.h) : null;
+    if (mode === 'into' && !sel) { toast('Select an area first: Paste into puts the picture inside the selection.', { kind: 'warn', ms: 3500 }); return; }
+    if (sel) { x = Math.round(sel.x + (sel.w - cw) / 2); y = Math.round(sel.y + (sel.h - ch) / 2); }
+    else if (mode === 'normal' || src.x == null) {
+      const v = visibleRect(); const ow = Math.min(x + cw, v.x + v.w) - Math.max(x, v.x), oh = Math.min(y + ch, v.y + v.h) - Math.max(y, v.y);
+      const shown = src.x != null && ow > 0 && oh > 0 && (ow * oh) / (cw * ch) > 0.5;
+      if (!shown) { x = Math.round(v.x + (v.w - cw) / 2); y = Math.round(v.y + (v.h - ch) / 2); }
+    }
+    const c = makeCanvas(doc.w, doc.h); c.getContext('2d').drawImage(src.canvas, x, y);
+    doc.addLayer({ name: sel ? 'Pasted into selection' : 'Pasted', canvas: c, mask: sel ? doc.selectionMask() : null });
+    if (sel) doc.setSelection(null, 'Deselect');
+    renderPanel(); renderOptions(); view.draw();
+  }
+  /** A picture from another app: made to fit the canvas if it is bigger. */
+  function pasteImage(img, mode = 'normal') {
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height; const s = Math.min(1, doc.w / iw, doc.h / ih);
+    const c = makeCanvas(Math.max(1, Math.round(iw * s)), Math.max(1, Math.round(ih * s))); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height);
+    pasteClip(mode === 'inplace' ? 'normal' : mode, { canvas: c, x: null, y: null });
+  }
+  /** Paste from the menu (or Ctrl+Shift+V): the computer's clipboard when it can be read, else Enterprise's copy. */
+  async function pasteCommand(mode = 'normal') {
+    let img = null, blob = null;
+    if (!(clip && !clip.sys && !clip.left)) {
+      try { for (const it of await navigator.clipboard.read()) { const t = it.types.find((k) => k.startsWith('image/')); if (t) { blob = await it.getType(t); img = await loadImage(blob); break; } } } catch { /* reading isn't allowed here: use Enterprise's own copy */ }
+    }
+    if (!doc) { if (blob) openDoc(await PhotoDoc.fromImage(blob, 'Pasted image')); else toast('Open an image first, or copy a picture to paste it as a new image.', { kind: 'warn' }); return; }
+    if (img && !(clip && sameAsClip(img))) return pasteImage(img, mode);
+    if (clip) return pasteClip(mode);
+    toast('Nothing to paste yet. Copy part of a picture first (Ctrl+C).', { ms: 3000 });
+  }
+
+  /* ---------- Stroke ---------- */
+  const strokePrefs = { width: 4, where: 'center', opacity: 100, newLayer: true };
+  let strokePreview = null;
+  function drawStrokePreview(c, v) { if (!strokePreview || !doc) return; c.save(); c.globalAlpha = strokePreview.alpha; c.imageSmoothingEnabled = true; c.drawImage(strokePreview.canvas, v.panX, v.panY, doc.w * v.zoom, doc.h * v.zoom); c.restore(); }
+  /** Edit > Stroke: a line along the edge of the selection, inside, centered on or outside it. */
+  function strokeDialog() {
+    withDoc(() => {
+      if (!doc.selection) { toast('Select something first: Stroke draws a line along the edge of the selection.', { kind: 'warn', ms: 3500 }); return; }
+      const o = { ...strokePrefs, color: T.fg || '#000000' }; const sel = doc.selection; const W = doc.w, H = doc.h; let closed = false;
+      const s = Math.min(1, Math.sqrt(2e6 / (W * H))); const pw = Math.max(1, Math.round(W * s)), ph = Math.max(1, Math.round(H * s));
+      const small = s < 1 ? resizeMask(sel, W, H, pw, ph) : sel;
+      const paint = (m, w, hh, px, alpha = 1) => {
+        const band = strokeBand(m, w, hh, px, o.where); const c = makeCanvas(w, hh); const x = c.getContext('2d'); const id = x.createImageData(w, hh); const [r, g, b] = hexToRgb(o.color);
+        for (let i = 0; i < band.length; i++) { const j = i * 4; id.data[j] = r; id.data[j + 1] = g; id.data[j + 2] = b; id.data[j + 3] = band[i] * alpha * 255; }
+        x.putImageData(id, 0, 0); return c;
+      };
+      const preview = debounce(() => { if (closed) return; strokePreview = { canvas: paint(small, pw, ph, Math.max(0.5, o.width * s)), alpha: o.opacity / 100 }; view.drawOverlay(); }, 60);
+      preview();
+      modal({ title: 'Stroke', icon: 'square', width: 420, body: h('div.stack',
+        h('div.small.muted', 'Draws a line along the edge of the selection.'),
+        slider({ label: 'Width', min: 1, max: 250, value: o.width, unit: ' px', onInput: (v) => { o.width = v; preview(); } }).el,
+        field('Color', colorInput({ value: o.color, onInput: (v) => { o.color = v; preview(); } })),
+        field('Where', segmented({ options: [{ value: 'inside', label: 'Inside' }, { value: 'center', label: 'Center' }, { value: 'outside', label: 'Outside' }], value: o.where, onChange: (v) => { o.where = v; preview(); } })),
+        slider({ label: 'Opacity', min: 1, max: 100, value: o.opacity, unit: '%', onInput: (v) => { o.opacity = v; if (strokePreview) { strokePreview.alpha = v / 100; view.drawOverlay(); } } }).el,
+        toggle({ label: 'Put the stroke on a new layer', value: o.newLayer, onChange: (v) => { o.newLayer = v; } })),
+      actions: [{ label: 'Cancel', value: false }, { label: 'Stroke', primary: true, value: true }],
+      onClose: (ok) => {
+        closed = true; preview.cancel(); strokePreview = null; view.drawOverlay();
+        if (!ok) return; Object.assign(strokePrefs, { width: o.width, where: o.where, opacity: o.opacity, newLayer: o.newLayer });
+        const c = paint(sel, W, H, o.width, o.opacity / 100);
+        if (o.newLayer) doc.addLayer({ name: 'Stroke', canvas: c });
+        else { if (!T.canPaint()) return; const l = doc.active; const commit = doc.beginEdit(l, 'Stroke'); l.canvas.getContext('2d').drawImage(c, 0, 0); commit(); }
+        renderPanel(); view.draw();
+      } });
+    });
+  }
+
+  /* ---------- Content-aware resize ---------- */
+  /** Image > Content-aware resize: change the picture's shape while people and important things keep theirs. */
+  function contentAwareDialog() {
+    withDoc(() => {
+      const W = doc.w, H = doc.h, sel = doc.selection; let w2 = W, h2 = H, amount = 100, protSel = !!sel, protSkin = false;
+      const t = thumbOf(300); const cv = h('canvas.photo-selprev'); const note = h('div.small.muted');
+      const protectAt = (w, hh, img) => {
+        let p = protSel && sel ? resizeMask(sel, W, H, w, hh) : null;
+        if (protSkin) { const sk = colorRangeSelect(img, { mode: 'skin', fuzz: 30 }); if (p) for (let i = 0; i < p.length; i++) p[i] = Math.max(p[i], sk[i]); else p = sk; }
+        return p;
+      };
+      const preview = debounce(() => {
+        const tw2 = Math.max(2, Math.round((w2 * t.w) / W)), th2 = Math.max(2, Math.round((h2 * t.h) / H));
+        const res = applyContentAware(t.canvas, planContentAware(t.img, t.w, t.h, tw2, th2, { protect: protectAt(t.w, t.h, t.img) }), amount / 100);
+        cv.width = res.width; cv.height = res.height; cv.getContext('2d').drawImage(res, 0, 0);
+        const pct = (a, b) => (a === b ? 'same' : (a > b ? '+' : '') + Math.round((a / b - 1) * 100) + '%');
+        note.textContent = `${w2} × ${h2}px · width ${pct(w2, W)}, height ${pct(h2, H)}`;
+      }, 140);
+      const wI = num({ value: w2, min: 8, max: 16000, width: 90, onChange: (v) => { w2 = v; preview(); } });
+      const hI = num({ value: h2, min: 8, max: 16000, width: 90, onChange: (v) => { h2 = v; preview(); } });
+      const shape = (r) => { if (r < W / H) { h2 = H; w2 = Math.max(8, Math.round(H * r)); } else { w2 = W; h2 = Math.max(8, Math.round(W / r)); } wI.value = w2; hI.value = h2; preview(); };
+      preview.flush();
+      modal({ title: 'Content-aware resize', icon: 'scaling', width: 470, body: h('div.stack',
+        h('div.small.muted', 'Changes the width or height by taking out (or adding) the parts that show least, like plain sky, walls or water, so people and shapes keep their proportions.'),
+        h('div.row', field('Width', wI), field('Height', hI)),
+        h('div.row.wrap', h('span.small.muted', 'Shape:'), ...[['Square', 1], ['4:5', 4 / 5], ['3:2', 3 / 2], ['16:9', 16 / 9], ['9:16', 9 / 16]].map(([label, r]) => button({ label, size: 'sm', variant: 'ghost', onClick: () => shape(r) }))),
+        h('div.photo-selprev-wrap', cv), note,
+        slider({ label: 'Content-aware amount', min: 0, max: 100, value: amount, unit: '%', onInput: (v) => { amount = v; preview(); } }).el,
+        sel ? toggle({ label: 'Protect the selection (keep it from changing)', value: protSel, onChange: (v) => { protSel = v; preview(); } }) : h('div.small.muted', 'Tip: select people or things first (Select > Subject) to keep them from changing at all.'),
+        toggle({ label: 'Protect skin tones', value: protSkin, onChange: (v) => { protSkin = v; preview(); } })),
+      actions: [{ label: 'Cancel', value: false }, { label: 'Resize', primary: true, value: true }],
+      onClose: async (ok) => {
+        preview.cancel(); if (!ok || (w2 === W && h2 === H)) return;
+        if (w2 * h2 > 120e6) { toast('That would make a very large image.', { kind: 'warn' }); return; }
+        const busy = toast('Resizing…', { ms: 0 }); await new Promise((r) => setTimeout(r, 30));
+        try {
+          doc.render(); const k = Math.min(1, 560 / Math.max(W, H)); const sw = Math.max(2, Math.round(W * k)), sh = Math.max(2, Math.round(H * k));
+          const sc = makeCanvas(sw, sh); const sx = sc.getContext('2d', { willReadFrequently: true }); sx.imageSmoothingQuality = 'high'; sx.drawImage(doc.composite, 0, 0, sw, sh); const img = sx.getImageData(0, 0, sw, sh);
+          const plan = planContentAware(img, W, H, w2, h2, { protect: protectAt(sw, sh, img) });
+          const before = doc.structSnap(true);
+          eachCanvas((src) => applyContentAware(src, plan, amount / 100));
+          for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
+          const kx = w2 / W, ky = h2 / H; mapGuides(doc, (g) => ({ ...g, pos: g.pos * (g.axis === 'x' ? kx : ky) }), w2, h2); mapPaths(doc, (q) => ({ x: q.x * kx, y: q.y * ky }));
+          doc.w = w2; doc.h = h2; doc.selection = null; doc.refreshFills(); doc.pushStruct('Content-aware resize', before, true); doc.changed(); view.fit();
+          toast(`Resized to ${w2} × ${h2}px.`, { kind: 'ok' });
+        } catch (e) { toast('Could not resize: ' + e.message, { kind: 'error' }); } finally { busy(); }
+      } });
+    });
+  }
+
+  /* ---------- Trim, crop to selection, duplicate ---------- */
+  /** Cut the whole picture (every layer, mask and saved selection) down to a rectangle. */
+  function cropDocTo(x0, y0, w, hh, label) {
+    const before = doc.structSnap(true);
+    eachCanvas((src) => { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(src, -x0, -y0); return c; });
+    for (const l of doc.layers) if (l.text) { l.text.x -= x0; l.text.y -= y0; }
+    mapGuides(doc, (g) => ({ ...g, pos: g.pos - (g.axis === 'x' ? x0 : y0) }), w, hh); mapPaths(doc, (q) => ({ x: q.x - x0, y: q.y - y0 }));
+    doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); doc.pushStruct(label, before, true); doc.changed(); view.fit();
+  }
+  function cropToSelection() {
+    withDoc(() => {
+      const b = doc.selection && maskBounds(doc.selection, doc.w, doc.h, 0.5);
+      if (!b) { toast('Select an area first, then crop the picture to it.', { kind: 'warn' }); return; }
+      cropDocTo(b.x, b.y, b.w, b.h, 'Crop to selection');
+    });
+  }
+  /** Image > Trim: cut away see-through or plain edges. */
+  function trimDialog() {
+    withDoc(() => {
+      let based = 'transparent'; const sides = { top: true, bottom: true, left: true, right: true };
+      modal({ title: 'Trim', icon: 'crop', width: 400, body: h('div.stack',
+        h('div.small.muted', 'Cuts away empty or plain edges around the picture.'),
+        field('Based on', select({ options: [{ value: 'transparent', label: 'See-through pixels' }, { value: 'tl', label: 'Top-left pixel color' }, { value: 'br', label: 'Bottom-right pixel color' }], value: based, onChange: (v) => { based = v; } })),
+        h('div.row.wrap', ...['top', 'bottom', 'left', 'right'].map((k) => toggle({ label: k[0].toUpperCase() + k.slice(1), value: true, onChange: (v) => { sides[k] = v; } })))),
+      actions: [{ label: 'Cancel', value: false }, { label: 'Trim', primary: true, value: true }],
+      onClose: (ok) => {
+        if (!ok) return; doc.render(); const d = compositeData().data; const W = doc.w, H = doc.h;
+        const ref = based === 'tl' ? 0 : (W * H - 1) * 4; const rr = d[ref], rg = d[ref + 1], rb = d[ref + 2], ra = d[ref + 3];
+        let x0 = W, y0 = H, x1 = -1, y1 = -1;
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4; const keep = based === 'transparent' ? d[i + 3] > 0 : Math.abs(d[i] - rr) + Math.abs(d[i + 1] - rg) + Math.abs(d[i + 2] - rb) + Math.abs(d[i + 3] - ra) > 12;
+          if (keep) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
+        }
+        if (x1 < 0) { toast('Nothing would be left: the whole picture matches.', { kind: 'warn' }); return; }
+        if (!sides.left) x0 = 0; if (!sides.right) x1 = W - 1; if (!sides.top) y0 = 0; if (!sides.bottom) y1 = H - 1;
+        const w = x1 - x0 + 1, hh = y1 - y0 + 1; if (w === W && hh === H) { toast('There was nothing to trim.', { ms: 2500 }); return; }
+        cropDocTo(x0, y0, w, hh, 'Trim'); toast(`Trimmed to ${w} × ${hh}px.`, { kind: 'ok' });
+      } });
+    });
+  }
+  /** Image > Duplicate: a copy of the whole image (layers, masks, guides, saved selections) as a new image. */
+  function duplicateDoc() {
+    withDoc(() => {
+      const d = new PhotoDoc({ name: doc.name + ' copy', w: doc.w, h: doc.h });
+      d.restoreStruct(doc.structSnap(true)); d.selection = doc.selection ? Float32Array.from(doc.selection) : null; d.history.clear(); d.render();
+      openDoc(d); toast('Made a copy as a new image.', { kind: 'ok', ms: 2000 });
+    });
+  }
+
+  /* ---------- Auto tone, contrast and color ---------- */
+  /** kind: 'tone' (each color stretched to the full range), 'contrast' (all together, colors unchanged) or 'color'
+   * (stretched, with neutral middle tones). Works on the active layer, inside the selection if there is one. */
+  function autoTone(kind) {
+    withDoc(() => {
+      const l = doc.active; if (!hasPixels(l) || !T.canPaint()) return;
+      const W = doc.w, H = doc.h, n = W * H; const x = l.canvas.getContext('2d', { willReadFrequently: true }); const id = x.getImageData(0, 0, W, H); const d = id.data; const sel = doc.selection;
+      const hist = [new Float64Array(256), new Float64Array(256), new Float64Array(256)]; let total = 0;
+      for (let i = 0, j = 0; i < n; i++, j += 4) { const wt = (sel ? sel[i] : 1) * (d[j + 3] / 255); if (wt <= 0.01) continue; hist[0][d[j]] += wt; hist[1][d[j + 1]] += wt; hist[2][d[j + 2]] += wt; total += wt; }
+      if (!total) { toast('There are no pixels here to work on.', { kind: 'warn' }); return; }
+      const ends = (hs) => { const lim = total * 0.001; let acc = 0, lo = 0, hi = 255; for (; lo < 254; lo++) { acc += hs[lo]; if (acc > lim) break; } acc = 0; for (; hi > lo + 1; hi--) { acc += hs[hi]; if (acc > lim) break; } return [lo, Math.max(lo + 1, hi)]; };
+      const luts = [0, 1, 2].map(() => new Float32Array(256)); const stretch = (c, [lo, hi]) => { for (let v = 0; v < 256; v++) luts[c][v] = clamp(((v - lo) / (hi - lo)) * 255, 0, 255); };
+      if (kind === 'contrast') { const all = new Float64Array(256); for (let v = 0; v < 256; v++) all[v] = (hist[0][v] + hist[1][v] + hist[2][v]) / 3; const e = ends(all); for (let c = 0; c < 3; c++) stretch(c, e); }
+      else for (let c = 0; c < 3; c++) stretch(c, ends(hist[c]));
+      if (kind === 'color') {
+        // Neutral middle tones: what is nearly gray in the middle tones (walls, clouds, clothes, roads) is made
+        // truly gray. Pictures with almost nothing gray are only stretched, so their colors are not pushed off.
+        const sum = [0, 0, 0]; let m = 0;
+        for (let i = 0, j = 0; i < n; i++, j += 4) {
+          const wt0 = (sel ? sel[i] : 1) * (d[j + 3] / 255); if (wt0 <= 0.01) continue; const r = luts[0][d[j]], g = luts[1][d[j + 1]], b = luts[2][d[j + 2]];
+          const L = (r + g + b) / 3; if (L < 45 || L > 215) continue; const mx = Math.max(r, g, b), sat = mx ? (mx - Math.min(r, g, b)) / mx : 0; if (sat > 0.3) continue;
+          const wt = wt0 * (1 - sat / 0.3); sum[0] += r * wt; sum[1] += g * wt; sum[2] += b * wt; m += wt;
+        }
+        if (m > total * 0.003) { const avg = sum.map((v) => clamp(v / m / 255, 0.02, 0.98)); const target = (avg[0] + avg[1] + avg[2]) / 3; for (let c = 0; c < 3; c++) { const gm = clamp(Math.log(target) / Math.log(avg[c]), 0.6, 1.6); for (let v = 0; v < 256; v++) luts[c][v] = 255 * Math.pow(luts[c][v] / 255, gm); } }
+      }
+      const commit = doc.beginEdit(l, { tone: 'Auto tone', contrast: 'Auto contrast', color: 'Auto color' }[kind]);
+      for (let i = 0, j = 0; i < n; i++, j += 4) { const k = sel ? sel[i] : 1; if (k <= 0) continue; for (let c = 0; c < 3; c++) { const v = d[j + c]; d[j + c] = v + (luts[c][v] - v) * k; } }
+      x.putImageData(id, 0, 0); commit(); renderPanel(false); view.draw();
+    });
+  }
+
+  /* ---------- Matting ---------- */
+  /** Layer > Matting: clean up the edges of a cut-out. 'defringe' gives see-through edge pixels the colors of the
+   * solid pixels next to them; 'black' and 'white' take out the glow left from a black or white background. */
+  function matting(kind, px = 2) {
+    withDoc(() => {
+      const l = doc.active; if (!hasPixels(l) || !T.canPaint()) return;
+      const W = doc.w, H = doc.h, n = W * H; const x = l.canvas.getContext('2d', { willReadFrequently: true }); const id = x.getImageData(0, 0, W, H); const d = id.data;
+      let edge = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0 && d[i] < 250) edge++;
+      if (!edge) { toast('This layer has no soft or see-through edges to clean up. Cut something out first.', { kind: 'warn', ms: 3500 }); return; }
+      const commit = doc.beginEdit(l, { defringe: 'Defringe', black: 'Remove black matte', white: 'Remove white matte' }[kind]);
+      if (kind === 'defringe') {
+        const known = new Uint8Array(n); for (let i = 0; i < n; i++) known[i] = d[i * 4 + 3] >= 250 ? 1 : 0;
+        for (let it = 0; it < px; it++) {
+          const add = [];
+          for (let y = 0; y < H; y++) for (let X = 0; X < W; X++) {
+            const i = y * W + X; if (known[i] || d[i * 4 + 3] === 0) continue; let r = 0, g = 0, b = 0, c = 0;
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const yy = y + dy, xx = X + dx; if (yy < 0 || xx < 0 || yy >= H || xx >= W) continue; const k = yy * W + xx; if (!known[k]) continue; r += d[k * 4]; g += d[k * 4 + 1]; b += d[k * 4 + 2]; c++; }
+            if (c) add.push(i, r / c, g / c, b / c);
+          }
+          if (!add.length) break;
+          for (let a = 0; a < add.length; a += 4) { const j = add[a] * 4; d[j] = add[a + 1]; d[j + 1] = add[a + 2]; d[j + 2] = add[a + 3]; known[add[a]] = 1; }
+        }
+      } else {
+        for (let j = 0; j < d.length; j += 4) {
+          const a = d[j + 3] / 255; if (a <= 0 || a >= 1) continue;
+          for (let c = 0; c < 3; c++) d[j + c] = kind === 'black' ? d[j + c] / a : (d[j + c] - 255 * (1 - a)) / a;
+        }
+      }
+      x.putImageData(id, 0, 0); commit(); view.draw();
+    });
+  }
+  function defringeDialog() {
+    withDoc(() => {
+      let px = 2;
+      modal({ title: 'Defringe', icon: 'scissors', width: 380, body: h('div.stack', h('div.small.muted', 'Gives the soft edge of a cut-out the colors of the pixels just inside it, so no halo of the old background shows.'),
+        slider({ label: 'Width', min: 1, max: 20, value: px, unit: ' px', onInput: (v) => { px = v; } }).el),
+      actions: [{ label: 'Cancel', value: false }, { label: 'Defringe', primary: true, value: true }], onClose: (ok) => { if (ok) matting('defringe', px); } });
+    });
+  }
+
+  /* ---------- Navigator and Info ---------- */
+  const navPic = h('canvas.photo-nav-pic');
+  const LZ0 = Math.log(0.02), LZ1 = Math.log(32);
+  const navZoom = h('input.photo-nav-zoom', { type: 'range', min: 0, max: 1000, step: 1, 'aria-label': 'Zoom' });
+  navZoom.addEventListener('input', () => { if (doc) view.setZoom(Math.exp(LZ0 + (navZoom.value / 1000) * (LZ1 - LZ0))); });
+  const navBox = h('div.photo-nav', { style: { display: 'none' } },
+    h('div.photo-float-head', h('span', 'Navigator'), h('div.spacer'), iconBtn('x', 'Hide the navigator (View > Navigator)', () => setPref('navigator', false), { size: 'sm' })),
+    navPic, h('div.photo-nav-row', iconBtn('zoom-out', 'Zoom out', () => view.setZoom(view.zoom / 1.25), { size: 'sm' }), navZoom, iconBtn('zoom-in', 'Zoom in', () => view.setZoom(view.zoom * 1.25), { size: 'sm' })));
+  let navThumb = null, navKey = '', navK = 1;
+  const drawNav = rafThrottle(() => {
+    if (!vp.navigator || !doc) return;
+    const k = navK = Math.min(200 / doc.w, 140 / doc.h); const tw = Math.max(1, Math.round(doc.w * k)), th = Math.max(1, Math.round(doc.h * k)); const dpr = devicePixelRatio || 1;
+    if (navPic.width !== Math.round(tw * dpr) || navPic.height !== Math.round(th * dpr)) { navPic.width = Math.round(tw * dpr); navPic.height = Math.round(th * dpr); navPic.style.width = tw + 'px'; navPic.style.height = th + 'px'; }
+    const key = doc.id + ':' + (doc.renders || 0) + ':' + tw + 'x' + th + ':' + (view.channel || '');
+    if (key !== navKey) { navKey = key; navThumb = makeCanvas(navPic.width, navPic.height); const tx = navThumb.getContext('2d'); tx.imageSmoothingQuality = 'high'; tx.drawImage(view.channel ? view.channelImage() : doc.composite, 0, 0, navPic.width, navPic.height); }
+    const x = navPic.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, navPic.width, navPic.height); x.drawImage(navThumb, 0, 0); x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const r = stage.getBoundingClientRect(); const vx = (-view.panX / view.zoom) * k, vy = (-view.panY / view.zoom) * k, vw = (r.width / view.zoom) * k, vh = (r.height / view.zoom) * k;
+    x.strokeStyle = '#ff3b30'; x.lineWidth = 2; x.strokeRect(Math.max(1, vx), Math.max(1, vy), Math.min(tw - 2, vx + vw) - Math.max(1, vx), Math.min(th - 2, vy + vh) - Math.max(1, vy));
+    navZoom.value = Math.round(((Math.log(view.zoom) - LZ0) / (LZ1 - LZ0)) * 1000);
+  });
+  /** Drag on the navigator to look at another part of the picture. */
+  const navGo = (e) => { const r = navPic.getBoundingClientRect(); const s = stage.getBoundingClientRect(); const px = (e.clientX - r.left) / navK, py = (e.clientY - r.top) / navK; view.panX = s.width / 2 - px * view.zoom; view.panY = s.height / 2 - py * view.zoom; view.draw(); };
+  navPic.addEventListener('pointerdown', (e) => { if (!doc) return; navPic.setPointerCapture(e.pointerId); navGo(e); });
+  navPic.addEventListener('pointermove', (e) => { if (e.buttons && navPic.hasPointerCapture(e.pointerId)) navGo(e); });
+  const infoBody = h('div.photo-info-grid');
+  const infoBox = h('div.photo-info', { style: { display: 'none' } }, h('div.photo-float-head', h('span', 'Info'), h('div.spacer'), iconBtn('x', 'Hide (View > Info)', () => setPref('info', false), { size: 'sm' })), infoBody);
+  stageWrap.append(navBox, infoBox);
+  let infoSel = { for: null, b: null }, infoPt = null;
+  const infoAt = rafThrottle(() => {
+    if (!vp.info || !doc) return;
+    const p = infoPt; const X = p ? Math.floor(p.x) : -1, Y = p ? Math.floor(p.y) : -1; const inside = X >= 0 && Y >= 0 && X < doc.w && Y < doc.h;
+    let c = null; if (inside) c = doc.composite.getContext('2d', { willReadFrequently: true }).getImageData(X, Y, 1, 1).data;
+    if (infoSel.for !== doc.selection) infoSel = { for: doc.selection, b: doc.selection ? maskBounds(doc.selection, doc.w, doc.h) : null };
+    const rows = [['X, Y', inside ? `${X}, ${Y}` : '—']];
+    if (c) {
+      const [r, g, b] = c; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), dl = mx - mn;
+      let hue = !dl ? 0 : mx === r ? ((g - b) / dl) % 6 : mx === g ? (b - r) / dl + 2 : (r - g) / dl + 4; hue = Math.round(hue * 60 + 360) % 360;
+      rows.push(['R G B', `${r} ${g} ${b}`], ['H S B', `${hue}° ${mx ? Math.round((dl / mx) * 100) : 0}% ${Math.round((mx / 255) * 100)}%`], ['Hex', '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')], ['Opacity', Math.round((c[3] / 255) * 100) + '%']);
+    } else rows.push(['R G B', '—'], ['H S B', '—'], ['Hex', '—'], ['Opacity', '—']);
+    rows.push(['Selection', infoSel.b ? `${infoSel.b.w} × ${infoSel.b.h}px` : 'none'], ['Picture', `${doc.w} × ${doc.h}px`]);
+    clear(infoBody); for (const [k, v] of rows) infoBody.append(h('span.muted', k), h('span', v));
+  });
+  function showInfoAt(p) { if (!vp.info) return; infoPt = p; infoAt(); }
+
+  /* ---------- Channels ---------- */
+  const CHANNELS = [[null, 'RGB'], ['r', 'Red'], ['g', 'Green'], ['b', 'Blue']];
+  const chanChip = h('button.chip.photo-chanchip', { type: 'button', style: { display: 'none' }, onclick: () => setChannelView(null) });
+  stageWrap.append(chanChip);
+  function setChannelView(c) {
+    view.channel = c || null; view.draw();
+    chanChip.style.display = c ? '' : 'none'; chanChip.textContent = c ? `Showing only ${CHANNELS.find((x) => x[0] === c)[1].toLowerCase()} · show all` : '';
+    if (panel === 'channels') renderPanel();
+  }
+  /** Select by brightness: of everything you see, or of one color channel. */
+  function selectFromChannel(c) {
+    withDoc(() => {
+      doc.render(); const d = compositeData().data; const m = new Float32Array(doc.w * doc.h);
+      for (let i = 0, j = 0; i < m.length; i++, j += 4) { const v = c === 'r' ? d[j] : c === 'g' ? d[j + 1] : c === 'b' ? d[j + 2] : d[j] * 0.2126 + d[j + 1] * 0.7152 + d[j + 2] * 0.0722; m[i] = (v / 255) * (d[j + 3] / 255); }
+      doc.setSelection(m, 'Select from brightness'); renderOptions(); view.draw();
+    });
+  }
+  function channelsPanel() {
+    const W = 44, H = 30; const k = Math.min(W / doc.w, H / doc.h); const tw = Math.max(1, Math.round(doc.w * k)), th = Math.max(1, Math.round(doc.h * k));
+    const base = makeCanvas(tw, th); const bx = base.getContext('2d', { willReadFrequently: true }); bx.imageSmoothingQuality = 'high'; bx.drawImage(doc.composite, 0, 0, tw, th); const bd = bx.getImageData(0, 0, tw, th);
+    const thumb = (c) => { const t = makeCanvas(tw, th); const x = t.getContext('2d'); if (!c) { x.drawImage(base, 0, 0); return t; } const id = x.createImageData(tw, th); const o = { r: 0, g: 1, b: 2 }[c]; for (let i = 0; i < tw * th; i++) { const v = bd.data[i * 4 + o]; id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255; } x.putImageData(id, 0, 0); return t; };
+    const list = h('div.list.photo-chanlist');
+    for (const [c, name] of CHANNELS) {
+      const on = (view.channel || null) === c;
+      list.append(h('div', { class: 'list-row' + (on ? ' sel' : ''), title: c ? `Show only the ${name.toLowerCase()} channel, in gray` : 'Show all colors', onclick: () => setChannelView(c) },
+        h('span.photo-chanthumb', thumb(c)), h('span.grow', name),
+        iconBtn('square-dashed', c ? `Select by the ${name.toLowerCase()} channel's brightness` : 'Select by brightness (brighter is more selected)', (e) => { e.stopPropagation(); selectFromChannel(c); }, { size: 'sm' })));
+    }
+    const saved = h('div.list.photo-chanlist');
+    for (const ch of doc.channels) {
+      const t = makeCanvas(tw, th); const x = t.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, tw, th); x.drawImage(ch.canvas, 0, 0, tw, th);
+      const load = (how) => { let m = canvasToSel(ch.canvas); m = combineSel(m, how); doc.setSelection(m, 'Load selection'); renderOptions(); view.draw(); };
+      saved.append(h('div.list-row', { title: 'Click to load this selection', onclick: () => load('new') }, h('span.photo-chanthumb', t), h('span.grow', ch.name),
+        iconBtn('ellipsis', 'More', (e) => { e.stopPropagation(); dropdown(e.currentTarget, [
+          { label: 'Load (replace the selection)', onClick: () => load('new') }, { label: 'Add to the selection', disabled: !doc.selection, onClick: () => load('add') },
+          { label: 'Subtract from the selection', disabled: !doc.selection, onClick: () => load('subtract') }, { label: 'Keep only where both are', disabled: !doc.selection, onClick: () => load('intersect') }, '-',
+          { label: 'Rename…', icon: 'pencil', onClick: async () => { const name = await ask({ title: 'Rename saved selection', label: 'Name', value: ch.name, okLabel: 'Rename' }); if (!name?.trim()) return; const before = doc.structSnap(false); doc.channels = doc.channels.map((c) => (c === ch ? { ...c, name: name.trim().slice(0, 80) } : c)); doc.pushStruct('Rename saved selection', before); doc.changed(true); renderPanel(); } },
+          { label: 'Delete', icon: 'trash-2', danger: true, onClick: () => { const before = doc.structSnap(false); doc.channels = doc.channels.filter((c) => c !== ch); doc.pushStruct('Delete saved selection', before); doc.changed(true); renderPanel(); } }]); }, { size: 'sm' })));
+    }
+    panelBody.append(h('div.pad.stack', h('div.small.muted', 'Click a color channel to see it on its own. The square button selects by brightness.'), list,
+      h('div.row', h('b', 'Saved selections'), h('div.spacer'), button({ label: 'Save selection', icon: 'save', size: 'sm', disabled: !doc.selection, onClick: saveSelectionDialog })),
+      doc.channels.length ? saved : h('div.small.muted', 'None yet. Select something, then Save selection to use it again later. Saved selections are kept with the image.')));
+  }
+  // Hooks for the parts above (set up here, after everything they use exists).
+  { const prevDraw = view.onDraw; view.onDraw = () => { prevDraw?.(); if (vp.navigator) drawNav(); }; }
+  { const prevOver = view.overlay; view.overlay = (c, v) => { prevOver(c, v); drawStrokePreview(c, v); }; }
+  floatsOn = () => { navBox.style.display = vp.navigator && doc ? '' : 'none'; infoBox.style.display = vp.info && doc ? '' : 'none'; if (vp.navigator) drawNav(); if (vp.info) infoAt(); };
+  floatsOn();
+
   /* ---------- Selection tools ---------- */
   const selPrefs = { expand: 5, contract: 5, border: 10, smooth: 4, feather: 8, fuzz: 40, crMode: 'sampled', focus: 50, combine: 'new' };
   const MODIFY = {
@@ -1064,10 +1467,10 @@ export default async function create(ctx) {
     ]);
   }
   function maskOrAll() { return doc.selection; }
-  function clearSelectionArea() {
+  function clearSelectionArea(label = 'Delete') {
     withDoc(() => {
       const l = doc.active; if (!T.canPaint()) return; const sel = selectionCanvas(doc);
-      const commit = doc.beginEdit(l, 'Delete'); const x = l.canvas.getContext('2d');
+      const commit = doc.beginEdit(l, label); const x = l.canvas.getContext('2d');
       if (sel) { x.globalCompositeOperation = 'destination-out'; x.drawImage(sel, 0, 0); x.globalCompositeOperation = 'source-over'; } else x.clearRect(0, 0, doc.w, doc.h);
       commit();
     });
@@ -1275,11 +1678,7 @@ export default async function create(ctx) {
   function applyCrop() {
     if (doc && T.cropPerspective) return applyPerspectiveCrop();
     const r = T.cropRect; if (!doc || !r) return; const x0 = Math.round(Math.max(0, r.x)), y0 = Math.round(Math.max(0, r.y)), w = Math.round(Math.min(doc.w - x0, r.w)), hh = Math.round(Math.min(doc.h - y0, r.h)); if (w < 2 || hh < 2) return;
-    const before = doc.structSnap(true);
-    eachCanvas((src) => { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(src, -x0, -y0); return c; });
-    for (const l of doc.layers) if (l.text) { l.text.x -= x0; l.text.y -= y0; }
-    mapGuides(doc, (g) => ({ ...g, pos: g.pos - (g.axis === 'x' ? x0 : y0) }), w, hh); mapPaths(doc, (q) => ({ x: q.x - x0, y: q.y - y0 }));
-    doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); T.cropRect = null; doc.pushStruct('Crop', before, true); doc.changed(); view.fit(); setTool('move');
+    T.cropRect = null; cropDocTo(x0, y0, w, hh, 'Crop'); setTool('move');
   }
   /** The starting corners for a perspective crop: the crop box, or the picture with a margin. */
   function defaultCropQuad() { if (!doc) return null; const mx = doc.w * 0.1, my = doc.h * 0.1; return [{ x: mx, y: my }, { x: doc.w - mx, y: my }, { x: doc.w - mx, y: doc.h - my }, { x: mx, y: doc.h - my }]; }
@@ -1448,12 +1847,12 @@ export default async function create(ctx) {
   /* ---------- Right panel ---------- */
   let panel = 'layers';
   function renderPanel(full = true) {
-    if (full) clear(panelTabs).append(tabs({ items: [{ value: 'layers', label: 'Layers' }, { value: 'adjust', label: 'Adjust' }, { value: 'looks', label: 'Looks' }, { value: 'filters', label: 'Filters' }, { value: 'ai', label: 'AI' }, { value: 'history', label: 'History' }], value: panel, onChange: (v) => { if (v !== panel) { clearPreview(); adjust = defaultAdjust(); filterSel = null; for (const k in opParams) delete opParams[k]; } panel = v; renderPanel(); }, cls: 'photo-tabs' }));
+    if (full) clear(panelTabs).append(tabs({ items: [{ value: 'layers', label: 'Layers' }, { value: 'channels', label: 'Channels' }, { value: 'adjust', label: 'Adjust' }, { value: 'looks', label: 'Looks' }, { value: 'filters', label: 'Filters' }, { value: 'ai', label: 'AI' }, { value: 'history', label: 'History' }], value: panel, onChange: (v) => { if (v !== panel) { clearPreview(); adjust = defaultAdjust(); filterSel = null; for (const k in opParams) delete opParams[k]; } panel = v; renderPanel(); }, cls: 'photo-tabs' }));
     if (!full && panel !== 'layers' && panel !== 'history') return;
     const same = panelBody.dataset.panel === panel; const scroll = panelBody.scrollTop; histView = null;
     clear(panelBody); panelBody.dataset.panel = panel;
     if (!doc) { panelBody.append(h('div.muted.pad', 'Open an image to start.')); return; }
-    ({ layers: layersPanel, adjust: adjustPanel, looks: looksPanel, filters: filtersPanel, ai: aiPanel, history: historyPanel })[panel]();
+    ({ layers: layersPanel, channels: channelsPanel, adjust: adjustPanel, looks: looksPanel, filters: filtersPanel, ai: aiPanel, history: historyPanel })[panel]();
     if (same) panelBody.scrollTop = scroll;
   }
   function thumbOfLayer(L, mask = false) {
@@ -2195,10 +2594,17 @@ export default async function create(ctx) {
     ] : [],
     menus: () => [
       { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Add image as layer…', icon: 'image-plus', onClick: () => withDoc(addImageLayer) }, { label: 'Add image from media library', icon: 'images', disabled: !doc, submenu: () => { const list = project.assets.list('image').slice(-20).reverse(); return list.length ? list.map((a) => ({ label: a.name, icon: 'image', onClick: () => placeAsset(a.id) })) : [{ label: 'No images in the media library yet', disabled: true }]; } }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, { label: 'Export as PSD (keeps layers)', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('psd')) }, { label: 'Export as TIFF', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('image/tiff')) }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
-      { label: 'Edit', items: () => [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: undoAction }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: redoAction }, { label: canFade() ? `Fade ${lastFade.label}…` : 'Fade…', icon: 'blend', shortcut: 'Ctrl+Shift+F', hint: 'Soften the last filter or adjustment', disabled: !canFade(), onClick: fadeDialog }, '-', { label: 'Transform (resize, rotate)', icon: 'scaling', shortcut: 'Ctrl+T', onClick: () => withDoc(() => setTool('transform')) }, { label: 'Distort', icon: 'vector-square', onClick: () => withDoc(() => { setTool('transform'); tools.transform.setMode('distort'); }) }, { label: 'Perspective', icon: 'scan', onClick: () => withDoc(() => { setTool('transform'); tools.transform.setMode('perspective'); }) }, { label: 'Warp', icon: 'spline', onClick: () => withDoc(() => setTool('warp')) }, { label: 'Liquify', icon: 'waves', onClick: () => withDoc(() => setTool('liquify')) }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: clearSelectionArea }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) }] },
-      { label: 'Image', items: [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjKind = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-',
-        { label: 'Adjustments', icon: 'sliders-horizontal', disabled: !doc, submenu: () => adjGroups((k) => ({ label: k.name, icon: k.icon, onClick: () => withDoc(() => { clearPreview(); panel = 'adjust'; adjKind = k.id; renderPanel(); }) })) }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Rotate canvas…', icon: 'rotate-cw-square', onClick: () => rotateCanvasDialog() }, { label: 'Straighten', icon: 'ruler', onClick: () => withDoc(() => { T.cropMode = 'straighten'; setTool('crop'); }) }, { label: 'Perspective crop', icon: 'scan', onClick: () => withDoc(() => { T.cropMode = 'perspective'; setTool('crop'); }) }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
-      { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) },
+      { label: 'Edit', items: () => [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: undoAction }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: redoAction }, '-',
+        { label: 'Cut', icon: 'scissors', shortcut: 'Ctrl+X', disabled: !doc, onClick: () => copyPixels({ cut: true }) }, { label: 'Copy', icon: 'copy', shortcut: 'Ctrl+C', disabled: !doc, onClick: () => copyPixels() },
+        { label: 'Copy merged', shortcut: 'Ctrl+Shift+C', hint: 'Everything you see, from all layers', disabled: !doc, onClick: () => copyPixels({ merged: true }) },
+        { label: 'Paste', icon: 'clipboard-paste', shortcut: 'Ctrl+V', onClick: () => pasteCommand('normal') }, { label: 'Paste in place', shortcut: 'Ctrl+Shift+V', hint: 'Exactly where it was copied from', disabled: !doc, onClick: () => pasteCommand('inplace') },
+        { label: 'Paste into selection', shortcut: 'Ctrl+Alt+Shift+V', hint: 'The selection becomes a mask for it', disabled: !doc?.selection, onClick: () => pasteCommand('into') }, '-',
+        { label: canFade() ? `Fade ${lastFade.label}…` : 'Fade…', icon: 'blend', shortcut: 'Ctrl+Shift+F', hint: 'Soften the last filter or adjustment', disabled: !canFade(), onClick: fadeDialog }, '-', { label: 'Transform (resize, rotate)', icon: 'scaling', shortcut: 'Ctrl+T', onClick: () => withDoc(() => setTool('transform')) }, { label: 'Distort', icon: 'vector-square', onClick: () => withDoc(() => { setTool('transform'); tools.transform.setMode('distort'); }) }, { label: 'Perspective', icon: 'scan', onClick: () => withDoc(() => { setTool('transform'); tools.transform.setMode('perspective'); }) }, { label: 'Warp', icon: 'spline', onClick: () => withDoc(() => setTool('warp')) }, { label: 'Liquify', icon: 'waves', onClick: () => withDoc(() => setTool('liquify')) }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: () => clearSelectionArea() }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) },
+        { label: 'Stroke…', icon: 'square', hint: 'A line along the edge of the selection', disabled: !doc?.selection, onClick: strokeDialog }] },
+      { label: 'Image', items: () => [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjKind = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Auto tone', shortcut: 'Ctrl+Shift+L', hint: 'Each color stretched to the full range', onClick: () => autoTone('tone') }, { label: 'Auto contrast', shortcut: 'Ctrl+Alt+Shift+L', hint: 'Lights and darks, colors unchanged', onClick: () => autoTone('contrast') }, { label: 'Auto color', shortcut: 'Ctrl+Shift+B', hint: 'Full range and neutral grays', onClick: () => autoTone('color') }, '-',
+        { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-',
+        { label: 'Adjustments', icon: 'sliders-horizontal', disabled: !doc, submenu: () => adjGroups((k) => ({ label: k.name, icon: k.icon, onClick: () => withDoc(() => { clearPreview(); panel = 'adjust'; adjKind = k.id; renderPanel(); }) })) }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Content-aware resize…', icon: 'scaling', hint: 'Change the shape, people keep theirs', onClick: contentAwareDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Crop to selection', icon: 'crop', disabled: !doc?.selection, onClick: cropToSelection }, { label: 'Trim…', icon: 'crop', hint: 'Cut away see-through or plain edges', onClick: trimDialog }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Rotate canvas…', icon: 'rotate-cw-square', onClick: () => rotateCanvasDialog() }, { label: 'Straighten', icon: 'ruler', onClick: () => withDoc(() => { T.cropMode = 'straighten'; setTool('crop'); }) }, { label: 'Perspective crop', icon: 'scan', onClick: () => withDoc(() => { T.cropMode = 'perspective'; setTool('crop'); }) }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }, '-', { label: 'Duplicate image', icon: 'copy', hint: 'A copy as a new image', onClick: duplicateDoc }] },
+      { label: 'Layer', items: () => [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) },
         { label: 'New folder', icon: 'folder-plus', onClick: () => withDoc(() => doc.addLayer({ type: 'group' })) },
         { label: 'New fill layer', icon: 'paint-bucket', disabled: !doc, submenu: () => fillMenu() },
         { label: 'New adjustment layer', icon: 'contrast', disabled: !doc, submenu: () => adjMenu() },
@@ -2213,6 +2619,7 @@ export default async function create(ctx) {
         { label: 'Arrange', icon: 'layers', disabled: !doc, submenu: () => [{ label: 'Bring to front', shortcut: 'Ctrl+Shift+]', onClick: () => arrange('front') }, { label: 'Bring forward', shortcut: 'Ctrl+]', onClick: () => arrange('up') }, { label: 'Send backward', shortcut: 'Ctrl+[', onClick: () => arrange('down') }, { label: 'Send to back', shortcut: 'Ctrl+Shift+[', onClick: () => arrange('back') }] },
         { label: 'Align and spread', icon: 'align-center-vertical', disabled: !doc, submenu: () => alignMenu() }, '-',
         { label: 'Layer style…', icon: 'sparkles', disabled: !doc || doc.active?.type === 'adjust', onClick: () => openLayerStyle() },
+        { label: 'Matting', icon: 'scissors', disabled: !doc, submenu: () => [{ label: 'Defringe…', hint: 'Edge colors from just inside', onClick: defringeDialog }, { label: 'Remove black matte', hint: 'A dark halo from a black background', onClick: () => matting('black') }, { label: 'Remove white matte', hint: 'A light halo from a white background', onClick: () => matting('white') }] },
         { label: 'Rasterize layer', icon: 'image', disabled: !(doc?.active?.type === 'text' || doc?.active?.type === 'fill'), onClick: () => withDoc(() => doc.rasterize(doc.active)) },
         { label: doc?.selection ? 'Add mask from selection' : 'Add layer mask', icon: 'square-dashed', disabled: !doc || !!doc.active?.mask, onClick: () => withDoc(() => doc.addMask(doc.active, doc.selection ? 'selection' : 'reveal')) },
         { label: 'Layer mask', disabled: !doc?.active?.mask, submenu: () => layerMenu(doc.active).filter((it) => it !== '-' && /mask/i.test(it.label)) }, '-',
@@ -2230,6 +2637,21 @@ export default async function create(ctx) {
       { id: 'photo.selectAll', title: 'Select all', shortcut: 'Ctrl+A', noWhileTyping: true, run: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) },
       { id: 'photo.deselect', title: 'Deselect', shortcut: 'Ctrl+D', run: () => withDoc(() => doc.setSelection(null, 'Deselect')) },
       { id: 'photo.reselect', title: 'Reselect', shortcut: 'Ctrl+Shift+D', run: reselect },
+      { id: 'photo.copyMerged', title: 'Copy merged (everything you see)', icon: 'copy', run: () => copyPixels({ merged: true }) },
+      { id: 'photo.pasteInPlace', title: 'Paste in place', icon: 'clipboard-paste', run: () => pasteCommand('inplace') },
+      { id: 'photo.pasteInto', title: 'Paste into selection', icon: 'clipboard-paste', run: () => pasteCommand('into') },
+      { id: 'photo.stroke', title: 'Stroke the selection', icon: 'square', keywords: ['outline', 'border', 'frame'], run: strokeDialog },
+      { id: 'photo.contentAware', title: 'Content-aware resize', icon: 'scaling', keywords: ['seam', 'aspect ratio', 'reshape', 'scale'], run: contentAwareDialog },
+      { id: 'photo.trim', title: 'Trim edges', icon: 'crop', keywords: ['transparent', 'border'], run: trimDialog },
+      { id: 'photo.cropSel', title: 'Crop to selection', icon: 'crop', run: cropToSelection },
+      { id: 'photo.duplicate', title: 'Duplicate image', icon: 'copy', run: duplicateDoc },
+      { id: 'photo.autoTone', title: 'Auto tone', shortcut: 'Ctrl+Shift+L', keywords: ['levels', 'fix'], run: () => autoTone('tone') },
+      { id: 'photo.autoContrast', title: 'Auto contrast', shortcut: 'Ctrl+Alt+Shift+L', run: () => autoTone('contrast') },
+      { id: 'photo.autoColor', title: 'Auto color', shortcut: 'Ctrl+Shift+B', keywords: ['white balance', 'color cast'], run: () => autoTone('color') },
+      { id: 'photo.defringe', title: 'Defringe (clean cut-out edges)', icon: 'scissors', keywords: ['halo', 'matte', 'edge'], run: defringeDialog },
+      { id: 'photo.navigator', title: 'Show or hide the Navigator', icon: 'compass', run: () => setPref('navigator', !vp.navigator) },
+      { id: 'photo.info', title: 'Show or hide Info (colors under the pointer)', icon: 'info', run: () => setPref('info', !vp.info) },
+      { id: 'photo.channels', title: 'Channels and saved selections', icon: 'layers', run: () => withDoc(() => { panel = 'channels'; renderPanel(); }) },
       { id: 'photo.feather', title: 'Feather selection', shortcut: 'Shift+F6', keywords: ['soft edge'], run: () => modifySelection('feather') },
       { id: 'photo.colorRange', title: 'Select a color range', icon: 'pipette', keywords: ['skin tones', 'highlights', 'shadows', 'reds', 'blues'], run: colorRangeDialog },
       { id: 'photo.focusArea', title: 'Select the in-focus area', icon: 'focus', keywords: ['focus', 'sharp', 'subject'], run: focusAreaDialog },
