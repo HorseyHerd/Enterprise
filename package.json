@@ -32,6 +32,7 @@
     "test:keying": "node tools/test-keying.mjs",
     "test:sync": "node tools/test-sync.mjs",
     "test:film": "node tools/test-film.mjs",
+    "test:photo": "node tools/test-photo.mjs",
     "test:updates": "node tools/test-updates.mjs",
     "test:updates:electron": "electron tools/test-updates-electron.mjs",
     "test:print": "electron tools/test-print.mjs",

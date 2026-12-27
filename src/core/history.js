@@ -47,7 +47,16 @@ export class JsonHistory {
 export class CommandHistory {
   constructor({ limit = 60, onChange } = {}) { this.limit = limit; this.onChange = onChange; this.undoStack = []; this.redoStack = []; }
   /** cmd: {label, undo(), redo()} (already applied) */
-  push(cmd) { this.undoStack.push(cmd); if (this.undoStack.length > this.limit) this.undoStack.shift(); this.redoStack.length = 0; this.onChange?.(); }
+  push(cmd) { this.pushes = (this.pushes || 0) + 1; this.undoStack.push(cmd); if (this.undoStack.length > this.limit) this.undoStack.shift(); this.redoStack.length = 0; this.onChange?.(); }
+  /** A mark for combineSince: the steps pushed after it can be joined into one. */
+  mark() { return this.pushes || 0; }
+  /** Join the steps pushed since `mark` into one step (one undo takes all of them back). */
+  combineSince(mark, label) {
+    const n = Math.min(this.undoStack.length, (this.pushes || 0) - mark); if (n < 2) return;
+    const list = this.undoStack.splice(this.undoStack.length - n, n);
+    this.undoStack.push({ label: label || list[list.length - 1].label, undo: () => { for (let i = list.length - 1; i >= 0; i--) list[i].undo(); }, redo: () => { for (const c of list) c.redo(); } });
+    this.onChange?.();
+  }
   undo() { const c = this.undoStack.pop(); if (!c) return false; c.undo(); this.redoStack.push(c); this.onChange?.(); return c.label; }
   redo() { const c = this.redoStack.pop(); if (!c) return false; c.redo(); this.undoStack.push(c); this.onChange?.(); return c.label; }
   get canUndo() { return this.undoStack.length > 0; }

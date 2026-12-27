@@ -5,6 +5,7 @@
 // Runs on the GPU (WebGL2) when it can, otherwise on the CPU with the same math.
 import { defaultAdjust, applyAdjust, hueRGB } from './adjust.js';
 import { hexToRgb } from '../core/dom.js';
+import { EXTRA_BLEND_GLSL, EXTRA_BLEND_INDEX, blendXPixel } from './blendmath.js';
 
 export const ADJ_KINDS = [
   { id: 'adjust', name: 'Light & color', icon: 'sun-medium', desc: 'Exposure, contrast, white balance and more' },
@@ -148,7 +149,7 @@ export function buildLUT(adj) {
 }
 export const isTableKind = (k) => k === 'curves' || k === 'levels' || k === 'gradientmap';
 const KIND_INDEX = { adjust: 0, curves: 1, levels: 1, hsl: 2, bw: 3, gradientmap: 4, invert: 5, posterize: 6, threshold: 7 };
-const BLEND_INDEX = { 'source-over': 0, multiply: 1, screen: 2, overlay: 3, darken: 4, lighten: 5, 'color-dodge': 6, 'color-burn': 7, 'hard-light': 8, 'soft-light': 9, difference: 10, exclusion: 11, hue: 12, saturation: 13, color: 14, luminosity: 15 };
+const BLEND_INDEX = { 'source-over': 0, multiply: 1, screen: 2, overlay: 3, darken: 4, lighten: 5, 'color-dodge': 6, 'color-burn': 7, 'hard-light': 8, 'soft-light': 9, difference: 10, exclusion: 11, hue: 12, saturation: 13, color: 14, luminosity: 15, ...Object.fromEntries(Object.entries(EXTRA_BLEND_INDEX).map(([k, v]) => [k, v ? 20 + v : 0])) };
 
 /* ---------- GPU ---------- */
 /** GLSL: RGB ↔ HSL. Shared with Enterprise Video's color tools. */
@@ -197,7 +198,9 @@ vec3 setLum(vec3 c, float l) { return clipColor(c + (l - lumB(c))); }
 float satB(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
 vec3 setSat(vec3 c, float s) { float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); if (mx <= mn) return vec3(0.0); return (c - mn) * s / (mx - mn); }
 float softD(float b) { return b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b); }
+${EXTRA_BLEND_GLSL}
 vec3 blendf(vec3 b, vec3 s) {
+  if (blendMode >= 20) return blendX(blendMode - 20, b, s);
   if (blendMode == 1) return b * s;
   if (blendMode == 2) return b + s - b * s;
   if (blendMode == 3) return mix(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, b));
@@ -326,6 +329,7 @@ const satB = (c) => Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
 function setSat(c, s) { const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]); if (mx <= mn) return [0, 0, 0]; return c.map((v) => ((v - mn) * s) / (mx - mn)); }
 const softD = (b) => (b <= 0.25 ? ((16 * b - 12) * b + 4) * b : Math.sqrt(b));
 function blendPx(b, s, m) {
+  if (m >= 20) return blendXPixel(m - 20, b, s);
   const per = (f) => [f(b[0], s[0]), f(b[1], s[1]), f(b[2], s[2])];
   switch (m) {
     case 1: return per((x, y) => x * y);

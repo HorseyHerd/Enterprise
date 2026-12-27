@@ -1,11 +1,12 @@
-// Photoshop documents (.psd): write layered files and read them back. 8-bit RGB with transparency, layer names,
-// visibility, opacity, blend modes and layer masks. Files from other apps may also be 16-bit, grayscale or CMYK.
-// Things Enterprise has no equivalent for (groups, clipping, most adjustment layers, smart objects, layer effects)
-// come in as plain layers and are listed in `notes`.
+// PSD documents: write layered files and read them back. 8-bit RGB with transparency, layer names, visibility,
+// opacity, fill opacity, blend modes, layer masks, folders (with pass-through) and clipping masks. Files from other
+// apps may also be 16-bit, grayscale or CMYK. Things Enterprise has no equivalent for (most adjustment layers,
+// smart objects, layer effects) come in as plain layers or are left out, and are listed in `notes`.
 
-const BLEND_TO_PSD = { 'source-over': 'norm', multiply: 'mul ', screen: 'scrn', overlay: 'over', darken: 'dark', lighten: 'lite', 'color-dodge': 'div ', 'color-burn': 'idiv', 'hard-light': 'hLit', 'soft-light': 'sLit', difference: 'diff', exclusion: 'smud', hue: 'hue ', saturation: 'sat ', color: 'colr', luminosity: 'lum ' };
+const BLEND_TO_PSD = { 'source-over': 'norm', multiply: 'mul ', screen: 'scrn', overlay: 'over', darken: 'dark', lighten: 'lite', 'color-dodge': 'div ', 'color-burn': 'idiv', 'hard-light': 'hLit', 'soft-light': 'sLit', difference: 'diff', exclusion: 'smud', hue: 'hue ', saturation: 'sat ', color: 'colr', luminosity: 'lum ',
+  dissolve: 'diss', 'linear-burn': 'lbrn', 'darker-color': 'dkCl', 'linear-dodge': 'lddg', 'lighter-color': 'lgCl', 'vivid-light': 'vLit', 'linear-light': 'lLit', 'pin-light': 'pLit', 'hard-mix': 'hMix', subtract: 'fsub', divide: 'fdiv', 'pass-through': 'pass' };
 const PSD_TO_BLEND = Object.fromEntries(Object.entries(BLEND_TO_PSD).map(([k, v]) => [v, k]));
-Object.assign(PSD_TO_BLEND, { pass: 'source-over', diss: 'source-over', lbrn: 'color-burn', lddg: 'color-dodge', vLit: 'hard-light', lLit: 'hard-light', pLit: 'hard-light', hMix: 'hard-light', dkCl: 'darken', lgCl: 'lighten', fsub: 'difference', fdiv: 'color-dodge' });
+const SECTION = { open: 1, closed: 2, end: 3 };
 
 /* ---------- byte helpers ---------- */
 class Writer {
@@ -70,7 +71,9 @@ function planes(data, w, r) { // straight RGBA -> 4 planes (R, G, B, A) cropped 
 function pascalName(name) { const ascii = Array.from(String(name || 'Layer')).map((c) => (c.charCodeAt(0) < 128 ? c : '?')).join('').slice(0, 255); return ascii; }
 
 /**
- * Write a layered PSD. `layers` (bottom first): {name, imageData (doc size, straight RGBA), opacity 0..1, blend, hidden, mask: Uint8Array alpha (doc size) | null, maskDisabled}.
+ * Write a layered PSD. `layers` (bottom first): {name, imageData (doc size, straight RGBA) | null, opacity 0..1, blend, hidden,
+ * mask: Uint8Array alpha (doc size) | null, maskDisabled, clip, fillOpacity, lockAlpha, section: 'open'|'closed'|'end'}.
+ * A folder is written as an 'end' marker, then the layers in it, then the folder itself ('open' or 'closed').
  * `merged`: ImageData of the whole picture (shown by apps that do not read layers).
  */
 export function writePSD({ width, height, layers, merged }) {
@@ -80,7 +83,7 @@ export function writePSD({ width, height, layers, merged }) {
   w.u32(0); // image resources
   // Prepare channel data per layer.
   const prepared = layers.map((L) => {
-    const r = bounds(L.imageData.data, width, height);
+    const r = L.imageData ? bounds(L.imageData.data, width, height) : null;
     const chans = [];
     if (r) { const P = planes(L.imageData.data, width, r); const cw = r.x1 - r.x0, ch = r.y1 - r.y0; for (const [id, plane] of [[-1, P[3]], [0, P[0]], [1, P[1]], [2, P[2]]]) chans.push({ id, rle: rleChannel(plane, cw, ch) }); }
     else for (const id of [-1, 0, 1, 2]) chans.push({ id, empty: true });
@@ -95,7 +98,7 @@ export function writePSD({ width, height, layers, merged }) {
         li.i32(r.y0); li.i32(r.x0); li.i32(r.y1); li.i32(r.x1);
         li.u16(chans.length); for (const c of chans) { li.i16(c.id); li.u32(chanLen(c)); }
         li.str('8BIM'); li.str(BLEND_TO_PSD[L.blend] || 'norm');
-        li.u8(Math.round(Math.max(0, Math.min(1, L.opacity ?? 1)) * 255)); li.u8(0); li.u8(L.hidden ? 2 : 0); li.u8(0);
+        li.u8(Math.round(Math.max(0, Math.min(1, L.opacity ?? 1)) * 255)); li.u8(L.clip ? 1 : 0); li.u8((L.lockAlpha ? 1 : 0) | (L.hidden ? 2 : 0) | (L.section ? 0x18 : 0)); li.u8(0);
         section(li, (ex) => {
           if (L.mask) section(ex, (m) => { m.i32(0); m.i32(0); m.i32(height); m.i32(width); m.u8(0); m.u8(L.maskDisabled ? 2 : 0); m.u16(0); });
           else ex.u32(0);
@@ -103,6 +106,8 @@ export function writePSD({ width, height, layers, merged }) {
           const nm = pascalName(L.name); const padded = 4 - ((nm.length + 1) % 4 || 4); ex.u8(nm.length); ex.str(nm); for (let i = 0; i < padded % 4; i++) ex.u8(0);
           // Unicode name
           ex.str('8BIM'); ex.str('luni'); const uni = String(L.name || 'Layer'); section(ex, (u) => { u.u32(uni.length); for (let i = 0; i < uni.length; i++) u.u16(uni.charCodeAt(i)); }, 4);
+          if (L.section) { ex.str('8BIM'); ex.str('lsct'); if (L.section === 'end') { ex.u32(4); ex.u32(SECTION.end); } else { ex.u32(12); ex.u32(SECTION[L.section] || 1); ex.str('8BIM'); ex.str(BLEND_TO_PSD[L.blend] || 'pass'); } }
+          if (L.fillOpacity != null && L.fillOpacity < 1) { ex.str('8BIM'); ex.str('iOpa'); ex.u32(4); ex.u8(Math.round(Math.max(0, L.fillOpacity) * 255)); ex.u8(0); ex.u8(0); ex.u8(0); }
         });
       }
       for (const { chans } of prepared) for (const c of chans) { if (c.empty) { li.u16(0); continue; } li.u16(1); for (const n of c.rle.counts) li.u16(n); li.bytes(c.rle.data); }
@@ -166,7 +171,7 @@ const ADJ_KEYS = { levl: 'Levels', curv: 'Curves', hue2: 'Hue/Saturation', hue: 
 /** Read a PSD file. Returns {width, height, layers (bottom first), merged: ImageData|null, notes: string[]}. */
 export async function readPSD(buffer) {
   const rd = new Reader(buffer);
-  if (rd.str(4) !== '8BPS') throw new Error('This is not a Photoshop (.psd) file.');
+  if (rd.str(4) !== '8BPS') throw new Error('This is not a PSD file.');
   const version = rd.u16(); if (version !== 1) throw new Error('Large documents (.psb) are not supported yet. Save it as .psd in your other app.');
   rd.skip(6); const nch = rd.u16(), height = rd.u32(), width = rd.u32(), depth = rd.u16(), mode = rd.u16();
   if (![1, 3, 4, 8].includes(mode)) throw new Error('This PSD uses a color mode Enterprise can not open (only RGB, grayscale and CMYK).');
@@ -187,11 +192,12 @@ export async function readPSD(buffer) {
         if (mLen >= 20) { const t = rd.i32(), l = rd.i32(), b = rd.i32(), r = rd.i32(); const def = rd.u8(); const mf = rd.u8(); mask = { top: t, left: l, bottom: b, right: r, def, disabled: !!(mf & 2) }; rd.skip(mLen - 18); } else rd.skip(mLen);
         rd.skip(rd.u32()); // blending ranges
         const nl = rd.u8(); let name = rd.str(nl); rd.skip((4 - ((nl + 1) % 4)) % 4);
-        let divider = 0; let adj = null;
+        let divider = 0; let sectionBlend = null; let fillOpacity = 1; let adj = null;
         while (rd.p + 12 <= exEnd) {
           const sig = rd.str(4); if (sig !== '8BIM' && sig !== '8B64') break; const k = rd.str(4); const len = rd.u32(); const start = rd.p;
           if (k === 'luni') { const n = rd.u32(); let s = ''; for (let j = 0; j < n; j++) s += String.fromCharCode(rd.u16()); name = s.replace(/\0+$/, '') || name; }
-          else if (k === 'lsct' || k === 'lsdk') divider = rd.u32();
+          else if (k === 'lsct' || k === 'lsdk') { divider = rd.u32(); if (len >= 12 && rd.str(4) === '8BIM') sectionBlend = rd.str(4); }
+          else if (k === 'iOpa' && len >= 1) fillOpacity = rd.u8() / 255;
           else if (ADJ_KEYS[k]) adj = adj || { key: k, data: rd.b.subarray(start, start + len) };
           else if (k === 'SoLd' || k === 'PlLd' || k === 'SoLE') notes.add('Smart objects came in as normal layers.');
           else if (k === 'lfx2' || k === 'lrFX') notes.add('Layer effects (shadows, strokes, glows) were left out.');
@@ -199,7 +205,7 @@ export async function readPSD(buffer) {
           rd.p = start + len + (len % 2);
         }
         rd.p = exEnd;
-        recs.push({ top, left, bottom, right, chans, key, opacity, clipping, hidden: !!(flags & 2), mask, name, divider, adj });
+        recs.push({ top, left, bottom, right, chans, key, opacity, clipping, hidden: !!(flags & 2), lockAlpha: !!(flags & 1), mask, name, divider, sectionBlend, fillOpacity, adj });
       }
       for (const L of recs) {
         const cw = Math.max(0, L.right - L.left), ch = Math.max(0, L.bottom - L.top); const data = {};
@@ -211,11 +217,19 @@ export async function readPSD(buffer) {
         }
         L.pixels = cw && ch ? toRGBA(data, cw * ch, mode) : null;
       }
-      // Bottom first; skip folder markers.
+      // Bottom first. A folder is a marker record, then its layers, then the folder record: each layer gets the key of
+      // its folder (parentKey), and folders come after the layers in them.
+      const open = []; let nextKey = 1;
+      const maskOf = (L) => (L.mask ? { left: L.mask.left, top: L.mask.top, width: L.mask.right - L.mask.left, height: L.mask.bottom - L.mask.top, data: L.mask.data, def: L.mask.def, disabled: L.mask.disabled } : null);
       for (const L of recs) {
-        if (L.divider === 3) continue; // end of a folder
-        if (L.divider === 1 || L.divider === 2) { notes.add('Layer folders were removed: their layers are kept as separate layers.'); continue; }
-        if (L.clipping) notes.add('Clipping masks were turned into normal layers.');
+        if (L.divider === 3) { open.push(nextKey++); continue; } // the bottom of a folder
+        if (L.divider === 1 || L.divider === 2) {
+          const key = open.length ? open.pop() : nextKey++;
+          const bk = L.key === 'pass' || L.sectionBlend === 'pass' ? 'pass' : L.key;
+          layers.push({ group: true, key, parentKey: open.length ? open[open.length - 1] : null, name: L.name, opacity: L.opacity, hidden: L.hidden, collapsed: L.divider === 2,
+            blend: PSD_TO_BLEND[bk] || 'pass-through', clip: !!L.clipping, fillOpacity: L.fillOpacity, mask: maskOf(L) });
+          continue;
+        }
         let adj = null;
         if (L.adj) {
           if (L.adj.key === 'nvrt') adj = { kind: 'invert', params: {} };
@@ -223,9 +237,9 @@ export async function readPSD(buffer) {
           else if (L.adj.key === 'thrs' && L.adj.data.length >= 2) adj = { kind: 'threshold', params: { level: (L.adj.data[0] << 8) | L.adj.data[1] } };
           else { notes.add(`${ADJ_KEYS[L.adj.key]} adjustment layers are not supported yet and were left out (the merged look may differ).`); continue; }
         }
-        const blend = PSD_TO_BLEND[L.key] || 'source-over'; if (!PSD_TO_BLEND[L.key]) notes.add('Some blend modes were changed to Normal.');
+        let blend = PSD_TO_BLEND[L.key] || 'source-over'; if (!PSD_TO_BLEND[L.key]) notes.add('Some blend modes were changed to Normal.'); if (blend === 'pass-through') blend = 'source-over';
         layers.push({ name: L.name, left: L.left, top: L.top, width: L.right - L.left, height: L.bottom - L.top, pixels: L.pixels, opacity: L.opacity, hidden: L.hidden, blend, adj,
-          mask: L.mask ? { left: L.mask.left, top: L.mask.top, width: L.mask.right - L.mask.left, height: L.mask.bottom - L.mask.top, data: L.mask.data, def: L.mask.def, disabled: L.mask.disabled } : null });
+          parentKey: open.length ? open[open.length - 1] : null, clip: !!L.clipping, fillOpacity: L.fillOpacity, lockAlpha: L.lockAlpha, mask: maskOf(L) });
       }
     }
     rd.p = lmEnd;

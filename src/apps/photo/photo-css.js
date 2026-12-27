@@ -46,7 +46,31 @@ export const CSS = `
 .props-title { display: inline-flex; align-items: center; gap: 6px; }
 .mask-chip { display: inline-flex; align-items: center; gap: 5px; background: rgba(var(--accent-rgb), .16); border-color: rgba(var(--accent-rgb), .5); }
 .layer-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
-.layer-actions .btn-icon { width: 28px; height: 28px; }
+.layer-actions .btn-icon { width: 27px; height: 28px; }
+.layer-list { position: relative; }
+.layer-row.picked { background: rgba(var(--accent-rgb), .07); border-color: rgba(var(--accent-rgb), .25); }
+.layer-row.group .layer-name { font-weight: 600; }
+.layer-row .layer-twisty { width: 18px; height: 18px; margin: 0 -4px 0 -2px; color: var(--text-2); }
+.layer-clip { color: var(--text-3); display: inline-flex; margin: 0 -2px 0 2px; }
+.layer-name.base .layer-label { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-3); }
+.layer-label { overflow: hidden; text-overflow: ellipsis; }
+.layer-count { font-size: 10px; color: var(--text-3); background: var(--bg-3); border-radius: 8px; padding: 0 5px; font-weight: 500; flex: none; }
+.layer-fx { flex: none; font: italic 600 11px/1 var(--font, system-ui); color: var(--accent); background: rgba(var(--accent-rgb), .12); border: 1px solid rgba(var(--accent-rgb), .35); border-radius: 5px; padding: 2px 5px; cursor: pointer; }
+.layer-fx:hover { background: rgba(var(--accent-rgb), .22); }
+.layer-lock { color: var(--text-3); display: inline-flex; flex: none; }
+.layer-grip { color: var(--text-3); display: inline-flex; flex: none; cursor: grab; opacity: 0; touch-action: none; }
+.layer-row:hover .layer-grip, .layer-row.sel .layer-grip { opacity: .8; }
+@media (pointer: coarse) { .layer-grip { opacity: .8; padding: 4px; } }
+.layer-thumb.folder { width: 32px; color: #d4a72c; }
+.layer-thumb.fillthumb { width: 32px; }
+.layer-list.dragging { cursor: grabbing; user-select: none; }
+.layer-list.dragging .layer-row:hover { background: none; }
+.layer-row.drop-into { background: rgba(var(--accent-rgb), .18); border-color: var(--accent); }
+.layer-drop { position: absolute; right: 8px; height: 2px; background: var(--accent); border-radius: 2px; display: none; pointer-events: none; box-shadow: 0 0 0 1px var(--bg-1); }
+.layer-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.layer-locks { align-items: center; gap: 4px; }
+.layer-locks .btn { padding: 0 6px; height: 24px; }
+.layer-picked { margin-left: auto; color: var(--accent); }
 .layer-actions { display: flex; flex-wrap: wrap; gap: 1px; padding: 8px; border-top: 1px solid var(--line); margin-top: 8px; position: sticky; bottom: 0; background: var(--bg-1); }
 .preset.on { border-color: var(--accent); color: var(--text); }
 .preset-list { display: flex; flex-wrap: wrap; gap: 6px; }

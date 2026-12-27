@@ -275,7 +275,9 @@ let modalStack = [];
 export function modal({ title, body, actions = [], width = 480, onClose, closable = true, cls = '', icon: ic } = {}) {
   const prevFocus = document.activeElement;
   let backDone = null;
-  const close = (result) => { if (!el.isConnected) return; el.classList.add('closing'); setTimeout(() => el.remove(), 120); backDone?.(); modalStack = modalStack.filter((m) => m !== api); onClose?.(result); prevFocus?.focus?.({ preventScroll: true }); };
+  const close = (result) => { if (!el.isConnected) return; el.classList.add('closing'); setTimeout(() => el.remove(), 120); backDone?.(); window.removeEventListener('keydown', onWinKey); modalStack = modalStack.filter((m) => m !== api); onClose?.(result); prevFocus?.focus?.({ preventScroll: true }); };
+  // Escape still closes the dialog when the focus was lost (the control that had it was redrawn).
+  const onWinKey = (e) => { if (e.key === 'Escape' && closable && modalStack[modalStack.length - 1] === api && !el.contains(document.activeElement) && !document.querySelector('.menu, .popover')) { e.preventDefault(); close(); } };
   const footer = actions.length ? h('div.modal-foot', actions.map((a) => a instanceof Node ? a : button({ label: a.label, icon: a.icon, variant: a.primary ? 'primary' : a.danger ? 'danger' : '', onClick: async () => { const r = await a.onClick?.(); if (r !== false) close(a.value); } }))) : null;
   const box = h('div', { class: 'modal ' + cls, role: 'dialog', 'aria-modal': 'true', tabIndex: -1, style: { width: `min(${width}px, calc(100vw - 24px))` } },
     title ? h('div.modal-head', ic ? icon(ic, 18) : null, h('div.modal-title', title), closable ? iconBtn('x', 'Close', () => close()) : null) : null,
@@ -288,7 +290,7 @@ export function modal({ title, body, actions = [], width = 480, onClose, closabl
       const p = footer?.querySelector('.btn-primary'); if (p && e.target.tagName !== 'BUTTON') { e.preventDefault(); p.click(); }
     }
   });
-  document.body.appendChild(el);
+  document.body.appendChild(el); window.addEventListener('keydown', onWinKey);
   if (closable) backDone = device.overlay(() => close());
   // On a touch screen, focusing a text box would pop the keyboard up over the dialog before it has been read.
   setTimeout(() => (box.querySelector(device.touch ? '[autofocus]' : '[autofocus], input, textarea, select') || box.querySelector('.btn-primary') || box).focus?.({ preventScroll: true }), 30);

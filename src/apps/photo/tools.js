@@ -5,7 +5,7 @@ import { resizeMask } from '../../vision/core.js';
 import { maskOutline, outlinePath, drawAnts } from '../../vision/outline.js';
 import { magicWand } from '../../vision/segment.js';
 import { SelectionBrush } from '../../vision/selbrush.js';
-import { renderTextLayer, textBounds, cloneCanvas } from './doc.js';
+import { renderTextLayer, textBounds, cloneCanvas, isGroup as isGroupLayer } from './doc.js';
 
 /* ============================ Viewport ============================ */
 // Two stacked canvases: the picture below, and an overlay with the selection's marching ants, the
@@ -334,22 +334,32 @@ export function createTools(T) {
 
   const tools = {
     move: {
-      name: 'Move', icon: 'move', key: 'v', cursor: 'move', tip: 'Move the selected layer (V)',
+      name: 'Move', icon: 'move', key: 'v', cursor: 'move', tip: 'Move the selected layer, folder or chosen layers (V). Arrow keys nudge (Shift: 10 px)',
       down(e, p) {
-        const l = T.doc.active; if (!l || l.locked) return; if (l.type === 'adjust' && !l.mask) return;
-        // A layer's mask moves with it (an adjustment layer only has its mask to move).
-        const isAdj = l.type === 'adjust'; const maskBase = l.mask ? cloneCanvas(l.mask) : null;
-        drag = { start: p, base: isAdj ? null : cloneCanvas(l.canvas), maskBase, layer: l, commit: isAdj ? T.doc.beginEdit(l, 'Move mask', { mask: true }) : T.doc.beginEdit(l, 'Move', { withMask: true }), text: l.text ? { ...l.text } : null };
+        const d = T.doc; const l = d.active; if (!l) return;
+        const list = (d.picked.size ? d.topmostOnly(d.pickedLayers()) : [l]).filter((x) => !x.locked && !d.ancestors(x).some((a) => a.locked));
+        if (!list.length) { T.toast('This layer is locked.', 'warn'); return; }
+        const set = d.movingSet(list);
+        if (!set.length) { T.toast(l.type === 'fill' ? 'A fill layer covers the whole picture: add a mask to it to move where it shows.' : 'Nothing to move here: this layer has no pixels or mask.', 'warn'); return; }
+        // While dragging, the layers are drawn moved (nothing is copied); the move is made for real on release.
+        const all = new Set([...set, ...list]); for (const x of all) x._shift = { x: 0, y: 0 };
+        d._moving = list.length > 1;
+        drag = { start: p, list, all, s: { x: 0, y: 0 }, label: list.length > 1 ? 'Move layers' : isGroupLayer(l) ? 'Move folder' : 'Move' };
       },
       move(e, p) {
         if (!drag) return; let dx = p.x - drag.start.x, dy = p.y - drag.start.y; if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
-        const l = drag.layer;
-        if (l.type === 'text' && drag.text) { l.text.x = drag.text.x + dx; l.text.y = drag.text.y + dy; renderTextLayer(l, T.doc.w, T.doc.h); }
-        else if (drag.base) { const x = l.canvas.getContext('2d'); x.clearRect(0, 0, T.doc.w, T.doc.h); x.drawImage(drag.base, Math.round(dx), Math.round(dy)); }
-        if (drag.maskBase) { const x = l.mask.getContext('2d'); x.clearRect(0, 0, T.doc.w, T.doc.h); x.drawImage(drag.maskBase, Math.round(dx), Math.round(dy)); }
+        const s = { x: Math.round(dx), y: Math.round(dy) }; if (s.x === drag.s.x && s.y === drag.s.y) return;
+        drag.s = s; for (const x of drag.all) x._shift = s;
         T.doc.render(); T.view.draw();
       },
-      up() { if (drag) { drag.commit(); drag = null; } },
+      up() { if (!drag) return; const d = drag; drag = null; for (const x of d.all) delete x._shift; T.doc._moving = false; if (!T.doc.moveBy(d.list, d.s.x, d.s.y, d.label)) T.doc.render(); T.view.draw(); },
+      abort() { if (!drag) return; for (const x of drag.all) delete x._shift; T.doc._moving = false; drag = null; T.doc.render(); T.view.draw(); },
+      cancel() { this.abort(); },
+      pending() { return !!drag; },
+      nudge(dx, dy) {
+        const d = T.doc; const list = (d.picked.size ? d.topmostOnly(d.pickedLayers()) : [d.active]).filter((x) => x && !x.locked && !d.ancestors(x).some((a) => a.locked));
+        if (list.length && d.moveBy(list, dx, dy, 'Nudge')) T.view.draw();
+      },
     },
     marquee: { name: 'Rectangle select', icon: 'square-dashed', key: 'm', cursor: 'crosshair', tip: 'Rectangle select (M). Shift adds, Alt subtracts', ...selectTool('rect') },
     ellipse: { name: 'Ellipse select', icon: 'circle-dashed', key: 'shift+m', cursor: 'crosshair', tip: 'Ellipse select', ...selectTool('ellipse') },

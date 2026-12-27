@@ -2,7 +2,11 @@
 import { h, clear, injectCSS, debounce, makeCanvas, canvasToBlob, loadImage, kbd, isTyping, mod, uid, clamp, rafThrottle } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, slider, select, toggle, segmented, colorInput, tabs, section, contextMenu, dropdown, modal, ask, toast, progress, emptyState, num, textInput, sep, field, swatchRow } from '../../core/ui.js';
-import { PhotoDoc, BLEND_MODES, cloneCanvas, renderTextLayer, makeMask } from './doc.js';
+import { PhotoDoc, cloneCanvas, renderTextLayer, makeMask, isGroup, hasPixels, touch } from './doc.js';
+import { blendOptions, blendName } from './blend.js';
+import { hasFx, fxSummary } from './styles.js';
+import { layerStyleDialog, fillEditor, STYLE_CSS } from './style-ui.js';
+import { FILL_KINDS, defaultFill, fillName, fillCSS } from './fills.js';
 import { adjEditor, histogramView, ADJ_CSS } from './adjust-ui.js';
 import { writePSD, readPSD } from './psd.js';
 import { writeTIFF } from './tiff.js';
@@ -21,10 +25,12 @@ import { ai } from '../../ai/ai.js';
 import { CSS } from './photo-css.js';
 
 const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'selbrush', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
+/** Layers whose look comes from settings, not painted pixels: 'adjust', 'group' or 'fill' (else null). */
+const settingsLayer = (l) => (l && (l.type === 'adjust' || l.type === 'group' || l.type === 'fill') ? l.type : null);
 const isPSD = (f) => /\.psd$/i.test(f?.name || '') || f?.type === 'image/vnd.adobe.photoshop';
 
 export default async function create(ctx) {
-  injectCSS('photo', CSS); injectCSS('photo-adjust', ADJ_CSS);
+  injectCSS('photo', CSS); injectCSS('photo-adjust', ADJ_CSS); injectCSS('photo-style', STYLE_CSS);
   const { project, shell, platform } = ctx;
   const state = project.data('photo', () => ({ docs: [], activeId: null }));
   let docs = []; let doc = null;
@@ -69,19 +75,24 @@ export default async function create(ctx) {
     canPaint: ({ maskOk = false } = {}) => {
       const l = doc?.active; if (!l) return false;
       if (l.locked) { toast('This layer is locked.', { kind: 'warn' }); return false; }
-      if (!l.visible) { toast('This layer is hidden.', { kind: 'warn' }); return false; }
-      if (l.mask && (doc.maskEdit || l.type === 'adjust')) {
+      if (!doc.shownDeep(l)) { toast(l.visible ? 'This layer is in a hidden folder.' : 'This layer is hidden.', { kind: 'warn' }); return false; }
+      const kind = settingsLayer(l);
+      if (l.mask && (doc.maskEdit || kind)) {
         if (maskOk) return true;
-        toast(l.type === 'adjust' ? 'Adjustment layers have no pixels. Paint where the adjustment shows with the Brush, Eraser, Fill or Gradient.' : 'You are editing the layer mask. Click the picture thumbnail in Layers to edit the picture.', { kind: 'warn' }); return false;
+        toast(kind === 'adjust' ? 'Adjustment layers have no pixels. Paint where the adjustment shows with the Brush, Eraser, Fill or Gradient.' : kind === 'group' ? 'Folders have no pixels of their own. Choose a layer in the folder, or paint its mask with the Brush, Eraser, Fill or Gradient.'
+          : kind === 'fill' ? 'Fill layers are made from settings. Paint where the fill shows with the Brush, Eraser, Fill or Gradient, or right-click the layer > Rasterize to paint on it.' : 'You are editing the layer mask. Click the picture thumbnail in Layers to edit the picture.', { kind: 'warn' }); return false;
       }
-      if (l.type === 'adjust') {
-        if (maskOk) { doc.addMask(l, 'reveal'); return true; } // painting on an adjustment layer paints where it shows
-        toast('Adjustment layers have no pixels. Choose a picture layer, or use the Brush to paint where the adjustment shows.', { kind: 'warn' }); return false;
+      if (kind === 'group') { toast('Folders have no pixels of their own. Choose a layer inside the folder, or add a mask to the folder to hide parts of it.', { kind: 'warn' }); return false; }
+      if (kind) {
+        if (maskOk) { doc.addMask(l, 'reveal'); return true; } // painting on an adjustment or fill layer paints where it shows
+        if (kind === 'fill') toast('Fill layers are made from settings. Rasterize it to paint on its pixels.', { kind: 'warn', action: { label: 'Rasterize', onClick: () => { doc.rasterize(l); renderPanel(); } } });
+        else toast('Adjustment layers have no pixels. Choose a picture layer, or use the Brush to paint where the adjustment shows.', { kind: 'warn' });
+        return false;
       }
       return true;
     },
-    /** Where paint goes: the active layer's pixels, or its mask. */
-    paintTarget: () => { const l = doc.active; const m = !!l.mask && (doc.maskEdit || l.type === 'adjust'); return { layer: l, canvas: m ? l.mask : l.canvas, mask: m }; },
+    /** Where paint goes: the active layer's pixels, or its mask (always the mask for adjustment, fill layers and folders). */
+    paintTarget: () => { const l = doc.active; const m = !!l.mask && (doc.maskEdit || !!settingsLayer(l)); return { layer: l, canvas: m ? l.mask : l.canvas, mask: m }; },
     runAISelect: (points, e, prompt, box) => doAISelect(points, e, prompt, box),
     // The flattened picture as pixels, kept while the Selection brush is out (it reads it on every stroke).
     compositeImage: () => { const k = doc.id + ':' + doc.pixelVersion; if (T._ci?.k !== k) T._ci = { k, img: compositeData() }; return T._ci.img; },
@@ -123,6 +134,7 @@ export default async function create(ctx) {
     if (e.key === 'Enter' && tools[tool].apply) { tools[tool].apply(); return; }
     if (e.key === 'Escape' && tools[tool].cancel) { tools[tool].cancel(); return; }
     if (mod(e) || e.altKey) return;
+    if (tool === 'move' && doc && e.key.startsWith('Arrow')) { const k = e.shiftKey ? 10 : 1; const d = { ArrowLeft: [-k, 0], ArrowRight: [k, 0], ArrowUp: [0, -k], ArrowDown: [0, k] }[e.key]; if (d) { e.preventDefault(); tools.move.nudge(...d); return; } }
     if (e.key === '[') { if (tool === 'liquify') T.liquifySize = Math.max(10, Math.round(T.liquifySize * 0.85)); else if (tool === 'selbrush') T.selBrush.size = Math.max(2, Math.round(T.selBrush.size * 0.85)); else T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
     if (e.key === ']') { if (tool === 'liquify') T.liquifySize = Math.min(2000, Math.round(T.liquifySize * 1.18 + 1)); else if (tool === 'selbrush') T.selBrush.size = Math.min(2000, Math.round(T.selBrush.size * 1.18 + 1)); else T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
     if (e.key === 'Enter' && tool === 'crop' && T.cropRect) { applyCrop(); return; }
@@ -170,7 +182,7 @@ export default async function create(ctx) {
     clear(optionsBar);
     const t = tools[tool];
     optionsBar.append(h('div.photo-tool-name', icon(t.icon, 15), t.name), sep());
-    const onMask = doc?.active?.mask && (doc.maskEdit || doc.active.type === 'adjust');
+    const onMask = doc?.active?.mask && (doc.maskEdit || !!settingsLayer(doc.active));
     if (onMask && ['brush', 'eraser', 'fill', 'gradient'].includes(tool)) optionsBar.append(h('span.chip.mask-chip', { dataset: { tip: 'You are painting on the layer mask. Click the picture thumbnail in Layers to paint on the picture.' } }, icon('square-dashed', 13), 'Mask: white shows, black hides'), sep());
     const brushOpts = () => [
       h('span.opt-label', 'Size'), num({ value: T.brush.size, min: 1, max: 1500, width: 60, onChange: (v) => { T.brush.size = v; view.draw(); } }),
@@ -340,7 +352,7 @@ export default async function create(ctx) {
       try { openDoc(await PhotoDoc.fromImage(f, f.name.replace(/\.\w+$/, ''))); project.assets.add(f); } catch { toast(`Could not open “${f.name}”. Enterprise Photo opens PNG, JPEG, WebP, GIF, BMP, AVIF and Photoshop (.psd) files.`, { kind: 'error', ms: 6000 }); }
     }
   }
-  /** Open a Photoshop file with its layers, masks, opacity and blend modes. */
+  /** Open a PSD file with its layers, folders, clipping masks, masks, opacity and blend modes. */
   async function openPSD(file) {
     const busy = toast('Opening ' + file.name + '…', { ms: 0 });
     try {
@@ -352,14 +364,21 @@ export default async function create(ctx) {
         l.mask = c; l.maskOn = !m.disabled;
       };
       if (!psd.layers.length) { const l = d.addLayer({ name: 'Background', record: false }); if (psd.merged) l.canvas.getContext('2d').putImageData(psd.merged, 0, 0); }
-      for (const L of psd.layers) {
-        const l = L.adj ? d.addLayer({ type: 'adjust', adj: L.adj, name: L.name, record: false }) : d.addLayer({ name: L.name || 'Layer', record: false });
-        if (!L.adj && L.pixels && L.width > 0 && L.height > 0) l.canvas.getContext('2d').putImageData(new ImageData(L.pixels, L.width, L.height), L.left, L.top);
-        l.opacity = L.opacity; l.blend = L.blend; l.visible = !L.hidden; putMask(l, L.mask);
+      const folders = new Map(); const links = [];
+      for (const L of psd.layers) { // bottom first; a folder comes right after the layers in it
+        const at = d.layers.length;
+        const l = L.group ? d.addLayer({ type: 'group', name: L.name || 'Group', index: at, record: false })
+          : L.adj ? d.addLayer({ type: 'adjust', adj: L.adj, name: L.name, index: at, record: false }) : d.addLayer({ name: L.name || 'Layer', index: at, record: false });
+        if (!L.adj && !L.group && L.pixels && L.width > 0 && L.height > 0) l.canvas.getContext('2d').putImageData(new ImageData(L.pixels, L.width, L.height), L.left, L.top);
+        l.opacity = L.opacity; l.blend = L.blend; l.visible = !L.hidden; l.clip = !!L.clip; l.fillOpacity = L.fillOpacity ?? 1; if (L.lockAlpha && !L.group) l.lockAlpha = true;
+        if (L.group) { l.collapsed = !!L.collapsed; folders.set(L.key, l.id); }
+        putMask(l, L.mask); links.push([l, L.parentKey]);
       }
+      for (const [l, key] of links) l.parent = key != null ? folders.get(key) || null : null;
+      d.fixTree(); d.activeId = d.layers[d.layers.length - 1]?.id;
       d.history.clear(); d.maskEdit = false; d.render(); openDoc(d);
       if (psd.notes.length) toast(psd.notes.join(' '), { kind: 'warn', ms: 9000 });
-    } catch (e) { toast(e.message || 'Could not open that Photoshop file.', { kind: 'error' }); } finally { busy(); }
+    } catch (e) { toast(e.message || 'Could not open that PSD file.', { kind: 'error' }); } finally { busy(); }
   }
   function newDialog() {
     const presets = [['HD 1920 × 1080', 1920, 1080], ['Square 1080 × 1080', 1080, 1080], ['Story 1080 × 1920', 1080, 1920], ['4K 3840 × 2160', 3840, 2160], ['A4 print 2480 × 3508', 2480, 3508], ['Thumbnail 1280 × 720', 1280, 720]];
@@ -382,8 +401,9 @@ export default async function create(ctx) {
       const info = () => {
         const psd = fmt === 'psd'; const lossy = fmt === 'image/jpeg' || fmt === 'image/webp';
         qS.el.style.display = lossy ? '' : 'none'; compT.style.display = fmt === 'image/tiff' ? '' : 'none'; sizeF.style.display = psd ? 'none' : '';
-        const adj = doc.layers.some((l) => l.type === 'adjust');
-        note.textContent = psd ? `${doc.w} × ${doc.h}px with ${doc.layers.length} layer${doc.layers.length > 1 ? 's' : ''}, masks, opacity and blend modes. Opens in Photoshop, GIMP, Affinity and Krita.${adj ? ' Adjustment layers are saved as picture layers that look the same.' : ''}`
+        const adj = doc.layers.some((l) => l.type === 'adjust'); const fx = doc.layers.some((l) => hasFx(l.fx)); const fills = doc.layers.some((l) => l.type === 'fill');
+        const n = doc.layers.filter((l) => !isGroup(l)).length;
+        note.textContent = psd ? `${doc.w} × ${doc.h}px with ${n} layer${n > 1 ? 's' : ''}, folders, clipping masks, layer masks, opacity and blend modes. Opens in most photo editors that read PSD files.${adj ? ' Adjustment layers are saved as picture layers that look the same.' : ''}${fx ? ' Layer styles are saved as part of the layer’s pixels (same look, but no longer editable as a style).' : ''}${fills ? ' Fill layers are saved as picture layers.' : ''}`
           : `${Math.round(doc.w * scale)} × ${Math.round(doc.h * scale)}px. ` + ({ 'image/png': 'PNG keeps transparency.', 'image/jpeg': 'JPEG is smallest for photos (no transparency).', 'image/webp': 'WebP is small and keeps transparency.', 'image/tiff': 'TIFF is lossless and used for print. Keeps transparency.' }[fmt]);
       };
       modal({ title: 'Export image', icon: 'download', width: 480, body: h('div.stack',
@@ -404,20 +424,28 @@ export default async function create(ctx) {
       const b = await doc.toBlob(fmt, q / 100, scale); await platform.download(b, `${doc.name}.${fmt.split('/')[1].replace('jpeg', 'jpg')}`);
     } catch (e) { toast(e.message || 'Export failed.', { kind: 'error' }); } finally { busy?.(); }
   }
-  /** A layered Photoshop file of the open image. */
+  /** A layered PSD file of the open image: folders and clipping masks are kept; styles, fill and adjustment layers become pixels that look the same. */
   function psdBlob() {
     const get = (c) => c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h);
     const maskOf = (l) => { if (!l.mask) return null; const d = get(l.mask).data; const m = new Uint8Array(doc.w * doc.h); for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3]; return m; };
-    const layers = [];
-    for (const l of doc.layers) {
-      let img;
-      if (l.type === 'adjust') { // other apps cannot use Enterprise's adjustment layers: save how it looks as a picture layer
-        const under = doc.compositeUnder(l); const out = makeCanvas(doc.w, doc.h); const x = out.getContext('2d'); x.drawImage(under, 0, 0);
-        if (l.adj && !isIdentity(l.adj)) { x.globalCompositeOperation = 'source-atop'; x.drawImage(renderAdjustment(under, l.adj, l.blend), 0, 0); }
-        img = get(out);
-      } else img = get(l.canvas);
-      layers.push({ name: l.type === 'adjust' ? `${l.name} (adjustment, flattened)` : l.name, imageData: img, opacity: l.opacity, blend: l.type === 'adjust' ? 'source-over' : l.blend, hidden: !l.visible, mask: maskOf(l), maskDisabled: l.maskOn === false });
-    }
+    const kids = doc.childMap(); const layers = [];
+    const walk = (pid) => {
+      for (const l of kids.get(pid) || []) {
+        const base = { name: l.name, opacity: l.opacity, hidden: !l.visible, clip: !!l.clip };
+        if (isGroup(l) && !hasFx(l.fx)) {
+          layers.push({ name: '</Layer group>', section: 'end', imageData: null, opacity: 1, blend: 'source-over' });
+          walk(l.id);
+          layers.push({ ...base, section: l.collapsed ? 'closed' : 'open', imageData: null, blend: l.blend, mask: maskOf(l), maskDisabled: l.maskOn === false, fillOpacity: l.fillOpacity ?? 1 });
+        } else if (l.type === 'adjust') { // other apps cannot use Enterprise's adjustment layers: save how it looks as a picture layer
+          const under = doc.compositeUnder(l); const out = makeCanvas(doc.w, doc.h); const x = out.getContext('2d'); x.drawImage(under, 0, 0);
+          if (l.adj && !isIdentity(l.adj)) { x.globalCompositeOperation = 'source-atop'; x.drawImage(renderAdjustment(under, l.adj, l.blend), 0, 0); }
+          layers.push({ ...base, name: `${l.name} (adjustment, flattened)`, imageData: get(out), blend: 'source-over', mask: maskOf(l), maskDisabled: l.maskOn === false });
+        } else if (hasFx(l.fx)) { // a styled layer (or folder): its whole look, mask and fill opacity included
+          layers.push({ ...base, imageData: get(doc.renderAlone(l, { kids })), blend: l.blend === 'pass-through' ? 'source-over' : l.blend });
+        } else layers.push({ ...base, imageData: get(l.canvas), blend: l.blend, mask: maskOf(l), maskDisabled: l.maskOn === false, fillOpacity: l.fillOpacity ?? 1, lockAlpha: !!l.lockAlpha });
+      }
+    };
+    walk('');
     return writePSD({ width: doc.w, height: doc.h, layers, merged: get(doc.flatten()) });
   }
   async function saveToLibrary() { await withDoc(async () => { const b = await doc.toBlob(); await project.assets.add(b, { name: doc.name + '.png' }); toast('Saved to the project’s media library', { kind: 'ok' }); }); }
@@ -593,7 +621,7 @@ export default async function create(ctx) {
   }
   function layerFromSelection() {
     withDoc(() => {
-      const src = doc.active; if (src.type === 'adjust') { toast('Choose a picture layer to copy from (this is an adjustment layer).', { kind: 'warn' }); return; }
+      const src = doc.active; if (!hasPixels(src)) { toast(isGroup(src) ? 'Choose a layer inside the folder to copy from (this is a folder).' : 'Choose a picture layer to copy from (this is an adjustment layer).', { kind: 'warn' }); return; }
       const c = cloneCanvas(src.canvas); const sel = selectionCanvas(doc);
       if (sel) { const x = c.getContext('2d'); x.globalCompositeOperation = 'destination-in'; x.drawImage(sel, 0, 0); }
       doc.addLayer({ name: src.name + ' (selection)', canvas: c }); view.draw();
@@ -676,14 +704,14 @@ export default async function create(ctx) {
       catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
     });
   }
-  /** Replace every layer's picture and mask with fn(canvas, isMask) (adjustment layers only have a mask). */
-  function eachCanvas(fn) { for (const l of doc.layers) { if (l.type !== 'adjust') l.canvas = fn(l.canvas, false); if (l.mask) l.mask = fn(l.mask, true); } }
+  /** Replace every layer's picture and mask with fn(canvas, isMask) (adjustment layers and folders only have a mask). Fill layers are drawn again at the new size by the caller (doc.refreshFills). */
+  function eachCanvas(fn) { for (const l of doc.layers) { if (hasPixels(l)) l.canvas = fn(l.canvas, false); if (l.mask) l.mask = fn(l.mask, true); } }
   async function upscaleDoc() {
     await withDoc(async () => {
       if (doc.w * doc.h * 4 > 64e6) { toast('This image is already very large.', { kind: 'warn' }); return; }
       const before = doc.structSnap(true);
       eachCanvas((src, isMask) => { if (isMask) { const c = makeCanvas(src.width * 2, src.height * 2); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height); return c; } const up = upscale(src, 2); const c = makeCanvas(up.width, up.height); c.getContext('2d').drawImage(up, 0, 0); return c; });
-      doc.w *= 2; doc.h *= 2; doc.selection = null; doc.pushStruct('Upscale 2×', before, true); doc.changed(); view.fit(); toast(`Upscaled to ${doc.w} × ${doc.h}px`, { kind: 'ok' });
+      doc.w *= 2; doc.h *= 2; doc.selection = null; doc.refreshFills(); doc.pushStruct('Upscale 2×', before, true); doc.changed(); view.fit(); toast(`Upscaled to ${doc.w} × ${doc.h}px`, { kind: 'ok' });
     });
   }
   function applyCrop() {
@@ -691,7 +719,7 @@ export default async function create(ctx) {
     const before = doc.structSnap(true);
     eachCanvas((src) => { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(src, -x0, -y0); return c; });
     for (const l of doc.layers) if (l.text) { l.text.x -= x0; l.text.y -= y0; }
-    doc.w = w; doc.h = hh; doc.selection = null; T.cropRect = null; doc.pushStruct('Crop', before, true); doc.changed(); view.fit(); setTool('move');
+    doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); T.cropRect = null; doc.pushStruct('Crop', before, true); doc.changed(); view.fit(); setTool('move');
   }
   function transformDoc(kind) {
     withDoc(() => {
@@ -699,7 +727,7 @@ export default async function create(ctx) {
       const nw = rot ? doc.h : doc.w, nh = rot ? doc.w : doc.h;
       eachCanvas((src) => { const c = makeCanvas(nw, nh); const x = c.getContext('2d'); x.translate(nw / 2, nh / 2); if (kind === 'cw') x.rotate(Math.PI / 2); if (kind === 'ccw') x.rotate(-Math.PI / 2); if (kind === 'fliph') x.scale(-1, 1); if (kind === 'flipv') x.scale(1, -1); x.drawImage(src, -doc.w / 2, -doc.h / 2); return c; });
       for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
-      doc.w = nw; doc.h = nh; doc.selection = null; doc.pushStruct({ cw: 'Rotate right', ccw: 'Rotate left', fliph: 'Flip horizontal', flipv: 'Flip vertical' }[kind], before, true); doc.changed(); view.fit();
+      doc.w = nw; doc.h = nh; doc.selection = null; doc.refreshFills(); doc.pushStruct({ cw: 'Rotate right', ccw: 'Rotate left', fliph: 'Flip horizontal', flipv: 'Flip vertical' }[kind], before, true); doc.changed(); view.fit();
     });
   }
   /** Add pictures to the open image as new layers (fitted inside the canvas), then show the Transform handles. */
@@ -734,7 +762,7 @@ export default async function create(ctx) {
         // New space is empty on picture layers and shown (white) on masks.
         eachCanvas((src, isMask) => { const c = isMask ? makeMask(w, hh, true) : makeCanvas(w, hh); const x = c.getContext('2d'); if (isMask) x.clearRect(ox, oy, doc.w, doc.h); x.drawImage(src, ox, oy); return c; });
         for (const l of doc.layers) if (l.type === 'text' && l.text) { l.text.x += ox; l.text.y += oy; }
-        doc.w = w; doc.h = hh; doc.selection = null; doc.pushStruct('Canvas size', before, true); doc.changed(); view.fit();
+        doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); doc.pushStruct('Canvas size', before, true); doc.changed(); view.fit();
       } }] });
     });
   }
@@ -746,7 +774,7 @@ export default async function create(ctx) {
       modal({ title: 'Resize image', width: 400, body: h('div.stack', h('div.row', field('Width', wI), field('Height', hI)), toggle({ label: 'Keep proportions', value: true, onChange: (v) => (lock = v) })), actions: [{ label: 'Cancel' }, { label: 'Resize', primary: true, onClick: () => {
         const before = doc.structSnap(true); eachCanvas((src) => { const c = makeCanvas(w, hh); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, w, hh); return c; });
         for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
-        doc.w = w; doc.h = hh; doc.selection = null; doc.pushStruct('Resize image', before, true); doc.changed(); view.fit();
+        doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); doc.pushStruct('Resize image', before, true); doc.changed(); view.fit();
       } }] });
     });
   }
@@ -783,45 +811,215 @@ export default async function create(ctx) {
     if (mask) { x.fillStyle = '#000'; x.fillRect(dx, dy, doc.w * k, doc.h * k); }
     x.drawImage(mask ? L.mask : L.canvas, dx, dy, doc.w * k, doc.h * k); return c;
   }
-  /** Make L the active layer; onMask: paint on its mask instead of its picture. */
-  function selectLayer(L, onMask = false) {
-    onMask = !!(onMask && L.mask);
-    if (doc.activeId === L.id && doc.maskEdit === onMask) return;
+  /** Rows of the Layers panel, top first: folders open or closed, clipped layers marked. */
+  function layerRows() {
+    const rows = []; const kids = doc.childMap();
+    const walk = (pid, depth) => {
+      const list = kids.get(pid) || []; const units = doc.unitsOf(list);
+      const clipped = new Set(units.flatMap((u) => u.clipped)); const bases = new Set(units.filter((u) => u.clipped.length).map((u) => u.base));
+      for (let i = list.length - 1; i >= 0; i--) { const L = list[i]; rows.push({ L, depth, clipped: clipped.has(L), base: bases.has(L) }); if (isGroup(L) && !L.collapsed) walk(L.id, depth + 1); }
+    };
+    walk('', 0); return rows;
+  }
+  /** Make L the active layer; onMask: paint on its mask instead of its picture. Ctrl/Cmd+click adds or removes a layer, Shift+click picks a run of layers. */
+  function selectLayer(L, onMask = false, e = null) {
+    if (e && (mod(e) || e.shiftKey) && doc.activeId && doc.activeId !== L.id || (e && mod(e) && doc.picked.size)) {
+      if (e.shiftKey) {
+        const rows = layerRows().map((r) => r.L); const a = rows.indexOf(doc.active), b = rows.indexOf(L);
+        if (a >= 0 && b >= 0) { const [i, j] = a < b ? [a, b] : [b, a]; doc.picked = new Set(rows.slice(i, j + 1).map((r) => r.id)); }
+      } else if (doc.picked.has(L.id) || L.id === doc.activeId) {
+        doc.picked.delete(L.id); if (L.id === doc.activeId) { const next = [...doc.picked][0]; if (next) { doc.activeId = next; doc.picked.delete(next); } }
+      } else { doc.picked.add(doc.activeId); doc.picked.add(L.id); doc.activeId = L.id; }
+      doc.picked.delete(doc.activeId); doc.maskEdit = false; doc.viewMask = false; renderPanel(false); renderOptions(); return;
+    }
+    onMask = !!(onMask && L.mask); const had = doc.picked.size; doc.picked.clear();
+    if (doc.activeId === L.id && doc.maskEdit === onMask) { if (had) renderPanel(false); return; }
     if (doc.activeId !== L.id) { doc.activeId = L.id; doc.viewMask = false; tools[tool]?.layerChanged?.(); }
     doc.maskEdit = onMask; doc.render(); view.draw(); renderPanel(false); renderOptions();
   }
+  const chosenIds = () => doc.pickedLayers().map((l) => l.id);
+  function groupChosen() { return withDoc(() => { const g = doc.groupLayers(chosenIds()); if (g) { panel = 'layers'; renderPanel(); } return g; }); }
+  function ungroupActive() { return withDoc(() => { const l = doc.active; const g = isGroup(l) ? l : doc.parentOf(l); if (!g) { toast('This layer is not in a folder.', { kind: 'warn' }); return; } doc.ungroup(g.id); }); }
+  function toggleClip(L = doc?.active) {
+    return withDoc(() => {
+      if (!L) return; if (L.clip) { doc.setClip(L, false); return; }
+      const s = doc.siblings(L); const below = s[s.indexOf(L) - 1];
+      if (!below) { toast('There is no layer below this one (in its folder) to clip it to.', { kind: 'warn' }); return; }
+      if (below.type === 'adjust' && !below.clip) toast('Clipping to an adjustment layer has no effect: move a picture layer under this one.', { kind: 'warn' });
+      doc.setClip(L, true);
+    });
+  }
+  function mergeDown(L) {
+    if (doc.picked.size) { doc.mergeLayers(chosenIds()); return; }
+    const r = doc.mergeDown(L.id);
+    if (r === 'adjust') toast('Can not merge onto an adjustment layer. Move this layer or merge the adjustment down first.', { kind: 'warn' });
+    else if (r === 'group') toast('The layer below is a folder. Merge the folder first (right-click it > Merge folder), or move this layer into it.', { kind: 'warn' });
+    else if (r === 'bottom') toast(doc.parentOf(L) ? 'This is the bottom layer of its folder: there is nothing below it in the folder to merge into.' : 'There is no layer below this one.', { kind: 'warn' });
+  }
+  let styleClip = null;
+  function openLayerStyle(L = doc?.active, start) {
+    return withDoc(() => {
+      if (!L || L.type === 'adjust') { toast('Layer styles go on picture, text, fill layers and folders, not on adjustment layers.', { kind: 'warn' }); return; }
+      layerStyleDialog({ layer: L, start, fg: T.fg, bg: T.bg, onLive: () => liveRender(), onDone: (keep, before) => { if (keep) doc.commitStyle(L, before); else { doc.render(); view.draw(); } renderPanel(false); } });
+    });
+  }
   function layersPanel() {
-    const l = doc.active;
+    const l = doc.active; const kids = doc.childMap();
     const list = h('div.layer-list');
-    for (const L of [...doc.layers].reverse()) {
-      const isAdj = L.type === 'adjust'; const kind = isAdj ? ADJ_KINDS.find((k) => k.id === L.adj?.kind) : null;
-      const onMask = L === l && !!L.mask && (doc.maskEdit || isAdj);
+    for (const { L, depth, clipped, base } of layerRows()) {
+      const isAdj = L.type === 'adjust', grp = isGroup(L); const kind = isAdj ? ADJ_KINDS.find((k) => k.id === L.adj?.kind) : null;
+      const onMask = L === l && !!L.mask && (doc.maskEdit || isAdj || grp);
+      const thumbClick = (e) => { e.stopPropagation(); if (mod(e)) { doc.setSelection(doc.layerToSelection(L), 'Select layer pixels'); renderOptions(); view.draw(); return; } selectLayer(L, false, e); };
       const pic = isAdj ? h('div.layer-thumb.adj', { dataset: { tip: (kind?.name || 'Adjustment') + ' adjustment layer: changes the layers below it. Edit it below the list.' } }, icon(kind?.icon || 'sliders-horizontal', 16))
-        : h('div', { class: 'layer-thumb' + (L === l && L.mask && !onMask ? ' edit' : ''), onclick: (e) => { e.stopPropagation(); selectLayer(L, false); } }, thumbOfLayer(L));
+        : grp ? h('div.layer-thumb.adj.folder', { dataset: { tip: 'Folder. Ctrl+click to select what is in it.' }, onclick: thumbClick }, icon(L.collapsed ? 'folder' : 'folder-open', 17))
+        : L.type === 'fill' ? h('div', { class: 'layer-thumb fillthumb', style: { background: fillCSS(L.fill) }, dataset: { tip: fillName(L.fill) + ' layer: double-click its settings below to change it. Ctrl+click to select it.' }, onclick: thumbClick })
+        : h('div', { class: 'layer-thumb' + (L === l && L.mask && !onMask ? ' edit' : ''), dataset: { tip: 'Ctrl+click to select the layer’s pixels' }, onclick: thumbClick }, thumbOfLayer(L));
       const mk = L.mask ? h('div', { class: 'layer-thumb mask' + (onMask ? ' edit' : '') + (L.maskOn === false ? ' off' : ''), dataset: { tip: 'Layer mask: click to paint on it (white shows, black hides). Alt+click to see it. Shift+click to turn it off or on.' },
         onclick: (e) => {
           e.stopPropagation();
           if (e.shiftKey) { doc.setProp(L, 'maskOn', L.maskOn === false, L.maskOn === false ? 'Turn mask on' : 'Turn mask off'); return; }
           selectLayer(L, true); if (e.altKey) { doc.viewMask = !doc.viewMask; doc.render(); view.draw(); renderPanel(false); }
         } }, thumbOfLayer(L, true)) : null;
-      list.append(h('div', { class: 'layer-row' + (L === l ? ' sel' : '') + (L.visible ? '' : ' off'), onclick: () => selectLayer(L, isAdj), ondblclick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); }, oncontextmenu: (e) => contextMenu(e, layerMenu(L)) },
+      const n = grp ? (kids.get(L.id) || []).length : 0;
+      list.append(h('div', { class: 'layer-row' + (L === l ? ' sel' : doc.picked.has(L.id) ? ' picked' : '') + (doc.shownDeep(L) ? '' : ' off') + (clipped ? ' clipped' : '') + (grp ? ' group' : ''), dataset: { id: L.id }, style: { paddingLeft: 4 + depth * 16 + 'px' },
+        onclick: (e) => { if (dnd?.justDropped) return; selectLayer(L, isAdj || grp || L.type === 'fill', e); },
+        ondblclick: async (e) => { if (e.target.closest('.layer-fx')) return; if (L.type === 'text') { editText(L); return; } const nm = await ask({ title: grp ? 'Rename folder' : 'Rename layer', value: L.name }); if (nm?.trim()) doc.setProp(L, 'name', nm.trim(), grp ? 'Rename folder' : 'Rename layer'); },
+        oncontextmenu: (e) => { if (!doc.picked.has(L.id) && L !== l) selectLayer(L, isAdj); contextMenu(e, layerMenu(L)); } },
         iconBtn(L.visible ? 'eye' : 'eye-off', L.visible ? 'Hide' : 'Show', (e) => { e.stopPropagation(); doc.setProp(L, 'visible', !L.visible, L.visible ? 'Hide layer' : 'Show layer'); }, { size: 'sm' }),
-        pic, mk, h('div.layer-name', L.type === 'text' ? icon('type', 12) : null, L.name),
-        L.locked ? icon('lock', 12) : null));
+        grp ? iconBtn(L.collapsed ? 'chevron-right' : 'chevron-down', L.collapsed ? 'Open folder' : 'Close folder', (e) => { e.stopPropagation(); L.collapsed = !L.collapsed; doc.version++; renderPanel(false); }, { size: 'sm', cls: 'layer-twisty' }) : null,
+        clipped ? h('span.layer-clip', { dataset: { tip: 'Clipped: shows only where the layer below it has pixels' } }, icon('corner-down-right', 13)) : null,
+        pic, mk,
+        h('div', { class: 'layer-name' + (base ? ' base' : '') }, L.type === 'text' ? icon('type', 12) : null, h('span.layer-label', L.name), grp ? h('span.layer-count', String(n)) : null),
+        hasFx(L.fx) ? h('button', { type: 'button', class: 'layer-fx', dataset: { tip: 'Layer style: ' + fxSummary(L.fx) + '. Click to change it.' }, onclick: (e) => { e.stopPropagation(); selectLayer(L); openLayerStyle(L); } }, 'fx') : null,
+        L.lockAlpha ? h('span.layer-lock', { dataset: { tip: 'Transparent pixels are locked: paint only changes pixels that are there' } }, icon('grid-2x2', 12)) : null,
+        L.locked ? h('span.layer-lock', { dataset: { tip: 'Locked' } }, icon('lock', 12)) : null,
+        h('span.layer-grip', { dataset: { tip: 'Drag to move' } }, icon('grip-vertical', 14))));
     }
+    attachLayerDrag(list);
     const opS = slider({ label: 'Opacity', min: 0, max: 100, value: Math.round(l.opacity * 100), unit: '%', onInput: (v) => { l._op ??= l.opacity; l.opacity = v / 100; liveRender(); }, onChange: (v) => { const v0 = l._op ?? l.opacity; delete l._op; l.opacity = v0; doc.setProp(l, 'opacity', v / 100, 'Layer opacity'); } });
-    panelBody.append(h('div.pad.stack',
-      field('Blend', select({ options: BLEND_MODES.map(([v, label]) => ({ value: v, label })), value: l.blend, onChange: (v) => doc.setProp(l, 'blend', v, 'Blend mode') })), opS.el),
+    const fillS = l.type === 'adjust' ? null : slider({ label: 'Fill', min: 0, max: 100, value: Math.round((l.fillOpacity ?? 1) * 100), unit: '%', onInput: (v) => { l._fo ??= l.fillOpacity ?? 1; l.fillOpacity = v / 100; liveRender(); }, onChange: (v) => { const v0 = l._fo ?? l.fillOpacity; delete l._fo; l.fillOpacity = v0; doc.setProp(l, 'fillOpacity', v / 100, 'Fill opacity'); } });
+    if (fillS) fillS.el.dataset.tip = 'Fill fades the layer’s own pixels but not its layer style (Opacity fades both)';
+    const pickN = doc.pickedLayers().length;
+    panelBody.append(h('div.pad.stack.layer-head',
+      field('Blend', select({ options: blendOptions({ group: isGroup(l) }), value: l.blend, onChange: (v) => doc.setProp(l, 'blend', v, 'Blend mode') })),
+      h('div.layer-sliders', opS.el, fillS?.el),
+      h('div.row.layer-locks', h('span.small.muted', 'Lock'),
+        hasPixels(l) && l.type === 'raster' ? button({ icon: 'grid-2x2', size: 'sm', variant: l.lockAlpha ? 'primary' : 'ghost', title: 'Lock transparent pixels: paint only where the layer already has pixels', onClick: () => doc.setProp(l, 'lockAlpha', !l.lockAlpha, l.lockAlpha ? 'Unlock transparency' : 'Lock transparency') }) : null,
+        button({ icon: l.locked ? 'lock' : 'lock-open', size: 'sm', variant: l.locked ? 'primary' : 'ghost', title: l.locked ? 'Unlock the layer' : 'Lock the layer (no painting or moving)', onClick: () => doc.setProp(l, 'locked', !l.locked, l.locked ? 'Unlock layer' : 'Lock layer') }),
+        pickN > 1 ? h('span.small.layer-picked', `${pickN} layers chosen`) : null)),
       list,
-      h('div.layer-actions', iconBtn('plus', 'New layer', () => { doc.addLayer({}); view.draw(); }), iconBtn('image-plus', 'Add an image as a new layer', () => addImageLayer()),
+      h('div.layer-actions', iconBtn('plus', 'New layer (Ctrl+Shift+N)', () => { doc.addLayer({}); view.draw(); }),
+        iconBtn('folder-plus', pickN > 1 ? 'Put the chosen layers in a folder (Ctrl+G)' : 'New folder (Ctrl+G puts the chosen layers in one)', () => { if (pickN > 1) groupChosen(); else doc.addLayer({ type: 'group' }); }),
+        iconBtn('image-plus', 'Add an image as a new layer', () => addImageLayer()),
+        iconBtn('paint-bucket', 'New fill layer (solid color, gradient or pattern)', (e) => dropdown(e.currentTarget, fillMenu())),
         iconBtn('contrast', 'New adjustment layer (Curves, Levels, Color mixer…): changes everything below it and can be edited any time', (e) => dropdown(e.currentTarget, adjMenu())),
         iconBtn('square-dashed', l.mask ? 'This layer already has a mask' : doc.selection ? 'Add a mask that shows only the selection' : 'Add a layer mask (paint black to hide parts of this layer)', () => { if (!l.mask) doc.addMask(l, doc.selection ? 'selection' : 'reveal'); }),
-        iconBtn('copy', 'Duplicate (Ctrl+J)', () => doc.duplicateLayer(l.id)), iconBtn('arrow-up', 'Move up', () => doc.moveLayer(l.id, 1)), iconBtn('arrow-down', 'Move down', () => doc.moveLayer(l.id, -1)), iconBtn('merge', 'Merge down', () => mergeDown(l)), iconBtn(l.locked ? 'lock-open' : 'lock', l.locked ? 'Unlock' : 'Lock', () => doc.setProp(l, 'locked', !l.locked, l.locked ? 'Unlock layer' : 'Lock layer')), h('div.spacer'), iconBtn('trash-2', 'Delete layer', () => doc.removeLayer(l.id))));
+        iconBtn('sparkles', 'Layer style: shadow, stroke, glow, bevel, overlays…', () => openLayerStyle(l)),
+        iconBtn('copy', 'Duplicate', () => doc.duplicateLayer(l.id)),
+        iconBtn('merge', pickN > 1 ? 'Merge the chosen layers (Ctrl+E)' : isGroup(l) ? 'Merge the folder into one layer (Ctrl+E)' : 'Merge down (Ctrl+E)', () => mergeDown(l)),
+        h('div.spacer'), iconBtn('trash-2', pickN > 1 ? 'Delete the chosen layers' : isGroup(l) ? 'Delete the folder and what is in it' : 'Delete layer', () => deleteChosen())));
     if (l.type === 'adjust') panelBody.append(adjProps(l));
+    if (l.type === 'fill') panelBody.append(fillProps(l));
+    if (isGroup(l)) panelBody.append(section(h('span.props-title', icon('folder-open', 14), 'Folder'), h('div.pad.stack', h('div.small.muted', l.blend === 'pass-through'
+      ? 'Pass through: the layers in this folder mix with everything below it, as if they were not in a folder (adjustment layers inside change the layers below too). Pick another blend mode to keep the folder’s effects inside it.'
+      : 'The folder is drawn as one picture first, then blended with the layers below. Adjustment layers inside change only the folder’s own layers.'),
+    h('div.row.wrap', button({ label: 'Ungroup', icon: 'ungroup', size: 'sm', onClick: () => doc.ungroup(l.id) }), button({ label: 'Merge folder', icon: 'merge', size: 'sm', onClick: () => doc.mergeGroup(l.id) }), button({ label: 'Layer style…', icon: 'sparkles', size: 'sm', onClick: () => openLayerStyle(l) }))), { cls: 'photo-props' }));
     if (l.mask) panelBody.append(maskProps(l));
   }
-  function mergeDown(L) { if (doc.mergeDown(L.id) === false) toast('Can not merge onto an adjustment layer. Move this layer or merge the adjustment down first.', { kind: 'warn' }); }
+  /** The layer list as text for the AI: folders, clipping, styles and settings. */
+  function describeLayers() {
+    const kids = doc.childMap(); const out = [];
+    const walk = (pid, depth) => {
+      const list = kids.get(pid) || [];
+      for (let i = list.length - 1; i >= 0 && out.length < 80; i--) {
+        const l = list[i]; const tags = [];
+        if (isGroup(l)) tags.push('folder' + (l.blend === 'pass-through' ? '' : ', ' + blendName(l.blend)) + (l.collapsed ? ', closed' : ''));
+        else if (l.type === 'adjust') tags.push(kindName(l.adj?.kind) + ' adjustment layer');
+        else if (l.type === 'fill') tags.push(fillName(l.fill).toLowerCase() + ' layer');
+        else if (l.type === 'text') tags.push('text: "' + String(l.text?.content || '').slice(0, 40) + '"');
+        if (l.clip) tags.push('clipped to the layer below');
+        if (hasFx(l.fx)) tags.push('style: ' + fxSummary(l.fx));
+        if (!isGroup(l) && l.type !== 'adjust' && l.blend !== 'source-over') tags.push(blendName(l.blend) + ' blend');
+        if (l.opacity < 1) tags.push(Math.round(l.opacity * 100) + '% opacity'); if ((l.fillOpacity ?? 1) < 1) tags.push(Math.round(l.fillOpacity * 100) + '% fill');
+        if (l.mask) tags.push(l.maskOn === false ? 'mask off' : 'masked'); if (!l.visible) tags.push('hidden'); if (l.locked) tags.push('locked'); if (l.lockAlpha) tags.push('transparency locked');
+        out.push('  '.repeat(depth) + '- ' + l.name + (tags.length ? ' [' + tags.join(', ') + ']' : ''));
+        if (isGroup(l)) walk(l.id, depth + 1);
+      }
+    };
+    walk('', 0); return out.join('\n');
+  }
+  function deleteChosen() {
+    const ids = chosenIds(); if (!doc.removeLayers(ids)) toast('A picture needs at least one layer.', { kind: 'warn' });
+  }
+  /** Ctrl+] / Ctrl+[ move the active layer one step; front and back move the chosen layers to the top or bottom of their folder. */
+  function arrange(how) {
+    return withDoc(() => {
+      const l = doc.active;
+      if (how === 'up' || how === 'down') { doc.moveLayer(l.id, how === 'up' ? 1 : -1); return; }
+      const ids = chosenIds(); const sib = doc.siblings(l).filter((x) => !ids.includes(x.id)); if (!sib.length) return;
+      doc.moveLayersTo(ids, (how === 'front' ? sib[sib.length - 1] : sib[0]).id, how === 'front' ? 'above' : 'below');
+    });
+  }
+  /** Move the selected pixels to a new layer (Ctrl+Shift+J): one undo step. */
+  function layerViaCut() {
+    withDoc(() => {
+      const src = doc.active; if (!hasPixels(src) || src.type === 'fill') { toast('Choose a picture layer to cut from.', { kind: 'warn' }); return; }
+      if (!doc.selection) { toast('Select the part to cut first.', { kind: 'warn' }); return; }
+      if (!T.canPaint()) return;
+      const mark = doc.history.mark(); const sel = selectionCanvas(doc);
+      const c = cloneCanvas(src.canvas); const cx = c.getContext('2d'); cx.globalCompositeOperation = 'destination-in'; cx.drawImage(sel, 0, 0);
+      const commit = doc.beginEdit(src, 'Cut'); const x = src.canvas.getContext('2d'); x.globalCompositeOperation = 'destination-out'; x.drawImage(sel, 0, 0); x.globalCompositeOperation = 'source-over'; commit();
+      doc.addLayer({ name: src.name + ' (cut)', canvas: c }); doc.history.combineSince(mark, 'Layer via cut'); view.draw();
+    });
+  }
+  function alignMenu() {
+    const n = doc ? doc.topmostOnly(doc.pickedLayers()).length : 0; const to = n > 1 ? 'layers' : 'canvas';
+    const al = (how) => withDoc(() => { if (!doc.alignLayers(chosenIds(), how, to)) toast('Nothing to line up: the chosen layers are empty.', { kind: 'warn' }); });
+    const ds = (how) => withDoc(() => { if (!doc.distributeLayers(chosenIds(), how)) toast('Choose three or more layers to spread them out evenly (Ctrl+click in Layers).', { kind: 'warn' }); });
+    return [{ label: n > 1 ? 'Line up the chosen layers' : 'Line up with the canvas', disabled: true },
+      { label: 'Left edges', icon: 'align-start-vertical', onClick: () => al('left') }, { label: 'Centers (across)', icon: 'align-center-vertical', onClick: () => al('hcenter') }, { label: 'Right edges', icon: 'align-end-vertical', onClick: () => al('right') },
+      { label: 'Top edges', icon: 'align-start-horizontal', onClick: () => al('top') }, { label: 'Middles (up and down)', icon: 'align-center-horizontal', onClick: () => al('vcenter') }, { label: 'Bottom edges', icon: 'align-end-horizontal', onClick: () => al('bottom') },
+      '-', { label: 'Spread evenly across', icon: 'align-horizontal-space-around', disabled: n < 3, onClick: () => ds('hspace') }, { label: 'Spread evenly up and down', icon: 'align-vertical-space-around', disabled: n < 3, onClick: () => ds('vspace') },
+      { label: 'Spread centers across', disabled: n < 3, onClick: () => ds('hcenter') }, { label: 'Spread middles up and down', disabled: n < 3, onClick: () => ds('vcenter') }];
+  }
+  /** Drag rows to reorder layers, or onto a folder to put them in it. Touch: drag by the handle on the right. */
+  let dnd = null;
+  function attachLayerDrag(list) {
+    const mark = h('div.layer-drop'); list.append(mark);
+    list.addEventListener('pointerdown', (e) => {
+      const row = e.target.closest('.layer-row'); if (!row || e.button !== 0) return;
+      if (e.target.closest('button, input, select, .layer-thumb.mask')) return;
+      if (e.pointerType === 'touch' && !e.target.closest('.layer-grip')) return;
+      dnd = { id: row.dataset.id, x: e.clientX, y: e.clientY, on: false, target: null, where: null, list, mark };
+      if (e.pointerType === 'touch') e.preventDefault();
+    });
+  }
+  window.addEventListener('pointermove', (e) => {
+    if (!dnd || !dnd.list.isConnected) { dnd = null; return; }
+    if (!dnd.on && Math.hypot(e.clientX - dnd.x, e.clientY - dnd.y) < 6) return;
+    dnd.on = true; dnd.list.classList.add('dragging');
+    const rows = [...dnd.list.querySelectorAll('.layer-row')]; let hit = null;
+    for (const r of rows) { const b = r.getBoundingClientRect(); if (e.clientY >= b.top && e.clientY <= b.bottom) { hit = { r, b }; break; } }
+    if (!hit && rows.length) { const first = rows[0].getBoundingClientRect(), last = rows[rows.length - 1].getBoundingClientRect(); if (e.clientY < first.top) hit = { r: rows[0], b: first }; else if (e.clientY > last.bottom) hit = { r: rows[rows.length - 1], b: last }; }
+    dnd.list.querySelectorAll('.layer-row.drop-into').forEach((r) => r.classList.remove('drop-into'));
+    if (!hit) { dnd.target = null; dnd.mark.style.display = 'none'; return; }
+    const L = doc.layerById(hit.r.dataset.id); const rel = (e.clientY - hit.b.top) / hit.b.height;
+    const where = isGroup(L) && rel > 0.28 && rel < 0.72 ? 'into' : rel < 0.5 ? 'above' : 'below';
+    dnd.target = L.id; dnd.where = where;
+    const lr = dnd.list.getBoundingClientRect();
+    if (where === 'into') { hit.r.classList.add('drop-into'); dnd.mark.style.display = 'none'; }
+    else { dnd.mark.style.display = 'block'; dnd.mark.style.top = (where === 'above' ? hit.b.top : hit.b.bottom) - lr.top + dnd.list.scrollTop - 1 + 'px'; dnd.mark.style.left = hit.r.style.paddingLeft; }
+  });
+  window.addEventListener('pointerup', () => {
+    if (!dnd) return; const d = dnd; dnd = null;
+    if (!d.on || !doc) return;
+    d.list.classList.remove('dragging'); d.mark.style.display = 'none';
+    const ids = doc.picked.has(d.id) || d.id === doc.activeId ? chosenIds() : [d.id];
+    if (d.target && !ids.includes(d.target)) doc.moveLayersTo(ids, d.target, d.where);
+    dnd = { justDropped: true }; setTimeout(() => { if (dnd?.justDropped) dnd = null; }, 0);
+  });
   function adjMenu() { return ADJ_KINDS.map((k) => ({ label: k.name, icon: k.icon, hint: k.desc, onClick: () => newAdjLayer(k.id) })); }
+  function fillMenu() { return FILL_KINDS.map((k) => ({ label: k.name, icon: k.icon, onClick: () => newFillLayer(k.id) })); }
   /** Add an adjustment layer above the active layer. With a selection, it only changes the selected area. */
   function newAdjLayer(kind, params, name) {
     return withDoc(() => {
@@ -831,6 +1029,22 @@ export default async function create(ctx) {
       doc.pushStruct('New ' + kindName(kind) + ' layer', before); doc.changed();
       panel = 'layers'; renderPanel(); return l;
     });
+  }
+  /** Add a fill layer (solid, gradient or pattern) above the active layer; with a selection it only fills the selection. */
+  function newFillLayer(kind = 'solid', fill) {
+    return withDoc(() => {
+      const before = doc.structSnap(false);
+      const l = doc.addFill(fill || defaultFill(kind, T.fg, T.bg), { record: false });
+      if (doc.selection) { l.mask = doc.selectionMask(); l.maskOn = true; }
+      doc.pushStruct('New ' + fillName(l.fill).toLowerCase() + ' layer', before); doc.changed();
+      panel = 'layers'; renderPanel(); return l;
+    });
+  }
+  function fillProps(l) {
+    let before = JSON.parse(JSON.stringify(l.fill));
+    const live = rafThrottle(() => { doc.refreshFill(l); liveRender(); });
+    const ed = fillEditor(l.fill, { fg: T.fg, bg: T.bg, onInput: live, onCommit: (label) => { doc.refreshFill(l); doc.commitFill(l, before, label); before = JSON.parse(JSON.stringify(l.fill)); } });
+    return section(h('span.props-title', icon('paint-bucket', 14), fillName(l.fill)), h('div.pad.stack', ed, h('div.small.muted', 'A fill layer always covers the whole picture; add a mask to limit where it shows. Rasterize it (right-click) to paint on it.')), { cls: 'photo-props' });
   }
   /** Settings of the active adjustment layer. The editor stays open while you work in it (it is rebuilt only when the settings change some other way, like Undo). */
   function adjProps(l) {
@@ -855,14 +1069,14 @@ export default async function create(ctx) {
     const isAdj = l.type === 'adjust';
     return section('Layer mask', h('div.pad.stack',
       h('div.small.muted', 'White shows this layer, black hides it, gray shows it partly. Paint on the mask with the Brush (white or black), Eraser, Fill or Gradient.'),
-      isAdj ? null : segmented({ options: [{ value: 'pixels', label: 'Edit picture', icon: 'image' }, { value: 'mask', label: 'Edit mask', icon: 'square-dashed' }], value: doc.maskEdit && doc.active === l ? 'mask' : 'pixels', onChange: (v) => selectLayer(l, v === 'mask') }),
+      isAdj || isGroup(l) ? null : segmented({ options: [{ value: 'pixels', label: 'Edit picture', icon: 'image' }, { value: 'mask', label: 'Edit mask', icon: 'square-dashed' }], value: doc.maskEdit && doc.active === l ? 'mask' : 'pixels', onChange: (v) => selectLayer(l, v === 'mask') }),
       h('div.row.wrap',
         button({ label: doc.viewMask ? 'Back to picture' : 'View mask', icon: doc.viewMask ? 'image' : 'eye', size: 'sm', onClick: () => { doc.viewMask = !doc.viewMask; doc.render(); view.draw(); renderPanel(false); } }),
         button({ label: l.maskOn === false ? 'Turn on' : 'Turn off', icon: l.maskOn === false ? 'toggle-left' : 'power', size: 'sm', onClick: () => doc.setProp(l, 'maskOn', l.maskOn === false, l.maskOn === false ? 'Turn mask on' : 'Turn mask off') }),
         button({ label: 'Invert', icon: 'repeat', size: 'sm', onClick: () => doc.invertMask(l) }),
         button({ label: 'Soften edges…', icon: 'circle-dashed', size: 'sm', onClick: () => softenMask(l) }),
         button({ label: 'Select', icon: 'square-dashed', size: 'sm', title: 'Make a selection from the mask', onClick: () => { doc.setSelection(doc.maskToSelection(l), 'Selection from mask'); renderOptions(); view.draw(); } }),
-        isAdj ? null : button({ label: 'Apply', icon: 'check', size: 'sm', title: 'Make the hidden parts transparent and remove the mask', onClick: () => doc.applyMask(l) }),
+        isAdj || isGroup(l) ? null : button({ label: 'Apply', icon: 'check', size: 'sm', title: 'Make the hidden parts transparent and remove the mask', onClick: () => doc.applyMask(l) }),
         button({ label: 'Delete', icon: 'trash-2', size: 'sm', variant: 'ghost', onClick: () => doc.deleteMask(l) }))), { cls: 'photo-props' });
   }
   async function softenMask(l) {
@@ -877,19 +1091,31 @@ export default async function create(ctx) {
     commit();
   }
   function layerMenu(L) {
-    const isAdj = L.type === 'adjust';
-    return [{ label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), 'Rename layer'); } },
-      { label: 'Duplicate', icon: 'copy', onClick: () => doc.duplicateLayer(L.id) }, { label: 'Merge down', icon: 'merge', onClick: () => mergeDown(L) },
+    const isAdj = L.type === 'adjust', grp = isGroup(L); const many = doc.pickedLayers().length > 1;
+    return [{ label: grp ? 'Rename folder…' : 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: grp ? 'Rename folder' : 'Rename layer', value: L.name }); if (n?.trim()) doc.setProp(L, 'name', n.trim(), grp ? 'Rename folder' : 'Rename layer'); } },
+      { label: grp ? 'Duplicate folder' : 'Duplicate', icon: 'copy', onClick: () => doc.duplicateLayer(L.id) },
+      many ? { label: 'Merge chosen layers', icon: 'merge', shortcut: 'Ctrl+E', onClick: () => doc.mergeLayers(chosenIds()) } : grp ? { label: 'Merge folder', icon: 'merge', shortcut: 'Ctrl+E', onClick: () => doc.mergeGroup(L.id) } : { label: 'Merge down', icon: 'merge', shortcut: 'Ctrl+E', onClick: () => mergeDown(L) },
       L.type === 'text' ? { label: 'Edit text', icon: 'type', onClick: () => editText(L) } : null,
+      L.type === 'text' || L.type === 'fill' ? { label: 'Rasterize (turn into pixels)', icon: 'image', onClick: () => doc.rasterize(L) } : null,
+      '-',
+      { label: many ? 'Group chosen layers' : 'Put in a new folder', icon: 'folder-plus', shortcut: 'Ctrl+G', onClick: groupChosen },
+      grp || L.parent ? { label: grp ? 'Ungroup' : 'Ungroup its folder', icon: 'ungroup', shortcut: 'Ctrl+Shift+G', onClick: ungroupActive } : null,
+      { label: L.clip ? 'Release clipping mask' : 'Create clipping mask', icon: 'corner-down-right', shortcut: 'Ctrl+Alt+G', hint: L.clip ? '' : 'Show this layer only where the layer below it has pixels', onClick: () => toggleClip(L) },
+      '-',
+      !isAdj ? { label: 'Layer style…', icon: 'sparkles', onClick: () => openLayerStyle(L) } : null,
+      !isAdj && hasFx(L.fx) ? { label: 'Copy layer style', icon: 'copy', onClick: () => { styleClip = JSON.parse(JSON.stringify(L.fx)); toast('Layer style copied. Right-click another layer to paste it.'); } } : null,
+      !isAdj && styleClip ? { label: many ? 'Paste layer style on the chosen layers' : 'Paste layer style', icon: 'clipboard-paste', onClick: () => doc.setStyles(doc.pickedLayers(), styleClip, 'Paste layer style') } : null,
+      !isAdj && hasFx(L.fx) ? { label: 'Clear layer style', icon: 'eraser', onClick: () => doc.setStyles(doc.pickedLayers(), undefined, 'Clear layer style') } : null,
+      !isAdj ? { label: 'Select layer pixels', icon: 'square-dashed', hint: 'Ctrl+click the thumbnail', onClick: () => { doc.setSelection(doc.layerToSelection(L), 'Select layer pixels'); renderOptions(); view.draw(); } } : null,
       '-',
       L.mask ? { label: L.maskOn === false ? 'Turn mask on' : 'Turn mask off', onClick: () => doc.setProp(L, 'maskOn', L.maskOn === false, L.maskOn === false ? 'Turn mask on' : 'Turn mask off') } : { label: 'Add layer mask', icon: 'square-dashed', onClick: () => doc.addMask(L, 'reveal') },
       !L.mask && doc.selection ? { label: 'Add mask from selection', icon: 'square-dashed', onClick: () => doc.addMask(L, 'selection') } : null,
       !L.mask ? { label: 'Add mask that hides everything', onClick: () => doc.addMask(L, 'hide') } : null,
       L.mask ? { label: 'Invert mask', icon: 'repeat', onClick: () => doc.invertMask(L) } : null,
       L.mask ? { label: 'Selection from mask', icon: 'square-dashed', onClick: () => { doc.setSelection(doc.maskToSelection(L), 'Selection from mask'); renderOptions(); view.draw(); } } : null,
-      L.mask && !isAdj ? { label: 'Apply mask', icon: 'check', onClick: () => doc.applyMask(L) } : null,
+      L.mask && hasPixels(L) ? { label: 'Apply mask', icon: 'check', onClick: () => doc.applyMask(L) } : null,
       L.mask ? { label: 'Delete mask', icon: 'trash-2', onClick: () => doc.deleteMask(L) } : null,
-      '-', { label: 'Delete layer', icon: 'trash-2', danger: true, onClick: () => doc.removeLayer(L.id) }].filter(Boolean);
+      '-', { label: many ? 'Delete chosen layers' : grp ? 'Delete folder and its layers' : 'Delete layer', icon: 'trash-2', danger: true, onClick: deleteChosen }].filter(Boolean);
   }
 
   // Live preview: adjustments/filters render on a downscaled copy, then apply at full resolution.
@@ -1052,11 +1278,12 @@ export default async function create(ctx) {
   // Undo/redo that knows about an unfinished Transform/Warp session: the first undo
   // cancels the session (nothing was committed yet), later ones walk the history.
   function undoAction() { const t = tools[tool]; if (t?.pending?.()) { t.cancel(); return; } t?.cancel?.(); doc?.history.undo(); renderPanel(); t?.enter?.(); }
-  /** AI edits change pixels: make sure a picture layer (not an adjustment layer or a mask) is active. */
+  /** AI edits change pixels: make sure a picture layer (not an adjustment or fill layer, a folder or a mask) is active. */
   function pixelLayerForAI() {
-    doc.maskEdit = false; doc.viewMask = false; const l = doc.active; if (l.type !== 'adjust') return null;
-    const below = doc.layers.slice(0, doc.layers.indexOf(l)).reverse().find((x) => x.type !== 'adjust' && x.visible && !x.locked);
-    if (!below) return { error: 'The active layer is an adjustment layer and there is no picture layer below it to edit.', fix: 'Use add_adjustment_layer instead, or ask the user to select a picture layer.' };
+    doc.maskEdit = false; doc.viewMask = false; const l = doc.active; if (hasPixels(l) && l.type !== 'fill') return null;
+    const below = doc.layers.slice(0, doc.layers.indexOf(l)).reverse().find((x) => hasPixels(x) && x.type !== 'fill' && doc.shownDeep(x) && !x.locked);
+    const what = isGroup(l) ? 'a folder' : l.type === 'fill' ? 'a fill layer' : 'an adjustment layer';
+    if (!below) return { error: `The active layer is ${what} and there is no picture layer below it to edit.`, fix: 'Use add_adjustment_layer instead, or ask the user to select a picture layer.' };
     doc.activeId = below.id; renderPanel(false); return null;
   }
   function redoAction() { const t = tools[tool]; t?.cancel?.(); doc?.history.redo(); renderPanel(); t?.enter?.(); }
@@ -1091,15 +1318,31 @@ export default async function create(ctx) {
       { app: 'floorplan', label: 'Trace this picture as a floor plan', run: async () => shell.send('floorplan', { kind: 'image', blob: await doc.toBlob(), name: doc.name }) },
     ] : [],
     menus: () => [
-      { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Add image as layer…', icon: 'image-plus', onClick: () => withDoc(addImageLayer) }, { label: 'Add image from media library', icon: 'images', disabled: !doc, submenu: () => { const list = project.assets.list('image').slice(-20).reverse(); return list.length ? list.map((a) => ({ label: a.name, icon: 'image', onClick: () => placeAsset(a.id) })) : [{ label: 'No images in the media library yet', disabled: true }]; } }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, { label: 'Export as Photoshop (.psd)', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('psd')) }, { label: 'Export as TIFF', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('image/tiff')) }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
+      { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Add image as layer…', icon: 'image-plus', onClick: () => withDoc(addImageLayer) }, { label: 'Add image from media library', icon: 'images', disabled: !doc, submenu: () => { const list = project.assets.list('image').slice(-20).reverse(); return list.length ? list.map((a) => ({ label: a.name, icon: 'image', onClick: () => placeAsset(a.id) })) : [{ label: 'No images in the media library yet', disabled: true }]; } }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, { label: 'Export as PSD (keeps layers)', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('psd')) }, { label: 'Export as TIFF', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('image/tiff')) }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
       { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: undoAction }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: redoAction }, '-', { label: 'Transform (resize, rotate)', icon: 'scaling', shortcut: 'Ctrl+T', onClick: () => withDoc(() => setTool('transform')) }, { label: 'Warp', icon: 'spline', onClick: () => withDoc(() => setTool('warp')) }, { label: 'Liquify', icon: 'waves', onClick: () => withDoc(() => setTool('liquify')) }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: clearSelectionArea }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) }] },
       { label: 'Image', items: [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjKind = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-',
         { label: 'Adjustments', icon: 'sliders-horizontal', disabled: !doc, submenu: () => ADJ_KINDS.map((k) => ({ label: k.name, icon: k.icon, onClick: () => withDoc(() => { clearPreview(); panel = 'adjust'; adjKind = k.id; renderPanel(); }) })) }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
-      { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) }, { label: 'Duplicate layer', icon: 'copy', onClick: () => withDoc(() => doc.duplicateLayer(doc.active.id)) }, { label: 'Layer from selection', shortcut: 'Ctrl+J', onClick: layerFromSelection }, { label: 'Merge down', icon: 'merge', onClick: () => withDoc(() => mergeDown(doc.active)) }, { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }, '-',
-        { label: 'New adjustment layer', icon: 'contrast', disabled: !doc, submenu: () => adjMenu() },
+      { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) },
+        { label: 'New folder', icon: 'folder-plus', onClick: () => withDoc(() => doc.addLayer({ type: 'group' })) },
+        { label: 'New fill layer', icon: 'paint-bucket', disabled: !doc, submenu: () => fillMenu() },
+        { label: 'New adjustment layer', icon: 'contrast', disabled: !doc, submenu: () => adjMenu() }, '-',
+        { label: 'Duplicate layer', icon: 'copy', onClick: () => withDoc(() => doc.duplicateLayer(doc.active.id)) },
+        { label: 'Layer via copy', shortcut: 'Ctrl+J', hint: 'The selected pixels on a new layer', onClick: layerFromSelection },
+        { label: 'Layer via cut', shortcut: 'Ctrl+Shift+J', hint: 'Move the selected pixels to a new layer', onClick: layerViaCut },
+        { label: 'Delete layer', icon: 'trash-2', onClick: () => withDoc(deleteChosen) }, '-',
+        { label: 'Group layers', icon: 'folder-plus', shortcut: 'Ctrl+G', onClick: groupChosen },
+        { label: 'Ungroup layers', icon: 'ungroup', shortcut: 'Ctrl+Shift+G', onClick: ungroupActive },
+        { label: doc?.active?.clip ? 'Release clipping mask' : 'Create clipping mask', icon: 'corner-down-right', shortcut: 'Ctrl+Alt+G', onClick: () => toggleClip() },
+        { label: 'Arrange', icon: 'layers', disabled: !doc, submenu: () => [{ label: 'Bring to front', shortcut: 'Ctrl+Shift+]', onClick: () => arrange('front') }, { label: 'Bring forward', shortcut: 'Ctrl+]', onClick: () => arrange('up') }, { label: 'Send backward', shortcut: 'Ctrl+[', onClick: () => arrange('down') }, { label: 'Send to back', shortcut: 'Ctrl+Shift+[', onClick: () => arrange('back') }] },
+        { label: 'Align and spread', icon: 'align-center-vertical', disabled: !doc, submenu: () => alignMenu() }, '-',
+        { label: 'Layer style…', icon: 'sparkles', disabled: !doc || doc.active?.type === 'adjust', onClick: () => openLayerStyle() },
+        { label: 'Rasterize layer', icon: 'image', disabled: !(doc?.active?.type === 'text' || doc?.active?.type === 'fill'), onClick: () => withDoc(() => doc.rasterize(doc.active)) },
         { label: doc?.selection ? 'Add mask from selection' : 'Add layer mask', icon: 'square-dashed', disabled: !doc || !!doc.active?.mask, onClick: () => withDoc(() => doc.addMask(doc.active, doc.selection ? 'selection' : 'reveal')) },
         { label: 'Layer mask', disabled: !doc?.active?.mask, submenu: () => layerMenu(doc.active).filter((it) => it !== '-' && /mask/i.test(it.label)) }, '-',
-        { label: 'Delete layer', icon: 'trash-2', onClick: () => withDoc(() => doc.removeLayer(doc.active.id)) }] },
+        { label: 'Merge down', icon: 'merge', shortcut: 'Ctrl+E', onClick: () => withDoc(() => mergeDown(doc.active)) },
+        { label: 'Merge visible', hint: 'All visible layers become one', onClick: () => withDoc(() => doc.mergeVisible()) },
+        { label: 'Stamp visible', shortcut: 'Ctrl+Alt+Shift+E', hint: 'A new layer of everything you see; the layers stay', onClick: () => withDoc(() => doc.stampVisible()) },
+        { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }] },
       { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }] },
       { label: 'Filter', items: FILTERS.map((f) => ({ label: f.name, onClick: () => { panel = 'filters'; renderPanel(); setTimeout(() => panelBody.querySelector(`[data-id="${f.id}"]`)?.click(), 0); } })) },
     ],
@@ -1110,6 +1353,19 @@ export default async function create(ctx) {
       { id: 'photo.deselect', title: 'Deselect', shortcut: 'Ctrl+D', run: () => withDoc(() => doc.setSelection(null, 'Deselect')) },
       { id: 'photo.layerFromSel', title: 'New layer from selection', shortcut: 'Ctrl+J', run: layerFromSelection },
       { id: 'photo.newLayer', title: 'New layer', shortcut: 'Ctrl+Shift+N', run: () => withDoc(() => doc.addLayer({})) },
+      { id: 'photo.layerViaCut', title: 'Layer via cut', shortcut: 'Ctrl+Shift+J', run: layerViaCut },
+      { id: 'photo.group', title: 'Group layers into a folder', icon: 'folder-plus', shortcut: 'Ctrl+G', keywords: ['folder', 'group'], run: groupChosen },
+      { id: 'photo.ungroup', title: 'Ungroup layers', icon: 'ungroup', shortcut: 'Ctrl+Shift+G', run: ungroupActive },
+      { id: 'photo.clip', title: 'Create or release clipping mask', icon: 'corner-down-right', shortcut: 'Ctrl+Alt+G', keywords: ['clip', 'clipping'], run: () => toggleClip() },
+      { id: 'photo.merge', title: 'Merge down', icon: 'merge', shortcut: 'Ctrl+E', run: () => withDoc(() => mergeDown(doc.active)) },
+      { id: 'photo.stamp', title: 'Stamp visible (new merged layer)', shortcut: 'Ctrl+Alt+Shift+E', run: () => withDoc(() => doc.stampVisible()) },
+      { id: 'photo.mergeVisible', title: 'Merge visible layers', run: () => withDoc(() => doc.mergeVisible()) },
+      { id: 'photo.forward', title: 'Bring layer forward', shortcut: 'Ctrl+]', run: () => arrange('up') },
+      { id: 'photo.backward', title: 'Send layer backward', shortcut: 'Ctrl+[', run: () => arrange('down') },
+      { id: 'photo.front', title: 'Bring layer to front', shortcut: ['Ctrl+Shift+]', 'Ctrl+Shift+}'], run: () => arrange('front') },
+      { id: 'photo.back', title: 'Send layer to back', shortcut: ['Ctrl+Shift+[', 'Ctrl+Shift+{'], run: () => arrange('back') },
+      { id: 'photo.style', title: 'Layer style (shadow, stroke, glow…)', icon: 'sparkles', keywords: ['drop shadow', 'stroke', 'outline', 'glow', 'bevel', 'emboss', 'effects', 'fx'], run: () => openLayerStyle() },
+      { id: 'photo.fillLayer', title: 'New fill layer (color, gradient, pattern)', icon: 'paint-bucket', run: () => withDoc(() => newFillLayer('solid')) },
       { id: 'photo.fit', title: 'Fit image to screen', shortcut: 'Ctrl+0', run: () => view.fit() },
       { id: 'photo.zoom100', title: 'Actual size', shortcut: 'Ctrl+Alt+0', run: () => view.setZoom(1) },
       { id: 'photo.removeBg', title: 'Remove background', icon: 'eraser', keywords: ['cutout', 'transparent', 'background'], run: removeBackground },
@@ -1125,7 +1381,7 @@ export default async function create(ctx) {
     aiPlaceholder: 'Ask for an edit, e.g. “make it cinematic” or “remove the background”…',
     aiSuggestions: ['Make this photo look cinematic', 'Remove the background', 'Brighten the shadows and add a little warmth', 'What would improve this photo?'],
     aiGuide: 'You can edit the open image with tools. Prefer adjustments (they are reversible with undo). Describe what you changed in one sentence.',
-    getContext: () => doc ? `Image "${doc.name}", ${doc.w}x${doc.h}px, layers (bottom to top): ${doc.layers.map((l) => l.name + (l.type === 'adjust' ? ' [adjustment layer]' : '') + (l.mask ? ' [masked]' : '') + (l.visible ? '' : ' [hidden]')).join(', ')}. Active layer: ${doc.active.name}. Selection: ${doc.selection ? 'yes' : 'none'}. Pending adjustments: ${isNeutral(adjust) ? 'none' : JSON.stringify(Object.fromEntries(Object.entries(adjust).filter(([k, v]) => v && !k.endsWith('Tint'))))}.` : 'No image open.',
+    getContext: () => doc ? `Image "${doc.name}", ${doc.w}x${doc.h}px. Layers (top first; indented layers are inside the folder above them):\n${describeLayers()}\nActive layer: ${doc.active.name}${doc.picked.size ? ` (${doc.pickedLayers().length} layers chosen)` : ''}. Selection: ${doc.selection ? 'yes' : 'none'}. Pending adjustments: ${isNeutral(adjust) ? 'none' : JSON.stringify(Object.fromEntries(Object.entries(adjust).filter(([k, v]) => v && !k.endsWith('Tint'))))}.` : 'No image open.',
     aiTools: () => doc ? [
       tool_('apply_adjustments', 'Adjust the photo', 'Change the light and color of the active layer (undoable). Values are changes to the image as it is now, not totals: to go a bit further, call again with a small value such as {"exposure": 0.2}. Include only the settings to change, as numbers. Examples: brighter {"exposure": 0.5}; much brighter {"exposure": 1}; slightly darker {"exposure": -0.2}; warmer {"temperature": 25}; cooler {"temperature": -25}; more contrast {"contrast": 20}; softer contrast {"contrast": -15}; more colorful {"vibrance": 25}; muted colors {"vibrance": -30}; brighten dark areas {"shadows": 30}; tone down a bright sky {"highlights": -30}; crisper {"clarity": 20}; dreamy {"clarity": -25}; dark edges {"vignette": 25}. Several at once: {"temperature": 20, "contrast": 15}.', Object.fromEntries(ADJ.map((a) => [a.id, { type: 'number', minimum: a.min, maximum: a.max }])), async (args) => { args = realChanges(args); if (!Object.keys(args).length) return { error: 'No settings given', fix: 'Include at least one setting, like {"exposure": 0.5}.' }; const err = pixelLayerForAI(); if (err) return err; await applyAdjustFull({ ...defaultAdjust(), ...args }, 'AI adjustments'); return { ok: true, changed: args }; }, { summarize: (a) => Object.entries(realChanges(a)).map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`).join(', ') }),
       tool_('apply_look', 'Apply a look', 'Apply a preset look (black and white = bw). Options: ' + PRESETS.filter((p) => !p.auto).map((p) => p.id).join(', '), { look: { type: 'string', enum: PRESETS.filter((p) => !p.auto).map((p) => p.id) } }, async ({ look }) => { const p = PRESETS.find((x) => !x.auto && (x.id === look || x.name.toLowerCase() === String(look).toLowerCase())); if (!p) return { error: `Unknown look "${look}"`, fix: 'Use one of: ' + PRESETS.filter((x) => !x.auto).map((x) => x.id).join(', ') + '.' }; const err = pixelLayerForAI(); if (err) return err; await applyAdjustFull(presetParams(p), 'Look: ' + p.name); return { ok: true }; }, { required: ['look'], summarize: (a) => a.look }),
