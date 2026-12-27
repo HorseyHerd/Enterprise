@@ -5,6 +5,8 @@
 //  2. blend modes: the ones the canvas lacks (linear burn, vivid light, hard mix, subtract, divide…) on the GPU
 //     and on the CPU, against the formulas,
 //  3. layer styles (shadow, stroke, glow, overlays, bevel) and fill layers,
+//  3b. the newer adjustment kinds (hue & saturation, color balance, selective color, channel mixer, photo filter,
+//     color lookup with built-in looks and .cube files): GPU and CPU give the same pixels, and known answers,
 //  4. the app: Layers panel rows, folders, drag and drop, the style dialog, new tools, filters and menus.
 // Run: npm run test:photo
 import path from 'node:path';
@@ -234,6 +236,70 @@ ok(st.presets[0] === st.presets[1], 'every ready-made style draws', st.presets);
 ok(st.follow[2] >= 250 && st.follow[0] <= 40, 'styles follow the pixels after painting', st.follow);
 ok(st.textStroke > 30, 'a stroke on a text layer outlines the letters', st.textStroke);
 ok(st.solid[0] === 255 && st.solid[1] === 0 && st.solid[2] === 255 && st.gradFill[0] < 10 && st.gradFill[1] > 245 && st.pattern[0] !== st.pattern[1], 'fill layers: solid color, gradient and pattern', [st.solid, st.gradFill, st.pattern]);
+
+/* ---------- 3b. More adjustment kinds ---------- */
+const adj = await E(async () => {
+  const C = await import('/src/vision/colorops.js');
+  const L = await import('/src/vision/lut.js');
+  const { PhotoDoc } = await import('/src/apps/photo/doc.js');
+  const out = { gpu: C.gpuAvailable() };
+  // A test picture: hues across, light to dark down, plus a gray ramp.
+  const W = 48, H = 24; const src = document.createElement('canvas'); src.width = W; src.height = H; const sx = src.getContext('2d');
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { sx.fillStyle = y >= 20 ? `rgb(${x * 5},${x * 5},${x * 5})` : `hsl(${x * 7.5} ${30 + y * 3}% ${12 + y * 4}%)`; sx.fillRect(x, y, 1, 1); }
+  const img = sx.getImageData(0, 0, W, H);
+  const read = (c, w, h) => { const t = document.createElement('canvas'); t.width = w; t.height = h; const x = t.getContext('2d'); x.drawImage(c, 0, 0); return x.getImageData(0, 0, w, h).data; };
+  const run = (kind, params) => { const a = { kind, params: { ...C.defaultParams(kind), ...params } }; const gd = read(C.renderAdjustment(src, a), W, H); const cd = C.applyOpsCPU(img, a).data; let worst = 0; for (let i = 0; i < gd.length; i += 4) for (let k = 0; k < 3; k++) worst = Math.max(worst, Math.abs(gd[i + k] - cd[i + k])); return { worst, gpu: gd, cpu: cd }; };
+  const one = (kind, params, rgb) => { const c = document.createElement('canvas'); c.width = c.height = 1; const x = c.getContext('2d'); x.fillStyle = `rgb(${rgb})`; x.fillRect(0, 0, 1, 1); return [...read(C.renderAdjustment(c, { kind, params: { ...C.defaultParams(kind), ...params } }), 1, 1)].slice(0, 3); };
+  const custom = L.lutFromFn((r, g, b) => [r, g, b], 17); const fileParams = { look: 'file', name: 'identity', size: 17, data: L.encodeLUT(custom), amount: 100 };
+  const cases = {
+    huesat: { hue: 40, sat: 30, light: -10 }, huesatColorize: { colorize: true, cHue: 200, cSat: 50, light: 10 },
+    colorbalance: { shadows: [20, -10, 30], midtones: [40, 10, -20], highlights: [-15, 25, 10], preserve: true }, colorbalanceFree: { midtones: [60, 0, -40], preserve: false },
+    photofilter: { color: '#f2a03d', density: 60, preserve: true }, channelmixer: { r: [80, 30, -10, 5], g: [10, 90, 0, 0], b: [0, 20, 80, -5] }, channelmixerMono: { mono: true, gray: [-60, 200, -40, 0] },
+    selectivecolor: { relative: true, v: [[30, -40, 20, 10], [0, 0, -50, 0], [60, 0, 0, 20], [0, 0, 0, 0], [-20, 30, 0, 0], [0, 0, 0, 0], [10, 0, 0, 0], [0, 10, -10, 5], [0, 0, 0, -30]] },
+    selectivecolorAbs: { relative: false, v: [[50, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 20], [0, 0, 0, 0]] },
+    lookup: { look: 'teal-orange', amount: 80 }, lookupFile: fileParams,
+  };
+  out.worst = {}; for (const [name, prm] of Object.entries(cases)) out.worst[name] = run(name.replace(/Colorize|Free|Mono|Abs|File/, ''), prm).worst;
+  // Every built-in look draws, and GPU = CPU for each.
+  out.looks = L.LOOKS.map((lk) => run('lookup', { look: lk.id }).worst);
+  // Known answers.
+  out.swap = one('channelmixer', C.MIXER_PRESETS[0], '255,0,0');
+  out.hue120 = one('huesat', { hue: 120 }, '255,0,0'); out.gray = one('huesat', { sat: -100 }, '255,0,0');
+  out.colorize = one('huesat', { colorize: true, cHue: 0, cSat: 100 }, '128,128,128');
+  out.filterFull = one('photofilter', { color: '#ff0000', density: 100, preserve: false }, '255,255,255');
+  const lumB = (c) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+  const pf = one('photofilter', { color: '#3d8bff', density: 70, preserve: true }, '200,120,60'); out.filterKeeps = [lumB(pf), lumB([200, 120, 60]), pf];
+  const cb = one('colorbalance', { midtones: [100, 0, 0], preserve: true }, '128,128,128'); out.balance = [cb, lumB(cb)];
+  const sv = (i, row) => C.SEL_COLORS.map((_, k) => (k === i ? row : [0, 0, 0, 0]));
+  out.selAbs = [one('selectivecolor', { relative: false, v: sv(0, [100, 0, 0, 0]) }, '255,0,0'), one('selectivecolor', { relative: false, v: sv(0, [100, 0, 0, 0]) }, '0,0,255')];
+  out.selRel = one('selectivecolor', { relative: true, v: sv(0, [0, -100, 0, 0]) }, '255,51,51');
+  out.lutSame = run('lookup', fileParams); { let w = 0; for (let i = 0; i < img.data.length; i += 4) for (let k = 0; k < 3; k++) w = Math.max(w, Math.abs(out.lutSame.gpu[i + k] - img.data[i + k])); out.lutSame = w; }
+  out.mono = one('lookup', { look: 'matte-bw' }, '200,80,40');
+  out.identity = [C.isIdentity({ kind: 'photofilter', params: { density: 0 } }), C.isIdentity({ kind: 'lookup', params: { look: 'film', amount: 0 } }), C.isIdentity({ kind: 'colorbalance', params: C.defaultParams('colorbalance') }), C.isIdentity({ kind: 'selectivecolor', params: C.defaultParams('selectivecolor') }), C.isIdentity({ kind: 'channelmixer', params: C.defaultParams('channelmixer') }), !C.isIdentity({ kind: 'channelmixer', params: { ...C.defaultParams('channelmixer'), mono: true } })];
+  // .cube files: read, shrink big ones to 33 points, store and read back.
+  const cubeText = ['TITLE "Test"', 'LUT_3D_SIZE 2', '0 0 0', '1 0 0', '0 1 0', '1 1 0', '0 0 1', '1 0 1', '0 1 1', '1 1 1'].join('\n');
+  const cube = L.parseCube(cubeText); const big = L.resampleLUT(cube, 33); const back = L.decodeLUT(L.encodeLUT(big), 33);
+  out.cube = [cube.size, cube.title, big.size, L.sampleLUT(back, 0.25, 0.5, 0.75).map((v) => Math.round(v * 100))];
+  try { L.parseCube('LUT_1D_SIZE 4'); out.cube1d = false; } catch (e) { out.cube1d = /1D/.test(e.message); }
+  // As layers in a document: each kind renders and saves.
+  const d = PhotoDoc.blank(16, 16, '#c86432'); const before = (() => { d.render(); return [...d.composite.getContext('2d').getImageData(4, 4, 1, 1).data]; })();
+  out.layers = {};
+  for (const k of ['huesat', 'photofilter', 'channelmixer', 'lookup']) { const l = d.addAdjustment(k, k === 'huesat' ? { ...C.defaultParams(k), hue: 90 } : k === 'channelmixer' ? { ...C.defaultParams(k), ...C.MIXER_PRESETS[0] } : undefined); d.render(); out.layers[k] = [...d.composite.getContext('2d').getImageData(4, 4, 1, 1).data].join() !== before.join(); d.removeLayers ? d.removeLayers([l.id]) : d.removeLayer(l.id); }
+  return out;
+});
+const worstAll = Math.max(...Object.values(adj.worst), ...adj.looks);
+ok(worstAll <= 3, `new adjustment kinds: GPU and CPU give the same pixels (worst difference ${worstAll}${adj.gpu ? '' : ', no GPU here'})`, adj.worst);
+ok(adj.looks.length >= 10, `${adj.looks.length} built-in film looks draw`, adj.looks);
+ok(adj.swap[0] <= 2 && adj.swap[2] >= 253, 'channel mixer: swap red and blue turns red into blue', adj.swap);
+ok(adj.hue120[1] >= 253 && adj.hue120[0] <= 2 && adj.gray.every((v) => Math.abs(v - 128) <= 2) && adj.colorize[0] >= 253 && adj.colorize[1] <= 2, 'hue & saturation: hue +120 makes red green, saturation −100 makes gray, colorize tints', [adj.hue120, adj.gray, adj.colorize]);
+ok(adj.filterFull[0] >= 253 && adj.filterFull[1] <= 2 && Math.abs(adj.filterKeeps[0] - adj.filterKeeps[1]) <= 3, 'photo filter: full density colors white, Keep brightness keeps the brightness', [adj.filterFull, adj.filterKeeps]);
+ok(adj.balance[0][0] > adj.balance[0][1] + 40 && Math.abs(adj.balance[1] - 128) <= 3, 'color balance: red midtones turn gray reddish at the same brightness', adj.balance);
+ok(adj.selAbs[0].every((v) => v <= 2) && adj.selAbs[1][2] >= 253 && adj.selAbs[1][0] <= 2, 'selective color (absolute): cyan in the reds darkens red and leaves blue alone', adj.selAbs);
+ok(adj.selRel[0] >= 253 && adj.selRel[1] > 190 && adj.selRel[2] <= 55, 'selective color (relative): less magenta in the reds turns red toward orange', adj.selRel);
+ok(adj.lutSame <= 2 && adj.mono[0] === adj.mono[1] && adj.mono[1] === adj.mono[2], 'color lookup: an identity LUT file changes nothing, the black & white look is gray', [adj.lutSame, adj.mono]);
+ok(adj.identity.every(Boolean), 'settings that change nothing are skipped (and monochrome is not)', adj.identity);
+ok(adj.cube[0] === 2 && adj.cube[1] === 'Test' && adj.cube[2] === 33 && adj.cube[3].join() === '25,50,75' && adj.cube1d, '.cube files: read, resized to 33 points, stored and read back; 1D LUTs are refused clearly', adj.cube);
+ok(Object.values(adj.layers).every(Boolean), 'the new kinds work as adjustment layers in a document', adj.layers);
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));
 await browser.close(); await srv.close?.();

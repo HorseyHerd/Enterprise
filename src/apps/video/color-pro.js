@@ -6,6 +6,7 @@ import { slider, section, button, toast, iconBtn } from '../../core/ui.js';
 import { HSL_GLSL, MIXER_GLSL, curvesTableF, defaultParams } from '../../vision/colorops.js';
 import { adjEditor, ADJ_CSS } from '../photo/adjust-ui.js';
 import { injectCSS } from '../../core/dom.js';
+import { parseCube } from '../../vision/lut.js';
 
 export const WHEELS = [
   { id: 'lift', name: 'Lift', tip: 'Shadows' }, { id: 'gamma', name: 'Gamma', tip: 'Midtones' },
@@ -53,26 +54,8 @@ vec3 proGrade(vec3 col) {
 }`;
 
 /* ---------- .cube LUT files ---------- */
-/** Parse an Adobe / Resolve .cube 3D LUT into { size, data: Uint8Array (RGBA, red fastest), title }. */
-export function parseCube(text) {
-  let size = 0, title = '', min = [0, 0, 0], max = [1, 1, 1]; const vals = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim(); if (!line || line[0] === '#') continue;
-    const up = line.toUpperCase();
-    if (up.startsWith('TITLE')) { title = line.replace(/^TITLE\s*/i, '').replace(/^"|"$/g, ''); continue; }
-    if (up.startsWith('LUT_3D_SIZE')) { size = parseInt(line.split(/\s+/)[1], 10); continue; }
-    if (up.startsWith('LUT_1D_SIZE')) throw new Error('This is a 1D LUT. Enterprise reads 3D LUTs (.cube with LUT_3D_SIZE).');
-    if (up.startsWith('DOMAIN_MIN')) { min = line.split(/\s+/).slice(1, 4).map(Number); continue; }
-    if (up.startsWith('DOMAIN_MAX')) { max = line.split(/\s+/).slice(1, 4).map(Number); continue; }
-    if (/^[A-Z_]/.test(up)) continue; // other keywords
-    const p = line.split(/\s+/).map(Number); if (p.length >= 3 && p.every((v) => isFinite(v))) vals.push(p[0], p[1], p[2]);
-  }
-  if (!(size >= 2 && size <= 129)) throw new Error('No LUT_3D_SIZE in this file.');
-  if (vals.length < size * size * size * 3) throw new Error(`The file has ${vals.length / 3} colors; a ${size}³ LUT needs ${size ** 3}.`);
-  const n = size ** 3; const data = new Uint8Array(n * 4), fdata = new Float32Array(n * 4);
-  for (let i = 0; i < n; i++) { for (let c = 0; c < 3; c++) { const v = clamp((vals[i * 3 + c] - min[c]) / ((max[c] - min[c]) || 1), 0, 1); fdata[i * 4 + c] = v; data[i * 4 + c] = Math.round(v * 255); } data[i * 4 + 3] = 255; fdata[i * 4 + 3] = 1; }
-  return { size, data, fdata, title };
-}
+// The reader lives in vision/lut.js, shared with Enterprise Photo's Color lookup layers.
+export { parseCube };
 
 /* ---------- GPU state (textures cached per curve and per LUT file) ---------- */
 export class ProGPU {

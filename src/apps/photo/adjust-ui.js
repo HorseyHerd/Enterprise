@@ -1,10 +1,13 @@
-// Editors for Enterprise Photo's adjustments: Light & color, Curves, Levels, Color mixer, Black & white,
-// Gradient map, Posterize, Threshold, plus the histogram. Used for adjustment layers (live) and for the
-// Adjust tab (preview, then apply or add as a layer).
-// adjEditor(kind, params, { hist, onInput(params), onCommit(params, label), auto() }) -> element
-import { h, clear, clamp, rafThrottle } from '../../core/dom.js';
-import { slider, segmented, select, toggle, colorInput, button, section, dropdown, num } from '../../core/ui.js';
-import { HSL_BANDS, BW_COLORS, BW_PRESETS, GRADIENT_MAPS, CURVE_PRESETS, curveLUT, levelsLUT, defaultParams, autoLevels, kindName } from '../../vision/colorops.js';
+// Editors for Enterprise Photo's adjustments: Light & color, Curves, Levels, Hue & saturation, Color mixer,
+// Color balance, Selective color, Channel mixer, Photo filter, Color lookup, Black & white, Gradient map,
+// Posterize, Threshold, plus the histogram. Used for adjustment layers (live) and for the Adjust tab
+// (preview, then apply or add as a layer).
+// adjEditor(kind, params, { hist, src, onInput(params), onCommit(params, label), auto() }) -> element
+// (src: a canvas of the picture, used for the small previews of Color lookup looks)
+import { h, clear, clamp, rafThrottle, pickFiles } from '../../core/dom.js';
+import { slider, segmented, select, toggle, colorInput, button, section, dropdown, num, toast } from '../../core/ui.js';
+import { HSL_BANDS, BW_COLORS, BW_PRESETS, GRADIENT_MAPS, CURVE_PRESETS, curveLUT, levelsLUT, defaultParams, autoLevels, kindName, HUESAT_PRESETS, PHOTO_FILTERS, SEL_COLORS, MIXER_PRESETS } from '../../vision/colorops.js';
+import { LOOKS, lookLUT, parseCube, resampleLUT, encodeLUT, sampleLUT } from '../../vision/lut.js';
 import { ADJ, defaultAdjust } from '../../vision/adjust.js';
 
 const copy = (o) => JSON.parse(JSON.stringify(o));
@@ -190,6 +193,139 @@ function adjustEditor(params, o) {
   render(); return body;
 }
 
+/* ---------- Hue & saturation ---------- */
+function huesatEditor(params, o) {
+  const p = { ...defaultParams('huesat'), ...copy(params) }; const body = h('div.stack');
+  const emit = (label) => { o.onInput?.(copy(p)); if (label) o.onCommit?.(copy(p), label); };
+  const render = () => {
+    const sl = (label, key, min, max, unit, reset, cls = '') => slider({ label, min, max, value: p[key] ?? reset, unit, reset, cls, onInput: (v) => { p[key] = v; emit(); }, onChange: () => emit('Hue & saturation') }).el;
+    clear(body).append(
+      select({ options: [{ value: '', label: 'Presets…' }, ...HUESAT_PRESETS.map((x) => ({ value: x.id, label: x.name }))], value: '', onChange: (v) => { const pr = HUESAT_PRESETS.find((x) => x.id === v); if (!pr) return; Object.assign(p, defaultParams('huesat'), pr); delete p.id; delete p.name; render(); emit('Hue & saturation: ' + pr.name); } }),
+      toggle({ label: 'Colorize (tint the whole picture one color)', value: !!p.colorize, onChange: (v) => { p.colorize = v; render(); emit(v ? 'Colorize' : 'Colorize off'); } }),
+      ...(p.colorize ? [sl('Hue', 'cHue', 0, 360, '°', 35, 'adj-hue-track'), sl('Saturation', 'cSat', 0, 100, '%', 25), sl('Lightness', 'light', -100, 100, '', 0)]
+        : [sl('Hue', 'hue', -180, 180, '°', 0, 'adj-hue-track'), sl('Saturation', 'sat', -100, 100, '', 0), sl('Lightness', 'light', -100, 100, '', 0)]),
+      h('div.small.muted', p.colorize ? 'Every color becomes shades of the chosen hue; light and dark stay as they are.' : 'Hue turns every color around the color wheel. Saturation −100 makes the picture gray, +100 doubles the color.'));
+  };
+  render(); return body;
+}
+
+/* ---------- Color balance ---------- */
+const CB_ROWS = [['Cyan', '#2fd0e0', 'Red', '#ff4a3d'], ['Magenta', '#e040e0', 'Green', '#3fcf5a'], ['Yellow', '#f5d63a', 'Blue', '#3d6dff']];
+function colorBalanceEditor(params, o) {
+  const p = { ...defaultParams('colorbalance'), ...copy(params) }; let tone = 'midtones'; const body = h('div.stack');
+  const emit = (label) => { o.onInput?.(copy(p)); if (label) o.onCommit?.(copy(p), label); };
+  const render = () => {
+    const rows = CB_ROWS.map(([a, ca, b, cb], i) => {
+      const s = slider({ label: '', min: -100, max: 100, value: p[tone][i] || 0, reset: 0, onInput: (v) => { p[tone] = [...p[tone]]; p[tone][i] = v; emit(); }, onChange: () => emit('Color balance') });
+      s.el.style.setProperty('--adj-track', `linear-gradient(90deg, ${ca}, #8a8f99, ${cb})`);
+      return h('div.adj-cb-row', h('span.adj-cb-end', h('span.adj-dot', { style: { background: ca } }), a), s.el, h('span.adj-cb-end.right', b, h('span.adj-dot', { style: { background: cb } })));
+    });
+    clear(body).append(
+      segmented({ options: [{ value: 'shadows', label: 'Shadows' }, { value: 'midtones', label: 'Midtones' }, { value: 'highlights', label: 'Highlights' }], value: tone, onChange: (v) => { tone = v; render(); } }),
+      ...rows,
+      toggle({ label: 'Keep brightness', value: p.preserve !== false, onChange: (v) => { p.preserve = v; emit(v ? 'Keep brightness' : 'Let brightness change'); } }),
+      h('div.small.muted', 'Push the dark, middle or bright tones toward a color, for example warm highlights with cool shadows.'));
+  };
+  render(); return body;
+}
+
+/* ---------- Photo filter ---------- */
+function photoFilterEditor(params, o) {
+  const p = { ...defaultParams('photofilter'), ...copy(params) }; const body = h('div.stack');
+  const emit = (label) => { o.onInput?.(copy(p)); if (label) o.onCommit?.(copy(p), label); };
+  const render = () => {
+    clear(body).append(
+      h('div.adj-swatches', PHOTO_FILTERS.map((f) => h('button', { type: 'button', class: 'adj-swatch' + (f.color.toLowerCase() === String(p.color).toLowerCase() ? ' on' : ''), title: f.name, 'aria-label': f.name, style: { background: f.color }, onclick: () => { p.color = f.color; render(); emit('Photo filter: ' + f.name); } }))),
+      h('div.row', h('span.small.muted', 'Color'), colorInput({ value: p.color, onInput: (v) => { p.color = v; emit(); }, onChange: () => emit('Photo filter color') })),
+      slider({ label: 'Density', min: 0, max: 100, value: p.density ?? 25, unit: '%', reset: 25, onInput: (v) => { p.density = v; emit(); }, onChange: () => emit('Photo filter density') }).el,
+      toggle({ label: 'Keep brightness', value: p.preserve !== false, onChange: (v) => { p.preserve = v; emit('Photo filter brightness'); } }),
+      h('div.small.muted', 'Like colored glass in front of the lens. Warm filters suit sunsets and skin; cool ones make a scene feel colder or calmer.'));
+  };
+  render(); return body;
+}
+
+/* ---------- Channel mixer ---------- */
+const MIX_IDENT = { r: [100, 0, 0, 0], g: [0, 100, 0, 0], b: [0, 0, 100, 0] };
+function channelMixerEditor(params, o) {
+  const p = { ...defaultParams('channelmixer'), ...copy(params) }; let out = 'r'; const body = h('div.stack');
+  const emit = (label) => { o.onInput?.(copy(p)); if (label) o.onCommit?.(copy(p), label); };
+  const total = h('div.small');
+  const showTotal = () => { const row = p.mono ? p.gray : p[out]; const t = row[0] + row[1] + row[2]; total.textContent = `Total: ${t}%` + (t > 100 ? ' (bright parts may lose detail)' : t < 100 ? ' (darker than the original)' : ''); total.className = 'small ' + (t > 100 ? 'adj-warn' : 'muted'); };
+  const render = () => {
+    const key = p.mono ? 'gray' : out; const row = p[key];
+    const sliders = [['Red', '#ff4a3d'], ['Green', '#3fcf5a'], ['Blue', '#3d6dff'], ['Constant', '#9aa3b2']].map(([n], i) => slider({ label: n, min: -200, max: 200, value: row[i] ?? 0, unit: '%', reset: p.mono ? [40, 40, 20, 0][i] : MIX_IDENT[out][i],
+      onInput: (v) => { p[key] = [...p[key]]; p[key][i] = v; showTotal(); emit(); }, onChange: () => emit('Channel mixer') }).el);
+    clear(body).append(
+      select({ options: [{ value: '', label: 'Presets…' }, ...MIXER_PRESETS.map((x) => ({ value: x.id, label: x.name }))], value: '', onChange: (v) => { const pr = MIXER_PRESETS.find((x) => x.id === v); if (!pr) return; Object.assign(p, defaultParams('channelmixer'), copy(pr)); delete p.id; delete p.name; render(); emit('Channel mixer: ' + pr.name); } }),
+      toggle({ label: 'Monochrome (black and white)', value: !!p.mono, onChange: (v) => { p.mono = v; render(); emit(v ? 'Monochrome' : 'Color'); } }),
+      p.mono ? h('div.small.muted', 'How much of each color goes into the gray picture.')
+        : h('div.row', h('span.small.muted', 'Output'), segmented({ options: [{ value: 'r', label: 'Red' }, { value: 'g', label: 'Green' }, { value: 'b', label: 'Blue' }], value: out, onChange: (v) => { out = v; render(); } })),
+      ...sliders, total);
+    showTotal();
+  };
+  render(); return body;
+}
+
+/* ---------- Selective color ---------- */
+function selectiveColorEditor(params, o) {
+  const p = { ...defaultParams('selectivecolor'), ...copy(params) }; p.v = SEL_COLORS.map((_, i) => [0, 1, 2, 3].map((k) => +(p.v?.[i]?.[k]) || 0));
+  let ci = 0; const body = h('div.stack');
+  const emit = (label) => { o.onInput?.(copy(p)); if (label) o.onCommit?.(copy(p), label); };
+  const used = (i) => p.v[i].some((v) => v);
+  const render = () => {
+    const chips = h('div.adj-sc-colors', SEL_COLORS.map((c, i) => h('button', { type: 'button', class: 'adj-sc-chip' + (i === ci ? ' on' : '') + (used(i) ? ' used' : ''), title: used(i) ? c.name + ' (changed)' : c.name, onclick: () => { ci = i; render(); } }, h('span.adj-dot', { style: { background: c.color } }), c.name)));
+    clear(body).append(chips,
+      ...['Cyan', 'Magenta', 'Yellow', 'Black'].map((n, k) => slider({ label: n, min: -100, max: 100, value: p.v[ci][k], unit: '%', reset: 0, onInput: (v) => { p.v[ci][k] = v; emit(); }, onChange: () => { emit('Selective color: ' + SEL_COLORS[ci].name); chips.children[ci].classList.toggle('used', used(ci)); } }).el),
+      h('div.row', h('span.small.muted', 'Method'), segmented({ options: [{ value: 'rel', label: 'Relative' }, { value: 'abs', label: 'Absolute' }], value: p.relative !== false ? 'rel' : 'abs', onChange: (v) => { p.relative = v === 'rel'; emit('Selective color method'); } })),
+      h('div.small.muted', 'Pick a range of colors, then add or take away ink in that range only: for example less yellow in the greens, or more black in the blues. Relative changes the ink already there; Absolute adds a fixed amount.'));
+  };
+  render(); return body;
+}
+
+/* ---------- Color lookup ---------- */
+function lookupEditor(params, o) {
+  const p = { ...defaultParams('lookup'), ...copy(params) }; const body = h('div.stack');
+  const emit = (label) => { o.onInput?.(copy(p)); if (label) o.onCommit?.(copy(p), label); };
+  // A small copy of the picture for the previews, or a color chart when there is none.
+  let thumb = null;
+  try {
+    const src = o.src; const W = src ? Math.max(1, Math.round(src.width * Math.min(1, 96 / Math.max(src.width, src.height)))) : 72; const H = src ? Math.max(1, Math.round(src.height * Math.min(1, 96 / Math.max(src.width, src.height)))) : 48;
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d', { willReadFrequently: true });
+    if (src) x.drawImage(src, 0, 0, W, H);
+    else { const g = x.createLinearGradient(0, 0, W, 0); for (let i = 0; i <= 6; i++) g.addColorStop(i / 6, `hsl(${i * 60} 70% 50%)`); x.fillStyle = g; x.fillRect(0, 0, W, H); const v = x.createLinearGradient(0, 0, 0, H); v.addColorStop(0, 'rgba(255,255,255,.75)'); v.addColorStop(0.45, 'rgba(128,128,128,0)'); v.addColorStop(1, 'rgba(0,0,0,.85)'); x.fillStyle = v; x.fillRect(0, 0, W, H); }
+    thumb = x.getImageData(0, 0, W, H);
+  } catch { thumb = null; }
+  const previews = new Map();
+  const preview = (id) => {
+    if (previews.has(id)) return previews.get(id); const lut = lookLUT(id); if (!thumb || !lut) return '';
+    const img = new ImageData(thumb.width, thumb.height); const s = thumb.data, d = img.data, t = [0, 0, 0];
+    for (let i = 0; i < s.length; i += 4) { sampleLUT(lut, s[i] / 255, s[i + 1] / 255, s[i + 2] / 255, t); d[i] = t[0] * 255; d[i + 1] = t[1] * 255; d[i + 2] = t[2] * 255; d[i + 3] = 255; }
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').putImageData(img, 0, 0);
+    const url = `url(${c.toDataURL('image/jpeg', 0.82)})`; previews.set(id, url); return url;
+  };
+  const load = async () => {
+    const [f] = await pickFiles({ accept: '.cube' }); if (!f) return;
+    try {
+      const cube = parseCube(await f.text()); const lut = cube.size > 33 ? resampleLUT(cube, 33) : cube;
+      Object.assign(p, { look: 'file', name: f.name.replace(/\.cube$/i, '') || cube.title || 'LUT', size: lut.size, data: encodeLUT(lut) });
+      render(); emit('Load LUT');
+    } catch (e) { toast('Could not read that LUT: ' + e.message, { kind: 'error' }); }
+  };
+  const render = () => {
+    const grid = h('div.adj-looks', LOOKS.map((L) => {
+      const img = h('span.adj-look-img');
+      const b = h('button', { type: 'button', class: 'adj-look' + (p.look === L.id ? ' on' : ''), title: L.name, dataset: { look: L.id }, onclick: () => { p.look = L.id; delete p.data; delete p.size; delete p.name; render(); emit('Look: ' + L.name); } }, img, h('span.adj-look-name', L.name));
+      setTimeout(() => { img.style.backgroundImage = preview(L.id); }, 0); return b;
+    }));
+    clear(body).append(
+      h('div.row.wrap', button({ icon: 'upload', label: p.look === 'file' ? 'Load another .cube…' : 'Load .cube LUT…', size: 'sm', onClick: load }), p.look === 'file' ? h('span.adj-lut-name', { title: p.name }, p.name || 'LUT file') : null),
+      grid,
+      slider({ label: 'Amount', min: 0, max: 100, value: p.amount ?? 100, unit: '%', reset: 100, onInput: (v) => { p.amount = v; emit(); }, onChange: () => emit('Look amount') }).el,
+      h('div.small.muted', 'A LUT is a ready-made color look, for example from a camera maker or a colorist (.cube files). The same files work in Enterprise Video and Effects.'));
+  };
+  render(); return body;
+}
+
 /* ---------- Dispatch ---------- */
 export function adjEditor(kind, params, o = {}) {
   const p = params || defaultParams(kind);
@@ -200,6 +336,12 @@ export function adjEditor(kind, params, o = {}) {
     case 'hsl': return hslEditor(p, o);
     case 'bw': return bwEditor(p, o);
     case 'gradientmap': return gradientMapEditor(p, o);
+    case 'huesat': return huesatEditor(p, o);
+    case 'colorbalance': return colorBalanceEditor(p, o);
+    case 'photofilter': return photoFilterEditor(p, o);
+    case 'channelmixer': return channelMixerEditor(p, o);
+    case 'selectivecolor': return selectiveColorEditor(p, o);
+    case 'lookup': return lookupEditor(p, o);
     case 'posterize': { const q = copy(p); return h('div.stack', slider({ label: 'Levels per color', min: 2, max: 32, value: q.levels ?? 4, onInput: (v) => { q.levels = v; o.onInput?.({ ...q }); }, onChange: () => o.onCommit?.({ ...q }, 'Posterize') }).el); }
     case 'threshold': { const q = copy(p); return h('div.stack', o.hist ? histogramView(o.hist, { channel: 'rgb', clipping: false, height: 60 }) : null, slider({ label: 'Level', min: 1, max: 255, value: q.level ?? 128, onInput: (v) => { q.level = v; o.onInput?.({ ...q }); }, onChange: () => o.onCommit?.({ ...q }, 'Threshold') }).el, h('div.small.muted', 'Brighter than the level becomes white, darker becomes black.')); }
     case 'invert': return h('div.small.muted', 'Turns the picture into a negative. Lower the layer opacity for a softer effect.');
@@ -227,5 +369,29 @@ export const ADJ_CSS = `
 .adj-gm:hover { outline: 2px solid rgba(var(--accent-rgb), .6); }
 .adj-gm-preview { height: 14px; border-radius: 4px; }
 .adj-kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+.adj-cb-row { display: grid; grid-template-columns: 78px 1fr 62px; align-items: center; gap: 6px; }
+.adj-cb-row .slider { margin: 0; display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.adj-cb-row .slider input { flex: 1; min-width: 0; }
+.adj-cb-row .slider .slider-val { min-width: 28px; text-align: right; font-size: 11.5px; color: var(--text-2); }
+.adj-cb-row .slider input[type=range]::-webkit-slider-runnable-track, .adj-hue-track input[type=range]::-webkit-slider-runnable-track { height: 6px; background: var(--adj-track); }
+.adj-hue-track { --adj-track: linear-gradient(90deg, #f33, #ff3, #3f3, #3ff, #33f, #f3f, #f33); }
+.adj-cb-end { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); }
+.adj-cb-end.right { justify-content: flex-end; }
+.adj-swatches { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.adj-swatch { aspect-ratio: 1; border-radius: 6px; border: 1px solid var(--line-2); cursor: pointer; padding: 0; min-width: 0; }
+.adj-swatch.on, .adj-swatch:hover { outline: 2px solid rgba(var(--accent-rgb), .85); outline-offset: 1px; }
+.adj-warn { color: var(--warn, #f5b84a); }
+.adj-sc-colors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.adj-sc-chip { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 6px; border: 1px solid var(--line-2); background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer; min-width: 0; }
+.adj-sc-chip.on { background: rgba(var(--accent-rgb), .2); border-color: rgba(var(--accent-rgb), .6); color: var(--text); }
+.adj-sc-chip.used { font-weight: 650; }
+.adj-sc-chip .adj-dot { flex: none; box-shadow: 0 0 0 1px rgba(128,128,128,.55); }
+.adj-looks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.adj-look { display: flex; flex-direction: column; gap: 3px; padding: 3px; border-radius: 7px; border: 1px solid var(--line-2); background: transparent; color: var(--text-2); cursor: pointer; font-size: 11px; text-align: left; min-width: 0; }
+.adj-look:hover { border-color: rgba(var(--accent-rgb), .5); }
+.adj-look.on { border-color: rgba(var(--accent-rgb), .85); background: rgba(var(--accent-rgb), .14); color: var(--text); }
+.adj-look-img { display: block; aspect-ratio: 3 / 2; border-radius: 4px; background: #3b4252 center / cover no-repeat; }
+.adj-look-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2px 1px; }
+.adj-lut-name { font-size: 12px; color: var(--text-2); max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .adj-kinds .chip.on { background: rgba(var(--accent-rgb), .22); border-color: rgba(var(--accent-rgb), .6); color: var(--text); }
 `;

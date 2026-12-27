@@ -1,17 +1,25 @@
-// Color operations for adjustment layers (Enterprise Photo): Light & color, Curves, Levels, Color mixer,
-// Black & white, Gradient map, Invert, Posterize and Threshold.
+// Color operations for adjustment layers (Enterprise Photo): Light & color, Curves, Levels, Hue & saturation,
+// Color mixer, Color balance, Selective color, Channel mixer, Photo filter, Color lookup (3D LUTs), Black & white,
+// Gradient map, Invert, Posterize and Threshold.
 // One pass per adjustment layer: the picture below goes in, the adjusted picture comes out already blended
 // with the layer's blend mode (alpha 1); the caller applies the layer's mask and opacity ("source-atop").
 // Runs on the GPU (WebGL2) when it can, otherwise on the CPU with the same math.
 import { defaultAdjust, applyAdjust, hueRGB } from './adjust.js';
 import { hexToRgb } from '../core/dom.js';
 import { EXTRA_BLEND_GLSL, EXTRA_BLEND_INDEX, blendXPixel } from './blendmath.js';
+import { lookLUT, decodeLUT, sampleLUT } from './lut.js';
 
 export const ADJ_KINDS = [
   { id: 'adjust', name: 'Light & color', icon: 'sun-medium', desc: 'Exposure, contrast, white balance and more' },
   { id: 'curves', name: 'Curves', icon: 'spline', desc: 'Shape the tones with a curve, per channel' },
   { id: 'levels', name: 'Levels', icon: 'chart-column', desc: 'Set the black, middle and white points' },
+  { id: 'huesat', name: 'Hue & saturation', icon: 'droplet', desc: 'Shift every color, make colors stronger or weaker, or tint the picture one color' },
   { id: 'hsl', name: 'Color mixer', icon: 'palette', desc: 'Change the hue, saturation and lightness of each color' },
+  { id: 'colorbalance', name: 'Color balance', icon: 'scale', desc: 'Push the shadows, midtones or highlights toward a color' },
+  { id: 'selectivecolor', name: 'Selective color', icon: 'pipette', desc: 'Add or take away cyan, magenta, yellow and black in one range of colors' },
+  { id: 'channelmixer', name: 'Channel mixer', icon: 'sliders-vertical', desc: 'Build each color channel from a mix of red, green and blue' },
+  { id: 'photofilter', name: 'Photo filter', icon: 'aperture', desc: 'Warm or cool the picture like a colored filter on the lens' },
+  { id: 'lookup', name: 'Color lookup', icon: 'box', desc: 'A film look, or a 3D LUT file (.cube) from a camera or color app' },
   { id: 'bw', name: 'Black & white', icon: 'contrast', desc: 'Black and white with control over each color' },
   { id: 'gradientmap', name: 'Gradient map', icon: 'blend', desc: 'Map dark to light onto colors' },
   { id: 'invert', name: 'Invert', icon: 'circle-dot', desc: 'Negative image' },
@@ -45,6 +53,49 @@ export const GRADIENT_MAPS = [
   { id: 'thermal', name: 'Thermal', stops: ['#120a3a', '#c2185b', '#ffe066'] },
 ];
 
+/** Hue & saturation presets. */
+export const HUESAT_PRESETS = [
+  { id: 'sepia', name: 'Sepia', colorize: true, cHue: 35, cSat: 28 },
+  { id: 'cyanotype', name: 'Cyanotype', colorize: true, cHue: 205, cSat: 40 },
+  { id: 'rose', name: 'Rose tint', colorize: true, cHue: 345, cSat: 22, light: 4 },
+  { id: 'old-green', name: 'Old green', colorize: true, cHue: 90, cSat: 18 },
+  { id: 'muted', name: 'Muted colors', sat: -40 },
+  { id: 'strong', name: 'Stronger colors', sat: 30 },
+  { id: 'lighter', name: 'Lighter', light: 20 },
+  { id: 'darker', name: 'Darker', light: -20 },
+];
+/** Photo filter colors. */
+export const PHOTO_FILTERS = [
+  { id: 'warm', name: 'Warm', color: '#f2a03d' }, { id: 'warm-soft', name: 'Warm, soft', color: '#f7b866' },
+  { id: 'cool', name: 'Cool', color: '#3d8bff' }, { id: 'cool-soft', name: 'Cool, soft', color: '#6fb6ff' },
+  { id: 'sepia', name: 'Sepia', color: '#b07c3c' }, { id: 'underwater', name: 'Underwater', color: '#13b3a6' },
+  { id: 'red', name: 'Red', color: '#e8352e' }, { id: 'orange', name: 'Orange', color: '#f0802a' }, { id: 'yellow', name: 'Yellow', color: '#f5d63a' },
+  { id: 'green', name: 'Green', color: '#3fbf4a' }, { id: 'cyan', name: 'Cyan', color: '#2fc4dc' }, { id: 'blue', name: 'Blue', color: '#2f57e0' },
+  { id: 'violet', name: 'Violet', color: '#8b45e0' }, { id: 'magenta', name: 'Magenta', color: '#d93fd0' },
+];
+/** The color ranges of Selective color, in the order of its settings. */
+export const SEL_COLORS = [
+  { id: 'reds', name: 'Reds', color: '#ff3b30' }, { id: 'yellows', name: 'Yellows', color: '#ffd60a' }, { id: 'greens', name: 'Greens', color: '#34c759' },
+  { id: 'cyans', name: 'Cyans', color: '#32d4e6' }, { id: 'blues', name: 'Blues', color: '#3570ff' }, { id: 'magentas', name: 'Magentas', color: '#e040e0' },
+  { id: 'whites', name: 'Whites', color: '#ffffff' }, { id: 'neutrals', name: 'Neutrals', color: '#8a8a8a' }, { id: 'blacks', name: 'Blacks', color: '#111111' },
+];
+/** Channel mixer presets (rows are red, green, blue and a constant, in %). */
+export const MIXER_PRESETS = [
+  { id: 'swap-rb', name: 'Swap red and blue', r: [0, 0, 100, 0], g: [0, 100, 0, 0], b: [100, 0, 0, 0] },
+  { id: 'warmer', name: 'Warmer', r: [108, 0, 0, 0], g: [0, 100, 0, 0], b: [0, 0, 90, 0] },
+  { id: 'cooler', name: 'Cooler', r: [92, 0, 0, 0], g: [0, 100, 0, 0], b: [0, 0, 110, 0] },
+  { id: 'autumn', name: 'Green leaves to orange', r: [100, 45, 0, 0], g: [0, 72, 0, 0], b: [0, 0, 100, 0] },
+  { id: 'mono-red', name: 'Black & white, red filter', mono: true, gray: [80, 30, -10, 0] },
+  { id: 'mono-green', name: 'Black & white, green filter', mono: true, gray: [20, 70, 10, 0] },
+  { id: 'mono-blue', name: 'Black & white, blue filter', mono: true, gray: [10, 30, 60, 0] },
+  { id: 'infrared', name: 'Infrared style', mono: true, gray: [-60, 200, -40, 0] },
+];
+const IDENTITY_ROWS = [[100, 0, 0, 0], [0, 100, 0, 0], [0, 0, 100, 0]];
+/** The LUT a Color lookup's settings point to (a built-in look or a stored file), or null. */
+export function lutOf(p = {}) {
+  if (p.look === 'file') { if (!p.data || !p.size) return null; try { return decodeLUT(p.data, p.size); } catch { return null; } }
+  return p.look ? lookLUT(p.look) : null;
+}
 const flatCurve = () => [[0, 0], [255, 255]];
 const flatLevels = () => ({ inB: 0, inW: 255, gamma: 1, outB: 0, outW: 255 });
 export function defaultParams(kind) {
@@ -57,6 +108,12 @@ export function defaultParams(kind) {
     case 'gradientmap': return { stops: [...GRADIENT_MAPS[0].stops], reverse: false };
     case 'posterize': return { levels: 4 };
     case 'threshold': return { level: 128 };
+    case 'huesat': return { hue: 0, sat: 0, light: 0, colorize: false, cHue: 35, cSat: 25 };
+    case 'colorbalance': return { shadows: [0, 0, 0], midtones: [0, 0, 0], highlights: [0, 0, 0], preserve: true };
+    case 'photofilter': return { color: PHOTO_FILTERS[0].color, density: 25, preserve: true };
+    case 'channelmixer': return { r: [...IDENTITY_ROWS[0]], g: [...IDENTITY_ROWS[1]], b: [...IDENTITY_ROWS[2]], mono: false, gray: [40, 40, 20, 0] };
+    case 'selectivecolor': return { relative: true, v: SEL_COLORS.map(() => [0, 0, 0, 0]) };
+    case 'lookup': return { look: 'film', amount: 100 };
     default: return {};
   }
 }
@@ -148,7 +205,21 @@ export function buildLUT(adj) {
   return out;
 }
 export const isTableKind = (k) => k === 'curves' || k === 'levels' || k === 'gradientmap';
-const KIND_INDEX = { adjust: 0, curves: 1, levels: 1, hsl: 2, bw: 3, gradientmap: 4, invert: 5, posterize: 6, threshold: 7 };
+const KIND_INDEX = { adjust: 0, curves: 1, levels: 1, hsl: 2, bw: 3, gradientmap: 4, invert: 5, posterize: 6, threshold: 7, huesat: 8, colorbalance: 9, photofilter: 10, channelmixer: 11, selectivecolor: 12, lookup: 13 };
+const nums = (a, n, d) => Array.from({ length: n }, (_, i) => +(a?.[i] ?? d?.[i] ?? 0) || 0);
+/** The settings of the newer kinds as the numbers the GPU and CPU code use (one place, so both agree). */
+function prepOps(adj) {
+  const p = adj.params || {};
+  switch (adj.kind) {
+    case 'huesat': return { hs: [p.hue || 0, (p.sat || 0) / 100, (p.light || 0) / 100], col: [p.cHue ?? 35, (p.cSat ?? 25) / 100], colorize: !!p.colorize };
+    case 'colorbalance': return { S: nums(p.shadows, 3).map((v) => v / 100), M: nums(p.midtones, 3).map((v) => v / 100), H: nums(p.highlights, 3).map((v) => v / 100), preserve: p.preserve !== false };
+    case 'photofilter': return { f: hexToRgb(p.color || PHOTO_FILTERS[0].color).map((v) => v / 255), d: (p.density ?? 25) / 100, preserve: p.preserve !== false };
+    case 'channelmixer': return { rows: [0, 1, 2].map((i) => nums(p.mono ? p.gray : p['rgb'[i]], 4, p.mono ? [40, 40, 20, 0] : IDENTITY_ROWS[i]).map((v) => v / 100)) };
+    case 'selectivecolor': return { v: SEL_COLORS.flatMap((_, i) => nums(p.v?.[i], 4).map((x) => x / 100)), rel: p.relative !== false };
+    case 'lookup': return { lut: lutOf(p), amt: (p.amount ?? 100) / 100 };
+    default: return null;
+  }
+}
 const BLEND_INDEX = { 'source-over': 0, multiply: 1, screen: 2, overlay: 3, darken: 4, lighten: 5, 'color-dodge': 6, 'color-burn': 7, 'hard-light': 8, 'soft-light': 9, difference: 10, exclusion: 11, hue: 12, saturation: 13, color: 14, luminosity: 15, ...Object.fromEntries(Object.entries(EXTRA_BLEND_INDEX).map(([k, v]) => [k, v ? 20 + v : 0])) };
 
 /* ---------- GPU ---------- */
@@ -190,6 +261,12 @@ uniform float exposure, contrast, highlights, shadows, whites, blacks, temperatu
 uniform vec3 sTint, hTint; uniform float sAmt, hAmt;
 uniform float hH[8]; uniform float hS[8]; uniform float hL[8];
 uniform float bw[6]; uniform vec3 bwTint; uniform float bwTintAmt; uniform float posterN; uniform float threshV;
+uniform vec3 hsA; uniform vec2 hsCol; uniform int hsColorize;
+uniform vec3 cbS, cbM, cbH; uniform int cbPreserve;
+uniform vec3 pfColor; uniform float pfDensity; uniform int pfPreserve;
+uniform vec4 cmR, cmG, cmB;
+uniform vec4 sc[9]; uniform int scRel;
+uniform highp sampler3D u_lut3; uniform float lutN, lutAmt;
 float rand(vec2 co) { return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453); }
 float sm(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
 float lumB(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
@@ -226,6 +303,33 @@ ${HSL_GLSL}${MIXER_GLSL}vec3 bwf(vec3 c) {
   float g = clamp(mn + (md - mn) * ws + (mx - md) * wp, 0.0, 1.0);
   vec3 r = vec3(g); if (bwTintAmt > 0.0) r = mix(r, setLum(bwTint, g), bwTintAmt); return r;
 }
+float lightAdj(float l, float k) { return k >= 0.0 ? l + (1.0 - l) * k : l * (1.0 + k); }
+vec3 huesatf(vec3 c) {
+  if (hsColorize == 1) return hsl2rgb(vec3(hsCol.x, hsCol.y, clamp(lightAdj(dot(c, vec3(0.2126, 0.7152, 0.0722)), hsA.z), 0.0, 1.0)));
+  vec3 q = rgb2hsl(c);
+  q.x = mod(q.x + hsA.x + 360.0, 360.0); q.y = clamp(q.y * (1.0 + hsA.y), 0.0, 1.0); q.z = clamp(lightAdj(q.z, hsA.z), 0.0, 1.0);
+  return hsl2rgb(q);
+}
+vec3 colbalf(vec3 c) {
+  float L = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float ws = 1.0 - sm(0.0, 0.55, L), wh = sm(0.45, 1.0, L), wm = sm(0.0, 0.5, L) * (1.0 - sm(0.5, 1.0, L));
+  vec3 a = c + (cbS * ws + cbM * wm + cbH * wh) * 0.3;
+  return cbPreserve == 1 ? setLum(a, lumB(c)) : a;
+}
+vec3 photofilterf(vec3 c) { vec3 a = mix(c, c * pfColor, pfDensity); return pfPreserve == 1 ? setLum(a, lumB(c)) : a; }
+vec3 chmixf(vec3 c) { vec4 v = vec4(c, 1.0); return vec3(dot(v, cmR), dot(v, cmG), dot(v, cmB)); }
+vec3 selcolf(vec3 c) {
+  float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)), md = c.r + c.g + c.b - mx - mn;
+  float w[9];
+  w[0] = c.r >= mx ? mx - md : 0.0; w[1] = c.b <= mn ? md - mn : 0.0; w[2] = c.g >= mx ? mx - md : 0.0;
+  w[3] = c.r <= mn ? md - mn : 0.0; w[4] = c.b >= mx ? mx - md : 0.0; w[5] = c.g <= mn ? md - mn : 0.0;
+  w[6] = max(0.0, mn - 0.5) * 2.0; w[7] = clamp(1.0 - abs(mx - 0.5) - abs(mn - 0.5), 0.0, 1.0); w[8] = max(0.0, 0.5 - mx) * 2.0;
+  vec4 ink = vec4(mx > 1e-5 ? (mx - c) / mx : vec3(0.0), 1.0 - mx); vec4 acc = vec4(0.0);
+  for (int k = 0; k < 9; k++) acc += w[k] * (scRel == 1 ? sc[k] * ink : sc[k]);
+  ink = clamp(ink + acc, 0.0, 1.0);
+  return (1.0 - ink.rgb) * (1.0 - ink.a);
+}
+vec3 lookupf(vec3 c) { vec3 s = (clamp(c, 0.0, 1.0) * (lutN - 1.0) + 0.5) / lutN; return mix(c, texture(u_lut3, s).rgb, lutAmt); }
 vec3 adjustf(vec3 col) {
   if (clarity != 0.0 || sharpen != 0.0) {
     vec2 px = 1.0 / res; vec3 b1 = vec3(0.0); float st = clarR / 3.0;
@@ -262,6 +366,12 @@ void main() {
   else if (kind == 5) a = 1.0 - c;
   else if (kind == 6) a = min(floor(c * posterN + 0.002) / (posterN - 1.0), 1.0); // small nudge so exact steps round the same on every GPU
   else if (kind == 7) a = vec3(step(threshV, dot(c, vec3(0.2126, 0.7152, 0.0722))));
+  else if (kind == 8) a = huesatf(c);
+  else if (kind == 9) a = colbalf(c);
+  else if (kind == 10) a = photofilterf(c);
+  else if (kind == 11) a = chmixf(c);
+  else if (kind == 12) a = selcolf(c);
+  else if (kind == 13) a = lookupf(c);
   else a = c;
   o = vec4(clamp(blendf(c, clamp(a, 0.0, 1.0)), 0.0, 1.0), 1.0);
 }`;
@@ -282,6 +392,11 @@ class GpuOps {
     const tex = (filter) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
     this.src = tex(gl.LINEAR); this.lut = tex(gl.NEAREST);
     gl.uniform1i(this.u('u_src'), 0); gl.uniform1i(this.u('u_lut'), 1);
+    // The 3D LUT of Color lookup layers (unit 2), uploaded again only when the LUT changes.
+    this.lut3 = gl.createTexture(); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, this.lut3);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 2, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 0, 255, 0, 0, 255, 255, 255, 0, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255]));
+    gl.uniform1i(this.u('u_lut3'), 2); gl.activeTexture(gl.TEXTURE0); this.lut3Of = null;
     this.max = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
   }
   u(n) { if (!(n in this.loc)) this.loc[n] = this.gl.getUniformLocation(this.prog, n); return this.loc[n]; }
@@ -310,10 +425,24 @@ class GpuOps {
       const [r, g, b] = hexToRgb(p.tintColor || '#d9b77e'); gl.uniform3f(this.u('bwTint'), r / 255, g / 255, b / 255); this.f('bwTintAmt', p.tint ? (p.tintAmt ?? 40) / 100 : 0);
     } else if (adj.kind === 'posterize') this.f('posterN', Math.max(2, p.levels || 4));
     else if (adj.kind === 'threshold') this.f('threshV', (p.level ?? 128) / 255);
+    else this.newKinds(adj);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     return this.canvas;
   }
 }
+GpuOps.prototype.newKinds = function (adj) {
+  const gl = this.gl, q = prepOps(adj); if (!q) return; const i1 = (n, v) => gl.uniform1i(this.u(n), v ? 1 : 0);
+  if (adj.kind === 'huesat') { gl.uniform3f(this.u('hsA'), ...q.hs); gl.uniform2f(this.u('hsCol'), ...q.col); i1('hsColorize', q.colorize); }
+  else if (adj.kind === 'colorbalance') { gl.uniform3f(this.u('cbS'), ...q.S); gl.uniform3f(this.u('cbM'), ...q.M); gl.uniform3f(this.u('cbH'), ...q.H); i1('cbPreserve', q.preserve); }
+  else if (adj.kind === 'photofilter') { gl.uniform3f(this.u('pfColor'), ...q.f); this.f('pfDensity', q.d); i1('pfPreserve', q.preserve); }
+  else if (adj.kind === 'channelmixer') { gl.uniform4f(this.u('cmR'), ...q.rows[0]); gl.uniform4f(this.u('cmG'), ...q.rows[1]); gl.uniform4f(this.u('cmB'), ...q.rows[2]); }
+  else if (adj.kind === 'selectivecolor') { gl.uniform4fv(this.u('sc'), new Float32Array(q.v)); i1('scRel', q.rel); }
+  else if (adj.kind === 'lookup') {
+    const lut = q.lut;
+    if (lut && lut !== this.lut3Of) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, this.lut3); gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, lut.size, lut.size, lut.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, lut.data); gl.activeTexture(gl.TEXTURE0); this.lut3Of = lut; }
+    this.f('lutN', lut ? lut.size : 2); this.f('lutAmt', lut ? q.amt : 0);
+  }
+};
 let gpu, gpuFailed = false;
 function getGpu() {
   if (gpuFailed) return null;
@@ -376,6 +505,33 @@ function bwPx(r, g, b, W, tint, tintAmt) {
   if (!tintAmt) return [v, v, v];
   const t = setLum(tint, v); return [v + (t[0] - v) * tintAmt, v + (t[1] - v) * tintAmt, v + (t[2] - v) * tintAmt];
 }
+const c01 = (v) => Math.min(1, Math.max(0, v));
+const lightAdj = (l, k) => (k >= 0 ? l + (1 - l) * k : l * (1 + k));
+function huesatPx(r, g, b, q) {
+  if (q.colorize) return hsl2rgb(q.col[0], q.col[1], c01(lightAdj(0.2126 * r + 0.7152 * g + 0.0722 * b, q.hs[2])));
+  let [h, s, l] = rgb2hsl(r, g, b);
+  h = (((h + q.hs[0] + 360) % 360) + 360) % 360; s = c01(s * (1 + q.hs[1])); l = c01(lightAdj(l, q.hs[2]));
+  return hsl2rgb(h, s, l);
+}
+function colbalPx(r, g, b, q) {
+  const L = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const ws = 1 - sm(0, 0.55, L), wh = sm(0.45, 1, L), wm = sm(0, 0.5, L) * (1 - sm(0.5, 1, L));
+  const a = [r + (q.S[0] * ws + q.M[0] * wm + q.H[0] * wh) * 0.3, g + (q.S[1] * ws + q.M[1] * wm + q.H[1] * wh) * 0.3, b + (q.S[2] * ws + q.M[2] * wm + q.H[2] * wh) * 0.3];
+  return q.preserve ? setLum(a, lumB(r, g, b)) : a;
+}
+function photofilterPx(r, g, b, q) {
+  const a = [r + (r * q.f[0] - r) * q.d, g + (g * q.f[1] - g) * q.d, b + (b * q.f[2] - b) * q.d];
+  return q.preserve ? setLum(a, lumB(r, g, b)) : a;
+}
+function selcolPx(r, g, b, q) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), md = r + g + b - mx - mn;
+  const w = [r >= mx ? mx - md : 0, b <= mn ? md - mn : 0, g >= mx ? mx - md : 0, r <= mn ? md - mn : 0, b >= mx ? mx - md : 0, g <= mn ? md - mn : 0,
+    Math.max(0, mn - 0.5) * 2, c01(1 - Math.abs(mx - 0.5) - Math.abs(mn - 0.5)), Math.max(0, 0.5 - mx) * 2];
+  const ink = mx > 1e-5 ? [(mx - r) / mx, (mx - g) / mx, (mx - b) / mx, 1 - mx] : [0, 0, 0, 1 - mx]; const acc = [0, 0, 0, 0];
+  for (let k = 0; k < 9; k++) { if (!w[k]) continue; for (let i = 0; i < 4; i++) { const sv = q.v[k * 4 + i]; acc[i] += w[k] * (q.rel ? sv * ink[i] : sv); } }
+  const o = ink.map((v, i) => c01(v + acc[i]));
+  return [(1 - o[0]) * (1 - o[3]), (1 - o[1]) * (1 - o[3]), (1 - o[2]) * (1 - o[3])];
+}
 /** CPU version: ImageData in, ImageData out (alpha 255). */
 export function applyOpsCPU(img, adj, blend = 'source-over') {
   const { width: w, height: h, data: s } = img; const out = new ImageData(w, h); const d = out.data; const n = w * h; const p = adj.params || {};
@@ -384,6 +540,7 @@ export function applyOpsCPU(img, adj, blend = 'source-over') {
   const lut = isTableKind(k) ? buildLUT(adj) : null;
   const W = k === 'bw' ? (p.w || BW_PRESETS[0].w).map((v) => v / 100) : null; const tint = k === 'bw' ? hexToRgb(p.tintColor || '#d9b77e').map((v) => v / 255) : null; const tintAmt = k === 'bw' && p.tint ? (p.tintAmt ?? 40) / 100 : 0;
   const N = Math.max(2, p.levels || 4), T = (p.level ?? 128) / 255;
+  const q = prepOps(adj); const R = q?.rows; const lut3 = q?.lut; const tmp = [0, 0, 0];
   for (let i = 0, j = 0; i < n; i++, j += 4) {
     const r = s[j] / 255, g = s[j + 1] / 255, b = s[j + 2] / 255; let a;
     if (k === 'adjust') a = [adjusted[j] / 255, adjusted[j + 1] / 255, adjusted[j + 2] / 255];
@@ -394,6 +551,12 @@ export function applyOpsCPU(img, adj, blend = 'source-over') {
     else if (k === 'invert') a = [1 - r, 1 - g, 1 - b];
     else if (k === 'posterize') a = [r, g, b].map((v) => Math.min(1, Math.floor(v * N + 0.002) / (N - 1)));
     else if (k === 'threshold') { const v = 0.2126 * r + 0.7152 * g + 0.0722 * b >= T ? 1 : 0; a = [v, v, v]; }
+    else if (k === 'huesat') a = huesatPx(r, g, b, q);
+    else if (k === 'colorbalance') a = colbalPx(r, g, b, q);
+    else if (k === 'photofilter') a = photofilterPx(r, g, b, q);
+    else if (k === 'channelmixer') a = [R[0][0] * r + R[0][1] * g + R[0][2] * b + R[0][3], R[1][0] * r + R[1][1] * g + R[1][2] * b + R[1][3], R[2][0] * r + R[2][1] * g + R[2][2] * b + R[2][3]];
+    else if (k === 'selectivecolor') a = selcolPx(r, g, b, q);
+    else if (k === 'lookup') { if (lut3) { sampleLUT(lut3, r, g, b, tmp); a = [r + (tmp[0] - r) * q.amt, g + (tmp[1] - g) * q.amt, b + (tmp[2] - b) * q.amt]; } else a = [r, g, b]; }
     else a = [r, g, b];
     a = a.map((v) => Math.min(1, Math.max(0, v)));
     const o = m ? blendPx([r, g, b], a, m) : a;
@@ -447,6 +610,12 @@ export function isIdentity(adj) {
     case 'curves': { const l = buildLUT(adj); for (let x = 0; x < 256; x++) if (l[x * 4] !== x || l[x * 4 + 1] !== x || l[x * 4 + 2] !== x) return false; return true; }
     case 'levels': { const l = buildLUT(adj); for (let x = 0; x < 256; x++) if (l[x * 4] !== x || l[x * 4 + 1] !== x || l[x * 4 + 2] !== x) return false; return true; }
     case 'hsl': return ['hue', 'sat', 'lum'].every((k) => (p[k] || []).every((v) => !v));
+    case 'huesat': return !p.colorize && !p.hue && !p.sat && !p.light;
+    case 'colorbalance': return ['shadows', 'midtones', 'highlights'].every((k) => (p[k] || []).every((v) => !v));
+    case 'photofilter': return !(p.density ?? 25);
+    case 'channelmixer': return !p.mono && ['r', 'g', 'b'].every((k, i) => IDENTITY_ROWS[i].every((v, j) => (p[k]?.[j] ?? v) === v));
+    case 'selectivecolor': return (p.v || []).every((row) => (row || []).every((v) => !v));
+    case 'lookup': return !lutOf(p) || !(p.amount ?? 100);
     default: return false;
   }
 }
