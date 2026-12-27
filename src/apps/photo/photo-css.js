@@ -90,6 +90,11 @@ export const CSS = `
 .preset.on { border-color: var(--accent); color: var(--text); }
 .preset-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-list { display: flex; flex-direction: column; gap: 1px; }
+.photo-flist { max-height: min(42vh, 380px); overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 2px 4px 6px; }
+.photo-fgroup { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); padding: 10px 8px 4px; }
+.photo-fcard { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg-2); }
+.photo-fcard-title { font-weight: 600; }
+.photo-fwhere { display: flex; align-items: center; gap: 6px; color: var(--accent); }
 .ai-action { display: flex; gap: 12px; align-items: flex-start; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); }
 .ai-action:hover { border-color: rgba(var(--accent-rgb), .6); }
 .ai-action-icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: rgba(var(--accent-rgb), .14); color: var(--accent); flex: none; }

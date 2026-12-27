@@ -43,6 +43,7 @@ export class PhotoDoc {
     this.version = 0; this.pixelVersion = 0; this.saved = -1; this.source = null; // e.g. {app:'video', clipId, time}
     this.composite = makeCanvas(w, h);
     this.preview = null; // {layerId, canvas} live adjustment preview
+    this.previewMask = null; // {layerId, canvas} live preview of a filter on a layer mask (full size)
     this.maskEdit = false; // paint tools work on the active layer's mask
     this.viewMask = false; // show the active layer's mask in black and white instead of the picture
     this.guides = []; // {axis: 'x'|'y', pos} in document pixels
@@ -430,9 +431,11 @@ export class PhotoDoc {
   masked(src, layer, fresh = false) {
     if (!maskOn(layer)) return src;
     const t = fresh ? makeCanvas(this.w, this.h) : this.scratch(); const x = t.getContext('2d');
-    x.globalCompositeOperation = 'copy'; x.globalAlpha = 1; x.drawImage(src, 0, 0, this.w, this.h); x.globalCompositeOperation = 'destination-in'; x.drawImage(layer.mask, 0, 0); x.globalCompositeOperation = 'source-over';
+    x.globalCompositeOperation = 'copy'; x.globalAlpha = 1; x.drawImage(src, 0, 0, this.w, this.h); x.globalCompositeOperation = 'destination-in'; x.drawImage(this.maskOf(layer), 0, 0); x.globalCompositeOperation = 'source-over';
     return t;
   }
+  /** The mask to draw for a layer: a live filter preview on it, else its own mask. */
+  maskOf(l) { const p = this.previewMask; return p && p.layerId === l.id ? p.canvas : l.mask; }
   scratch() { if (!this._scratch || this._scratch.width !== this.w || this._scratch.height !== this.h) this._scratch = makeCanvas(this.w, this.h); return this._scratch; }
 
   setSelection(mask, label = 'Selection') {
@@ -444,8 +447,8 @@ export class PhotoDoc {
   changed(selectionOnly = false) {
     this.version++;
     // quiet: steps are being undone and redone to look at an earlier state (the History brush); no drawing meanwhile.
-    if (this.quiet) { if (!selectionOnly) { this.pixelVersion++; this.preview = null; } return; }
-    if (!selectionOnly) { this.pixelVersion++; this.preview = null; touch(this.active); this.render(); }
+    if (this.quiet) { if (!selectionOnly) { this.pixelVersion++; this.preview = null; this.previewMask = null; } return; }
+    if (!selectionOnly) { this.pixelVersion++; this.preview = null; this.previewMask = null; touch(this.active); this.render(); }
     this.onChange?.(selectionOnly);
   }
 
@@ -487,7 +490,7 @@ export class PhotoDoc {
     else { x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, this.w, this.h); }
     this.drawUnits(x, units, kids, { start, cacheAt: cacheable && start === 0 ? ui : -1, key });
     x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
-    if (this.viewMask && this.active?.mask) { x.fillStyle = '#000'; x.fillRect(0, 0, this.w, this.h); x.drawImage(this.active.mask, 0, 0); }
+    if (this.viewMask && this.active?.mask) { x.fillStyle = '#000'; x.fillRect(0, 0, this.w, this.h); x.drawImage(this.maskOf(this.active), 0, 0); }
   }
   drawStack(x, items, kids, opt = {}) { return this.drawUnits(x, this.unitsOf(items), kids, opt); }
   /** Draw units onto x. Returns 'stop' once the layer in this._stop is reached (see compositeUnder). */
@@ -511,7 +514,7 @@ export class PhotoDoc {
     const t = this.take(); const x = t.getContext('2d');
     if (isGroup(l)) { if (this.drawStack(x, kids.get(l.id) || [], kids) === 'stop') return { canvas: t, stop: true }; }
     else { const src = this.preview && this.preview.layerId === l.id ? this.preview.canvas : l.canvas; const o = l.type === 'fill' ? null : l._shift; x.drawImage(src, o?.x || 0, o?.y || 0, this.w, this.h); }
-    if (maskOn(l)) { x.globalCompositeOperation = 'destination-in'; x.drawImage(l.mask, l._shift?.x || 0, l._shift?.y || 0); x.globalCompositeOperation = 'source-over'; }
+    if (maskOn(l)) { x.globalCompositeOperation = 'destination-in'; x.drawImage(this.maskOf(l), l._shift?.x || 0, l._shift?.y || 0); x.globalCompositeOperation = 'source-over'; }
     return { canvas: t };
   }
   /** A fresh canvas with the layer's pixels and mask applied (no style). */
@@ -522,13 +525,13 @@ export class PhotoDoc {
     const rev = isGroup(l) ? 'g' + this.pixelVersion : l._rev + (l.type === 'text' ? JSON.stringify(l.text) : '');
     const key = rev + '|' + json + '|' + this.w + 'x' + this.h + '|' + maskOn(l);
     const c = l._fx;
-    if (c && c.key === key && c.canvas === l.canvas && c.mask === l.mask) return c.res;
+    if (c && c.key === key && c.canvas === l.canvas && c.mask === this.maskOf(l)) return c.res;
     let hint = null;
     if (l.type === 'text' && l.text && !maskOn(l)) { const b = textBounds(l); const pad = l.text.size * 0.5 + 4; hint = { x: b.x - pad + (l._shift?.x || 0), y: b.y - pad + (l._shift?.y || 0), w: b.w + pad * 2, h: b.h + pad * 2 }; }
     const res = computeEffects(content, l.fx, this.w, this.h, hint);
     // Worked out while the layer is being dragged (content already moved): keep the pieces where they belong without the drag.
     const o = l._shift; if (o) for (const e of [...res.under, ...res.inner, ...res.over]) { e.x -= o.x; e.y -= o.y; }
-    l._fx = { key, canvas: l.canvas, mask: l.mask, res };
+    l._fx = { key, canvas: l.canvas, mask: this.maskOf(l), res };
     return res;
   }
   drawFx(x, list, alpha, shift) {
@@ -574,7 +577,7 @@ export class PhotoDoc {
     const before = this.take(); const bx = before.getContext('2d'); bx.drawImage(x.canvas, 0, 0);
     if (this.drawStack(x, items, kids, { only }) === 'stop') { this.give(before); return 'stop'; }
     const after = this.take(); const ax = after.getContext('2d'); ax.drawImage(x.canvas, 0, 0);
-    if (maskOn(g)) { ax.globalCompositeOperation = 'destination-in'; ax.drawImage(g.mask, g._shift?.x || 0, g._shift?.y || 0); ax.globalCompositeOperation = 'source-over'; }
+    if (maskOn(g)) { ax.globalCompositeOperation = 'destination-in'; ax.drawImage(this.maskOf(g), g._shift?.x || 0, g._shift?.y || 0); ax.globalCompositeOperation = 'source-over'; }
     x.globalAlpha = 1; x.globalCompositeOperation = 'copy'; x.drawImage(before, 0, 0);
     x.globalCompositeOperation = 'source-over'; x.globalAlpha = g.opacity; x.drawImage(after, 0, 0); x.globalAlpha = 1;
     this.give(before, after);
@@ -600,11 +603,11 @@ export class PhotoDoc {
       if (!this._proxy) this._proxy = makeCanvas(pw, ph); if (this._proxy.width !== pw || this._proxy.height !== ph) { this._proxy.width = pw; this._proxy.height = ph; }
       const pc = this._proxy.getContext('2d'); pc.globalCompositeOperation = 'copy'; pc.drawImage(x.canvas, 0, 0, pw, ph);
       const t = pooled = this.take(); const tx = t.getContext('2d'); tx.globalCompositeOperation = 'copy'; tx.drawImage(renderAdjustment(this._proxy, l.adj, l.blend), 0, 0, this.w, this.h);
-      if (maskOn(l)) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(l.mask, l._shift?.x || 0, l._shift?.y || 0); }
+      if (maskOn(l)) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(this.maskOf(l), l._shift?.x || 0, l._shift?.y || 0); }
       tx.globalCompositeOperation = 'source-over'; out = t; this._proxyUsed = true;
     } else {
       const adj = renderAdjustment(x.canvas, l.adj, l.blend);
-      if (maskOn(l)) { const t = pooled = this.take(); const tx = t.getContext('2d'); tx.drawImage(adj, 0, 0, this.w, this.h); tx.globalCompositeOperation = 'destination-in'; tx.drawImage(l.mask, l._shift?.x || 0, l._shift?.y || 0); tx.globalCompositeOperation = 'source-over'; out = t; }
+      if (maskOn(l)) { const t = pooled = this.take(); const tx = t.getContext('2d'); tx.drawImage(adj, 0, 0, this.w, this.h); tx.globalCompositeOperation = 'destination-in'; tx.drawImage(this.maskOf(l), l._shift?.x || 0, l._shift?.y || 0); tx.globalCompositeOperation = 'source-over'; out = t; }
       else out = adj;
     }
     x.globalAlpha = l.opacity; x.globalCompositeOperation = 'source-atop'; x.drawImage(out, 0, 0, this.w, this.h); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';

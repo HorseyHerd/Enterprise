@@ -12,8 +12,12 @@
 //     following, and paths (curves, selection masks, outlines from selections, undo, saving),
 //  3e. retouching maths: red eye (finds the pupil, keeps the catch light, leaves skin and lips alone) and
 //     seamless pasting (the seam disappears, the texture stays),
+//  3f. filter maths: known answers for the filter library (blurs, smart sharpen, distortions, stylize, render,
+//     dehaze), solid edges after blurs that move pixels, and every filter in the menu running,
 //  4. the app: the retouching and painting tools (tool groups, Patch, Content-aware move, Red eye, Quick mask,
-//     History brush, Pencil, pen pressure, locked transparency, the Clone stamp).
+//     History brush, Pencil, pen pressure, locked transparency, the Clone stamp),
+//  5. the app: filters (the Filter menu and panel, live preview, placing a center, Repeat, Fade, search, filters on
+//     layer masks and in Quick mask).
 // Run: npm run test:photo
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -463,6 +467,71 @@ ok(rt.paste.naive > 30 && rt.paste.blended < 12 && rt.paste.texture < 1, `seamle
 ok(rt.paste.keepMid < 8 && rt.paste.keepSeam < 12, 'with less color blending, a moved thing keeps its own colors in the middle and still blends at the edge', rt.paste);
 ok(rt.helpers[0] === '{"x":0,"y":3,"w":10,"h":47}' && rt.helpers[1] === '0,0,0,1', 'boxes are clipped to the picture and masks move', rt.helpers);
 
+/* ---------- 3f. Filter maths ---------- */
+const fm = await E(async () => {
+  const F = await import('/src/vision/filters.js'); const A = await import('/src/vision/adjust.js');
+  const out = {};
+  const mkc = (w, h, f) => { const c = new OffscreenCanvas(w, h); const x = c.getContext('2d', { willReadFrequently: true }); const im = x.createImageData(w, h); for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) { const v = f(xx, y); const o = (y * w + xx) * 4; im.data[o] = v[0]; im.data[o + 1] = v[1]; im.data[o + 2] = v[2]; im.data[o + 3] = v[3] ?? 255; } x.putImageData(im, 0, 0); return c; };
+  const dat = (c) => c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+  const px = (c, x, y) => Array.from(dat(c).slice((y * c.width + x) * 4, (y * c.width + x) * 4 + 4));
+  const diff = (a, b) => { const da = dat(a), db = dat(b); let m = 0, s = 0; for (let i = 0; i < da.length; i++) { if (i % 4 === 3) continue; const e = Math.abs(da[i] - db[i]); s += e; if (e > m) m = e; } return { max: m, mean: s / (da.length * 0.75) }; };
+  const noise = (x, y) => ((Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1 + 1) % 1;
+  const photo = mkc(160, 120, (x, y) => { const v = 60 + x + noise(x, y) * 30; return [v + 40 * (y > 60), v * 0.8, v * 0.6 + 60 * (x > 80)]; });
+  const run = (id, p, c = photo) => F.runMoreFilter(c, id, { _box: { x: 0, y: 0, w: c.width, h: c.height }, _fg: '#000000', _bg: '#ffffff', ...p });
+  const flat = mkc(80, 60, () => [200, 100, 50]);
+  out.blurEdge = px(run('blur', { radius: 6 }, flat), 0, 0);
+  const dot = mkc(41, 41, (x, y) => (x === 20 && y === 20 ? [255, 255, 255] : [0, 0, 0]));
+  const bb = run('boxblur', { radius: 2 }, dot); out.box = [px(bb, 20, 20)[0], px(bb, 22, 22)[0], px(bb, 23, 20)[0]];
+  const step = mkc(80, 40, (x, y) => { const v = (x < 40 ? 60 : 190) + (noise(x, y) - 0.5) * 40; return [v, v, v]; });
+  const sd = (c) => { const d = dat(c); let s = 0, s2 = 0, n = 0; for (let y = 5; y < 35; y++) for (let x = 5; x < 30; x++) { const v = d[(y * 80 + x) * 4]; s += v; s2 += v * v; n++; } return Math.sqrt(s2 / n - (s / n) ** 2); };
+  const sb = run('surface', { radius: 6, threshold: 30 }, step); out.surface = { before: sd(step), after: sd(sb), edge: px(sb, 41, 20)[0] - px(sb, 38, 20)[0] };
+  const star = mkc(101, 101, (x, y) => (Math.abs(x - 50) <= 1 && Math.abs(y - 50) <= 1 ? [255, 255, 255] : [10, 10, 10]));
+  const area = (c) => { const d = dat(c); let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 16) n++; return n; };
+  out.lens = { circle: area(run('lensblur', { radius: 10, bright: 100, threshold: 200 }, star)), hex: area(run('lensblur', { radius: 10, bright: 100, threshold: 200, shape: 'hexagon' }, star)) };
+  const soft = run('blur', { radius: 2 }, mkc(80, 40, (x) => (x < 40 ? [70, 70, 70] : [180, 180, 180])));
+  const width = (c) => { const d = dat(c); let a = -1, b = -1; for (let x = 0; x < 80; x++) { const v = d[(20 * 80 + x) * 4]; if (a < 0 && v > 81) a = x; if (b < 0 && v > 169) b = x; } return b - a; };
+  const range = (c) => { const d = dat(c); let mn = 255, mx = 0; for (let x = 0; x < 80; x++) { const v = d[(20 * 80 + x) * 4]; mn = Math.min(mn, v); mx = Math.max(mx, v); } return [mn, mx]; };
+  const sh = run('smartsharpen', { amount: 300, radius: 2, noise: 0, halo: 100 }, soft);
+  out.sharpen = { soft: width(soft), sharp: width(sh), lens: width(run('smartsharpen', { amount: 100, radius: 2, noise: 0, halo: 100, method: 'lens' }, soft)), halo: range(sh), noHalo: range(run('smartsharpen', { amount: 300, radius: 2, noise: 0, halo: 0 }, soft)) };
+  out.identity = [['pinch', { amount: 0 }], ['twirl', { angle: 0 }], ['spherize', { amount: 0 }], ['wave', { amp: 0 }], ['lenscorr', {}], ['offset', { dx: 0, dy: 0 }]].map(([id, p]) => diff(photo, run(id, p)).max);
+  const off = run('offset', { dx: 30, dy: -10, edge: 'wrap' }); out.offset = px(off, 35, 50).join() === px(photo, 5, 60).join() && px(off, 10, 115).join() === px(photo, 140, 5).join();
+  const pol = run('polar', { mode: 'torect' }, run('polar', { mode: 'topolar' })); { const a = dat(photo), b = dat(pol); let s = 0, n = 0; for (let y = 20; y < 100; y++) for (let x = 20; x < 140; x++) { s += Math.abs(a[(y * 160 + x) * 4 + 1] - b[(y * 160 + x) * 4 + 1]); n++; } out.polar = s / n; }
+  out.minmax = [px(run('maximum', { radius: 2 }, dot), 22, 22)[0], px(run('maximum', { radius: 2 }, dot), 23, 20)[0], px(run('minimum', { radius: 2 }, dot), 20, 20)[0]];
+  out.custom = [diff(photo, run('custom', { kernel: '0 0 0 0 1 0 0 0 0' })).max, diff(photo, run('custom', { kernel: 'oops' })).max, px(run('custom', { kernel: '1 1 1 1 1 1 1 1 1' }, dot), 21, 21)[0]];
+  out.solarize = px(run('solarize', { level: 128 }, flat), 5, 5).slice(0, 3);
+  const ct = run('contour', { level: 128 }, mkc(40, 10, (x) => (x < 20 ? [200, 200, 200] : [40, 40, 40]))); out.contour = [px(ct, 19, 5)[0], px(ct, 10, 5)[0], px(ct, 30, 5)[0]];
+  const white = mkc(80, 80, () => [255, 255, 255]), black = mkc(80, 80, () => [0, 0, 0]); const avg = (c) => { const d = dat(c); let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; return s / (d.length * 0.75); };
+  out.halftone = [avg(run('colorhalftone', {}, white)), avg(run('colorhalftone', {}, black))];
+  { const cr = dat(run('crystallize', { size: 20 })); const cols = new Set(); for (let i = 0; i < cr.length; i += 4) cols.add(cr[i] + ',' + cr[i + 1] + ',' + cr[i + 2]); out.cells = cols.size; }
+  out.clouds = [diff(run('clouds', { seed: 3 }, flat), run('clouds', { seed: 3 }, flat)).max, diff(run('clouds', { seed: 3 }, flat), run('clouds', { seed: 4 }, flat)).mean];
+  const clean = mkc(200, 150, (x, y) => { const v = noise((x * 0.3) | 0, (y * 0.3) | 0); return [40 + v * 180, 90 + v * 100, 60 + v * 60]; }); const cd = dat(clean);
+  const hazy = mkc(200, 150, (x, y) => { const o = (y * 200 + x) * 4; const t = 0.35 + 0.6 * (x / 200); return [cd[o] * t + 215 * (1 - t), cd[o + 1] * t + 220 * (1 - t), cd[o + 2] * t + 228 * (1 - t)]; });
+  out.dehaze = [diff(clean, hazy).mean, diff(clean, run('dehaze', { amount: 100 }, hazy)).mean];
+  // Blurs and lens fixes that move pixels keep the picture's edges solid (no transparency creeps in).
+  const edgy = mkc(200, 150, (x, y) => [x, y, 128]);
+  out.solid = Object.fromEntries([['spin', { angle: 40, cx: 20, cy: 20 }], ['motion', { length: 40, angle: 30 }], ['lenscorr', { distort: -60, red: 50 }], ['tiltshift', {}], ['lensblur', { radius: 30 }]].map(([id, p]) => { const d = dat(run(id, p, edgy)); let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] < 250) n++; return [id, n]; }));
+  out.clearEdges = (() => { const d = dat(run('lenscorr', { distort: -60, edge: 'clear' }, edgy)); return d[3]; })();
+  // Every filter in the menu runs and keeps the picture's size.
+  const ids = F.FILTER_GROUPS.flatMap((g) => g.ids); const bad = [];
+  for (const id of ids) { const def = F.MORE_FILTERS.find((f) => f.id === id) || A.FILTERS.find((f) => f.id === id); if (!def) { bad.push(id + ': missing'); continue; } const p = Object.fromEntries(def.params.map((q) => [q.id, q.value])); try { const o = run(id, p) || A.applyFilter(photo, id, p); if (!o || o.width !== 160 || o.height !== 120) bad.push(id + ': size'); } catch (e) { bad.push(id + ': ' + e.message); } }
+  out.all = { n: ids.length, unique: new Set(ids).size, bad };
+  return out;
+});
+ok(fm.blurEdge[3] === 255 && Math.abs(fm.blurEdge[0] - 200) <= 1, 'Gaussian blur keeps the picture edges solid', fm.blurEdge);
+ok(fm.box[0] === 10 && fm.box[1] === 10 && fm.box[2] === 0, 'Box blur spreads one pixel evenly over its box', fm.box);
+ok(fm.surface.after < fm.surface.before / 4 && fm.surface.edge > 100, `Surface blur removes noise (${fm.surface.before.toFixed(1)} → ${fm.surface.after.toFixed(1)}) and keeps the edge`, fm.surface);
+ok(fm.lens.circle > 330 && fm.lens.circle < 560 && fm.lens.hex < fm.lens.circle && fm.lens.hex > 280, 'Lens blur turns a bright point into a disc (six-sided when asked)', fm.lens);
+ok(fm.sharpen.sharp < fm.sharpen.soft && fm.sharpen.lens < fm.sharpen.soft && fm.sharpen.halo[0] >= 69 && fm.sharpen.halo[1] <= 181 && fm.sharpen.noHalo[0] < 60, 'Smart sharpen makes edges crisper; "prevent halos" keeps them inside the old range', fm.sharpen);
+ok(fm.identity.every((v) => v === 0), 'distortions at zero leave the picture exactly as it was', fm.identity);
+ok(fm.offset && fm.polar < 8, 'Offset wraps around exactly; Polar coordinates turn back into the picture', [fm.offset, fm.polar]);
+ok(fm.minmax.join() === '255,0,0' && fm.custom[0] === 0 && fm.custom[1] === 0 && fm.custom[2] === 28, 'Maximum, Minimum and the Custom kernel give the known answers (a bad kernel changes nothing)', [fm.minmax, fm.custom]);
+ok(fm.solarize.join() === '55,100,50' && fm.contour.join() === '0,255,255', 'Solarize and Trace contour give the known answers', [fm.solarize, fm.contour]);
+ok(fm.halftone[0] === 255 && fm.halftone[1] < 5 && fm.cells > 20, 'Color halftone keeps white white and black black; Crystallize makes flat cells', [fm.halftone, fm.cells]);
+ok(fm.clouds[0] === 0 && fm.clouds[1] > 10, 'Clouds are the same for the same variation and different for another', fm.clouds);
+ok(fm.dehaze[1] < fm.dehaze[0] * 0.8, `Dehaze brings a hazy picture closer to the clear one (${fm.dehaze[0].toFixed(1)} → ${fm.dehaze[1].toFixed(1)})`, fm.dehaze);
+ok(Object.values(fm.solid).every((n) => n === 0) && fm.clearEdges === 0, 'spin and motion blur, lens correction, tilt-shift and lens blur keep the edges solid ("leave transparent" leaves them clear)', [fm.solid, fm.clearEdges]);
+ok(fm.all.n === 49 && fm.all.unique === 49 && !fm.all.bad.length, `all ${fm.all.n} filters in the Filter menu run`, fm.all);
+
 /* ---------- 4. The app: retouching and painting tools ---------- */
 await page.evaluate(() => (location.hash = 'photo'));
 await page.waitForSelector('.app-view[data-app="photo"].active > :not(.loading-block)', { timeout: 30000 }); await page.waitForTimeout(400);
@@ -568,6 +637,67 @@ await E(async () => { const { shell } = await import('/src/core/shell.js'); cons
 await page.keyboard.press('s'); q = await toScreen(900, 200); await page.keyboard.down('Alt'); await page.mouse.click(q.x, q.y); await page.keyboard.up('Alt'); await page.waitForTimeout(100);
 await drag([[700, 700], [740, 700]], 4); const cloned = await px(725, 700);
 ok(cloned[0] > 200 && cloned[1] > 200 && cloned[2] > 200 && (await docInfo()).last === 'Clone stamp', 'Clone stamp copies from the Alt+clicked spot (the white of the eye onto the grass)', cloned);
+
+/* ---------- 5. The app: filters ---------- */
+await E(async () => {
+  const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo');
+  const c = document.createElement('canvas'); c.width = 1200; c.height = 800; const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 1200, 800); g.addColorStop(0, '#1d3b6e'); g.addColorStop(0.5, '#d98a3a'); g.addColorStop(1, '#2c6b3f'); x.fillStyle = g; x.fillRect(0, 0, 1200, 800);
+  for (let i = 0; i < 14; i++) { x.fillStyle = i % 2 ? '#f4f1e8' : '#1a1a1a'; x.fillRect(80 + i * 70, 300, 35, 200); }
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  await inst.receive({ kind: 'image', blob, name: 'Filter test' }); await new Promise((r) => setTimeout(r, 300)); inst.view.fit();
+});
+await page.waitForTimeout(300); await page.mouse.click(1380, 870);
+const finfo = () => E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; return { steps: d.history.undoStack.map((c) => c.label), preview: !!d.preview, previewMask: !!d.previewMask, qmPreview: !!d.quickMask?.preview }; });
+const fpx = (x, y, part = 'canvas') => E(async ([x, y, part]) => { const { shell } = await import('/src/core/shell.js'); const c = shell.instance('photo').doc.active[part]; return Array.from(c.getContext('2d').getImageData(x, y, 1, 1).data); }, [x, y, part]);
+const menuOpen = async (top) => { await page.locator('.menubar-item', { hasText: top }).first().click(); await page.waitForTimeout(150); };
+const menuPath = async (...labels) => { await menuOpen(labels[0]); for (const l of labels.slice(1)) { const it = page.locator('.menu .menu-item', { hasText: l }).last(); await it.hover(); await page.waitForTimeout(120); if (l === labels.at(-1)) await it.click(); } await page.waitForTimeout(250); };
+const menuTexts = async (top) => { await menuOpen(top); const t = (await page.locator('.menu .menu-item').allInnerTexts()).map((s) => s.replace(/\s+/g, ' ').trim()); await page.keyboard.press('Escape'); await page.waitForTimeout(100); return t; };
+const setRange = (sel, v) => page.locator(sel).first().evaluate((el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }, v);
+const fmenu = await menuTexts('Filter');
+ok(['Blur', 'Sharpen', 'Noise', 'Distort', 'Stylize', 'Pixelate', 'Render', 'Photo fixes', 'Other'].every((g) => fmenu.includes(g)) && fmenu.some((t) => t.startsWith('Repeat')), 'the Filter menu has Repeat, Fade and nine groups', fmenu);
+const fBefore = await fpx(600, 400);
+await menuPath('Filter', 'Blur', 'Spin blur'); await page.waitForTimeout(400);
+const spin = { card: await page.locator('.photo-fcard-title').innerText().catch(() => ''), ...(await finfo()) };
+q = await toScreen(300, 200); await page.mouse.click(q.x, q.y); await page.waitForTimeout(300);
+const centre = await page.locator('.photo-fcard .slider-val').evaluateAll((els) => els.map((e) => e.textContent));
+ok(spin.card === 'Spin blur' && spin.preview && !spin.steps.length && centre[1] === '25' && centre[2] === '25', 'a filter opens in the Filters panel with a live preview; clicking the picture places its center', { spin, centre });
+await page.locator('.photo-fcard .btn', { hasText: 'Apply' }).click(); await page.waitForTimeout(1200);
+const applied = await finfo(); const fOnce = await fpx(1000, 650);
+ok(applied.steps.join() === 'Spin blur' && !applied.preview && (await fpx(600, 400)).join() !== fBefore.join(), 'Apply changes the pixels as one undo step', applied);
+await page.keyboard.press('Control+Alt+KeyF'); await page.waitForTimeout(1200);
+const rep2 = await finfo();
+ok(rep2.steps.join() === 'Spin blur,Spin blur' && (await fpx(1000, 650)).join() !== fOnce.join(), 'Ctrl+Alt+F repeats the last filter with the same settings', rep2.steps);
+const pair = await E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; const g = () => Array.from(d.active.canvas.getContext('2d').getImageData(1000, 650, 1, 1).data); d.history.undo(); const a = g(); d.history.redo(); return { a, b: g() }; });
+const editFade = (await menuTexts('Edit')).filter((t) => t.startsWith('Fade'));
+await page.keyboard.press('Control+Shift+KeyF'); await page.waitForTimeout(300);
+const fadeTitle = await page.locator('.modal-title').innerText().catch(() => '');
+await setRange('.modal input[type=range]', 50); await page.waitForTimeout(300);
+await page.locator('.modal .btn', { hasText: 'Fade' }).last().click(); await page.waitForTimeout(500);
+const faded = await fpx(1000, 650);
+ok(editFade[0]?.startsWith('Fade Spin blur') && fadeTitle === 'Fade Spin blur' && faded.slice(0, 3).every((v, i) => Math.abs(v - (pair.a[i] + pair.b[i]) / 2) <= 1.5) && (await finfo()).steps.at(-1) === 'Fade Spin blur', 'Edit > Fade (Ctrl+Shift+F) at 50% gives halfway between before and after', { editFade, fadeTitle, pair, faded });
+await page.locator('.panel-body input.input').first().fill('lens'); await page.waitForTimeout(150);
+const found = await page.locator('.photo-flist .list-row').allInnerTexts(); await page.locator('.panel-body input.input').first().fill('');
+ok(['Lens blur', 'Lens flare', 'Lens correction'].every((n) => found.includes(n)), 'the filter search finds filters by name and description', found);
+await menuPath('Filter', 'Other', 'Invert colors'); await page.waitForTimeout(500);
+ok((await finfo()).steps.at(-1) === 'Invert colors', 'filters with nothing to set apply straight from the menu', (await finfo()).steps.slice(-2));
+await page.keyboard.press('Control+KeyZ'); await page.waitForTimeout(200);
+await E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; const sel = new Float32Array(d.w * d.h); for (let y = 300; y < 500; y++) for (let x = 400; x < 800; x++) sel[y * d.w + x] = 1; d.setSelection(sel, 'Rect'); d.addMask(d.active, 'selection'); d.setSelection(null, 'Deselect'); });
+await page.waitForTimeout(200); const picB = await fpx(390, 400); const edgeB = (await fpx(392, 400, 'mask'))[3];
+await menuPath('Filter', 'Other', 'Maximum'); await page.waitForTimeout(300); const mPrev = (await finfo()).previewMask;
+await setRange('.photo-fcard input[type=range]', 12); await page.waitForTimeout(300);
+await page.locator('.photo-fcard .btn', { hasText: 'Apply' }).click(); await page.waitForTimeout(800);
+const edgeA = (await fpx(392, 400, 'mask'))[3], farA = (await fpx(300, 400, 'mask'))[3], picA = await fpx(390, 400);
+await page.keyboard.press('Control+KeyZ'); await page.waitForTimeout(200); const edgeU = (await fpx(392, 400, 'mask'))[3];
+ok(edgeB === 0 && mPrev && edgeA === 255 && farA === 0 && picA.join() === picB.join() && edgeU === 0, 'filters work on a layer mask (with a live preview): Maximum grows the mask, the picture stays, undo puts it back', { edgeB, mPrev, edgeA, farA, edgeU });
+await E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; d.deleteMask(d.active); const sel = new Float32Array(d.w * d.h); for (let y = 200; y < 600; y++) for (let x = 200; x < 600; x++) sel[y * d.w + x] = 1; d.setSelection(sel, 'Rect'); });
+await page.keyboard.press('q'); await page.waitForTimeout(200);
+await menuPath('Filter', 'Blur', 'Gaussian blur'); await page.waitForTimeout(300); const qPrev = (await finfo()).qmPreview;
+await setRange('.photo-fcard input[type=range]', 20); await page.waitForTimeout(300);
+await page.locator('.photo-fcard .btn', { hasText: 'Apply' }).click(); await page.waitForTimeout(800);
+const qs = await E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; const s = d.selection; return [s[400 * d.w + 400], s[400 * d.w + 200], s[400 * d.w + 150]].map((v) => +v.toFixed(2)); });
+await page.keyboard.press('q'); await page.waitForTimeout(200);
+ok(qPrev && qs[0] === 1 && qs[1] > 0.3 && qs[1] < 0.7 && qs[2] === 0, 'in Quick mask, a blur softens the selection edge (with a live preview)', { qPrev, qs });
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));
 await browser.close(); await srv.close?.();

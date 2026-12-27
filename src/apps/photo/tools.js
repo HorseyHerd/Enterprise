@@ -100,9 +100,11 @@ export class Viewport {
     const { doc } = this; const q = quickMaskCanvas(doc); if (!q) return;
     const s = Math.min(1, 1600 / Math.max(doc.w, doc.h)); const tw = Math.max(1, Math.round(doc.w * s)), th = Math.max(1, Math.round(doc.h * s));
     let t = q.tint; if (!t || t.width !== tw || t.height !== th) { t = q.tint = makeCanvas(tw, th); q.tintRev = -1; }
-    if (q.tintRev !== q.rev) {
+    // A filter being tried on Quick mask shows its preview in place of the mask.
+    const rev = q.preview ? q.rev + '/' + q.previewRev : q.rev;
+    if (q.tintRev !== rev) {
       const x = t.getContext('2d'); x.globalCompositeOperation = 'copy'; x.fillStyle = 'rgba(255,36,56,0.5)'; x.fillRect(0, 0, tw, th);
-      x.globalCompositeOperation = 'destination-out'; x.drawImage(q.canvas, 0, 0, tw, th); x.globalCompositeOperation = 'source-over'; q.tintRev = q.rev;
+      x.globalCompositeOperation = 'destination-out'; x.drawImage(q.preview || q.canvas, 0, 0, tw, th); x.globalCompositeOperation = 'source-over'; q.tintRev = rev;
     }
     ctx.save(); ctx.imageSmoothingEnabled = true; ctx.drawImage(t, this.panX, this.panY, doc.w * this.zoom, doc.h * this.zoom); ctx.restore();
   }
