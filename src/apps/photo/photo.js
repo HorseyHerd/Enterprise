@@ -983,6 +983,19 @@ export default async function create(ctx) {
   const strokePrefs = { width: 4, where: 'center', opacity: 100, newLayer: true };
   let strokePreview = null;
   function drawStrokePreview(c, v) { if (!strokePreview || !doc) return; c.save(); c.globalAlpha = strokePreview.alpha; c.imageSmoothingEnabled = true; c.drawImage(strokePreview.canvas, v.panX, v.panY, doc.w * v.zoom, doc.h * v.zoom); c.restore(); }
+  /** A line of `px` pixels along the edge of mask m (w × hh), in a color, at an opacity (0–1). */
+  function strokeCanvas(m, w, hh, px, where, color, alpha = 1) {
+    const band = strokeBand(m, w, hh, px, where); const c = makeCanvas(w, hh); const x = c.getContext('2d'); const id = x.createImageData(w, hh); const [r, g, b] = hexToRgb(color);
+    for (let i = 0; i < band.length; i++) { const j = i * 4; id.data[j] = r; id.data[j + 1] = g; id.data[j + 2] = b; id.data[j + 3] = band[i] * alpha * 255; }
+    x.putImageData(id, 0, 0); return c;
+  }
+  /** Stroke the selection: o = { width, where, color, opacity (1–100), newLayer }. */
+  function strokeSelection(o) {
+    const c = strokeCanvas(doc.selection, doc.w, doc.h, o.width, o.where, o.color, o.opacity / 100);
+    if (o.newLayer) doc.addLayer({ name: 'Stroke', canvas: c });
+    else { if (!T.canPaint()) return false; const l = doc.active; const commit = doc.beginEdit(l, 'Stroke'); l.canvas.getContext('2d').drawImage(c, 0, 0); if (l.type === 'text') l.type = 'raster'; commit(); }
+    renderPanel(); view.draw(); return true;
+  }
   /** Edit > Stroke: a line along the edge of the selection, inside, centered on or outside it. */
   function strokeDialog() {
     withDoc(() => {
@@ -990,12 +1003,7 @@ export default async function create(ctx) {
       const o = { ...strokePrefs, color: T.fg || '#000000' }; const sel = doc.selection; const W = doc.w, H = doc.h; let closed = false;
       const s = Math.min(1, Math.sqrt(2e6 / (W * H))); const pw = Math.max(1, Math.round(W * s)), ph = Math.max(1, Math.round(H * s));
       const small = s < 1 ? resizeMask(sel, W, H, pw, ph) : sel;
-      const paint = (m, w, hh, px, alpha = 1) => {
-        const band = strokeBand(m, w, hh, px, o.where); const c = makeCanvas(w, hh); const x = c.getContext('2d'); const id = x.createImageData(w, hh); const [r, g, b] = hexToRgb(o.color);
-        for (let i = 0; i < band.length; i++) { const j = i * 4; id.data[j] = r; id.data[j + 1] = g; id.data[j + 2] = b; id.data[j + 3] = band[i] * alpha * 255; }
-        x.putImageData(id, 0, 0); return c;
-      };
-      const preview = debounce(() => { if (closed) return; strokePreview = { canvas: paint(small, pw, ph, Math.max(0.5, o.width * s)), alpha: o.opacity / 100 }; view.drawOverlay(); }, 60);
+      const preview = debounce(() => { if (closed) return; strokePreview = { canvas: strokeCanvas(small, pw, ph, Math.max(0.5, o.width * s), o.where, o.color), alpha: o.opacity / 100 }; view.drawOverlay(); }, 60);
       preview();
       modal({ title: 'Stroke', icon: 'square', width: 420, body: h('div.stack',
         h('div.small.muted', 'Draws a line along the edge of the selection.'),
@@ -1008,25 +1016,40 @@ export default async function create(ctx) {
       onClose: (ok) => {
         closed = true; preview.cancel(); strokePreview = null; view.drawOverlay();
         if (!ok) return; Object.assign(strokePrefs, { width: o.width, where: o.where, opacity: o.opacity, newLayer: o.newLayer });
-        const c = paint(sel, W, H, o.width, o.opacity / 100);
-        if (o.newLayer) doc.addLayer({ name: 'Stroke', canvas: c });
-        else { if (!T.canPaint()) return; const l = doc.active; const commit = doc.beginEdit(l, 'Stroke'); l.canvas.getContext('2d').drawImage(c, 0, 0); commit(); }
-        renderPanel(); view.draw();
+        strokeSelection(o);
       } });
     });
   }
 
   /* ---------- Content-aware resize ---------- */
+  /** What a content-aware resize keeps as it is, on a w × hh copy of the picture: the selection and/or skin tones. */
+  function caProtect(w, hh, img, protSel, protSkin) {
+    let p = protSel && doc.selection ? resizeMask(doc.selection, doc.w, doc.h, w, hh) : null;
+    if (protSkin) { const sk = colorRangeSelect(img, { mode: 'skin', fuzz: 30 }); if (p) for (let i = 0; i < p.length; i++) p[i] = Math.max(p[i], sk[i]); else p = sk; }
+    return p;
+  }
+  /** Resize the whole image to w2 × h2, taking out (or adding) what shows least. One undo step. */
+  async function contentAwareResize(w2, h2, { protSel = !!doc.selection, protSkin = false, amount = 100 } = {}) {
+    const W = doc.w, H = doc.h; if (w2 === W && h2 === H) return false;
+    const busy = toast('Resizing…', { ms: 0 }); await new Promise((r) => setTimeout(r, 30));
+    try {
+      doc.render(); const k = Math.min(1, 560 / Math.max(W, H)); const sw = Math.max(2, Math.round(W * k)), sh = Math.max(2, Math.round(H * k));
+      const sc = makeCanvas(sw, sh); const sx = sc.getContext('2d', { willReadFrequently: true }); sx.imageSmoothingQuality = 'high'; sx.drawImage(doc.composite, 0, 0, sw, sh); const img = sx.getImageData(0, 0, sw, sh);
+      const plan = planContentAware(img, W, H, w2, h2, { protect: caProtect(sw, sh, img, protSel, protSkin) });
+      const before = doc.structSnap(true);
+      eachCanvas((src) => applyContentAware(src, plan, amount / 100));
+      for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
+      const kx = w2 / W, ky = h2 / H; mapGuides(doc, (g) => ({ ...g, pos: g.pos * (g.axis === 'x' ? kx : ky) }), w2, h2); mapPaths(doc, (q) => ({ x: q.x * kx, y: q.y * ky }));
+      doc.w = w2; doc.h = h2; doc.selection = null; doc.refreshFills(); doc.pushStruct('Content-aware resize', before, true); doc.changed(); view.fit();
+      toast(`Resized to ${w2} × ${h2}px.`, { kind: 'ok' }); return true;
+    } catch (e) { toast('Could not resize: ' + e.message, { kind: 'error' }); return false; } finally { busy(); }
+  }
   /** Image > Content-aware resize: change the picture's shape while people and important things keep theirs. */
   function contentAwareDialog() {
     withDoc(() => {
       const W = doc.w, H = doc.h, sel = doc.selection; let w2 = W, h2 = H, amount = 100, protSel = !!sel, protSkin = false;
       const t = thumbOf(300); const cv = h('canvas.photo-selprev'); const note = h('div.small.muted');
-      const protectAt = (w, hh, img) => {
-        let p = protSel && sel ? resizeMask(sel, W, H, w, hh) : null;
-        if (protSkin) { const sk = colorRangeSelect(img, { mode: 'skin', fuzz: 30 }); if (p) for (let i = 0; i < p.length; i++) p[i] = Math.max(p[i], sk[i]); else p = sk; }
-        return p;
-      };
+      const protectAt = (w, hh, img) => caProtect(w, hh, img, protSel, protSkin);
       const preview = debounce(() => {
         const tw2 = Math.max(2, Math.round((w2 * t.w) / W)), th2 = Math.max(2, Math.round((h2 * t.h) / H));
         const res = applyContentAware(t.canvas, planContentAware(t.img, t.w, t.h, tw2, th2, { protect: protectAt(t.w, t.h, t.img) }), amount / 100);
@@ -1050,18 +1073,7 @@ export default async function create(ctx) {
       onClose: async (ok) => {
         preview.cancel(); if (!ok || (w2 === W && h2 === H)) return;
         if (w2 * h2 > 120e6) { toast('That would make a very large image.', { kind: 'warn' }); return; }
-        const busy = toast('Resizing…', { ms: 0 }); await new Promise((r) => setTimeout(r, 30));
-        try {
-          doc.render(); const k = Math.min(1, 560 / Math.max(W, H)); const sw = Math.max(2, Math.round(W * k)), sh = Math.max(2, Math.round(H * k));
-          const sc = makeCanvas(sw, sh); const sx = sc.getContext('2d', { willReadFrequently: true }); sx.imageSmoothingQuality = 'high'; sx.drawImage(doc.composite, 0, 0, sw, sh); const img = sx.getImageData(0, 0, sw, sh);
-          const plan = planContentAware(img, W, H, w2, h2, { protect: protectAt(sw, sh, img) });
-          const before = doc.structSnap(true);
-          eachCanvas((src) => applyContentAware(src, plan, amount / 100));
-          for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
-          const kx = w2 / W, ky = h2 / H; mapGuides(doc, (g) => ({ ...g, pos: g.pos * (g.axis === 'x' ? kx : ky) }), w2, h2); mapPaths(doc, (q) => ({ x: q.x * kx, y: q.y * ky }));
-          doc.w = w2; doc.h = h2; doc.selection = null; doc.refreshFills(); doc.pushStruct('Content-aware resize', before, true); doc.changed(); view.fit();
-          toast(`Resized to ${w2} × ${h2}px.`, { kind: 'ok' });
-        } catch (e) { toast('Could not resize: ' + e.message, { kind: 'error' }); } finally { busy(); }
+        await contentAwareResize(w2, h2, { protSel, protSkin, amount });
       } });
     });
   }
@@ -1082,6 +1094,21 @@ export default async function create(ctx) {
       cropDocTo(b.x, b.y, b.w, b.h, 'Crop to selection');
     });
   }
+  /** Cut away see-through edges (based 'transparent') or edges the color of the top-left ('tl') or bottom-right
+   * ('br') pixel. Returns a message for the user. */
+  function trimDoc(based = 'transparent', sides = { top: true, bottom: true, left: true, right: true }) {
+    doc.render(); const d = compositeData().data; const W = doc.w, H = doc.h;
+    const ref = based === 'tl' ? 0 : (W * H - 1) * 4; const rr = d[ref], rg = d[ref + 1], rb = d[ref + 2], ra = d[ref + 3];
+    let x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4; const keep = based === 'transparent' ? d[i + 3] > 0 : Math.abs(d[i] - rr) + Math.abs(d[i + 1] - rg) + Math.abs(d[i + 2] - rb) + Math.abs(d[i + 3] - ra) > 12;
+      if (keep) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
+    }
+    if (x1 < 0) return { ok: false, msg: 'Nothing would be left: the whole picture matches.' };
+    if (!sides.left) x0 = 0; if (!sides.right) x1 = W - 1; if (!sides.top) y0 = 0; if (!sides.bottom) y1 = H - 1;
+    const w = x1 - x0 + 1, hh = y1 - y0 + 1; if (w === W && hh === H) return { ok: false, msg: 'There was nothing to trim.' };
+    cropDocTo(x0, y0, w, hh, 'Trim'); return { ok: true, msg: `Trimmed to ${w} × ${hh}px.` };
+  }
   /** Image > Trim: cut away see-through or plain edges. */
   function trimDialog() {
     withDoc(() => {
@@ -1092,17 +1119,8 @@ export default async function create(ctx) {
         h('div.row.wrap', ...['top', 'bottom', 'left', 'right'].map((k) => toggle({ label: k[0].toUpperCase() + k.slice(1), value: true, onChange: (v) => { sides[k] = v; } })))),
       actions: [{ label: 'Cancel', value: false }, { label: 'Trim', primary: true, value: true }],
       onClose: (ok) => {
-        if (!ok) return; doc.render(); const d = compositeData().data; const W = doc.w, H = doc.h;
-        const ref = based === 'tl' ? 0 : (W * H - 1) * 4; const rr = d[ref], rg = d[ref + 1], rb = d[ref + 2], ra = d[ref + 3];
-        let x0 = W, y0 = H, x1 = -1, y1 = -1;
-        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-          const i = (y * W + x) * 4; const keep = based === 'transparent' ? d[i + 3] > 0 : Math.abs(d[i] - rr) + Math.abs(d[i + 1] - rg) + Math.abs(d[i + 2] - rb) + Math.abs(d[i + 3] - ra) > 12;
-          if (keep) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
-        }
-        if (x1 < 0) { toast('Nothing would be left: the whole picture matches.', { kind: 'warn' }); return; }
-        if (!sides.left) x0 = 0; if (!sides.right) x1 = W - 1; if (!sides.top) y0 = 0; if (!sides.bottom) y1 = H - 1;
-        const w = x1 - x0 + 1, hh = y1 - y0 + 1; if (w === W && hh === H) { toast('There was nothing to trim.', { ms: 2500 }); return; }
-        cropDocTo(x0, y0, w, hh, 'Trim'); toast(`Trimmed to ${w} × ${hh}px.`, { kind: 'ok' });
+        if (!ok) return; const r = trimDoc(based, sides);
+        toast(r.msg, { kind: r.ok ? 'ok' : 'warn', ms: r.ok ? 3000 : 2500 });
       } });
     });
   }
@@ -2564,6 +2582,22 @@ export default async function create(ctx) {
   function redoAction() { const t = tools[tool]; if (!t?.keepOnUndo) t?.cancel?.(); keepFit(() => doc?.history.redo()); renderPanel(); t?.enter?.(); }
   // Settings left at 0 change nothing (a tint hue matters only with its amount): keep what really changes.
   const realChanges = (a) => Object.fromEntries(Object.entries(a).filter(([k, v]) => v !== 0 && (k !== 'shadowTint' || a.shadowAmt) && (k !== 'highlightTint' || a.highlightAmt)));
+  /** Check filter settings from the AI against the filter's controls: numbers are kept in range and choices must be
+   * ones the filter offers. { params } or { error, fix } naming the settings it has. */
+  function filterSettingsFor(f, settings) {
+    const out = Object.fromEntries(f.params.map((q) => [q.id, q.value]));
+    const list = () => f.params.map((q) => q.type === 'select' ? `${q.id} (${q.options.map((o) => o[0]).join('|')})` : q.type === 'bool' ? `${q.id} (true|false)` : q.type === 'text' ? `${q.id} (text)` : `${q.id} (${q.min} to ${q.max})`).join(', ') || 'none';
+    for (const [k, v] of Object.entries(settings && typeof settings === 'object' ? settings : {})) {
+      const q = f.params.find((x) => x.id === k || String(x.label || '').toLowerCase() === String(k).toLowerCase());
+      if (!q) return { error: `${f.name} has no setting "${k}".`, fix: `Its settings are: ${list()}. Leave settings out for the usual ones.` };
+      if (q.type === 'select') { const o = q.options.find((o) => o[0] === v || String(o[1]).toLowerCase() === String(v).toLowerCase()); if (!o) return { error: `"${v}" is not a choice for ${q.id}.`, fix: `Use one of: ${q.options.map((o) => o[0]).join(', ')}.` }; out[q.id] = o[0]; }
+      else if (q.type === 'bool') out[q.id] = v === true || v === 'true' || v === 1;
+      else if (q.type === 'text') out[q.id] = String(v);
+      else { const n = Number(v); if (!isFinite(n)) return { error: `${q.id} must be a number.`, fix: `${q.id}: ${q.min} to ${q.max}.` }; out[q.id] = Math.max(q.min, Math.min(q.max, n)); }
+    }
+    return { params: out };
+  }
+  const SEL_AREAS = ['sky', 'all', 'none', 'reselect', 'in_focus', ...COLOR_RANGES.map((r) => r[0]).filter((r) => r !== 'sampled')];
   const tool_ = (name, title, description, parameters, run, extra = {}) => ({ name, title, description, parameters: { type: 'object', properties: parameters, required: extra.required || [] }, run, mutates: extra.mutates ?? true, summarize: extra.summarize });
   return {
     el,
@@ -2697,7 +2731,7 @@ export default async function create(ctx) {
     ],
     aiPlaceholder: 'Ask for an edit, e.g. “make it cinematic” or “remove the background”…',
     aiSuggestions: ['Make this photo look cinematic', 'Remove the background', 'Brighten the shadows and add a little warmth', 'What would improve this photo?'],
-    aiGuide: 'You can edit the open image with tools. Prefer adjustments (they are reversible with undo). Describe what you changed in one sentence.',
+    aiGuide: 'You can edit the open image with tools. Prefer adjustment and filter layers when the user may want to change things later; every edit can be undone. Describe what you changed in one sentence.',
     getContext: () => doc ? `Image "${doc.name}", ${doc.w}x${doc.h}px. Layers (top first; indented layers are inside the folder above them):\n${describeLayers()}\nActive layer: ${doc.active.name}${doc.picked.size ? ` (${doc.pickedLayers().length} layers chosen)` : ''}. Selection: ${doc.selection ? 'yes' : 'none'}. Pending adjustments: ${isNeutral(adjust) ? 'none' : JSON.stringify(Object.fromEntries(Object.entries(adjust).filter(([k, v]) => v && !k.endsWith('Tint'))))}.` : 'No image open.',
     aiTools: () => doc ? [
       tool_('apply_adjustments', 'Adjust the photo', 'Change the light and color of the active layer (undoable). Values are changes to the image as it is now, not totals: to go a bit further, call again with a small value such as {"exposure": 0.2}. Include only the settings to change, as numbers. Examples: brighter {"exposure": 0.5}; much brighter {"exposure": 1}; slightly darker {"exposure": -0.2}; warmer {"temperature": 25}; cooler {"temperature": -25}; more contrast {"contrast": 20}; softer contrast {"contrast": -15}; more colorful {"vibrance": 25}; muted colors {"vibrance": -30}; brighten dark areas {"shadows": 30}; tone down a bright sky {"highlights": -30}; crisper {"clarity": 20}; dreamy {"clarity": -25}; dark edges {"vignette": 25}. Several at once: {"temperature": 20, "contrast": 15}.', Object.fromEntries(ADJ.map((a) => [a.id, { type: 'number', minimum: a.min, maximum: a.max }])), async (args) => { args = realChanges(args); if (!Object.keys(args).length) return { error: 'No settings given', fix: 'Include at least one setting, like {"exposure": 0.5}.' }; const err = pixelLayerForAI(); if (err) return err; await applyAdjustFull({ ...defaultAdjust(), ...args }, 'AI adjustments'); return { ok: true, changed: args }; }, { summarize: (a) => Object.entries(realChanges(a)).map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`).join(', ') }),
@@ -2721,6 +2755,77 @@ export default async function create(ctx) {
       tool_('blur_background', 'Blur the background', 'Portrait-mode background blur. amount 4-40.', { amount: { type: 'number', minimum: 4, maximum: 40 } }, async ({ amount }) => { await blurBackground(amount || 14); return { ok: true }; }),
       tool_('select_subject', 'Select the subject', 'Select the main person/object (needed before edits limited to the subject).', {}, async () => { await selectSubject(); return { ok: true, selected: !!doc.selection }; }, { mutates: false }),
       tool_('add_text', 'Add text', `Add a text layer. The image is ${doc.w}x${doc.h} pixels; x,y place the text's top-left corner (0,0 = top-left of the image).`, { text: { type: 'string', description: 'the words to show' }, x: { type: 'number', minimum: 0, maximum: doc.w }, y: { type: 'number', minimum: 0, maximum: doc.h }, size: { type: 'number', minimum: 6, maximum: Math.max(60, doc.h), description: 'letter height in pixels' }, color: { type: 'string', description: 'CSS color, like white or #ffcc00' } }, async (a) => { const l = doc.addLayer({ name: 'Text', type: 'text', text: { content: a.text, x: a.x ?? doc.w * 0.08, y: a.y ?? doc.h * 0.08, size: a.size || Math.round(doc.h * 0.07), color: a.color || '#ffffff', weight: 800, align: 'left', shadow: true } }); renderTextLayer(l, doc.w, doc.h); doc.render(); view.draw(); return { ok: true }; }, { required: ['text'], summarize: (a) => a.text }),
+      tool_('apply_filter', 'Apply a filter', 'Run a filter on the active layer (only inside the selection if there is one). Undoable. Use add_filter_layer instead when the user may want to change or remove it later. settings: optional, by name (e.g. {"radius": 8}); leave out for the usual settings. Filters: ' + ALL_FILTERS.map((f) => f.id).join(', '),
+        { filter: { type: 'string', enum: ALL_FILTERS.map((f) => f.id) }, settings: { type: 'object', description: 'the filter settings to change, by name' } },
+        async ({ filter, settings }) => {
+          const f = filterById(filter); if (!f) return { error: `Unknown filter "${filter}"`, fix: 'Use one of: ' + ALL_FILTERS.map((x) => x.id).join(', ') };
+          const err = pixelLayerForAI(); if (err) return err; const r = filterSettingsFor(f, settings); if (r.error) return r;
+          const top = doc.history.undoStack.at(-1); await applyFilterFull(f, r.params);
+          return doc.history.undoStack.at(-1) !== top ? { ok: true, filter: f.name, settings: r.params, note: 'Edit > Fade can soften it.' } : { error: `${f.name} could not be applied to the active layer.`, fix: 'Ask the user to select a picture layer that is not locked.' };
+        }, { required: ['filter'], summarize: (a) => filterById(a.filter)?.name || a.filter }),
+      tool_('add_filter_layer', 'Add a filter layer', 'Add a filter as a layer above the active layer: it changes how the picture below looks without changing its pixels, and can be changed, masked, hidden or deleted later. With a selection, only the selected area is filtered. settings as in apply_filter.',
+        { filter: { type: 'string', enum: ALL_FILTERS.map((f) => f.id) }, settings: { type: 'object', description: 'the filter settings to change, by name' } },
+        async ({ filter, settings }) => {
+          const f = filterById(filter); if (!f) return { error: `Unknown filter "${filter}"`, fix: 'Use one of: ' + ALL_FILTERS.map((x) => x.id).join(', ') };
+          const r = filterSettingsFor(f, settings); if (r.error) return r;
+          const l = addFilterLayer(f, r.params); return l ? { ok: true, layer: l.name, settings: r.params } : { error: 'Could not add the filter layer.' };
+        }, { required: ['filter'], summarize: (a) => (filterById(a.filter)?.name || a.filter) + ' layer' }),
+      tool_('select_area', 'Select an area', 'Select part of the picture: sky, all, none (deselect), reselect (bring back the last selection), in_focus (the sharp part of a shallow-focus photo), a color family (reds, yellows, greens, cyans, blues, magentas), tones (highlights, midtones, shadows) or skin (skin tones). fuzz 0-200 widens a color or tone selection. combine: new (default), add, subtract or intersect with the current selection. For people or the main object use select_subject.',
+        { what: { type: 'string', enum: SEL_AREAS }, fuzz: { type: 'number', minimum: 0, maximum: 200 }, combine: { type: 'string', enum: ['new', 'add', 'subtract', 'intersect'] } },
+        async ({ what, fuzz, combine = 'new' }) => {
+          if (!SEL_AREAS.includes(what)) return { error: `Unknown area "${what}"`, fix: 'Use one of: ' + SEL_AREAS.join(', ') };
+          const W = doc.w, H = doc.h; const how = ['new', 'add', 'subtract', 'intersect'].includes(combine) ? combine : 'new';
+          if (what === 'none') { doc.setSelection(null, 'Deselect'); view.draw(); return { ok: true, selected: false }; }
+          if (what === 'reselect') { if (!doc.lastSelection) return { error: 'There is no earlier selection to bring back.' }; doc.setSelection(doc.lastSelection, 'Reselect'); view.draw(); return { ok: true, selected: true }; }
+          let m;
+          if (what === 'all') m = new Float32Array(W * H).fill(1);
+          else if (what === 'sky') m = selectSky(compositeData());
+          else if (what === 'in_focus') { const work = thumbOf(1400); m = resizeMask(focusArea(work.img, { range: selPrefs.focus, soften: true }), work.w, work.h, W, H); }
+          else m = colorRangeSelect(selectSource(), { mode: what, fuzz: fuzz ?? selPrefs.fuzz });
+          m = combineSel(m, how); const amount = m.reduce((a, v) => a + v, 0) / (W * H);
+          if (amount < 0.0005) return { ok: false, selected: false, note: `Nothing matched "${what}" in this picture, so the selection was not changed.` };
+          doc.setSelection(m, what === 'all' ? 'Select all' : 'Select ' + (COLOR_RANGES.find((r) => r[0] === what)?.[1] || what).toLowerCase()); renderOptions(); view.draw();
+          return { ok: true, selected: true, share: Math.round(amount * 100) + '% of the picture' };
+        }, { required: ['what'], mutates: false, summarize: (a) => 'Select ' + a.what }),
+      tool_('change_selection', 'Change the selection', 'Change the current selection: expand, contract, border (a band along its edge), smooth, feather (soft edge) by pixels; grow (add touching pixels of similar color), similar (add similar colors everywhere) or invert.',
+        { how: { type: 'string', enum: ['expand', 'contract', 'border', 'smooth', 'feather', 'grow', 'similar', 'invert'] }, pixels: { type: 'number', minimum: 1, maximum: 500 } },
+        async ({ how, pixels }) => {
+          if (!doc.selection) return { error: 'Nothing is selected.', fix: 'Select something first with select_subject or select_area.' };
+          if (how === 'invert') { invertSelection(); return { ok: true }; }
+          if (how === 'grow' || how === 'similar') { growOrSimilar(how === 'similar'); return { ok: true }; }
+          const m = MODIFY[how]; if (!m) return { error: `Unknown change "${how}"`, fix: 'Use expand, contract, border, smooth, feather, grow, similar or invert.' };
+          const px = Math.max(m.min, Math.min(m.max, Number(pixels) || selPrefs[how]));
+          doc.setSelection(m.run(doc.selection, doc.w, doc.h, px), m.title.replace(' selection', '')); renderOptions(); view.draw();
+          return { ok: true, pixels: px };
+        }, { required: ['how'], mutates: false, summarize: (a) => a.how[0].toUpperCase() + a.how.slice(1) + ' selection' + (a.pixels ? ` ${a.pixels}px` : '') }),
+      tool_('stroke_selection', 'Stroke the selection', 'Draw a line along the edge of the selection on a new layer. width 1-250 px; color as #rrggbb (default: the foreground color); where: inside, center or outside; opacity 1-100.',
+        { width: { type: 'number', minimum: 1, maximum: 250 }, color: { type: 'string' }, where: { type: 'string', enum: ['inside', 'center', 'outside'] }, opacity: { type: 'number', minimum: 1, maximum: 100 } },
+        async ({ width = 4, color, where = 'center', opacity = 100 }) => {
+          if (!doc.selection) return { error: 'Nothing is selected.', fix: 'Select something first, then stroke it.' };
+          const c = /^#[0-9a-f]{6}$/i.test(String(color || '')) ? color : T.fg || '#000000';
+          strokeSelection({ width: Math.max(1, Math.min(250, Number(width) || 4)), where: ['inside', 'center', 'outside'].includes(where) ? where : 'center', color: c, opacity: Math.max(1, Math.min(100, Number(opacity) || 100)), newLayer: true });
+          return { ok: true, layer: 'Stroke' };
+        }, { summarize: (a) => `Stroke ${a.width || 4}px` }),
+      tool_('content_aware_resize', 'Content-aware resize', `Change the image's width and/or height (it is ${doc.w}x${doc.h}) by taking out or adding the parts that show least (plain sky, walls), so people and things keep their shape. protect_selection keeps the selected area as it is (select the subject first for best results); protect_skin keeps skin tones.`,
+        { width: { type: 'number', minimum: 8, maximum: 16000 }, height: { type: 'number', minimum: 8, maximum: 16000 }, protect_selection: { type: 'boolean' }, protect_skin: { type: 'boolean' } },
+        async ({ width, height, protect_selection, protect_skin }) => {
+          const w2 = Math.round(Number(width) || doc.w), h2 = Math.round(Number(height) || doc.h);
+          if (w2 < 8 || h2 < 8 || w2 * h2 > 120e6) return { error: 'That size is too small or too large.', fix: 'Use a width and height between 8 and 16000 pixels.' };
+          if (w2 === doc.w && h2 === doc.h) return { ok: true, note: 'The image already has that size.' };
+          const done = await contentAwareResize(w2, h2, { protSel: protect_selection ?? !!doc.selection, protSkin: !!protect_skin });
+          return done ? { ok: true, size: `${doc.w}x${doc.h}` } : { error: 'The resize did not work.' };
+        }, { summarize: (a) => `Content-aware resize to ${a.width || doc.w}×${a.height || doc.h}` }),
+      tool_('auto_tone', 'Auto tone', 'Fix the light and color of the active layer automatically: tone (each color stretched to the full range), contrast (stronger contrast, colors kept) or color (also makes grays neutral, removing a color cast). Works inside the selection if there is one.',
+        { kind: { type: 'string', enum: ['tone', 'contrast', 'color'] } },
+        async ({ kind = 'tone' }) => { const err = pixelLayerForAI(); if (err) return err; autoTone(['tone', 'contrast', 'color'].includes(kind) ? kind : 'tone'); return { ok: true }; },
+        { summarize: (a) => 'Auto ' + (a.kind || 'tone') }),
+      tool_('crop_image', 'Crop the image', 'Crop the whole image: to the selection (how: selection) or cut away see-through edges (how: trim).',
+        { how: { type: 'string', enum: ['selection', 'trim'] } },
+        async ({ how = 'selection' }) => {
+          if (how === 'trim') { const r = trimDoc('transparent'); return r.ok ? { ok: true, size: `${doc.w}x${doc.h}` } : { error: r.msg }; }
+          const b = doc.selection && maskBounds(doc.selection, doc.w, doc.h, 0.5); if (!b) return { error: 'Nothing is selected.', fix: 'Select the area to keep first.' };
+          cropDocTo(b.x, b.y, b.w, b.h, 'Crop to selection'); return { ok: true, size: `${doc.w}x${doc.h}` };
+        }, { summarize: (a) => a.how === 'trim' ? 'Trim' : 'Crop to selection' }),
     ] : [],
   };
 }

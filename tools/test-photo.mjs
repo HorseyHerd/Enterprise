@@ -24,7 +24,8 @@
 //     clipping, placing a center, merging down, saving),
 //  7. the app: selection tools (Modify with a live preview, Reselect, Grow, Similar, Color range, saved selections),
 //  8. the app: copy and paste (in place, into a selection), Stroke, content-aware resize, Duplicate, Trim, Crop to
-//     selection, Auto contrast, matting, Navigator, Info and Channels.
+//     selection, Auto contrast, matting, Navigator, Info and Channels,
+//  9. the app: the AI tools for filters, filter layers, selections, Stroke, content-aware resize, Auto tone and crop.
 // Run: npm run test:photo
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -940,6 +941,46 @@ await page.locator('.photo-chanlist .list-row', { hasText: 'RGB' }).locator('but
 const lum = await last();
 await menuPath('View', 'Navigator'); await menuPath('View', 'Info');
 ok(/R G B/.test(info) && /\d+ \d+ \d+/.test(info) && navShown && chanView === 'g' && /green/.test(chip) && lum === 'Select from brightness', 'Navigator, Info (colors under the pointer), Channels (one color on its own) and selecting by brightness', { info, navShown, chip, chanView, lum });
+}
+
+/* ---------- 9. The app: AI tools for filters, selections, stroke, content-aware resize, auto tone, crop ---------- */
+{
+const sdoc = (fn, a) => E(async ([src, a]) => { const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo'); return (0, eval)(src)(inst.doc, a, inst); }, [fn.toString(), a]);
+const ai = (name, a) => E(async ([n, a]) => { const { shell } = await import('/src/core/shell.js'); const t = shell.instance('photo').aiTools().find((x) => x.name === n); return t ? JSON.parse(JSON.stringify(await t.run(a || {}))) : { error: 'no tool ' + n }; }, [name, a]);
+const last = () => sdoc((d) => d.history.undoStack.at(-1)?.label);
+await E(async () => {
+  const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo');
+  const c = document.createElement('canvas'); c.width = 800; c.height = 500; const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, 500); g.addColorStop(0, '#4f86d9'); g.addColorStop(1, '#a9cdf2'); x.fillStyle = g; x.fillRect(0, 0, 800, 500);
+  x.fillStyle = '#3f7a35'; x.fillRect(0, 380, 800, 120); x.fillStyle = '#c0392b'; x.fillRect(120, 200, 160, 160); x.fillStyle = '#e0b090'; x.beginPath(); x.arc(560, 260, 70, 0, 7); x.fill();
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  await inst.receive({ kind: 'image', blob, name: 'AI tools' }); await new Promise((r) => setTimeout(r, 300)); inst.view.fit();
+});
+await page.waitForTimeout(200);
+const bad = await ai('apply_filter', { filter: 'blur', settings: { strength: 3 } });
+const f1 = await ai('apply_filter', { filter: 'blur', settings: { radius: 500 } }); const f1l = await last();
+const fl = await ai('add_filter_layer', { filter: 'pixelate', settings: { size: 12 } });
+const flInfo = await sdoc((d) => ({ type: d.active.type, kind: d.active.adj?.kind, id: d.active.adj?.params?.id, size: d.active.adj?.params?.params?.size }));
+ok(/no setting "strength"/.test(bad.error || '') && /radius/.test(bad.fix || '') && f1.ok && f1.settings.radius === 100 && f1l === 'Gaussian blur' && fl.ok && flInfo.kind === 'filter' && flInfo.id === 'pixelate' && flInfo.size === 12,
+  'AI: apply_filter (settings checked and kept in range) and add_filter_layer', { bad, f1, f1l, fl, flInfo });
+await sdoc((d) => { d.history.undo(); d.history.undo(); d.activeId = d.layers[0].id; });
+const sk = await ai('select_area', { what: 'skin' }); const skinAt = await sdoc((d) => [+(d.selection?.[260 * d.w + 560] ?? 0).toFixed(2), +(d.selection?.[280 * d.w + 200] ?? 0).toFixed(2)]);
+const sky = await ai('select_area', { what: 'blues', combine: 'add' }); const skyAt = await sdoc((d) => [+d.selection[50 * d.w + 400].toFixed(2), +d.selection[260 * d.w + 560].toFixed(2)]);
+const exp = await ai('change_selection', { how: 'expand', pixels: 6 }); const expL = await last();
+const inv = await ai('change_selection', { how: 'invert' }); const invAt = await sdoc((d) => +d.selection[280 * d.w + 200].toFixed(2));
+const none = await ai('select_area', { what: 'none' }); const noSel = await sdoc((d) => d.selection);
+ok(sk.ok && skinAt[0] > 0.9 && skinAt[1] < 0.1 && sky.ok && skyAt[0] > 0.9 && skyAt[1] > 0.9 && exp.ok && expL === 'Expand' && inv.ok && invAt > 0.9 && none.ok && noSel === null,
+  'AI: select_area (skin, blues added) and change_selection (expand, invert)', { sk, skinAt, sky, skyAt, exp, expL, invAt, none });
+await sdoc((d) => { const m = new Float32Array(d.w * d.h); for (let y = 200; y < 360; y++) for (let x = 120; x < 280; x++) m[y * d.w + x] = 1; d.setSelection(m, 'Rect'); });
+const st = await ai('stroke_selection', { width: 6, color: '#ffffff', where: 'outside' });
+const stInfo = await sdoc((d) => { const x = d.active.canvas.getContext('2d'); return { name: d.active.name, a: x.getImageData(117, 280, 1, 1).data[3], inA: x.getImageData(125, 280, 1, 1).data[3] }; });
+const crop = await ai('crop_image', { how: 'selection' }); const cropSize = await sdoc((d) => [d.w, d.h]);
+await sdoc((d) => d.history.undo());
+ok(st.ok && stInfo.name === 'Stroke' && stInfo.a === 255 && stInfo.inA === 0 && crop.ok && cropSize.join() === '160,160', 'AI: stroke_selection and crop_image (to the selection)', { st, stInfo, crop, cropSize });
+await sdoc((d) => { d.removeLayers([d.layers[d.layers.length - 1].id]); d.activeId = d.layers[0].id; d.setSelection(null, 'Deselect'); });
+const at = await ai('auto_tone', { kind: 'contrast' }); const atL = await last();
+const ca = await ai('content_aware_resize', { width: 560 }); const caInfo = await sdoc((d) => ({ w: d.w, h: d.h, label: d.history.undoStack.at(-1)?.label }));
+ok(at.ok && atL === 'Auto contrast' && ca.ok && caInfo.w === 560 && caInfo.h === 500 && caInfo.label === 'Content-aware resize', 'AI: auto_tone and content_aware_resize', { at, atL, ca, caInfo });
 }
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));
