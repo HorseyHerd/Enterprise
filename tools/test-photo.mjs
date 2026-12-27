@@ -17,7 +17,9 @@
 //  4. the app: the retouching and painting tools (tool groups, Patch, Content-aware move, Red eye, Quick mask,
 //     History brush, Pencil, pen pressure, locked transparency, the Clone stamp),
 //  5. the app: filters (the Filter menu and panel, live preview, placing a center, Repeat, Fade, search, filters on
-//     layer masks and in Quick mask).
+//     layer masks and in Quick mask),
+//  6. the app: filter layers (added from the panel or the Layer menu, kept results, editing with undo, masks,
+//     clipping, placing a center, merging down, saving).
 // Run: npm run test:photo
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -698,6 +700,70 @@ await page.locator('.photo-fcard .btn', { hasText: 'Apply' }).click(); await pag
 const qs = await E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; const s = d.selection; return [s[400 * d.w + 400], s[400 * d.w + 200], s[400 * d.w + 150]].map((v) => +v.toFixed(2)); });
 await page.keyboard.press('q'); await page.waitForTimeout(200);
 ok(qPrev && qs[0] === 1 && qs[1] > 0.3 && qs[1] < 0.7 && qs[2] === 0, 'in Quick mask, a blur softens the selection edge (with a live preview)', { qPrev, qs });
+
+/* ---------- 6. The app: filter layers ---------- */
+{
+await E(async () => {
+  const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo');
+  const c = document.createElement('canvas'); c.width = 1200; c.height = 800; const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 1200, 800); g.addColorStop(0, '#1d3b6e'); g.addColorStop(0.5, '#d98a3a'); g.addColorStop(1, '#2c6b3f'); x.fillStyle = g; x.fillRect(0, 0, 1200, 800);
+  for (let i = 0; i < 14; i++) { x.fillStyle = i % 2 ? '#f4f1e8' : '#1a1a1a'; x.fillRect(80 + i * 70, 300, 35, 200); }
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  await inst.receive({ kind: 'image', blob, name: 'Filter layers' }); await new Promise((r) => setTimeout(r, 300)); inst.view.fit();
+});
+await page.waitForTimeout(300);
+const comp = (x, y) => E(async ([x, y]) => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; d.render(); return Array.from(d.composite.getContext('2d').getImageData(x, y, 1, 1).data); }, [x, y]);
+const linfo = () => E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; return { layers: d.layers.map((l) => [l.name, l.adj?.kind || l.type, l.clip ? 'clip' : '', l.mask ? 'mask' : ''].join(':')), steps: d.history.undoStack.map((c) => c.label), active: d.active?.name }; });
+const fdoc = (fn, a) => E(async ([src, a]) => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; return (0, eval)(src)(d, a); }, [fn.toString(), a]);
+const origA = await comp(150, 400);
+await menuPath('Filter', 'Blur', 'Gaussian blur'); await page.waitForTimeout(300);
+await setRange('.photo-fcard input[type=range]', 20); await page.waitForTimeout(300);
+await page.locator('.photo-fcard .btn', { hasText: 'Add as layer' }).click(); await page.waitForTimeout(1200);
+const fl1 = await linfo(); const picKept = await fdoc((d) => Array.from(d.layers[0].canvas.getContext('2d').getImageData(150, 400, 1, 1).data)); const blurred = await comp(150, 400);
+ok(fl1.layers.join() === 'Background:raster::,Gaussian blur:filter::' && fl1.steps.at(-1) === 'New Gaussian blur layer' && picKept.join() === origA.join() && blurred.join() !== origA.join() && blurred[3] === 255,
+  '"Add as layer" keeps the filter as a layer: the picture changes, its pixels stay as they were', { fl1, picKept, blurred, origA });
+const kept = await fdoc((d) => { const l = d.layers.find((x) => x.adj?.kind === 'filter'); const a = l._filt; d.render(); d.render(); return !!a && a === l._filt; });
+await fdoc((d) => { d.layers.find((x) => x.adj?.kind === 'filter').visible = false; d.changed(); }); const hiddenA = await comp(150, 400);
+await fdoc((d) => { d.layers.find((x) => x.adj?.kind === 'filter').visible = true; d.changed(); });
+ok(kept && hiddenA.join() === origA.join(), 'a filter layer keeps its result until something below changes; hiding it shows the picture as it was', { kept, hiddenA });
+await setRange('.photo-props input[type=range]', 60); await page.locator('.photo-props input[type=range]').first().dispatchEvent('change'); await page.waitForTimeout(800);
+const edited = await comp(150, 400); const editStep = (await linfo()).steps.at(-1);
+await page.keyboard.press('Control+KeyZ'); await page.waitForTimeout(600); const undone = await comp(150, 400);
+ok(edited.join() !== blurred.join() && editStep === 'Edit Gaussian blur' && undone.join() === blurred.join(), 'its settings stay editable in Layers; a change is one undo step', { blurred, edited, editStep, undone });
+await fdoc((d) => { const l = d.layers.find((x) => x.adj?.kind === 'filter'); const sel = new Float32Array(d.w * d.h); for (let y = 0; y < d.h; y++) for (let x = 0; x < 600; x++) sel[y * d.w + x] = 1; d.setSelection(sel, 'Rect'); d.addMask(l, 'selection'); d.setSelection(null, 'Deselect'); });
+await page.waitForTimeout(300);
+const mLeft = await comp(150, 400), mRight = await comp(1000, 650), origB = await fdoc((d) => Array.from(d.layers[0].canvas.getContext('2d').getImageData(1000, 650, 1, 1).data));
+ok(mLeft.join() === blurred.join() && mRight.join() === origB.join(), 'its mask limits where it filters', { mLeft, mRight, origB });
+const fmenuL = (await menuTexts('Layer')).some((t) => t.startsWith('New filter layer'));
+await fdoc((d) => { d.activeId = d.layers[0].id; d.changed(); });
+await menuPath('Layer', 'New filter layer', 'Blur', 'Spin blur'); await page.waitForTimeout(1500);
+await page.locator('.photo-props .btn', { hasText: 'Place the center' }).click(); await page.waitForTimeout(200);
+q = await toScreen(300, 200); await page.mouse.click(q.x, q.y); await page.waitForTimeout(1500);
+const cen = await fdoc((d) => ({ p: d.active.adj.params.params, name: d.active.name, last: d.history.undoStack.at(-1)?.label }));
+ok(fmenuL && cen.name === 'Spin blur' && cen.p.cx === 25 && cen.p.cy === 25 && cen.last === 'Edit Spin blur', 'Layer > New filter layer; "Place the center" then a click on the picture moves the center (one undo step)', { fmenuL, cen });
+await fdoc((d) => {
+  for (const l of d.layers) if (l.adj?.kind === 'filter') l.visible = false;
+  const top = d.addLayer({ name: 'Card' }); const x = top.canvas.getContext('2d'); x.fillStyle = '#ffffff'; x.fillRect(700, 100, 300, 200); x.fillStyle = '#000000'; x.fillRect(840, 100, 20, 200);
+  d.activeId = top.id; d.changed();
+});
+await menuPath('Layer', 'New filter layer', 'Blur', 'Box blur'); await page.waitForTimeout(1200);
+await fdoc((d) => { d.active.clip = true; d.changed(); }); await page.waitForTimeout(400);
+const cIn = await comp(836, 200), cOut = await comp(690, 200), cBg = await comp(150, 400), cOutOrig = await fdoc((d) => Array.from(d.layers[0].canvas.getContext('2d').getImageData(690, 200, 1, 1).data));
+ok(cIn[0] > 100 && cIn[0] < 240 && cOut.join() === cOutOrig.join() && cBg.join() === origA.join(), 'clipped to a layer, a filter layer filters only that layer and stays inside it', { cIn, cOut, cOutOrig, cBg });
+await page.keyboard.press('Control+KeyE'); await page.waitForTimeout(800);
+const merged = await linfo(); const mergedPx = await fdoc((d) => Array.from(d.active.canvas.getContext('2d').getImageData(836, 200, 1, 1).data));
+ok(!merged.layers.some((l) => l.startsWith('Box blur')) && merged.active === 'Card' && mergedPx[0] === cIn[0], 'Merge down makes a filter layer permanent on the layer below', { merged, mergedPx, cIn });
+const keptAbove = await fdoc(async (d) => { for (const l of d.layers) l.visible = true; d.changed(); d.render(); const fl = d.layers.filter((x) => x.adj?.kind === 'filter'); const keep = fl.map((l) => l._filt); const top = d.layers.at(-1); d.activeId = top.id; const x = top.canvas.getContext('2d'); x.fillStyle = '#f00'; x.fillRect(10, 10, 30, 30); const { touch } = await import('/src/apps/photo/doc.js'); touch(top); d.changed(); d.render(); return fl.map((l, i) => l._filt === keep[i]); });
+const round = await fdoc(async (d) => {
+  const { PhotoDoc } = await import('/src/apps/photo/doc.js');
+  const store = new Map(); const project = { assets: { add: async (b, o) => { store.set(o.id, b); }, blob: async (id) => store.get(id), remove: async (id) => store.delete(id) }, current: { assets: [] } };
+  d.render(); const a = Array.from(d.composite.getContext('2d').getImageData(150, 400, 1, 1).data);
+  const d2 = await PhotoDoc.load(JSON.parse(JSON.stringify(await d.save(project))), project); d2.render();
+  return { a, b: Array.from(d2.composite.getContext('2d').getImageData(150, 400, 1, 1).data), n: d2.layers.filter((l) => l.adj?.kind === 'filter').length };
+});
+const psdOK = await E(async () => { const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo'); try { const { writePSD } = await import('/src/apps/photo/psd.js'); return typeof writePSD === 'function'; } catch (e) { return e.message; } });
+ok(keptAbove.every(Boolean) && round.n === 2 && round.a.join() === round.b.join() && psdOK === true, 'painting above a filter layer does not run it again; filter layers are saved with the project', { keptAbove, round });
+}
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));
 await browser.close(); await srv.close?.();

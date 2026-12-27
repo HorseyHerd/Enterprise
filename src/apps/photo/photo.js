@@ -2,7 +2,7 @@
 import { h, clear, injectCSS, debounce, makeCanvas, canvasToBlob, loadImage, kbd, isTyping, mod, uid, clamp, rafThrottle } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, slider, select, toggle, segmented, colorInput, tabs, section, contextMenu, dropdown, modal, ask, toast, progress, emptyState, num, textInput, sep, field, swatchRow } from '../../core/ui.js';
-import { PhotoDoc, cloneCanvas, renderTextLayer, makeMask, isGroup, hasPixels, touch } from './doc.js';
+import { PhotoDoc, cloneCanvas, renderTextLayer, makeMask, isGroup, hasPixels, touch, adjName } from './doc.js';
 import { blendOptions, blendName, blendDraw } from './blend.js';
 import { hasFx, fxSummary } from './styles.js';
 import { layerStyleDialog, fillEditor, STYLE_CSS } from './style-ui.js';
@@ -18,7 +18,7 @@ import { Rulers, Snapper, viewPrefs, setViewPref, setGuides, mapGuides, layoutGu
 import { WARP_PRESETS, perspectiveCrop, quadSize, quadOK, quadToSquare, rotatedSize, rotateCanvasBy, rotatePoint } from './transform.js';
 import { activePath, setPaths, mapPaths, pathMask, fillPath, strokePath, selectionToSubs } from './paths.js';
 import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FILTERS, applyFilter, upscale, smartCrop, isNeutral } from '../../vision/adjust.js';
-import { MORE_FILTERS, FILTER_GROUPS, runMoreFilter } from '../../vision/filters.js';
+import { ALL_FILTERS, FILTER_GROUPS, filterById, groupOf, runFilter, scaleParams as scaleFilterParams, filterLayerAdj, filterLayerBox, renderFilterAdj } from './filterlayer.js';
 import { selectObject, selectSky, colorRange } from '../../vision/segment.js';
 import { morph, feather, resizeMask } from '../../vision/core.js';
 import { inpaint } from '../../vision/inpaint.js';
@@ -39,24 +39,6 @@ const QM_TOOLS = ['brush', 'pencil', 'eraser', 'fill', 'gradient'];
 /** Layers whose look comes from settings, not painted pixels: 'adjust', 'group' or 'fill' (else null). */
 const settingsLayer = (l) => (l && (l.type === 'adjust' || l.type === 'group' || l.type === 'fill') ? l.type : null);
 const isPSD = (f) => /\.psd$/i.test(f?.name || '') || f?.type === 'image/vnd.adobe.photoshop';
-// What the older filters do (the newer ones carry their own description).
-const OLD_FILTER_DESC = {
-  sharpen: 'Makes edges crisper.', denoise: 'Smooths out grain and speckles.', noise: 'Adds film-like grain.', pixelate: 'Big square blocks, like a hidden face on TV.',
-  motion: 'A streaky blur, as if things moved fast.', oil: 'Turns the picture into a painting with soft brush strokes.', emboss: 'A raised, stamped-metal look.',
-  edges: 'Dark lines on white where the edges are.', posterize: 'Fewer colors, for a poster look.', threshold: 'Pure black and white.', invert: 'A negative of the picture.',
-  halftone: 'Black newspaper dots.', unsharp: 'Classic sharpening with full control.', highpass: 'Keeps only fine detail on gray. Put the layer on Overlay to sharpen.',
-  median: 'Removes dust, scratches and specks.', zoomblur: 'Blurs outward from a point, as if zooming during the shot. Click the picture to place the center.',
-  vignette: 'Darkens (or lightens) the corners.',
-};
-/** Every filter in menu order, with its group (the newer filters replace older ones with the same id). */
-const ALL_FILTERS = FILTER_GROUPS.flatMap((g) => g.ids.map((id) => {
-  const nf = MORE_FILTERS.find((x) => x.id === id); const f = nf || FILTERS.find((x) => x.id === id);
-  return f ? { ...f, desc: f.desc || OLD_FILTER_DESC[id] || '', group: g.id, more: !!nf } : null;
-}).filter(Boolean));
-const filterById = (id) => ALL_FILTERS.find((f) => f.id === id);
-const runFilter = (canvas, id, p) => runMoreFilter(canvas, id, p) || applyFilter(canvas, id, p);
-// The older filters' sizes in pixels (they shrink with the small live preview), with the smallest each allows.
-const OLD_PX = { sharpen: { radius: 0.5 }, pixelate: { size: 2 }, motion: { length: 1 }, halftone: { size: 3 }, unsharp: { radius: 0.5 }, highpass: { radius: 0.5 }, median: { radius: 1 } };
 
 export default async function create(ctx) {
   injectCSS('photo', CSS); injectCSS('photo-adjust', ADJ_CSS); injectCSS('photo-style', STYLE_CSS);
@@ -67,7 +49,7 @@ export default async function create(ctx) {
   let adjust = defaultAdjust(); let previewSrc = null; let filterSel = null; let filterParams = {};
   // Filters: the search text, slider handles (to move the center by clicking), a filter to open next, the preview source,
   // the last filter used (Repeat) and what the last filter or adjustment changed (Fade).
-  let filterQuery = ''; let filterSliders = {}; let pendingFilter = null; let fpSrc = null; let lastFilter = null; let lastFade = null; let centerDrag = false; let centerCursor = false; let boxCache = null;
+  let filterQuery = ''; let filterSliders = {}; let pendingFilter = null; let fpSrc = null; let lastFilter = null; let lastFade = null; let centerDrag = false; let centerCursor = false; let centerArm = null; let boxCache = null;
   let adjKind = 'adjust'; const opParams = {}; let histView = null; let lookName = ''; let adjEd = null;
 
   /* ---------- Layout ---------- */
@@ -326,7 +308,7 @@ export default async function create(ctx) {
     if (!pointerDown && tool === 'move' && !spaceHand) guideHover(e);
     const t = spaceHand || (pointerDown && e.buttons === 4) ? 'hand' : tool; tools[t].move?.(e, p);
   });
-  view.canvas.addEventListener('pointerup', (e) => { if (!doc || guideDrag) return; if (centerDrag) { centerDrag = false; return; } pointerDown = false; doc.interactive = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); sharpen(); });
+  view.canvas.addEventListener('pointerup', (e) => { if (!doc || guideDrag) return; if (centerDrag) { centerDrag = false; if (centerLayer()) setFilterCenter(view.toDoc(e), true); return; } pointerDown = false; doc.interactive = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); sharpen(); });
   view.canvas.addEventListener('pointercancel', () => { pointerDown = false; if (doc) { doc.interactive = false; tools[tool].abort?.(); sharpen(); } });
   view.canvas.addEventListener('pointerleave', () => { T.cursor = null; rulers.setCursor(null); if (tool === 'aiselect') smartHover(null); view.draw(); });
   view.canvas.addEventListener('dblclick', (e) => { if (!doc || tool !== 'move' || !vp.guides) return; const g = guideUnder(e); if (g) guideDialog(g); });
@@ -737,7 +719,7 @@ export default async function create(ctx) {
           layers.push({ ...base, section: l.collapsed ? 'closed' : 'open', imageData: null, blend: l.blend, mask: maskOf(l), maskDisabled: l.maskOn === false, fillOpacity: l.fillOpacity ?? 1 });
         } else if (l.type === 'adjust') { // other apps cannot use Enterprise's adjustment layers: save how it looks as a picture layer
           const under = doc.compositeUnder(l); const out = makeCanvas(doc.w, doc.h); const x = out.getContext('2d'); x.drawImage(under, 0, 0);
-          if (l.adj && !isIdentity(l.adj)) { x.globalCompositeOperation = 'source-atop'; x.drawImage(renderAdjustment(under, l.adj, l.blend), 0, 0); }
+          const look = l.adj?.kind === 'filter' ? renderFilterAdj(under, l.adj, l.blend) : l.adj && !isIdentity(l.adj) ? renderAdjustment(under, l.adj, l.blend) : null; if (look) { x.globalCompositeOperation = 'source-atop'; x.drawImage(look, 0, 0); }
           layers.push({ ...base, name: `${l.name} (adjustment, flattened)`, imageData: get(out), blend: 'source-over', mask: maskOf(l), maskDisabled: l.maskOn === false });
         } else if (hasFx(l.fx)) { // a styled layer (or folder): its whole look, mask and fill opacity included
           layers.push({ ...base, imageData: get(doc.renderAlone(l, { kids })), blend: l.blend === 'pass-through' ? 'source-over' : l.blend });
@@ -1356,10 +1338,11 @@ export default async function create(ctx) {
     const l = doc.active; const kids = doc.childMap();
     const list = h('div.layer-list');
     for (const { L, depth, clipped, base } of layerRows()) {
-      const isAdj = L.type === 'adjust', grp = isGroup(L); const kind = isAdj ? ADJ_KINDS.find((k) => k.id === L.adj?.kind) : null;
+      const isAdj = L.type === 'adjust', grp = isGroup(L); const isFilt = isAdj && L.adj?.kind === 'filter';
+      const kind = isFilt ? { name: adjName(L.adj), icon: groupOf(filterById(L.adj.params?.id))?.icon || 'droplet' } : isAdj ? ADJ_KINDS.find((k) => k.id === L.adj?.kind) : null;
       const onMask = L === l && !!L.mask && (doc.maskEdit || isAdj || grp);
       const thumbClick = (e) => { e.stopPropagation(); if (mod(e)) { doc.setSelection(doc.layerToSelection(L), 'Select layer pixels'); renderOptions(); view.draw(); return; } selectLayer(L, false, e); };
-      const pic = isAdj ? h('div.layer-thumb.adj', { dataset: { tip: (kind?.name || 'Adjustment') + ' adjustment layer: changes the layers below it. Edit it below the list.' } }, icon(kind?.icon || 'sliders-horizontal', 16))
+      const pic = isAdj ? h('div.layer-thumb.adj', { dataset: { tip: isFilt ? kind.name + ' filter layer: filters the layers below it. Change it below the list; paint its mask to filter only parts.' : (kind?.name || 'Adjustment') + ' adjustment layer: changes the layers below it. Edit it below the list.' } }, icon(kind?.icon || 'sliders-horizontal', 16))
         : grp ? h('div.layer-thumb.adj.folder', { dataset: { tip: 'Folder. Ctrl+click to select what is in it.' }, onclick: thumbClick }, icon(L.collapsed ? 'folder' : 'folder-open', 17))
         : L.type === 'fill' ? h('div', { class: 'layer-thumb fillthumb', style: { background: fillCSS(L.fill) }, dataset: { tip: fillName(L.fill) + ' layer: double-click its settings below to change it. Ctrl+click to select it.' }, onclick: thumbClick })
         : h('div', { class: 'layer-thumb' + (L === l && L.mask && !onMask ? ' edit' : ''), dataset: { tip: 'Ctrl+click to select the layer’s pixels' }, onclick: thumbClick }, thumbOfLayer(L));
@@ -1407,7 +1390,7 @@ export default async function create(ctx) {
         iconBtn('copy', 'Duplicate', () => doc.duplicateLayer(l.id)),
         iconBtn('merge', pickN > 1 ? 'Merge the chosen layers (Ctrl+E)' : isGroup(l) ? 'Merge the folder into one layer (Ctrl+E)' : 'Merge down (Ctrl+E)', () => mergeDown(l)),
         h('div.spacer'), iconBtn('trash-2', pickN > 1 ? 'Delete the chosen layers' : isGroup(l) ? 'Delete the folder and what is in it' : 'Delete layer', () => deleteChosen())));
-    if (l.type === 'adjust') panelBody.append(adjProps(l));
+    if (l.type === 'adjust') panelBody.append(l.adj?.kind === 'filter' ? filterLayerProps(l) : adjProps(l));
     if (l.type === 'fill') panelBody.append(fillProps(l));
     if (isGroup(l)) panelBody.append(section(h('span.props-title', icon('folder-open', 14), 'Folder'), h('div.pad.stack', h('div.small.muted', l.blend === 'pass-through'
       ? 'Pass through: the layers in this folder mix with everything below it, as if they were not in a folder (adjustment layers inside change the layers below too). Pick another blend mode to keep the folder’s effects inside it.'
@@ -1423,7 +1406,7 @@ export default async function create(ctx) {
       for (let i = list.length - 1; i >= 0 && out.length < 80; i--) {
         const l = list[i]; const tags = [];
         if (isGroup(l)) tags.push('folder' + (l.blend === 'pass-through' ? '' : ', ' + blendName(l.blend)) + (l.collapsed ? ', closed' : ''));
-        else if (l.type === 'adjust') tags.push(kindName(l.adj?.kind) + ' adjustment layer');
+        else if (l.type === 'adjust') tags.push(l.adj?.kind === 'filter' ? adjName(l.adj) + ' filter layer' : kindName(l.adj?.kind) + ' adjustment layer');
         else if (l.type === 'fill') tags.push(fillName(l.fill).toLowerCase() + ' layer');
         else if (l.type === 'text') tags.push('text: "' + String(l.text?.content || '').slice(0, 40) + '"');
         if (l.clip) tags.push('clipped to the layer below');
@@ -1507,7 +1490,9 @@ export default async function create(ctx) {
     if (d.target && !ids.includes(d.target)) doc.moveLayersTo(ids, d.target, d.where);
     dnd = { justDropped: true }; setTimeout(() => { if (dnd?.justDropped) dnd = null; }, 0);
   });
-  function adjMenu() { return adjGroups((k) => ({ label: k.name, icon: k.icon, hint: k.desc, onClick: () => newAdjLayer(k.id) })); }
+  function adjMenu() { return [...adjGroups((k) => ({ label: k.name, icon: k.icon, hint: k.desc, onClick: () => newAdjLayer(k.id) })), '-', { label: 'Filter layer', icon: 'droplet', hint: 'A filter you can change or remove later', submenu: () => filterLayerMenu() }]; }
+  /** Filters by group, each added as a filter layer with its usual settings. */
+  function filterLayerMenu() { return FILTER_GROUPS.map((g) => ({ label: g.name, icon: g.icon, submenu: () => ALL_FILTERS.filter((f) => f.group === g.id).map((f) => ({ label: f.name, hint: f.desc, onClick: () => addFilterLayer(f, null) })) })); }
   /** The adjustment kinds for a menu, in three groups: light, color, special. */
   function adjGroups(item) { const out = []; ADJ_KINDS.forEach((k) => { if (k.id === 'huesat' || k.id === 'bw') out.push('-'); out.push(item(k)); }); return out; }
   function fillMenu() { return FILL_KINDS.map((k) => ({ label: k.name, icon: k.icon, onClick: () => newFillLayer(k.id) })); }
@@ -1517,7 +1502,7 @@ export default async function create(ctx) {
       const before = doc.structSnap(false);
       const l = doc.addAdjustment(kind, params ? JSON.parse(JSON.stringify(params)) : undefined, { name, record: false });
       if (doc.selection) { l.mask = doc.selectionMask(); l.maskOn = true; }
-      doc.pushStruct('New ' + kindName(kind) + ' layer', before); doc.changed();
+      doc.pushStruct('New ' + adjName(l.adj) + ' layer', before); doc.changed();
       panel = 'layers'; renderPanel(); return l;
     });
   }
@@ -1555,6 +1540,46 @@ export default async function create(ctx) {
     const el = section(h('span.props-title', icon(kind?.icon || 'sliders-horizontal', 14), kindName(l.adj.kind)), h('div.pad.stack', ed), {
       cls: 'photo-props', actions: [iconBtn('rotate-ccw', 'Reset to no change', () => { const b = JSON.parse(JSON.stringify(l.adj)); l.adj.params = defaultParams(l.adj.kind); doc.commitAdj(l, b, 'Reset ' + kindName(l.adj.kind)); }, { size: 'sm' })] });
     adjEd = { layerId: l.id, json, el };
+    return el;
+  }
+  /** Keep a filter as a layer above the active layer (with a selection, a mask limits it to the selected area). */
+  function addFilterLayer(f = filterSel, params = filterParams) {
+    if (!doc || !f) return null;
+    const adj = filterLayerAdj(f.id, params || undefined, { box: params && f.more ? filterExtras()._box : null, w: doc.w, h: doc.h, fg: T.fg, bg: T.bg });
+    if (f === filterSel) filterSel = null;
+    dropPreview();
+    const l = newAdjLayer('filter', adj.params, f.name);
+    if (l) toast(`Added a ${f.name} layer. Change it any time in Layers, paint black on its mask to filter only parts, or hide it to compare.`, { kind: 'ok', ms: 5000 });
+    return l;
+  }
+  /** Settings of the active filter layer: the filter's controls, changed live; dragging a slider is one undo step. */
+  function filterLayerProps(l) {
+    const json = JSON.stringify(l.adj);
+    if (adjEd && adjEd.layerId === l.id && adjEd.json === json) return adjEd.el;
+    const f = filterById(l.adj.params?.id); let before = JSON.parse(json);
+    if (!f) return section(h('span.props-title', icon('droplet', 14), 'Filter'), h('div.pad.small.muted', 'This filter is not available in this version of Enterprise Photo.'), { cls: 'photo-props' });
+    const live = rafThrottle(liveRender); const sliders = {};
+    const P = () => l.adj.params.params || {};
+    const set = (vals, commit) => {
+      l.adj.params = { ...l.adj.params, params: { ...P(), ...vals } }; adjEd.json = JSON.stringify(l.adj);
+      if (commit) { doc.commitAdj(l, before, 'Edit ' + f.name); before = JSON.parse(adjEd.json); } else live();
+    };
+    const ctl = (q) => {
+      const v = P()[q.id] ?? q.value;
+      if (q.type === 'bool') return toggle({ label: q.label, value: !!v, onChange: (x) => set({ [q.id]: x }, true) });
+      if (q.type === 'select') return field(q.label, select({ options: q.options.map(([value, label]) => ({ value, label })), value: v, onChange: (x) => set({ [q.id]: x }, true) }));
+      if (q.type === 'text') return field(q.label, textInput({ value: v ?? '', onChange: (x) => set({ [q.id]: x }, true) }));
+      const sl = slider({ label: q.label, min: q.min, max: q.max, step: q.step || 1, value: v, onInput: (x) => set({ [q.id]: x }, false), onChange: (x) => set({ [q.id]: x }, true) });
+      sliders[q.id] = sl; return sl.el;
+    };
+    const hasCenter = f.params.some((q) => q.id === 'cx');
+    const el = section(h('span.props-title', icon(groupOf(f)?.icon || 'droplet', 14), f.name), h('div.pad.stack',
+      f.desc ? h('div.small.muted', f.desc.replace(/ ?Click the picture to place the center\.?/, '')) : null,
+      ...f.params.map(ctl),
+      hasCenter ? button({ label: 'Place the center on the picture', icon: 'crosshair', size: 'sm', onClick: () => { centerArm = l.id; view.drawOverlay(); toast('Click or drag on the picture to place the center.', { ms: 3000 }); } }) : null,
+      h('div.small.muted', 'A filter layer filters everything below it. Paint black on its mask to keep parts unfiltered, clip it (Alt+click between layers) to filter one layer, or merge it down to make it permanent.')), {
+      cls: 'photo-props', actions: [iconBtn('rotate-ccw', 'Back to the usual settings', () => { const b = JSON.parse(JSON.stringify(l.adj)); l.adj.params = { ...l.adj.params, params: { ...P(), ...Object.fromEntries(f.params.map((q) => [q.id, q.value])) } }; doc.commitAdj(l, b, 'Reset ' + f.name); }, { size: 'sm' })] });
+    adjEd = { layerId: l.id, json, el, setCenter: (cx, cy, done) => { sliders.cx?.set(cx); sliders.cy?.set(cy); set({ cx, cy }, !!done); } };
     return el;
   }
   function maskProps(l) {
@@ -1642,13 +1667,7 @@ export default async function create(ctx) {
   }
   function clearPreview() { if (dropPreview()) { doc.render(); view.draw(); } }
   /** Filter settings for the small live preview: sizes in pixels shrink with it. */
-  function scaleParams(p, s, f = filterSel) {
-    const o = { ...p };
-    if (f.more) { for (const q of f.params) if (q.px && typeof o[q.id] === 'number') o[q.id] *= s; }
-    else for (const [k, min] of Object.entries(OLD_PX[f.id] || {})) if (typeof o[k] === 'number') o[k] = Math.max(min, o[k] * s);
-    if (o._box) o._box = { x: o._box.x * s, y: o._box.y * s, w: o._box.w * s, h: o._box.h * s };
-    return o;
-  }
+  function scaleParams(p, s, f = filterSel) { return scaleFilterParams(p, s, f); }
   function maskBlend(orig, filtered, mask) { const c = makeCanvas(orig.width, orig.height); const x = c.getContext('2d'); x.drawImage(orig, 0, 0); const f = makeCanvas(orig.width, orig.height); const fx = f.getContext('2d'); fx.drawImage(filtered, 0, 0); const m = fx.createImageData(orig.width, orig.height); for (let i = 0; i < mask.length; i++) m.data[i * 4 + 3] = mask[i] * 255; const mc = makeCanvas(orig.width, orig.height); mc.getContext('2d').putImageData(m, 0, 0); fx.globalCompositeOperation = 'destination-in'; fx.drawImage(mc, 0, 0); x.drawImage(f, 0, 0); return c; }
 
   async function applyAdjustFull(p = adjust, label = 'Adjustments') {
@@ -1727,7 +1746,9 @@ export default async function create(ctx) {
         h('div.photo-fcard-title', f.name), f.desc ? h('div.small.muted', f.desc) : null,
         ...f.params.map(ctl),
         doc.selection && !doc.quickMask ? h('div.small.muted', 'It changes only the selected area.') : null,
-        h('div.row', h('div.spacer'),
+        h('div.row.wrap',
+          where ? null : button({ label: 'Add as layer', icon: 'layers-plus', size: 'sm', title: 'Keep the filter as a layer: change its settings, paint its mask, hide or remove it any time', onClick: () => addFilterLayer() }),
+          h('div.spacer'),
           button({ label: 'Cancel', size: 'sm', variant: 'ghost', onClick: () => { filterSel = null; clearPreview(); renderPanel(); } }),
           button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyFilterFull() }))));
       updatePreview(); view.drawOverlay();
@@ -1872,15 +1893,23 @@ export default async function create(ctx) {
     });
   }
   /* A filter's center (spin blur, iris blur, lens flare, zoom blur): click or drag on the picture to place it. */
-  function filterHasCenter() { return !!(doc && panel === 'filters' && filterSel?.params.some((p) => p.id === 'cx')); }
-  function centerBox() { return filterSel.more ? filterExtras()._box : { x: 0, y: 0, w: doc.w, h: doc.h }; }
-  function setFilterCenter(p) {
+  /** The filter layer whose center is being placed (Place center in its settings), if it is still the active layer. */
+  function centerLayer() { const l = doc?.active; return centerArm && l && l.id === centerArm && l.type === 'adjust' && l.adj?.kind === 'filter' ? l : null; }
+  function filterHasCenter() { return !!(doc && ((panel === 'filters' && filterSel?.params.some((p) => p.id === 'cx')) || centerLayer())); }
+  function centerBox() {
+    const L = centerLayer(); if (L) return filterById(L.adj.params.id)?.more ? filterLayerBox(L.adj, doc.w, doc.h) : { x: 0, y: 0, w: doc.w, h: doc.h };
+    return filterSel.more ? filterExtras()._box : { x: 0, y: 0, w: doc.w, h: doc.h };
+  }
+  function centerNow() { const L = centerLayer(); return L ? L.adj.params.params : filterParams; }
+  function setFilterCenter(p, done) {
     const b = centerBox(); const cx = clamp(Math.round(((p.x - b.x) / b.w) * 100), 0, 100), cy = clamp(Math.round(((p.y - b.y) / b.h) * 100), 0, 100);
+    const L = centerLayer();
+    if (L) { adjEd?.setCenter?.(cx, cy, done); if (done) { centerArm = null; view.canvas.style.cursor = tools[tool].cursor || 'default'; centerCursor = false; } view.drawOverlay(); return; }
     filterParams.cx = cx; filterParams.cy = cy; filterSliders.cx?.set(cx); filterSliders.cy?.set(cy); updatePreview(); view.drawOverlay();
   }
   function drawFilterCenter(c, v) {
     if (!filterHasCenter()) return;
-    const b = centerBox(); const X = v.panX + (b.x + (b.w * (filterParams.cx ?? 50)) / 100) * v.zoom, Y = v.panY + (b.y + (b.h * (filterParams.cy ?? 50)) / 100) * v.zoom;
+    const P = centerNow(); const b = centerBox(); const X = v.panX + (b.x + (b.w * (P.cx ?? 50)) / 100) * v.zoom, Y = v.panY + (b.y + (b.h * (P.cy ?? 50)) / 100) * v.zoom;
     c.save(); c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,.55)'; c.beginPath(); c.arc(X, Y, 9, 0, Math.PI * 2); c.moveTo(X - 15, Y); c.lineTo(X + 15, Y); c.moveTo(X, Y - 15); c.lineTo(X, Y + 15); c.stroke();
     c.lineWidth = 1.5; c.strokeStyle = '#fff'; c.stroke(); c.restore();
   }
@@ -1993,7 +2022,8 @@ export default async function create(ctx) {
       { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) },
         { label: 'New folder', icon: 'folder-plus', onClick: () => withDoc(() => doc.addLayer({ type: 'group' })) },
         { label: 'New fill layer', icon: 'paint-bucket', disabled: !doc, submenu: () => fillMenu() },
-        { label: 'New adjustment layer', icon: 'contrast', disabled: !doc, submenu: () => adjMenu() }, '-',
+        { label: 'New adjustment layer', icon: 'contrast', disabled: !doc, submenu: () => adjMenu() },
+        { label: 'New filter layer', icon: 'droplet', disabled: !doc, hint: 'A filter you can change or remove later', submenu: () => filterLayerMenu() }, '-',
         { label: 'Duplicate layer', icon: 'copy', onClick: () => withDoc(() => doc.duplicateLayer(doc.active.id)) },
         { label: 'Layer via copy', shortcut: 'Ctrl+J', hint: 'The selected pixels on a new layer', onClick: layerFromSelection },
         { label: 'Layer via cut', shortcut: 'Ctrl+Shift+J', hint: 'Move the selected pixels to a new layer', onClick: layerViaCut },

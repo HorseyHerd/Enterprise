@@ -11,6 +11,7 @@ import { renderAdjustment, defaultParams, kindName, isIdentity } from '../../vis
 import { ALL_BLENDS, blendDraw } from './blend.js';
 import { computeEffects, hasFx } from './styles.js';
 import { renderFill, fillName } from './fills.js';
+import { renderFilterAdj, liveBudget, filterLayerName } from './filterlayer.js';
 
 /** [value, label] of every layer blend mode (see blend.js for the grouped menu). */
 export const BLEND_MODES = ALL_BLENDS;
@@ -24,6 +25,11 @@ export const touch = (l) => { if (l) l._rev = ++REV; };
 export function cloneCanvas(src) { const c = makeCanvas(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); return c; }
 const cloneJSON = (a) => (a == null ? undefined : JSON.parse(JSON.stringify(a)));
 const cloneAdj = cloneJSON;
+/** An adjustment layer's name: its kind (Curves, Levels…), or the filter of a filter layer. */
+export const adjName = (adj) => (adj?.kind === 'filter' ? filterLayerName(adj) : kindName(adj?.kind));
+// Small numbers standing for objects (live previews) in cache keys.
+const objIds = new WeakMap(); let objN = 0;
+const objId = (o) => { if (!o) return ''; let n = objIds.get(o); if (!n) objIds.set(o, (n = ++objN)); return n; };
 /** A copy of a layer's settings; pixels (canvas, mask) are shared unless withPixels. */
 function copyLayer(l, withPixels) {
   const own = withPixels && hasPixels(l);
@@ -119,7 +125,7 @@ export class PhotoDoc {
     // Adjustment layers and folders hold settings, not pixels: their canvas is a 1×1 placeholder.
     const placeholder = type === 'adjust' || type === 'group';
     const l = {
-      id: uid('lyr'), name: name || (type === 'adjust' ? kindName(adj?.kind) : type === 'group' ? this.nextName('Group') : type === 'fill' ? fillName(fill) : 'Layer ' + (this.layers.length + 1)),
+      id: uid('lyr'), name: name || (type === 'adjust' ? adjName(adj) : type === 'group' ? this.nextName('Group') : type === 'fill' ? fillName(fill) : 'Layer ' + (this.layers.length + 1)),
       canvas: canvas || (placeholder ? makeCanvas(1, 1) : makeCanvas(this.w, this.h)), opacity: 1, blend: blend || (type === 'group' ? 'pass-through' : 'source-over'), visible: true, locked: false, type, text,
       adj: type === 'adjust' ? { kind: adj?.kind || 'adjust', params: adj?.params || defaultParams(adj?.kind || 'adjust') } : undefined,
       fill: type === 'fill' ? cloneJSON(fill) || { kind: 'solid', color: '#3b82f6' } : undefined,
@@ -256,7 +262,7 @@ export class PhotoDoc {
     const shape = top.clip ? this.contentCopy(below) : null;
     const base = this.renderAlone(below); const x = base.getContext('2d');
     if (top.type === 'adjust') {
-      if (top.visible && !isIdentity(top.adj)) { const out = this.masked(renderAdjustment(base, top.adj, top.blend), top, true); x.globalAlpha = top.opacity; x.globalCompositeOperation = 'source-atop'; x.drawImage(out, 0, 0); }
+      if (top.visible && !isIdentity(top.adj)) { const out = this.masked((top.adj.kind === 'filter' ? renderFilterAdj(base, top.adj, top.blend) : renderAdjustment(base, top.adj, top.blend)) || base, top, true); x.globalAlpha = top.opacity; x.globalCompositeOperation = 'source-atop'; x.drawImage(out, 0, 0); }
     } else if (top.visible) {
       const pic = this.renderAlone(top);
       if (shape) { const px = pic.getContext('2d'); px.globalCompositeOperation = 'destination-in'; px.drawImage(shape, 0, 0); px.globalCompositeOperation = 'source-over'; }
@@ -286,7 +292,7 @@ export class PhotoDoc {
     const before = this.structSnap(true);
     const keep = new Set(set.flatMap((l) => [l, ...this.descendants(l)]));
     const pic = makeCanvas(this.w, this.h); const kids = this.childMap();
-    this.drawStack(pic.getContext('2d'), kids.get('') || [], kids, { only: keep });
+    this._subset = true; try { this.drawStack(pic.getContext('2d'), kids.get('') || [], kids, { only: keep }); } finally { this._subset = false; }
     const order = new Map(this.layers.map((l, i) => [l, i])); set = set.sort((a, b) => order.get(a) - order.get(b)); const top = set[set.length - 1];
     const l = { id: uid('lyr'), name: top.name, canvas: pic, opacity: 1, blend: 'source-over', visible: true, locked: false, type: 'raster', mask: null, maskOn: true, parent: top.parent || null, clip: false, fillOpacity: 1 };
     touch(l);
@@ -372,7 +378,7 @@ export class PhotoDoc {
     this.changed();
   }
   /** Record a change of an adjustment layer's settings (params were already changed live; `before` is the copy from the start). */
-  commitAdj(layer, before, label = 'Edit ' + kindName(layer.adj?.kind)) { this.commitJSON(layer, 'adj', before, label); }
+  commitAdj(layer, before, label = 'Edit ' + adjName(layer.adj)) { this.commitJSON(layer, 'adj', before, label); }
   commitFx(layer, before, label = 'Layer style') { this.commitJSON(layer, 'fx', before, label); }
   /** Record a layer style change made live (the Layer style dialog): its effects and its fill opacity, as one step. */
   commitStyle(layer, before, label = 'Layer style') {
@@ -486,7 +492,7 @@ export class PhotoDoc {
     const cacheable = !this._moving && ui > 0 && (ui >= 3 || units.slice(0, ui).some(heavy));
     let start = 0;
     x.globalAlpha = 1;
-    if (cacheable && this._below?.key === key && this._below.canvas.width === this.w && this._below.canvas.height === this.h) { x.globalCompositeOperation = 'copy'; x.drawImage(this._below.canvas, 0, 0); start = ui; }
+    if (cacheable && this._below?.key === key && this._below.canvas.width === this.w && this._below.canvas.height === this.h && (this.interactive || !this._below.proxy)) { x.globalCompositeOperation = 'copy'; x.drawImage(this._below.canvas, 0, 0); start = ui; if (this._below.proxy) this._proxyUsed = true; }
     else { x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, this.w, this.h); }
     this.drawUnits(x, units, kids, { start, cacheAt: cacheable && start === 0 ? ui : -1, key });
     x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
@@ -498,7 +504,7 @@ export class PhotoDoc {
     for (let i = start; i < units.length; i++) {
       if (i === cacheAt) {
         const b = this._below?.canvas && this._below.canvas.width === this.w && this._below.canvas.height === this.h ? this._below.canvas : makeCanvas(this.w, this.h);
-        const bx = b.getContext('2d'); bx.globalAlpha = 1; bx.globalCompositeOperation = 'copy'; bx.drawImage(x.canvas, 0, 0); bx.globalCompositeOperation = 'source-over'; this._below = { key, canvas: b };
+        const bx = b.getContext('2d'); bx.globalAlpha = 1; bx.globalCompositeOperation = 'copy'; bx.drawImage(x.canvas, 0, 0); bx.globalCompositeOperation = 'source-over'; this._below = { key, canvas: b, proxy: this._proxyUsed };
       }
       const u = units[i];
       if (only && !only.has(u.base)) { // merging some layers: walk into folders that hold some of them
@@ -559,7 +565,7 @@ export class PhotoDoc {
     for (const c of clipped) {
       if (this._stop && c.id === this._stop.id) { this._stop.result = cloneCanvas(body); this.give(content, body); return 'stop'; }
       if (!c.visible) continue;
-      if (c.type === 'adjust') { this.drawAdjust(bx, c); continue; }
+      if (c.type === 'adjust') { this.drawAdjust(bx, c, true); continue; }
       const cr = c.fx || isGroup(c) || (c.fillOpacity ?? 1) < 1 ? this.renderAlone(c, { kids }) : null;
       const t = this.take(); const tx = t.getContext('2d');
       if (cr) tx.drawImage(cr, 0, 0); else { const cc = this.contentOf(c, kids); tx.drawImage(cc.canvas, 0, 0); this.give(cc.canvas); }
@@ -595,8 +601,10 @@ export class PhotoDoc {
     x.drawImage(body, 0, 0); this.give(content, body);
     return out;
   }
-  drawAdjust(x, l) {
-    if (!l.adj || isIdentity(l.adj)) return;
+  drawAdjust(x, l, clipped = false) {
+    if (!l.adj) return;
+    if (l.adj.kind === 'filter') return this.drawFilterLayer(x, l, clipped);
+    if (isIdentity(l.adj)) return;
     const px = this.w * this.h; let out; let pooled = null;
     if (this.interactive && px > 4e6 && x.canvas.width === this.w) {
       const k = Math.sqrt(4e6 / px); const pw = Math.max(1, Math.round(this.w * k)), ph = Math.max(1, Math.round(this.h * k));
@@ -612,6 +620,59 @@ export class PhotoDoc {
     }
     x.globalAlpha = l.opacity; x.globalCompositeOperation = 'source-atop'; x.drawImage(out, 0, 0, this.w, this.h); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
     if (pooled) this.give(pooled);
+  }
+  /** A key for everything drawn before layer `l` (what a filter layer works on), or null while one of those
+   *  layers is being changed live (painting, dragging), when pixels change before they are recorded. */
+  belowSig(l) {
+    const kids = this.childMap(); const parts = []; let found = false, live = false;
+    const pv = this.preview, pm = this.previewMask, act = this.interactive ? this.activeId : null;
+    const sig = (L) => [L.id, L._rev, L.visible ? 1 : 0, L.opacity, L.blend, maskOn(L) ? 1 : 0, L.clip ? 1 : 0, L.fillOpacity ?? 1, L.lockAlpha ? 1 : 0,
+      L._shift ? L._shift.x + ',' + L._shift.y : '', L.adj ? JSON.stringify(L.adj) : '', L.fx ? JSON.stringify(L.fx) : '', L.type === 'text' ? JSON.stringify(L.text) : '',
+      L.fill ? JSON.stringify(L.fill) : '', pv && pv.layerId === L.id ? 'p' + objId(pv.canvas) : '', pm && pm.layerId === L.id ? 'm' + objId(pm.canvas) : ''].join(':');
+    const walk = (pid) => {
+      for (const L of kids.get(pid) || []) {
+        if (L === l) { found = true; return; }
+        if (isGroup(L)) { walk(L.id); if (found) return; }
+        if (L.id === act) live = true;
+        parts.push(sig(L));
+      }
+    };
+    walk('');
+    // The folders the layer is in decide how the layers below reach it (pass-through or on their own).
+    for (let p = l.parent && this.layerById(l.parent); p; p = p.parent && this.layerById(p.parent)) parts.push('^' + sig(p));
+    return live ? null : parts.join('|');
+  }
+  /** A filter layer: the picture below it, filtered (kept until what is below or the filter changes), mixed back
+   *  in through its mask and opacity. Clipped, it stays inside the layer it is clipped to. */
+  drawFilterLayer(x, l, clipped) {
+    const W = this.w, H = this.h, px = W * H; const fl = l.adj.params || {};
+    const sig = this._subset ? null : this.belowSig(l);
+    const key = sig === null ? null : JSON.stringify(fl) + '|' + l.blend + '|' + W + 'x' + H + '|' + (clipped ? 'c' : '') + sig;
+    let res = l._filt;
+    if (!res || !key || res.key !== key) {
+      const budget = this.interactive ? liveBudget(fl.id) : Infinity;
+      let src = x.canvas, s = 1;
+      if (px > budget) {
+        s = Math.sqrt(budget / px); const pw = Math.max(1, Math.round(W * s)), ph = Math.max(1, Math.round(H * s)); s = pw / W;
+        src = makeCanvas(pw, ph); const sx = src.getContext('2d'); sx.imageSmoothingQuality = 'high'; sx.drawImage(x.canvas, 0, 0, pw, ph);
+        this._proxyUsed = true;
+      }
+      let out = null; try { out = renderFilterAdj(src, l.adj, l.blend, s); } catch (e) { console.warn('Filter layer failed:', e); }
+      if (!out) return;
+      res = { key: s === 1 ? key : null, canvas: out };
+      if (s === 1 && key) l._filt = res;
+    }
+    // Mixed in by opacity × mask over what is there (keeping its transparency exactly); where the picture below is
+    // see-through, what the filter spreads there (a blur's soft edge) is added behind, unless the layer is clipped.
+    const t = this.take(); const tx = t.getContext('2d'); const sh = l._shift;
+    tx.globalCompositeOperation = 'copy'; tx.drawImage(res.canvas, 0, 0, W, H);
+    if (maskOn(l)) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(this.maskOf(l), sh?.x || 0, sh?.y || 0); }
+    tx.globalCompositeOperation = 'source-over';
+    x.globalAlpha = Math.max(0, Math.min(1, l.opacity));
+    x.globalCompositeOperation = 'source-atop'; x.drawImage(t, 0, 0);
+    if (!clipped) { x.globalCompositeOperation = 'destination-over'; x.drawImage(t, 0, 0); }
+    x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
+    this.give(t);
   }
   /** Kept for older callers: draw one layer as the compositor would (no clipping). */
   drawLayer(x, l) { this.drawUnit(x, l, [], this.childMap()); }
