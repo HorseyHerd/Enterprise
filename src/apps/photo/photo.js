@@ -19,8 +19,9 @@ import { WARP_PRESETS, perspectiveCrop, quadSize, quadOK, quadToSquare, rotatedS
 import { activePath, setPaths, mapPaths, pathMask, fillPath, strokePath, selectionToSubs } from './paths.js';
 import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FILTERS, applyFilter, upscale, smartCrop, isNeutral } from '../../vision/adjust.js';
 import { ALL_FILTERS, FILTER_GROUPS, filterById, groupOf, runFilter, scaleParams as scaleFilterParams, filterLayerAdj, filterLayerBox, renderFilterAdj } from './filterlayer.js';
-import { selectObject, selectSky, colorRange } from '../../vision/segment.js';
+import { selectObject, selectSky } from '../../vision/segment.js';
 import { morph, feather, resizeMask } from '../../vision/core.js';
+import { expandSelection, contractSelection, borderSelection, smoothSelection, featherSelection, growSelection, similarSelection, colorRangeSelect, COLOR_RANGES, focusArea } from '../../vision/selectops.js';
 import { inpaint } from '../../vision/inpaint.js';
 import { runAISelect, engineMenu, engineLabel, currentEngine, smartImageFor } from '../../vision/aiselect.js';
 import { smartLive, maskPolys, unionMasks, fullMask } from '../../vision/smartselect.js';
@@ -875,12 +876,190 @@ export default async function create(ctx) {
     if (!doc.selection) { toast('Nothing is selected yet. Select an area first (AI Select, the marquee or lasso), then invert it to get everything else.', { ms: 4500 }); return; }
     doc.setSelection(Float32Array.from(doc.selection, (v) => 1 - v), 'Invert selection'); view.draw();
   }
+  /* ---------- Selection tools ---------- */
+  const selPrefs = { expand: 5, contract: 5, border: 10, smooth: 4, feather: 8, fuzz: 40, crMode: 'sampled', focus: 50, combine: 'new' };
+  const MODIFY = {
+    expand: { title: 'Expand selection', label: 'Expand by', min: 1, max: 500, run: expandSelection, help: 'Grows the selection outward, with round corners.' },
+    contract: { title: 'Contract selection', label: 'Contract by', min: 1, max: 500, run: contractSelection, help: 'Shrinks the selection inward.' },
+    border: { title: 'Border selection', label: 'Width', min: 1, max: 200, run: borderSelection, help: 'Selects a band along the edge of the selection, half inside and half outside it. Good for strokes, glows and cleaning up halos.' },
+    smooth: { title: 'Smooth selection', label: 'Radius', min: 1, max: 100, run: smoothSelection, help: 'Rounds off jagged edges and drops specks smaller than the radius.' },
+    feather: { title: 'Feather selection', label: 'Feather', min: 1, max: 250, run: featherSelection, help: 'Softens the edge, so whatever you do to the selection fades out gradually.' },
+  };
+  /** Show a selection while a dialog is open, without an undo step. */
+  function showSelection(mask) { doc.selection = mask; doc.changed(true); }
+  /** Select > Modify: Expand, Contract, Border, Smooth or Feather by a number of pixels, shown live. */
+  function modifySelection(kind) {
+    withDoc(() => {
+      if (!doc.selection) { toast('Select something first, then change the selection.', { ms: 3000 }); return; }
+      const m = MODIFY[kind]; const orig = doc.selection; const W = doc.w, H = doc.h; let val = selPrefs[kind]; let closed = false;
+      const s = Math.min(1, Math.sqrt(3e6 / (W * H))); const pw = Math.max(1, Math.round(W * s)), ph = Math.max(1, Math.round(H * s));
+      const small = s < 1 ? resizeMask(orig, W, H, pw, ph) : orig;
+      const preview = debounce(() => { if (closed) return; const r = m.run(small, pw, ph, val * s); showSelection(s < 1 ? resizeMask(r, pw, ph, W, H) : r); }, 90);
+      preview();
+      modal({ title: m.title, icon: 'square-dashed', width: 400, body: h('div.stack', h('div.small.muted', m.help),
+        slider({ label: m.label, min: m.min, max: m.max, value: val, unit: ' px', onInput: (v) => { val = v; preview(); } }).el),
+      actions: [{ label: 'Cancel', value: false }, { label: 'OK', primary: true, value: true }],
+      onClose: (ok) => {
+        closed = true; preview.cancel(); doc.selection = orig;
+        if (ok) { selPrefs[kind] = val; doc.setSelection(m.run(orig, W, H, val), m.title.replace(' selection', '')); } else doc.changed(true);
+        renderOptions(); view.draw();
+      } });
+    });
+  }
+  /** The picture the selection tools look at: all layers, or the active one when the wand is set to one layer. */
+  function selectSource() { if (T.wandAllLayers === false) return doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h); doc.render(); return compositeData(); }
+  function growOrSimilar(similar) {
+    withDoc(() => {
+      if (!doc.selection) { toast('Select something first: Grow and Similar add pixels with colors like the selected ones.', { ms: 3500 }); return; }
+      const m = (similar ? similarSelection : growSelection)(selectSource(), doc.selection, T.wandTolerance ?? 32);
+      doc.setSelection(m, similar ? 'Similar' : 'Grow'); renderOptions(); view.draw();
+    });
+  }
+  function reselect() {
+    withDoc(() => { if (!doc.lastSelection) { toast('There is no earlier selection to bring back.', { ms: 2500 }); return; } doc.setSelection(doc.lastSelection, 'Reselect'); renderOptions(); view.draw(); });
+  }
+  /** Combine a new selection with the current one: new, add, subtract or intersect. */
+  function combineSel(mask, how) {
+    const s = doc.selection; if (!s || how === 'new') return mask;
+    const out = new Float32Array(mask.length);
+    for (let i = 0; i < out.length; i++) out[i] = how === 'add' ? Math.max(s[i], mask[i]) : how === 'subtract' ? Math.max(0, s[i] - mask[i]) : Math.min(s[i], mask[i]);
+    return out;
+  }
+  const COMBINE = [{ value: 'new', label: 'New', title: 'Replace the selection' }, { value: 'add', label: 'Add', title: 'Add to the selection' }, { value: 'subtract', label: 'Subtract', title: 'Take away from the selection' }, { value: 'intersect', label: 'Intersect', title: 'Keep only what is in both' }];
+  /** A small copy of the picture (for dialog previews) and its pixels. */
+  function thumbOf(max = 360) {
+    doc.render(); const k = Math.min(1, max / Math.max(doc.w, doc.h)); const tw = Math.max(1, Math.round(doc.w * k)), th = Math.max(1, Math.round(doc.h * k));
+    const c = makeCanvas(tw, th); const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(doc.composite, 0, 0, tw, th);
+    return { canvas: c, img: x.getImageData(0, 0, tw, th), w: tw, h: th };
+  }
+  /** Draw a selection preview: the selection in white on black, or the picture with what is not selected dimmed. */
+  function drawSelPreview(cv, t, m, show) {
+    const x = cv.getContext('2d'); const id = x.createImageData(t.w, t.h); const d = t.img.data;
+    for (let i = 0; i < m.length; i++) {
+      const o = i * 4; const v = m[i];
+      if (show === 'mask') { id.data[o] = id.data[o + 1] = id.data[o + 2] = v * 255; }
+      else { const k = 0.25 + 0.75 * v; id.data[o] = d[o] * k; id.data[o + 1] = d[o + 1] * k; id.data[o + 2] = d[o + 2] * k; }
+      id.data[o + 3] = 255;
+    }
+    x.putImageData(id, 0, 0);
+  }
+  /** Select > Color range: pick colors on the picture (Shift adds, Alt takes away) or a color family, tones or skin. */
+  function colorRangeDialog() {
+    withDoc(() => {
+      const t = thumbOf(); const fg = [1, 3, 5].map((i) => parseInt((T.fg || '#000000').slice(i, i + 2), 16) || 0);
+      let samples = [fg], mode = selPrefs.crMode, fuzz = selPrefs.fuzz, invert = false, how = doc.selection ? selPrefs.combine : 'new', show = 'mask', pick = 'set';
+      const cv = h('canvas.photo-selprev', { width: t.w, height: t.h, dataset: { tip: 'Click to pick a color. Shift+click adds a color, Alt+click takes one away.' } });
+      const redraw = () => drawSelPreview(cv, t, colorRangeSelect(t.img, { mode, samples, fuzz, invert }), show);
+      const modeSel = select({ options: COLOR_RANGES.map(([value, label]) => ({ value, label })), value: mode, onChange: (v) => { mode = v; redraw(); } });
+      cv.addEventListener('pointerdown', (e) => {
+        const r = cv.getBoundingClientRect(); const px = clamp(Math.floor(((e.clientX - r.left) / r.width) * t.w), 0, t.w - 1), py = clamp(Math.floor(((e.clientY - r.top) / r.height) * t.h), 0, t.h - 1);
+        const j = (py * t.w + px) * 4; const c = [t.img.data[j], t.img.data[j + 1], t.img.data[j + 2]];
+        const act = e.shiftKey ? 'add' : e.altKey ? 'remove' : pick;
+        if (mode !== 'sampled') { mode = 'sampled'; modeSel.value = 'sampled'; samples = [c]; }
+        else if (act === 'add') samples.push(c);
+        else if (act === 'remove') { if (samples.length > 1) { let bi = 0, bd = Infinity; samples.forEach((s, i) => { const dd = (s[0] - c[0]) ** 2 + (s[1] - c[1]) ** 2 + (s[2] - c[2]) ** 2; if (dd < bd) { bd = dd; bi = i; } }); samples.splice(bi, 1); } }
+        else samples = [c];
+        redraw();
+      });
+      redraw();
+      modal({ title: 'Color range', icon: 'pipette', width: 460, body: h('div.stack',
+        field('Select', modeSel),
+        h('div.row', segmented({ options: [{ value: 'set', label: 'Pick', icon: 'pipette' }, { value: 'add', label: 'Add', icon: 'plus' }, { value: 'remove', label: 'Remove', icon: 'minus' }], value: pick, onChange: (v) => { pick = v; } }), h('div.spacer'),
+          segmented({ options: [{ value: 'mask', label: 'Selection' }, { value: 'pic', label: 'Picture' }], value: show, onChange: (v) => { show = v; redraw(); } })),
+        h('div.photo-selprev-wrap', cv),
+        slider({ label: 'Fuzziness', min: 0, max: 200, value: fuzz, onInput: (v) => { fuzz = v; redraw(); } }).el,
+        toggle({ label: 'Invert', value: false, onChange: (v) => { invert = v; redraw(); } }),
+        doc.selection ? field('Current selection', segmented({ options: COMBINE, value: how, onChange: (v) => { how = v; } })) : null),
+      actions: [{ label: 'Cancel', value: false }, { label: 'OK', primary: true, value: true }],
+      onClose: (ok) => {
+        if (!ok) return;
+        selPrefs.crMode = mode; selPrefs.fuzz = fuzz; selPrefs.combine = how;
+        const m = colorRangeSelect(selectSource(), { mode, samples, fuzz, invert });
+        doc.setSelection(combineSel(m, how), 'Color range'); renderOptions(); view.draw();
+      } });
+    });
+  }
+  /** Select > Focus area: the sharp, in-focus part of a photo (the subject of a shallow-focus shot). */
+  function focusAreaDialog() {
+    withDoc(() => {
+      const work = thumbOf(1400); const t = thumbOf(360); let range = selPrefs.focus, soften = true, show = 'pic', how = doc.selection ? selPrefs.combine : 'new';
+      const cv = h('canvas.photo-selprev', { width: t.w, height: t.h });
+      let last = null;
+      const compute = () => { last = focusArea(work.img, { range, soften }); return last; };
+      const redraw = debounce(() => { const m = compute(); drawSelPreview(cv, t, resizeMask(m, work.w, work.h, t.w, t.h), show); }, 120);
+      redraw.flush();
+      modal({ title: 'Focus area', icon: 'focus', width: 460, body: h('div.stack',
+        h('div.small.muted', 'Selects what is sharp and in focus, like the subject of a photo with a soft background.'),
+        h('div.row', h('div.spacer'), segmented({ options: [{ value: 'pic', label: 'Picture' }, { value: 'mask', label: 'Selection' }], value: show, onChange: (v) => { show = v; redraw(); } })),
+        h('div.photo-selprev-wrap', cv),
+        slider({ label: 'In-focus range', min: 0, max: 100, value: range, onInput: (v) => { range = v; redraw(); } }).el,
+        h('div.small.muted', 'Higher takes in softer parts too; lower keeps only the sharpest.'),
+        toggle({ label: 'Soften the edge (follows the picture)', value: soften, onChange: (v) => { soften = v; redraw(); } }),
+        doc.selection ? field('Current selection', segmented({ options: COMBINE, value: how, onChange: (v) => { how = v; } })) : null),
+      actions: [{ label: 'Cancel', value: false }, { label: 'OK', primary: true, value: true }],
+      onClose: (ok) => {
+        redraw.cancel(); if (!ok) return; selPrefs.focus = range; selPrefs.combine = how;
+        const m = resizeMask(last || compute(), work.w, work.h, doc.w, doc.h);
+        doc.setSelection(combineSel(m, how), 'Focus area'); renderOptions(); view.draw();
+      } });
+    });
+  }
+  /** A saved selection as a canvas (white, the selection in its transparency) and back. */
+  function selToCanvas(m) { const c = makeCanvas(doc.w, doc.h); const x = c.getContext('2d'); const id = x.createImageData(doc.w, doc.h); for (let i = 0; i < m.length; i++) { const o = i * 4; id.data[o] = id.data[o + 1] = id.data[o + 2] = 255; id.data[o + 3] = m[i] * 255; } x.putImageData(id, 0, 0); return c; }
+  function canvasToSel(c) { const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h).data; const m = new Float32Array(doc.w * doc.h); for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] / 255; return m; }
+  async function saveSelectionDialog() {
+    if (!doc) return; if (!doc.selection) { toast('Select something first, then save it to use again later.', { ms: 3000 }); return; }
+    const name = await ask({ title: 'Save selection', label: 'Name', value: 'Selection ' + (doc.channels.length + 1), okLabel: 'Save' }); if (!name?.trim()) return;
+    const before = doc.structSnap(false); doc.channels = [...doc.channels, { id: uid('ch'), name: name.trim().slice(0, 80), canvas: selToCanvas(doc.selection) }];
+    doc.pushStruct('Save selection', before); doc.changed(true); renderPanel();
+    toast(`Saved “${name.trim()}”. Bring it back with Select > Load selection.`, { kind: 'ok', ms: 3500 });
+  }
+  function loadSelectionDialog(id) {
+    if (!doc) return; if (!doc.channels.length) { toast('No saved selections yet. Use Select > Save selection first.', { ms: 3000 }); return; }
+    let pick = id && doc.channels.some((c) => c.id === id) ? id : doc.channels[doc.channels.length - 1].id, how = doc.selection ? selPrefs.combine : 'new', invert = false;
+    modal({ title: 'Load selection', icon: 'square-dashed', width: 400, body: h('div.stack',
+      field('Selection', select({ options: doc.channels.map((c) => ({ value: c.id, label: c.name })), value: pick, onChange: (v) => { pick = v; } })),
+      toggle({ label: 'Invert', value: false, onChange: (v) => { invert = v; } }),
+      doc.selection ? field('Current selection', segmented({ options: COMBINE, value: how, onChange: (v) => { how = v; } })) : null),
+    actions: [{ label: 'Delete', danger: true, value: 'delete' }, { label: 'Cancel', value: false }, { label: 'Load', primary: true, value: true }],
+    onClose: (v) => {
+      const ch = doc.channels.find((c) => c.id === pick); if (!ch) return;
+      if (v === 'delete') { const before = doc.structSnap(false); doc.channels = doc.channels.filter((c) => c !== ch); doc.pushStruct('Delete saved selection', before); doc.changed(true); renderPanel(); return; }
+      if (v !== true) return;
+      let m = canvasToSel(ch.canvas); if (invert) m = m.map((x) => 1 - x);
+      selPrefs.combine = how; doc.setSelection(combineSel(m, how), 'Load selection'); renderOptions(); view.draw();
+    } });
+  }
+  function selectMenu() {
+    const sel = !!doc?.selection;
+    return [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) },
+      { label: 'Deselect', shortcut: 'Ctrl+D', disabled: !sel, onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) },
+      { label: 'Reselect', shortcut: 'Ctrl+Shift+D', disabled: !doc?.lastSelection, onClick: reselect },
+      { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-',
+      { label: 'Subject', icon: 'scan-face', onClick: selectSubject },
+      { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) },
+      { label: 'Focus area…', icon: 'focus', hint: 'The sharp, in-focus part of a photo', onClick: focusAreaDialog },
+      { label: 'Color range…', icon: 'pipette', hint: 'Picked colors, a color family, highlights, shadows or skin tones', onClick: colorRangeDialog }, '-',
+      { label: 'Modify', icon: 'square-dashed', disabled: !sel, submenu: () => [
+        { label: 'Border…', onClick: () => modifySelection('border') }, { label: 'Smooth…', onClick: () => modifySelection('smooth') },
+        { label: 'Expand…', onClick: () => modifySelection('expand') }, { label: 'Contract…', onClick: () => modifySelection('contract') },
+        { label: 'Feather…', shortcut: 'Shift+F6', onClick: () => modifySelection('feather') }] },
+      { label: 'Grow', disabled: !sel, hint: 'Add neighboring pixels with similar colors (uses the magic wand tolerance)', onClick: () => growOrSimilar(false) },
+      { label: 'Similar', disabled: !sel, hint: 'Add every pixel with similar colors, anywhere in the picture', onClick: () => growOrSimilar(true) }, '-',
+      { label: 'Save selection…', icon: 'save', disabled: !sel, onClick: saveSelectionDialog },
+      { label: 'Load selection…', icon: 'folder-open', disabled: !doc?.channels?.length, onClick: () => loadSelectionDialog() }, '-',
+      { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }, '-',
+      { label: 'Make path from selection', icon: 'spline', onClick: pathFromSelection },
+      { label: 'Quick mask on or off', icon: 'venetian-mask', shortcut: 'Q', onClick: () => withDoc(() => toggleQuickMask()) },
+      { label: 'Polygon lasso', icon: 'pentagon', onClick: () => withDoc(() => { T.lassoMode = 'poly'; setTool('lasso'); }) },
+      { label: 'Magnetic lasso', icon: 'magnet', onClick: () => withDoc(() => { T.lassoMode = 'magnetic'; setTool('lasso'); }) }];
+  }
   function refineMenu(anchor) {
     dropdown(anchor, [
-      { label: 'Feather 4 px', onClick: () => doc.setSelection(feather(doc.selection, doc.w, doc.h, 4), 'Feather') },
-      { label: 'Feather 12 px', onClick: () => doc.setSelection(feather(doc.selection, doc.w, doc.h, 12), 'Feather') },
-      { label: 'Expand 5 px', onClick: () => doc.setSelection(morph(doc.selection, doc.w, doc.h, 5), 'Expand') },
-      { label: 'Contract 5 px', onClick: () => doc.setSelection(morph(doc.selection, doc.w, doc.h, -5), 'Contract') },
+      { label: 'Feather…', onClick: () => modifySelection('feather') },
+      { label: 'Expand…', onClick: () => modifySelection('expand') },
+      { label: 'Contract…', onClick: () => modifySelection('contract') },
+      { label: 'Border…', onClick: () => modifySelection('border') },
       { label: 'Smooth edges', onClick: () => doc.setSelection(Float32Array.from(feather(doc.selection, doc.w, doc.h, 3), (v) => clamp((v - 0.5) * 2.2 + 0.5, 0, 1)), 'Smooth') },
     ]);
   }
@@ -1083,7 +1262,7 @@ export default async function create(ctx) {
     });
   }
   /** Replace every layer's picture and mask with fn(canvas, isMask) (adjustment layers and folders only have a mask). Fill layers are drawn again at the new size by the caller (doc.refreshFills). */
-  function eachCanvas(fn) { for (const l of doc.layers) { if (hasPixels(l)) l.canvas = fn(l.canvas, false); if (l.mask) l.mask = fn(l.mask, true); } }
+  function eachCanvas(fn) { for (const l of doc.layers) { if (hasPixels(l)) l.canvas = fn(l.canvas, false); if (l.mask) l.mask = fn(l.mask, true); } doc.channels = doc.channels.map((c) => ({ ...c, canvas: fn(c.canvas, 'channel') })); }
   async function upscaleDoc() {
     await withDoc(async () => {
       if (doc.w * doc.h * 4 > 64e6) { toast('This image is already very large.', { kind: 'warn' }); return; }
@@ -1124,7 +1303,7 @@ export default async function create(ctx) {
     tools[tool]?.leave?.();
     const W0 = doc.w, H0 = doc.h; const { w: nw, h: nh } = rotatedSize(W0, H0, deg, mode);
     const before = doc.structSnap(true);
-    eachCanvas((src, isMask) => rotateCanvasBy(src, deg, nw, nh, { fill: isMask ? '#fff' : null }));
+    eachCanvas((src, isMask) => rotateCanvasBy(src, deg, nw, nh, { fill: isMask === true ? '#fff' : null }));
     for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
     mapGuides(doc, (g) => ({ ...g, pos: g.pos + (g.axis === 'x' ? (nw - W0) / 2 : (nh - H0) / 2) }), nw, nh);
     mapPaths(doc, (p) => rotatePoint(p, W0, H0, deg, nw, nh));
@@ -1229,7 +1408,7 @@ export default async function create(ctx) {
         const oy = anchor.startsWith('top') ? 0 : anchor.startsWith('bottom') ? hh - doc.h : Math.round((hh - doc.h) / 2);
         const before = doc.structSnap(true);
         // New space is empty on picture layers and shown (white) on masks.
-        eachCanvas((src, isMask) => { const c = isMask ? makeMask(w, hh, true) : makeCanvas(w, hh); const x = c.getContext('2d'); if (isMask) x.clearRect(ox, oy, doc.w, doc.h); x.drawImage(src, ox, oy); return c; });
+        eachCanvas((src, isMask) => { const c = isMask === true ? makeMask(w, hh, true) : makeCanvas(w, hh); const x = c.getContext('2d'); if (isMask === true) x.clearRect(ox, oy, doc.w, doc.h); x.drawImage(src, ox, oy); return c; });
         for (const l of doc.layers) if (l.type === 'text' && l.text) { l.text.x += ox; l.text.y += oy; }
         mapGuides(doc, (g) => ({ ...g, pos: g.pos + (g.axis === 'x' ? ox : oy) }), w, hh); mapPaths(doc, (q) => ({ x: q.x + ox, y: q.y + oy }));
         doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); doc.pushStruct('Canvas size', before, true); doc.changed(); view.fit();
@@ -2041,7 +2220,7 @@ export default async function create(ctx) {
         { label: 'Merge visible', hint: 'All visible layers become one', onClick: () => withDoc(() => doc.mergeVisible()) },
         { label: 'Stamp visible', shortcut: 'Ctrl+Alt+Shift+E', hint: 'A new layer of everything you see; the layers stay', onClick: () => withDoc(() => doc.stampVisible()) },
         { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }] },
-      { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }, '-', { label: 'Make path from selection', icon: 'spline', onClick: pathFromSelection }, { label: 'Quick mask on or off', icon: 'venetian-mask', shortcut: 'Q', onClick: () => withDoc(() => toggleQuickMask()) }, { label: 'Polygon lasso', icon: 'pentagon', onClick: () => withDoc(() => { T.lassoMode = 'poly'; setTool('lasso'); }) }, { label: 'Magnetic lasso', icon: 'magnet', onClick: () => withDoc(() => { T.lassoMode = 'magnetic'; setTool('lasso'); }) }] },
+      { label: 'Select', items: () => selectMenu() },
       { label: 'Filter', items: () => filterMenu() },
       { label: 'View', items: () => viewItems() },
     ],
@@ -2050,6 +2229,12 @@ export default async function create(ctx) {
       { id: 'photo.export', title: 'Export image', icon: 'download', shortcut: 'Ctrl+Shift+E', run: exportDialog },
       { id: 'photo.selectAll', title: 'Select all', shortcut: 'Ctrl+A', noWhileTyping: true, run: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) },
       { id: 'photo.deselect', title: 'Deselect', shortcut: 'Ctrl+D', run: () => withDoc(() => doc.setSelection(null, 'Deselect')) },
+      { id: 'photo.reselect', title: 'Reselect', shortcut: 'Ctrl+Shift+D', run: reselect },
+      { id: 'photo.feather', title: 'Feather selection', shortcut: 'Shift+F6', keywords: ['soft edge'], run: () => modifySelection('feather') },
+      { id: 'photo.colorRange', title: 'Select a color range', icon: 'pipette', keywords: ['skin tones', 'highlights', 'shadows', 'reds', 'blues'], run: colorRangeDialog },
+      { id: 'photo.focusArea', title: 'Select the in-focus area', icon: 'focus', keywords: ['focus', 'sharp', 'subject'], run: focusAreaDialog },
+      { id: 'photo.saveSel', title: 'Save selection', keywords: ['channel', 'alpha'], run: saveSelectionDialog },
+      { id: 'photo.loadSel', title: 'Load selection', keywords: ['channel', 'alpha'], run: () => loadSelectionDialog() },
       { id: 'photo.layerFromSel', title: 'New layer from selection', shortcut: 'Ctrl+J', run: layerFromSelection },
       { id: 'photo.newLayer', title: 'New layer', shortcut: 'Ctrl+Shift+N', run: () => withDoc(() => doc.addLayer({})) },
       { id: 'photo.layerViaCut', title: 'Layer via cut', shortcut: 'Ctrl+Shift+J', run: layerViaCut },

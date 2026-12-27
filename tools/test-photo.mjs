@@ -14,12 +14,15 @@
 //     seamless pasting (the seam disappears, the texture stays),
 //  3f. filter maths: known answers for the filter library (blurs, smart sharpen, distortions, stylize, render,
 //     dehaze), solid edges after blurs that move pixels, and every filter in the menu running,
+//  3g. selection maths: expand, contract, border, smooth, grow, similar, color ranges (skin tones of every shade)
+//     and the in-focus area,
 //  4. the app: the retouching and painting tools (tool groups, Patch, Content-aware move, Red eye, Quick mask,
 //     History brush, Pencil, pen pressure, locked transparency, the Clone stamp),
 //  5. the app: filters (the Filter menu and panel, live preview, placing a center, Repeat, Fade, search, filters on
 //     layer masks and in Quick mask),
 //  6. the app: filter layers (added from the panel or the Layer menu, kept results, editing with undo, masks,
-//     clipping, placing a center, merging down, saving).
+//     clipping, placing a center, merging down, saving),
+//  7. the app: selection tools (Modify with a live preview, Reselect, Grow, Similar, Color range, saved selections).
 // Run: npm run test:photo
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -534,6 +537,40 @@ ok(fm.dehaze[1] < fm.dehaze[0] * 0.8, `Dehaze brings a hazy picture closer to th
 ok(Object.values(fm.solid).every((n) => n === 0) && fm.clearEdges === 0, 'spin and motion blur, lens correction, tilt-shift and lens blur keep the edges solid ("leave transparent" leaves them clear)', [fm.solid, fm.clearEdges]);
 ok(fm.all.n === 49 && fm.all.unique === 49 && !fm.all.bad.length, `all ${fm.all.n} filters in the Filter menu run`, fm.all);
 
+/* ---------- 3g. Selection maths ---------- */
+const sm = await E(async () => {
+  const S = await import('/src/vision/selectops.js'); const out = {};
+  const W = 60, H = 60; const sq = new Float32Array(W * H); for (let y = 20; y < 40; y++) for (let x = 20; x < 40; x++) sq[y * W + x] = 1;
+  const at = (m, x, y) => +m[y * W + x].toFixed(2);
+  const ex = S.expandSelection(sq, W, H, 5); out.expand = [at(ex, 15, 30), at(ex, 14, 30), at(ex, 16, 16), at(ex, 15, 15)];
+  const ct = S.contractSelection(sq, W, H, 3); out.contract = [at(ct, 22, 30), at(ct, 23, 30), at(ct, 30, 30)];
+  const bd = S.borderSelection(sq, W, H, 6); out.border = [at(bd, 30, 30), at(bd, 17, 30), at(bd, 22, 30), at(bd, 16, 30), at(bd, 23, 30)];
+  const speck = Float32Array.from(sq); for (let y = 5; y < 8; y++) for (let x = 5; x < 8; x++) speck[y * W + x] = 1;
+  const smo = S.smoothSelection(speck, W, H, 4); out.smooth = [at(smo, 6, 6), at(smo, 30, 30)];
+  const img = new ImageData(W, H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const o = (y * W + x) * 4; const red = (x < 25 && y < 25) || (x > 40 && y > 40); img.data.set(red ? [200 + ((x * 7 + y * 3) % 20), 30, 40, 255] : [30, 60, 200, 255], o); }
+  const seed = new Float32Array(W * H); seed[10 * W + 10] = 1; const cnt = (m) => m.reduce((a, v) => a + (v >= 0.5 ? 1 : 0), 0);
+  out.grow = cnt(S.growSelection(img, seed, 20)); out.similar = cnt(S.similarSelection(img, seed, 20));
+  const tones = [[255, 224, 196], [241, 194, 167], [224, 172, 135], [198, 134, 96], [161, 102, 71], [120, 74, 50], [87, 52, 36], [60, 38, 28]];
+  const non = [[40, 90, 200], [60, 160, 70], [128, 128, 128], [250, 250, 250], [10, 10, 10], [200, 40, 160], [230, 220, 60], [40, 180, 200]];
+  const all = [...tones, ...non]; const ci = new ImageData(all.length, 1); all.forEach((c, i) => ci.data.set([...c, 255], i * 4));
+  out.skin = Array.from(S.colorRangeSelect(ci, { mode: 'skin', fuzz: 40 }));
+  out.sampled = Array.from(S.colorRangeSelect(ci, { mode: 'sampled', samples: [[60, 160, 70]], fuzz: 40 }));
+  out.blues = Array.from(S.colorRangeSelect(ci, { mode: 'blues', fuzz: 40 }));
+  const FW = 400, FH = 300; const fi = new ImageData(FW, FH); const noise = (x, y) => ((Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1 + 1) % 1;
+  const base = new Float32Array(FW * FH); for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) base[y * FW + x] = noise(x, y);
+  const { gaussF } = await import('/src/vision/filters.js'); const bl = gaussF(base, FW, FH, 4);
+  for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { const v = (x < FW / 2 ? base[y * FW + x] : bl[y * FW + x]) * 160 + 50; fi.data.set([v, v * 0.9, v * 0.8, 255], (y * FW + x) * 4); }
+  const fa = S.focusArea(fi, {}); let l = 0, r = 0; for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { if (x < FW / 2 - 20) l += fa[y * FW + x]; else if (x > FW / 2 + 20) r += fa[y * FW + x]; }
+  out.focus = [l / ((FW / 2 - 20) * FH), r / ((FW / 2 - 20) * FH)];
+  return out;
+});
+ok(sm.expand.join() === '1,0,0.34,0' && sm.contract.join() === '0,1,1', 'Expand grows with round corners; Contract shrinks by the exact amount', [sm.expand, sm.contract]);
+ok(sm.border.join() === '0,1,1,0,0' && sm.smooth.join() === '0,1', 'Border selects a band along the edge; Smooth drops small specks', [sm.border, sm.smooth]);
+ok(sm.grow === 625 && sm.similar === 986, 'Grow adds touching pixels of similar color; Similar adds them anywhere', [sm.grow, sm.similar]);
+ok(sm.skin.slice(0, 8).every((v) => v > 0.7) && sm.skin.slice(8).every((v) => v === 0), 'Color range: skin tones finds skin from very light to very dark, and nothing else', sm.skin);
+ok(sm.sampled.findIndex((v) => v === 1) === 9 && sm.sampled.filter((v) => v > 0).length === 1 && sm.blues[8] === 1, 'Color range: sampled colors and color families', [sm.sampled, sm.blues]);
+ok(sm.focus[0] > 0.9 && sm.focus[1] < 0.1, `Focus area finds the sharp half (${sm.focus.map((v) => v.toFixed(2)).join(' vs ')})`, sm.focus);
+
 /* ---------- 4. The app: retouching and painting tools ---------- */
 await page.evaluate(() => (location.hash = 'photo'));
 await page.waitForSelector('.app-view[data-app="photo"].active > :not(.loading-block)', { timeout: 30000 }); await page.waitForTimeout(400);
@@ -763,6 +800,68 @@ const round = await fdoc(async (d) => {
 });
 const psdOK = await E(async () => { const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo'); try { const { writePSD } = await import('/src/apps/photo/psd.js'); return typeof writePSD === 'function'; } catch (e) { return e.message; } });
 ok(keptAbove.every(Boolean) && round.n === 2 && round.a.join() === round.b.join() && psdOK === true, 'painting above a filter layer does not run it again; filter layers are saved with the project', { keptAbove, round });
+}
+
+/* ---------- 7. The app: selection tools ---------- */
+{
+await E(async () => {
+  const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo');
+  const c = document.createElement('canvas'); c.width = 800; c.height = 600; const x = c.getContext('2d');
+  x.fillStyle = '#2a4cc8'; x.fillRect(0, 0, 800, 600);
+  x.fillStyle = '#d03228'; x.fillRect(50, 50, 200, 200); x.fillRect(550, 350, 200, 200);
+  x.fillStyle = '#c68660'; x.fillRect(300, 400, 150, 150);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  await inst.receive({ kind: 'image', blob, name: 'Selections' }); await new Promise((r) => setTimeout(r, 300)); inst.view.fit();
+});
+await page.waitForTimeout(300);
+const sel = (pts) => E(async (pts) => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; return pts.map(([x, y]) => (d.selection ? +d.selection[y * d.w + x].toFixed(2) : null)); }, pts);
+const sdoc = (fn, a) => E(async ([src, a]) => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; return (0, eval)(src)(d, a); }, [fn.toString(), a]);
+const last = () => sdoc((d) => d.history.undoStack.at(-1)?.label);
+await sdoc((d) => { const m = new Float32Array(d.w * d.h); for (let y = 100; y < 200; y++) for (let x = 100; x < 200; x++) m[y * d.w + x] = 1; d.setSelection(m, 'Rect'); });
+const smenu = await menuTexts('Select');
+await menuPath('Select', 'Modify', 'Expand…'); await page.waitForTimeout(300);
+await setRange('.modal input[type=range]', 10); await page.waitForTimeout(400);
+const live = await sel([[92, 150]]);
+await page.locator('.modal .btn', { hasText: 'OK' }).click(); await page.waitForTimeout(300);
+const grown = await sel([[92, 150], [89, 150], [150, 150]]);
+ok(['Focus area…', 'Color range…', 'Modify', 'Grow', 'Similar', 'Save selection…', 'Load selection…', 'Reselect'].every((t) => smenu.some((m) => m.startsWith(t))) && live[0] === 1 && grown.join() === '1,0,1' && (await last()) === 'Expand',
+  'Select > Modify > Expand… shows the change live and grows the selection by the pixels set', { smenu, live, grown });
+await page.keyboard.press('Control+KeyD'); await page.waitForTimeout(150); const gone = await sel([[150, 150]]);
+await page.keyboard.press('Control+Shift+KeyD'); await page.waitForTimeout(150); const back = await sel([[92, 150], [150, 150]]);
+ok(gone[0] === null && back.join() === '1,1' && (await last()) === 'Reselect', 'Reselect (Ctrl+Shift+D) brings back the last selection', { gone, back });
+await sdoc((d) => { const m = new Float32Array(d.w * d.h); m[100 * d.w + 100] = 1; d.setSelection(m, 'Dot'); });
+await menuPath('Select', 'Grow'); await page.waitForTimeout(300); const g1 = await sel([[60, 60], [240, 240], [600, 400], [20, 20]]);
+await menuPath('Select', 'Similar'); await page.waitForTimeout(300); const g2 = await sel([[600, 400], [20, 20]]);
+ok(g1.join() === '1,1,0,0' && g2.join() === '1,0', 'Grow fills the touching red square; Similar adds the other red square', { g1, g2 });
+await sdoc((d) => d.setSelection(null, 'Deselect'));
+await menuPath('Select', 'Color range…'); await page.waitForTimeout(400);
+await page.locator('.modal select').first().selectOption('skin'); await page.waitForTimeout(300);
+await page.locator('.modal .btn', { hasText: 'OK' }).click(); await page.waitForTimeout(500);
+const skinSel = await sel([[375, 475], [150, 150], [20, 20]]);
+await menuPath('Select', 'Color range…'); await page.waitForTimeout(400);
+const box = await page.locator('.modal canvas.photo-selprev').boundingBox();
+await page.mouse.click(box.x + box.width * (30 / 800), box.y + box.height * (30 / 600)); await page.waitForTimeout(300);
+await page.locator('.modal .btn', { hasText: 'OK' }).click(); await page.waitForTimeout(500);
+const blueSel = await sel([[20, 20], [150, 150], [375, 475]]);
+ok(skinSel.join() === '1,0,0' && blueSel.join() === '1,0,0' && (await last()) === 'Color range', 'Color range: Skin tones selects the skin-colored patch; clicking the preview picks a color', { skinSel, blueSel });
+await sdoc((d) => { d.setSelection(null, 'Deselect'); const m = new Float32Array(d.w * d.h); for (let y = 50; y < 250; y++) for (let x = 50; x < 250; x++) m[y * d.w + x] = 1; d.setSelection(m, 'Rect'); });
+await menuPath('Select', 'Save selection…'); await page.waitForTimeout(300);
+await page.locator('.modal input.input').first().fill('Red square'); await page.locator('.modal .btn', { hasText: 'Save' }).click(); await page.waitForTimeout(300);
+await sdoc((d) => d.setSelection(null, 'Deselect'));
+await menuPath('Select', 'Load selection…'); await page.waitForTimeout(300);
+await page.locator('.modal .btn', { hasText: 'Load' }).click(); await page.waitForTimeout(300);
+const loaded = await sel([[150, 150], [20, 20]]);
+const chs = await sdoc((d) => d.channels.map((c) => [c.name, c.canvas.width, c.canvas.height].join(':')));
+await sdoc((d) => { d.setSelection(null, 'Deselect'); });
+const cropped = await E(async () => { const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo'); const d = inst.doc; const T = inst.tools ? null : null; return null; });
+const round = await sdoc(async (d) => {
+  const { PhotoDoc } = await import('/src/apps/photo/doc.js');
+  const store = new Map(); const project = { assets: { add: async (b, o) => { store.set(o.id, b); }, blob: async (id) => store.get(id), remove: async (id) => store.delete(id) }, current: { assets: [] } };
+  const d2 = await PhotoDoc.load(JSON.parse(JSON.stringify(await d.save(project))), project);
+  const c = d2.channels[0]; const a = c && c.canvas.getContext('2d').getImageData(150, 150, 1, 1).data[3];
+  return { n: d2.channels.length, name: c?.name, a };
+});
+ok(loaded.join() === '1,0' && chs.join() === 'Red square:800:600' && round.n === 1 && round.name === 'Red square' && round.a === 255, 'Save selection and Load selection; saved selections are kept with the project', { loaded, chs, round });
 }
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));

@@ -54,6 +54,8 @@ export class PhotoDoc {
     this.viewMask = false; // show the active layer's mask in black and white instead of the picture
     this.guides = []; // {axis: 'x'|'y', pos} in document pixels
     this.paths = []; this.activePathId = null; // Pen tool paths (see paths.js)
+    this.channels = []; // saved selections: { id, name, canvas } (white, the selection in its transparency)
+    this.lastSelection = null; // for Select > Reselect
     this._below = null; this._scratch = null; this._pool = [];
     // While you paint or drag a slider on a big image, adjustment layers are worked out on a smaller copy;
     // the app turns this off (and redraws sharp) as soon as you stop.
@@ -330,11 +332,12 @@ export class PhotoDoc {
   /* ---------- Undo ---------- */
   /** Snapshot of document structure. withPixels copies every layer bitmap (for crop/resize/merge). */
   structSnap(withPixels) {
-    return { w: this.w, h: this.h, activeId: this.activeId, guides: this.guides.map((g) => ({ ...g })), paths: JSON.parse(JSON.stringify(this.paths || [])), activePathId: this.activePathId, layers: this.layers.map((l) => copyLayer(l, withPixels)) };
+    return { w: this.w, h: this.h, activeId: this.activeId, guides: this.guides.map((g) => ({ ...g })), paths: JSON.parse(JSON.stringify(this.paths || [])), activePathId: this.activePathId, layers: this.layers.map((l) => copyLayer(l, withPixels)), channels: this.channels.map((c) => ({ ...c })) };
   }
   restoreStruct(s) {
     this.w = s.w; this.h = s.h; this.activeId = s.activeId; if (s.guides) this.guides = s.guides.map((g) => ({ ...g }));
     if (s.paths) { this.paths = JSON.parse(JSON.stringify(s.paths)); this.activePathId = s.activePathId ?? null; }
+    if (s.channels) this.channels = s.channels.map((c) => ({ ...c }));
     this.layers = s.layers.map((l) => copyLayer(l, false));
     for (const l of this.layers) { touch(l); if (l.type === 'fill') renderFill(l.canvas, l.fill, this.w, this.h); }
     this.picked = new Set([...this.picked].filter((id) => this.layerById(id)));
@@ -445,7 +448,7 @@ export class PhotoDoc {
   scratch() { if (!this._scratch || this._scratch.width !== this.w || this._scratch.height !== this.h) this._scratch = makeCanvas(this.w, this.h); return this._scratch; }
 
   setSelection(mask, label = 'Selection') {
-    const old = this.selection; this.selection = mask;
+    const old = this.selection; this.selection = mask; if (old && !mask) this.lastSelection = old;
     this.history.push({ label, undo: () => { this.selection = old; this.changed(true); }, redo: () => { this.selection = mask; this.changed(true); } });
     this.changed(true);
   }
@@ -793,11 +796,17 @@ export class PhotoDoc {
       layers.push({ id: l.id, name: l.name, opacity: l.opacity, blend: l.blend, visible: l.visible, locked: l.locked, type: l.type, text: l.text, adj: cloneAdj(l.adj), assetId, maskId, maskOn: l.maskOn !== false,
         parent: l.parent || null, clip: !!l.clip, fx: cloneJSON(l.fx), fillOpacity: l.fillOpacity ?? 1, collapsed: isGroup(l) ? !!l.collapsed : undefined, fill: cloneJSON(l.fill), lockAlpha: !!l.lockAlpha });
     }
-    // remove assets of deleted layers and masks
-    const keep = new Set(layers.flatMap((l) => [l.assetId, l.maskId]).filter(Boolean));
+    const channels = [];
+    for (const c of this.channels) {
+      const assetId = 'photo-' + this.id + '-ch-' + c.id;
+      await project.assets.add(await canvasToBlob(c.canvas, 'image/png'), { id: assetId, name: this.name + ' · ' + c.name + '.png', type: 'image', internal: true });
+      channels.push({ id: c.id, name: c.name, assetId });
+    }
+    // remove assets of deleted layers, masks and saved selections
+    const keep = new Set([...layers.flatMap((l) => [l.assetId, l.maskId]), ...channels.map((c) => c.assetId)].filter(Boolean));
     for (const a of [...project.current.assets]) if (a.id.startsWith('photo-' + this.id + '-') && !keep.has(a.id)) await project.assets.remove(a.id);
     this.saved = this.version;
-    this.meta = { id: this.id, name: this.name, w: this.w, h: this.h, activeId: this.activeId, layers, source: this.source, guides: this.guides.map((g) => ({ ...g })), paths: this.paths?.length ? JSON.parse(JSON.stringify(this.paths)) : undefined, activePathId: this.activePathId || undefined };
+    this.meta = { id: this.id, name: this.name, w: this.w, h: this.h, activeId: this.activeId, layers, channels: channels.length ? channels : undefined, source: this.source, guides: this.guides.map((g) => ({ ...g })), paths: this.paths?.length ? JSON.parse(JSON.stringify(this.paths)) : undefined, activePathId: this.activePathId || undefined };
     return this.meta;
   }
   static async load(meta, project) {
@@ -811,6 +820,7 @@ export class PhotoDoc {
       delete l.assetId; delete l.maskId; if (l.type === 'fill') renderFill(l.canvas, l.fill, meta.w, meta.h); touch(l);
       d.layers.push(l);
     }
+    for (const cm of Array.isArray(meta.channels) ? meta.channels : []) if (cm?.assetId) d.channels.push({ id: cm.id || uid('ch'), name: String(cm.name || 'Selection'), canvas: await draw(cm.assetId, makeCanvas(meta.w, meta.h)) });
     d.paths = cleanPaths(meta.paths); d.activePathId = d.paths.some((p) => p.id === meta.activePathId) ? meta.activePathId : d.paths[0]?.id || null;
     d.fixTree(); d.guides = Array.isArray(meta.guides) ? meta.guides.filter((g) => (g.axis === 'x' || g.axis === 'y') && Number.isFinite(g.pos)).map((g) => ({ axis: g.axis, pos: g.pos })) : [];
     d.activeId = meta.activeId || d.layers[0]?.id; d.source = meta.source || null;

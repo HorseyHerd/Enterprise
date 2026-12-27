@@ -95,6 +95,8 @@ export const CSS = `
 .photo-fcard { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg-2); }
 .photo-fcard-title { font-weight: 600; }
 .photo-fwhere { display: flex; align-items: center; gap: 6px; color: var(--accent); }
+.photo-selprev-wrap { display: flex; justify-content: center; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+.photo-selprev { max-width: 100%; max-height: 260px; cursor: crosshair; image-rendering: auto; border-radius: 4px; }
 .ai-action { display: flex; gap: 12px; align-items: flex-start; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); }
 .ai-action:hover { border-color: rgba(var(--accent-rgb), .6); }
 .ai-action-icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: rgba(var(--accent-rgb), .14); color: var(--accent); flex: none; }
