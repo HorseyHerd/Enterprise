@@ -105,6 +105,97 @@ export function drawWarped(ctx, img, g, steps = 32) {
     drawTri(ctx, img, [a, c, d], [S[j][i], S[j + 1][i + 1], S[j + 1][i]]);
   }
 }
+/* ------------------------------------------------------------------ */
+/* Perspective: four corners that move on their own. A projective map  */
+/* (homography) from the unit square to the four corners, drawn as a   */
+/* fine mesh of textured triangles.                                    */
+/* ------------------------------------------------------------------ */
+/** The projective map sending the unit square (0,0) (1,0) (1,1) (0,1) to quad q (four {x, y}, in that order). Returns (u, v) => {x, y}, plus its matrix. */
+export function squareToQuad(q) {
+  const [p0, p1, p2, p3] = q;
+  const dx1 = p1.x - p2.x, dx2 = p3.x - p2.x, dx3 = p0.x - p1.x + p2.x - p3.x;
+  const dy1 = p1.y - p2.y, dy2 = p3.y - p2.y, dy3 = p0.y - p1.y + p2.y - p3.y;
+  let a, b, c, d, e, f, g, hh;
+  const den = dx1 * dy2 - dx2 * dy1;
+  if ((Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) || Math.abs(den) < 1e-12) { a = p1.x - p0.x; b = p3.x - p0.x; c = p0.x; d = p1.y - p0.y; e = p3.y - p0.y; f = p0.y; g = 0; hh = 0; }
+  else {
+    g = (dx3 * dy2 - dx2 * dy3) / den; hh = (dx1 * dy3 - dx3 * dy1) / den;
+    a = p1.x - p0.x + g * p1.x; b = p3.x - p0.x + hh * p3.x; c = p0.x;
+    d = p1.y - p0.y + g * p1.y; e = p3.y - p0.y + hh * p3.y; f = p0.y;
+  }
+  const map = (u, v) => { const w = g * u + hh * v + 1; return { x: (a * u + b * v + c) / w, y: (d * u + e * v + f) / w }; };
+  map.m = [a, b, c, d, e, f, g, hh, 1]; return map;
+}
+/** The inverse of squareToQuad: a point inside quad q to its (u, v) in the unit square. */
+export function quadToSquare(q) {
+  const [a, b, c, d, e, f, g, hh, i] = squareToQuad(q).m;
+  // Inverse of the 3x3 matrix [[a b c] [d e f] [g h i]] (adjugate; the scale does not matter).
+  const A = e * i - f * hh, B = c * hh - b * i, C = b * f - c * e, D = f * g - d * i, E = a * i - c * g, F = c * d - a * f, G = d * hh - e * g, H = b * g - a * hh, I = a * e - b * d;
+  return (x, y) => { const w = G * x + H * y + I; return { u: (A * x + B * y + C) / w, v: (D * x + E * y + F) / w }; };
+}
+/** Is a quad convex and not folded over (corners in order, all turning the same way)? */
+export function quadOK(q) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4], c = q[(i + 2) % 4]; const z = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x); if (Math.abs(z) < 1e-6) return false; const s = Math.sign(z); if (sign && s !== sign) return false; sign = s; }
+  return true;
+}
+/** Draw img (or the part src = {x, y, w, h} of it) with its corners at quad q (top-left, top-right, bottom-right, bottom-left). */
+export function drawPerspective(ctx, img, q, steps = 32, src = { x: 0, y: 0, w: img.width, h: img.height }) {
+  const H = squareToQuad(q); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  const S = []; for (let j = 0; j <= steps; j++) { const row = []; for (let i = 0; i <= steps; i++) row.push(H(i / steps, j / steps)); S.push(row); }
+  const sp = (i, j) => ({ x: src.x + (i / steps) * src.w, y: src.y + (j / steps) * src.h });
+  for (let j = 0; j < steps; j++) for (let i = 0; i < steps; i++) {
+    const a = sp(i, j), b = sp(i + 1, j), c = sp(i + 1, j + 1), d = sp(i, j + 1);
+    drawTri(ctx, img, [a, b, c], [S[j][i], S[j][i + 1], S[j + 1][i + 1]]);
+    drawTri(ctx, img, [a, c, d], [S[j][i], S[j + 1][i + 1], S[j + 1][i]]);
+  }
+}
+/** The size a perspective crop of quad q comes out at: its longest top/bottom and left/right sides. */
+export function quadSize(q) {
+  const d = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+  return { w: Math.max(1, Math.round(Math.max(d(q[0], q[1]), d(q[3], q[2])))), h: Math.max(1, Math.round(Math.max(d(q[0], q[3]), d(q[1], q[2])))) };
+}
+/** Straighten what is inside quad q of img into a w x h rectangle (a perspective crop). */
+export function perspectiveCrop(img, q, w, h, steps = 48) {
+  const out = makeCanvas(w, h); const x = out.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+  const H = squareToQuad(q);
+  const S = []; for (let j = 0; j <= steps; j++) { const row = []; for (let i = 0; i <= steps; i++) row.push(H(i / steps, j / steps)); S.push(row); }
+  const dp = (i, j) => ({ x: (i / steps) * w, y: (j / steps) * h });
+  for (let j = 0; j < steps; j++) for (let i = 0; i < steps; i++) {
+    const a = dp(i, j), b = dp(i + 1, j), c = dp(i + 1, j + 1), d = dp(i, j + 1);
+    drawTri(x, img, [S[j][i], S[j][i + 1], S[j + 1][i + 1]], [a, b, c]);
+    drawTri(x, img, [S[j][i], S[j + 1][i + 1], S[j + 1][i]], [a, c, d]);
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* Turning the whole picture by any angle.                              */
+/* ------------------------------------------------------------------ */
+/**
+ * New canvas size for turning a w x h picture by `deg` degrees. mode 'grow': everything stays in view (the
+ * corners get empty space); 'crop': the biggest rectangle of the same shape with no empty corners; 'same': the size
+ * does not change.
+ */
+export function rotatedSize(w, h, deg, mode = 'grow') {
+  const r = (deg * Math.PI) / 180; const c = Math.abs(Math.cos(r)), s = Math.abs(Math.sin(r));
+  if (mode === 'same') return { w, h };
+  if (mode === 'crop') { const k = Math.min(w / (w * c + h * s), h / (w * s + h * c)); return { w: Math.max(1, Math.floor(w * k + 1e-6)), h: Math.max(1, Math.floor(h * k + 1e-6)) }; }
+  return { w: Math.max(1, Math.ceil(w * c + h * s - 1e-6)), h: Math.max(1, Math.ceil(w * s + h * c - 1e-6)) };
+}
+/** Turn a canvas by `deg` degrees around its middle onto a new nw x nh canvas (masks get white in the new space). */
+export function rotateCanvasBy(src, deg, nw, nh, { fill = null } = {}) {
+  const c = makeCanvas(nw, nh); const x = c.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+  if (fill) { x.fillStyle = fill; x.fillRect(0, 0, nw, nh); x.globalCompositeOperation = 'destination-out'; x.translate(nw / 2, nh / 2); x.rotate((deg * Math.PI) / 180); x.fillRect(-src.width / 2, -src.height / 2, src.width, src.height); x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'source-over'; }
+  x.translate(nw / 2, nh / 2); x.rotate((deg * Math.PI) / 180); x.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+/** Where a point of the old picture lands after rotateCanvasBy. */
+export function rotatePoint(p, w, h, deg, nw, nh) {
+  const r = (deg * Math.PI) / 180; const c = Math.cos(r), s = Math.sin(r); const dx = p.x - w / 2, dy = p.y - h / 2;
+  return { x: nw / 2 + dx * c - dy * s, y: nh / 2 + dx * s + dy * c };
+}
+
 /** Ready-made warps (amount -1..1). They move the grid points of a fresh grid. */
 export const WARP_PRESETS = {
   arc: { label: 'Arc', fn: (u, v, a, r) => ({ dx: 0, dy: -a * r.h * 0.35 * (1 - (2 * u - 1) ** 2) }) },

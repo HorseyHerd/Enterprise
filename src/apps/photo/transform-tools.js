@@ -3,7 +3,7 @@
 // and the change becomes one undo step when applied (Enter, the Apply button, or switching tools).
 import { makeCanvas } from '../../core/dom.js';
 import { cloneCanvas, renderTextLayer, textBounds } from './doc.js';
-import { contentBounds, cropCanvas, drawTransformed, boxCorners, toLocal, resizeFromHandle, newWarpGrid, warpPoint, drawWarped, presetGrid, Liquify } from './transform.js';
+import { contentBounds, cropCanvas, drawTransformed, boxCorners, toLocal, resizeFromHandle, newWarpGrid, warpPoint, drawWarped, presetGrid, Liquify, drawPerspective, quadOK } from './transform.js';
 
 const HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
 const CURSORS = { '-1,-1': 'nwse-resize', '1,1': 'nwse-resize', '1,-1': 'nesw-resize', '-1,1': 'nesw-resize', '0,-1': 'ns-resize', '0,1': 'ns-resize', '-1,0': 'ew-resize', '1,0': 'ew-resize' };
@@ -30,10 +30,20 @@ export function createTransformTools(T) {
     tf.t0 = { ...tf.t }; return tf;
   }
   function tfEnsure() { if (tf && (tf.doc !== T.doc || tf.layer !== T.doc?.active)) tfApply(); return tf || tfStart(); }
+  /** The box's corners in the order the picture's own corners land on them (flips swap them). */
+  const quadFromT = (t) => { const c = boxCorners(t); const at = { '-1,-1': 0, '1,-1': 1, '1,1': 2, '-1,1': 3 }; return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => ({ ...c[at[`${t.flipX ? -a : a},${t.flipY ? -b : b}`]] })); };
+  const inQuad = (p, q) => { let inside = false; for (let i = 0, j = 3; i < 4; j = i++) { const a = q[i], b = q[j]; if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside; } return inside; };
   function tfRender() {
     if (!tf) return; const { layer, doc } = tf;
     if (tf.text) { const s = tf.t.w / tf.t0.w; Object.assign(layer.text, { size: Math.max(1, tf.text.size * s), x: tf.t.cx - (tf.t0.cx - tf.text.x) * s, y: tf.t.cy - (tf.t0.cy - tf.text.y) * s }); renderTextLayer(layer, doc.w, doc.h); }
-    else {
+    else if (tf.quad) {
+      // Distort / Perspective: each corner where it was dragged (a coarser mesh while dragging).
+      const n = tdrag ? 18 : 44; const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); drawPerspective(x, tf.src, tf.quad, n);
+      if (tf.maskSrc && layer.mask) {
+        const m = layer.mask.getContext('2d'); m.globalCompositeOperation = 'source-over'; m.fillStyle = '#fff'; m.fillRect(0, 0, doc.w, doc.h);
+        m.globalCompositeOperation = 'destination-out'; drawPerspective(m, tf.box, tf.quad, n); m.globalCompositeOperation = 'source-over'; drawPerspective(m, tf.maskSrc, tf.quad, n);
+      }
+    } else {
       const x = layer.canvas.getContext('2d'); x.clearRect(0, 0, doc.w, doc.h); drawTransformed(x, tf.src, tf.t);
       if (tf.maskSrc && layer.mask) { // outside the picture the mask shows (white), inside it follows the picture
         const m = layer.mask.getContext('2d'); m.globalCompositeOperation = 'source-over'; m.fillStyle = '#fff'; m.fillRect(0, 0, doc.w, doc.h);
@@ -42,7 +52,7 @@ export function createTransformTools(T) {
     }
     doc.render(); T.view.draw();
   }
-  const tfChanged = () => tf && JSON.stringify(tf.t) !== JSON.stringify(tf.t0);
+  const tfChanged = () => tf && (tf.quad ? JSON.stringify(tf.quad) !== JSON.stringify(tf.quad0) : JSON.stringify(tf.t) !== JSON.stringify(tf.t0));
   function tfApply() { if (!tf) return; if (tfChanged()) { tfRender(); tf.commit(); } tf = null; T.view.draw(); T.refreshOptions(); }
   function tfCancel() {
     if (!tf) return; const { layer, doc } = tf;
@@ -51,6 +61,7 @@ export function createTransformTools(T) {
   }
   function tfHandleAt(p, v) {
     if (!tf) return null; const t = tf.t; const tol = 9 / v.zoom; const L = toLocal(t, p);
+    if (tf.quad) { const i = tf.quad.findIndex((c) => Math.hypot(c.x - p.x, c.y - p.y) < tol * 1.2); if (i >= 0) return { kind: 'corner', i }; return inQuad(p, tf.quad) ? { kind: 'qmove' } : null; }
     if (!tf.text) { const rh = 26 / v.zoom; if (Math.hypot(L.x, L.y - (-t.h / 2 - rh)) < tol * 1.3) return { kind: 'rotate' }; }
     for (const [hx, hy] of HANDLES) { if (tf.text && (hx === 0 || hy === 0)) continue; if (Math.hypot(L.x - (hx * t.w) / 2, L.y - (hy * t.h) / 2) < tol) return { kind: 'scale', hx, hy }; }
     if (Math.abs(L.x) <= t.w / 2 && Math.abs(L.y) <= t.h / 2) return { kind: 'move' };
@@ -63,25 +74,48 @@ export function createTransformTools(T) {
     pending: () => tfChanged(),
     apply: () => tfApply(), cancel: () => tfCancel(),
     layerChanged() { if (tf) tfApply(); tfStart(); T.view.draw(); },
-    state: () => tf && { ...tf.t, w0: tf.t0.w, h0: tf.t0.h, text: !!tf.text },
+    state: () => tf && { ...tf.t, w0: tf.t0.w, h0: tf.t0.h, text: !!tf.text, quad: !!tf.quad },
+    /** 'free' (resize and rotate), 'distort' (corners move on their own) or 'perspective' (corners move in pairs). */
+    setMode(m) {
+      T.tfMode = m; if (!tfEnsure()) { T.refreshOptions(); return; }
+      if (m === 'free') { if (tf.quad) { if (tfChanged()) { tfApply(); tfStart(); } else { tf.quad = null; tf.quad0 = null; } } }
+      else {
+        if (tf.text) { T.toast('Distort and perspective change pixels: right-click the text layer > Rasterize first.', 'warn'); T.tfMode = 'free'; T.refreshOptions(); return; }
+        if (!tf.quad) { tf.quad = quadFromT(tf.t); tf.quad0 = quadFromT(tf.t0); }
+      }
+      tfRender(); T.refreshOptions();
+    },
     set(patch) { if (!tfEnsure()) return; Object.assign(tf.t, patch); if (tf.text) tf.t.h = tf.t.w * (tf.t0.h / tf.t0.w); tfRender(); },
-    reset() { if (!tf) return; tf.t = { ...tf.t0 }; tfRender(); T.refreshOptions(); },
-    fitCanvas() { if (!tfEnsure()) return; const { w, h } = tf.doc; const s = Math.min(w / tf.t0.w, h / tf.t0.h); Object.assign(tf.t, { cx: w / 2, cy: h / 2, w: tf.t0.w * s, h: tf.t0.h * s, rot: 0 }); tfRender(); T.refreshOptions(); },
+    reset() { if (!tf) return; tf.t = { ...tf.t0 }; if (tf.quad) tf.quad = tf.quad0.map((c) => ({ ...c })); tfRender(); T.refreshOptions(); },
+    fitCanvas() { if (!tfEnsure()) return; const { w, h } = tf.doc; if (tf.quad) { tf.quad = [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }]; tfRender(); T.refreshOptions(); return; } const s = Math.min(w / tf.t0.w, h / tf.t0.h); Object.assign(tf.t, { cx: w / 2, cy: h / 2, w: tf.t0.w * s, h: tf.t0.h * s, rot: 0 }); tfRender(); T.refreshOptions(); },
     down(e, p) {
-      if (!tfEnsure()) return; const hnd = tfHandleAt(p, T.view); if (!hnd) return;
-      tdrag = { ...hnd, p0: p, t0: { ...tf.t }, a0: Math.atan2(p.y - tf.t.cy, p.x - tf.t.cx) };
+      if (!tfEnsure()) return; let hnd = tfHandleAt(p, T.view); if (!hnd) return;
+      // Ctrl-drag a corner: distort that corner on its own.
+      if (!tf.quad && !tf.text && (e.ctrlKey || e.metaKey) && hnd.kind === 'scale' && hnd.hx && hnd.hy) { transform.setMode('distort'); hnd = tfHandleAt(p, T.view); if (!hnd) return; }
+      tdrag = { ...hnd, p0: p, t0: { ...tf.t }, q0: tf.quad?.map((c) => ({ ...c })), a0: Math.atan2(p.y - tf.t.cy, p.x - tf.t.cx) };
     },
     move(e, p) {
       if (!tdrag) { const hnd = tf && tfHandleAt(p, T.view); T.view.canvas.style.cursor = !hnd ? 'default' : hnd.kind === 'move' ? 'move' : hnd.kind === 'rotate' ? 'grab' : CURSORS[`${hnd.hx},${hnd.hy}`]; return; }
+      if (tdrag.kind === 'corner' || tdrag.kind === 'qmove') {
+        const dx = p.x - tdrag.p0.x, dy = p.y - tdrag.p0.y; const q = tdrag.q0.map((c) => ({ ...c }));
+        if (tdrag.kind === 'qmove') { for (const c of q) { c.x += dx; c.y += dy; } }
+        else { const i = tdrag.i; if (T.tfMode === 'perspective') { if (Math.abs(dx) >= Math.abs(dy)) { q[i].x += dx; q[[1, 0, 3, 2][i]].x -= dx; } else { q[i].y += dy; q[[3, 2, 1, 0][i]].y -= dy; } } else { q[i].x += dx; q[i].y += dy; } }
+        if (quadOK(q)) { tf.quad = q; tfRender(); } return;
+      }
       const t0 = tdrag.t0; let t = { ...t0 };
       if (tdrag.kind === 'move') { let dx = p.x - tdrag.p0.x, dy = p.y - tdrag.p0.y; if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; } t.cx = t0.cx + dx; t.cy = t0.cy + dy; }
       else if (tdrag.kind === 'scale') { const corner = tdrag.hx && tdrag.hy; t = resizeFromHandle(t0, tdrag.hx, tdrag.hy, p, { keep: tf.text || (corner && keepDefault() !== e.shiftKey), fromCenter: e.altKey }); }
       else { let r = t0.rot + Math.atan2(p.y - t0.cy, p.x - t0.cx) - tdrag.a0; if (e.shiftKey) r = Math.round(r / (Math.PI / 12)) * (Math.PI / 12); t.rot = r; }
       tf.t = t; tfRender(); T.refreshOptions();
     },
-    up() { tdrag = null; },
+    up() { const was = tdrag; tdrag = null; if (was && tf?.quad) { tfRender(); T.refreshOptions(); } },
     overlay(ctx, v) {
-      if (!tf || tf.doc !== T.doc) return; const t = tf.t; const pts = boxCorners(t).map((q) => v.toScreen(q.x, q.y));
+      if (!tf || tf.doc !== T.doc) return; const t = tf.t;
+      if (tf.quad) {
+        const S = tf.quad.map((c) => v.toScreen(c.x, c.y)); ctx.save(); ctx.strokeStyle = '#4fd1ff'; ctx.lineWidth = 1.5; ctx.beginPath(); S.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y))); ctx.closePath(); ctx.stroke();
+        ctx.fillStyle = '#fff'; for (const q of S) { ctx.beginPath(); ctx.rect(q.x - 5, q.y - 5, 10, 10); ctx.fill(); ctx.stroke(); } ctx.restore(); return;
+      }
+      const pts = boxCorners(t).map((q) => v.toScreen(q.x, q.y));
       ctx.save(); ctx.strokeStyle = '#4fd1ff'; ctx.lineWidth = 1.5; ctx.beginPath(); pts.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y))); ctx.closePath(); ctx.stroke();
       const c = Math.cos(t.rot), s = Math.sin(t.rot); const at = (lx, ly) => v.toScreen(t.cx + lx * c - ly * s, t.cy + lx * s + ly * c);
       if (!tf.text) { const top = at(0, -t.h / 2), rot = at(0, -t.h / 2 - 26 / v.zoom); ctx.beginPath(); ctx.moveTo(top.x, top.y); ctx.lineTo(rot.x, rot.y); ctx.stroke(); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(rot.x, rot.y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }

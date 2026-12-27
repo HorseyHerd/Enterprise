@@ -8,6 +8,8 @@
 //  3b. the newer adjustment kinds (hue & saturation, color balance, selective color, channel mixer, photo filter,
 //     color lookup with built-in looks and .cube files): GPU and CPU give the same pixels, and known answers,
 //  3c. guides, guide layouts, snapping (points, boxes, grid) and guides following crops,
+//  3d. perspective maths (corner mapping, perspective crop), turning by any angle, the magnetic lasso's edge
+//     following, and paths (curves, selection masks, outlines from selections, undo, saving),
 //  4. the app: Layers panel rows, folders, drag and drop, the style dialog, new tools, filters and menus.
 // Run: npm run test:photo
 import path from 'node:path';
@@ -350,6 +352,80 @@ ok(gd.box2[0] === 3 && gd.boxRight === 5 && gd.grid.x === 50 && gd.grid.y === 20
 ok(gd.excluded && gd.off, 'a layer being moved does not snap to itself; snapping can be turned off', [gd.excluded, gd.off]);
 ok(gd.added === 3 && gd.undone === 2 && gd.redone === 3 && gd.same === false, 'adding a guide is one undo step, and nothing changed is no step', gd);
 ok(gd.cropped === 'x20,y30', 'cropping moves the guides with the picture and drops the ones cut away', gd.cropped);
+
+/* ---------- 3d. Perspective, rotation, magnetic lasso and paths ---------- */
+const geo = await E(async () => {
+  const X = await import('/src/apps/photo/transform.js');
+  const { LiveWire } = await import('/src/vision/livewire.js');
+  const P = await import('/src/apps/photo/paths.js');
+  const { PhotoDoc } = await import('/src/apps/photo/doc.js');
+  const out = {};
+  const canvas = (w, h, bg) => { const c = document.createElement('canvas'); c.width = w; c.height = h; if (bg) { const x = c.getContext('2d'); x.fillStyle = bg; x.fillRect(0, 0, w, h); } return c; };
+  // Corner mapping: the unit square's corners land exactly on the quad's corners, and the inverse undoes it.
+  const q = [{ x: 40, y: 30 }, { x: 330, y: 60 }, { x: 300, y: 250 }, { x: 60, y: 220 }];
+  const H = X.squareToQuad(q), I = X.quadToSquare(q); let worst = 0;
+  for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1], [0.25, 0.6], [0.9, 0.1]]) { const p = H(u, v); const b = I(p.x, p.y); worst = Math.max(worst, Math.abs(b.u - u), Math.abs(b.v - v)); }
+  out.corners = [H(0, 0), H(1, 0), H(1, 1), H(0, 1)].map((p) => Math.round(p.x) + ',' + Math.round(p.y)).join(' '); out.inverse = worst;
+  out.quadOK = [X.quadOK(q), X.quadOK([q[0], q[2], q[1], q[3]])];
+  // Perspective crop undoes a perspective drawing: draw a known picture into the quad, then straighten it back.
+  const src = canvas(240, 160, '#ffffff'); { const x = src.getContext('2d'); x.fillStyle = '#d02020'; x.fillRect(0, 0, 120, 160); x.fillStyle = '#2040d0'; x.fillRect(120, 80, 120, 80); x.fillStyle = '#000'; x.fillRect(150, 20, 40, 30); }
+  const scene = canvas(400, 300, '#808080'); X.drawPerspective(scene.getContext('2d'), src, q, 48);
+  const sz = X.quadSize(q); out.size = [sz.w, sz.h];
+  const back = X.perspectiveCrop(scene, q, 240, 160, 48);
+  const A = src.getContext('2d').getImageData(0, 0, 240, 160).data, B = back.getContext('2d').getImageData(0, 0, 240, 160).data; let err = 0, n = 0;
+  for (let y = 6; y < 154; y += 2) for (let x = 6; x < 234; x += 2) { const i = (y * 240 + x) * 4; err += Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]); n += 3; }
+  out.cropErr = err / n;
+  // Turning by any angle: canvas sizes, and a dot lands where rotatePoint says.
+  out.rot = [X.rotatedSize(1200, 800, 10, 'grow'), X.rotatedSize(1200, 800, 10, 'crop'), X.rotatedSize(1200, 800, 90, 'grow'), X.rotatedSize(1200, 800, 33, 'same')].map((r) => r.w + 'x' + r.h).join(' ');
+  const dot = canvas(100, 60); { const x = dot.getContext('2d'); x.fillStyle = '#000'; x.fillRect(28, 18, 4, 4); }
+  const R = X.rotatedSize(100, 60, 30, 'grow'); const rc = X.rotateCanvasBy(dot, 30, R.w, R.h); const rd = rc.getContext('2d').getImageData(0, 0, R.w, R.h).data; let sx = 0, sy = 0, sw = 0;
+  for (let y = 0; y < R.h; y++) for (let x = 0; x < R.w; x++) { const a = rd[(y * R.w + x) * 4 + 3]; sx += (x + 0.5) * a; sy += (y + 0.5) * a; sw += a; }
+  const want = X.rotatePoint({ x: 30, y: 20 }, 100, 60, 30, R.w, R.h); out.dot = Math.hypot(sx / sw - want.x, sy / sw - want.y);
+  const mc = X.rotateCanvasBy(canvas(100, 60, '#000000'), 30, R.w, R.h, { fill: '#fff' }); const md = mc.getContext('2d').getImageData(0, 0, R.w, R.h).data; out.maskCorner = [md[3], md[0]];
+  // The magnetic lasso follows an edge: a path between two points on a dark disk's rim stays on the rim.
+  const disk = canvas(240, 240, '#f4f1ea'); { const x = disk.getContext('2d'); x.fillStyle = '#3a3f55'; x.beginPath(); x.arc(120, 120, 70, 0, Math.PI * 2); x.fill(); x.fillStyle = 'rgba(0,0,0,.08)'; for (let i = 0; i < 300; i++) x.fillRect((i * 37) % 240, (i * 91) % 240, 2, 2); }
+  const t0 = performance.now(); const lw = new LiveWire(disk.getContext('2d').getImageData(0, 0, 240, 240)); const path = lw.path({ x: 120, y: 50 }, { x: 190, y: 120 }); out.lwMs = performance.now() - t0;
+  const off = path.map((p) => Math.abs(Math.hypot(p.x - 120, p.y - 120) - 70)); out.lw = [off.filter((d) => d <= 2.5).length / off.length, Math.max(...off), path.length];
+  const chord = []; for (let t = 0; t <= 1; t += 0.05) chord.push(Math.abs(Math.hypot(120 + 70 * t - 120, 50 + 70 * t - 120) - 70)); out.chordMax = Math.max(...chord);
+  // Paths: a closed square becomes a selection of the right size; even-odd makes holes.
+  const sq = (x0, y0, x1, y1) => ({ closed: true, pts: [P.newPt(x0, y0), P.newPt(x1, y0), P.newPt(x1, y1), P.newPt(x0, y1)] });
+  const sum = (m) => m.reduce((a, b) => a + b, 0);
+  out.area = Math.round(sum(P.pathMask([sq(10, 10, 50, 50)], 64, 64))); out.hole = Math.round(sum(P.pathMask([sq(4, 4, 60, 60), sq(20, 20, 40, 40)], 64, 64)));
+  // Adding a point to a curve keeps its shape.
+  const curve = { closed: false, pts: [{ x: 10, y: 80, ix: 10, iy: 80, ox: 40, oy: 0 }, { x: 120, y: 70, ix: 90, iy: 140, ox: 120, oy: 70 }] };
+  const bez = (a, b, t) => { const m = 1 - t; return { x: m * m * m * a.x + 3 * m * m * t * a.ox + 3 * m * t * t * b.ix + t * t * t * b.x, y: m * m * m * a.y + 3 * m * m * t * a.oy + 3 * m * t * t * b.iy + t * t * t * b.y }; };
+  const sample = (s) => { const pts = []; for (let i = 1; i < s.pts.length; i++) for (let k = 0; k <= 300; k++) pts.push(bez(s.pts[i - 1], s.pts[i], k / 300)); return pts; };
+  const before = sample(curve); const hit = P.nearestSegment([curve], { x: 62, y: 62 }, 30); const at = P.splitSegment(curve, hit.i, hit.t); const after = sample(curve);
+  const far = Math.max(...after.map((p) => Math.min(...before.map((q) => Math.hypot(p.x - q.x, p.y - q.y)))));
+  out.split = [curve.pts.length, at, far];
+  P.setSmooth(curve, 1, false); const cp = curve.pts[1]; out.corner = cp.ix === cp.x && cp.ox === cp.x && cp.iy === cp.y;
+  P.setSmooth(curve, 1, true); const cs = curve.pts[1]; out.smooth = Math.abs((cs.ix - cs.x) * (cs.oy - cs.y) - (cs.iy - cs.y) * (cs.ox - cs.x)) < 1e-6 && Math.hypot(cs.ox - cs.x, cs.oy - cs.y) > 1;
+  // A selection outline becomes a path that selects (almost) the same pixels.
+  const W = 160, Hh = 120; const sel = new Float32Array(W * Hh); for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) sel[y * W + x] = Math.hypot(x + 0.5 - 70, y + 0.5 - 60) <= 40 || (x >= 115 && x < 150 && y >= 20 && y < 100) ? 1 : 0;
+  const subs = P.selectionToSubs(sel, W, Hh); const back2 = P.pathMask(subs, W, Hh); let inter = 0, uni = 0;
+  for (let i = 0; i < sel.length; i++) { const a = sel[i] > 0.5, b = back2[i] > 0.5; if (a && b) inter++; if (a || b) uni++; }
+  out.fromSel = [subs.length, inter / uni, subs.reduce((n2, s) => n2 + s.pts.length, 0)];
+  // Messy saved data is cleaned; paths are undo steps; they are saved and loaded with the picture and follow crops.
+  const cl = P.cleanPaths([{ subs: [{ pts: [{ x: 'a' }] }] }, null, { id: 'x', name: 5, subs: [{ closed: 1, pts: [{ x: 1, y: 2 }] }] }, 'junk']);
+  out.clean = [cl.length, cl[1].subs[0].pts[0].ix, cl[1].name, cl[1].subs[0].closed];
+  const d = PhotoDoc.blank(200, 100, '#ffffff'); const p1 = { id: 'p1', name: 'Outline', subs: [sq(10, 10, 60, 40)] };
+  P.setPaths(d, [p1], 'New path', 'p1'); out.undo = [d.paths.length, P.activePath(d)?.name]; d.history.undo(); out.undo.push(d.paths.length, d.activePathId); d.history.redo(); out.undo.push(d.paths.length, P.activePath(d)?.name);
+  const snap = d.structSnap(false); d.paths = []; d.restoreStruct(snap); out.snap = d.paths.length;
+  const store = new Map(); const project = { assets: { add: async (b, o) => { store.set(o.id, b); }, blob: async (id) => store.get(id), remove: async (id) => store.delete(id) }, current: { assets: [] } };
+  const meta = JSON.parse(JSON.stringify(await d.save(project))); const d2 = await PhotoDoc.load(meta, project); out.saved = [d2.paths.length, d2.activePathId, d2.paths[0].subs[0].pts[2].x];
+  P.mapPaths(d2, (pt) => ({ x: pt.x - 5, y: pt.y - 5 })); out.mapped = d2.paths[0].subs[0].pts[0].x + ',' + d2.paths[0].subs[0].pts[0].y;
+  return out;
+});
+ok(geo.corners === '40,30 330,60 300,250 60,220' && geo.inverse < 1e-9 && geo.quadOK[0] && !geo.quadOK[1], 'perspective maths: corners land exactly, the inverse undoes it, crossed shapes are refused', geo);
+ok(geo.cropErr < 10 && geo.size[0] >= 280 && geo.size[1] >= 190, `perspective crop straightens a tilted picture back (average error ${geo.cropErr.toFixed(1)} of 255)`, [geo.cropErr, geo.size]);
+ok(geo.rot === '1321x997 963x642 800x1200 1200x800' && geo.dot < 1, 'turning by any angle: grow, crop and keep-size canvas sizes, and points land where they should', [geo.rot, geo.dot]);
+ok(geo.maskCorner[0] === 255 && geo.maskCorner[1] === 255, 'a turned mask shows (white) in the new corners', geo.maskCorner);
+ok(geo.lw[0] >= 0.9 && geo.lw[1] <= 4 && geo.chordMax > 15, `the magnetic lasso follows the edge (${Math.round(geo.lw[0] * 100)}% of the path within 2.5px of the rim; a straight line strays ${Math.round(geo.chordMax)}px) in ${Math.round(geo.lwMs)}ms`, geo.lw);
+ok(Math.abs(geo.area - 1600) <= 45 && Math.abs(geo.hole - (56 * 56 - 400)) <= 60, 'paths: a closed square selects the right area, and a shape inside another makes a hole', [geo.area, geo.hole]);
+ok(geo.split[0] === 3 && geo.split[1] === 1 && geo.split[2] < 0.5 && geo.corner && geo.smooth, 'adding a point to a curve keeps its shape; points switch between corner and smooth', [geo.split, geo.corner, geo.smooth]);
+ok(geo.fromSel[0] === 2 && geo.fromSel[1] > 0.97, `a selection outline becomes a path that selects the same pixels (${(geo.fromSel[1] * 100).toFixed(1)}% overlap, ${geo.fromSel[2]} points)`, geo.fromSel);
+ok(geo.clean.join() === '2,1,5,true' && geo.undo.join() === '1,Outline,0,,1,Outline' && geo.snap === 1, 'messy saved paths are cleaned; making a path is one undo step', [geo.clean, geo.undo, geo.snap]);
+ok(geo.saved.join() === '1,p1,60' && geo.mapped === '5,5', 'paths are saved with the picture, load back, and move with crops', [geo.saved, geo.mapped]);
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));
 await browser.close(); await srv.close?.();

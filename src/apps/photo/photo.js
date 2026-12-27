@@ -12,9 +12,10 @@ import { writePSD, readPSD } from './psd.js';
 import { writeTIFF } from './tiff.js';
 import { ADJ_KINDS, kindName, defaultParams, renderAdjustment, histogram, isIdentity, CURVE_PRESETS, BW_PRESETS, GRADIENT_MAPS, autoLevels, HUESAT_PRESETS, PHOTO_FILTERS, MIXER_PRESETS } from '../../vision/colorops.js';
 import { LOOKS } from '../../vision/lut.js';
-import { Viewport, createTools, selectionCanvas } from './tools.js';
+import { Viewport, createTools, selectionCanvas, combineSelection } from './tools.js';
 import { Rulers, Snapper, viewPrefs, setViewPref, setGuides, mapGuides, layoutGuides, unionBounds, drawGrid, drawGuides, drawSnapLines, guideAt } from './guides.js';
-import { WARP_PRESETS } from './transform.js';
+import { WARP_PRESETS, perspectiveCrop, quadSize, quadOK, quadToSquare, rotatedSize, rotateCanvasBy, rotatePoint } from './transform.js';
+import { activePath, setPaths, mapPaths, pathMask, fillPath, strokePath, selectionToSubs } from './paths.js';
 import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FILTERS, applyFilter, upscale, smartCrop, isNeutral } from '../../vision/adjust.js';
 import { selectObject, selectSky, colorRange } from '../../vision/segment.js';
 import { morph, feather, resizeMask } from '../../vision/core.js';
@@ -26,7 +27,7 @@ import { learn } from '../../core/learn.js';
 import { ai } from '../../ai/ai.js';
 import { CSS } from './photo-css.js';
 
-const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'selbrush', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'eyedropper', 'hand', 'zoom'];
+const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'selbrush', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'pen', 'eyedropper', 'hand', 'zoom'];
 /** Layers whose look comes from settings, not painted pixels: 'adjust', 'group' or 'fill' (else null). */
 const settingsLayer = (l) => (l && (l.type === 'adjust' || l.type === 'group' || l.type === 'fill') ? l.type : null);
 const isPSD = (f) => /\.psd$/i.test(f?.name || '') || f?.type === 'image/vnd.adobe.photoshop';
@@ -72,6 +73,9 @@ export default async function create(ctx) {
     shapeKind: 'rectangle', shapeStroke: 0, shapeRadius: 0, cursor: null,
     tfKeep: true, warpN: 4, liquifyMode: 'push', liquifySize: 120, liquifyStrength: 0.6,
     toneMode: 'dodge', toneRange: 'mid', toneStrength: 0.3, smudgeMode: 'blur', smudgeStrength: 0.5,
+    lassoMode: 'free', tfMode: 'free', cropMode: 'rect', cropQuad: null,
+    get cropPerspective() { return this.cropMode === 'perspective'; }, get cropStraighten() { return this.cropMode === 'straighten'; },
+    straighten: (a, b) => straightenAlong(a, b),
     toast: (m, k) => toast(m, { kind: k || 'info' }),
     setFg: (c) => { T.fg = c; renderTools(); }, setBg: (c) => { T.bg = c; renderTools(); },
     // maskOk: the tool can paint on a layer mask (brush, eraser, fill, gradient).
@@ -293,19 +297,22 @@ export default async function create(ctx) {
     if (tool === 'aiselect') return contextMenu(e, engineMenu(() => { renderOptions(); toast('AI Select will use ' + engineLabel()); }));
     contextMenu(e, canvasMenu());
   });
-  view.canvas.addEventListener('dblclick', (e) => { if (tool === 'crop' && T.cropRect) applyCrop(); });
+  view.canvas.addEventListener('dblclick', (e) => { if (tool === 'crop' && !T.cropStraighten && (T.cropPerspective ? T.cropQuad : T.cropRect)) applyCrop(); });
   const onKey = (e) => {
     if (shell.current !== 'photo' || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
     if (e.key === ' ' && !spaceHand) { spaceHand = true; view.canvas.style.cursor = 'grab'; e.preventDefault(); return; }
     if (mod(e) && !e.shiftKey && e.key.toLowerCase() === 't') { e.preventDefault(); withDoc(() => setTool('transform')); return; }
+    if (e.key === 'Enter' && mod(e) && tool === 'pen') { e.preventDefault(); const p = activePath(doc); if (p) pathToSelection(p, e); return; }
     if (e.key === 'Enter' && tools[tool].apply) { tools[tool].apply(); return; }
     if (e.key === 'Escape' && tools[tool].cancel) { tools[tool].cancel(); return; }
     if (mod(e) || e.altKey) return;
     if (tool === 'move' && doc && e.key.startsWith('Arrow')) { const k = e.shiftKey ? 10 : 1; const d = { ArrowLeft: [-k, 0], ArrowRight: [k, 0], ArrowUp: [0, -k], ArrowDown: [0, k] }[e.key]; if (d) { e.preventDefault(); tools.move.nudge(...d); return; } }
     if (e.key === '[') { if (tool === 'liquify') T.liquifySize = Math.max(10, Math.round(T.liquifySize * 0.85)); else if (tool === 'selbrush') T.selBrush.size = Math.max(2, Math.round(T.selBrush.size * 0.85)); else T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
     if (e.key === ']') { if (tool === 'liquify') T.liquifySize = Math.min(2000, Math.round(T.liquifySize * 1.18 + 1)); else if (tool === 'selbrush') T.selBrush.size = Math.min(2000, Math.round(T.selBrush.size * 1.18 + 1)); else T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
-    if (e.key === 'Enter' && tool === 'crop' && T.cropRect) { applyCrop(); return; }
-    if (e.key === 'Escape') { if (tool === 'crop') { T.cropRect = null; view.draw(); } return; }
+    if (e.key === 'Enter' && tool === 'crop' && (T.cropPerspective ? T.cropQuad : T.cropRect)) { applyCrop(); return; }
+    if (e.key === 'Escape') { if (tool === 'crop') { T.cropRect = null; if (T.cropPerspective) T.cropQuad = defaultCropQuad(); view.draw(); } return; }
+    if (tools[tool].onKey?.(e)) { e.preventDefault(); return; }
+    if (e.shiftKey && e.key.toLowerCase() === 'l') { if (tool !== 'lasso') { setTool('lasso'); return; } const order = ['free', 'poly', 'magnetic']; tools.lasso.cancel(); T.lassoMode = order[(order.indexOf(T.lassoMode) + 1) % 3]; renderOptions(); toast({ free: 'Freehand lasso', poly: 'Polygon lasso', magnetic: 'Magnetic lasso' }[T.lassoMode], { ms: 1200 }); return; }
     if (e.key === 'x') { [T.fg, T.bg] = [T.bg, T.fg]; renderTools(); return; }
     if (e.key === 'd') { T.fg = '#ffffff'; T.bg = '#000000'; renderTools(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { clearSelectionArea(); return; }
@@ -329,7 +336,7 @@ export default async function create(ctx) {
   });
 
   /* ---------- Tools column ---------- */
-  function setTool(id) { if (id !== tool) tools[tool]?.leave?.(); tool = id; T.cursor = null; tools[id].enter?.(); view.canvas.style.cursor = tools[id].cursor || 'default'; if (id === 'crop' && !T.cropRect && doc) T.cropRect = { x: 0, y: 0, w: doc.w, h: doc.h }; renderTools(); renderOptions(); view.draw(); }
+  function setTool(id) { if (id !== tool) tools[tool]?.leave?.(); tool = id; T.cursor = null; tools[id].enter?.(); view.canvas.style.cursor = tools[id].cursor || 'default'; if (id === 'crop' && !T.cropRect && doc) T.cropRect = { x: 0, y: 0, w: doc.w, h: doc.h }; if (id === 'crop' && T.cropPerspective && !T.cropQuad && doc) T.cropQuad = defaultCropQuad(); renderTools(); renderOptions(); view.draw(); }
   function renderTools() {
     clear(vtools);
     for (const id of TOOL_ORDER) {
@@ -387,7 +394,32 @@ export default async function create(ctx) {
           ...selectionActions()].filter(Boolean));
         break;
       }
-      case 'marquee': case 'ellipse': case 'lasso': optionsBar.append(h('span.opt-hint', 'Drag to select. Shift adds, Alt subtracts.'), ...selectionActions()); break;
+      case 'marquee': case 'ellipse': optionsBar.append(h('span.opt-hint', 'Drag to select. Shift adds, Alt subtracts.'), ...selectionActions()); break;
+      case 'lasso':
+        optionsBar.append(
+          segmented({ options: [['free', 'Freehand', 'lasso', 'Drag around an area'], ['poly', 'Polygon', 'pentagon', 'Click from corner to corner'], ['magnetic', 'Magnetic', 'magnet', 'The line sticks to edges in the picture']].map(([value, label, ic, title]) => ({ value, label, icon: ic, title: title + ' (Shift+L switches)' })), value: T.lassoMode, onChange: (v) => { tools.lasso.cancel(); T.lassoMode = v; renderOptions(); } }),
+          h('span.opt-hint', { free: 'Drag around an area. Shift adds, Alt subtracts.', poly: 'Click from corner to corner. Double-click, press Enter or click the first point to finish. Backspace removes a point.', magnetic: 'Click on an edge, then move along it: the line sticks to the edge. Click to pin it; double-click or Enter finishes.' }[T.lassoMode]),
+          ...(tools.lasso.pending() ? [sep(), button({ label: 'Finish', icon: 'check', size: 'sm', variant: 'primary', title: 'Close the shape and select it (Enter)', onClick: () => tools.lasso.apply() }), button({ label: 'Remove last point', icon: 'undo-2', size: 'sm', variant: 'ghost', title: 'Backspace', onClick: () => tools.lasso.undoPoint() }), button({ label: 'Cancel', size: 'sm', variant: 'ghost', title: 'Esc', onClick: () => tools.lasso.cancel() })] : selectionActions()));
+        break;
+      case 'pen': {
+        const paths = doc?.paths || []; const ap = activePath(doc);
+        optionsBar.append(...[
+          h('span.opt-label', 'Path'),
+          paths.length ? select({ options: paths.map((p) => ({ value: p.id, label: p.name })), value: ap?.id || '', onChange: (v) => { doc.activePathId = v; tools.pen.reset(); view.draw(); renderOptions(); } }) : h('span.opt-hint', 'None yet'),
+          iconBtn('plus', 'New path', () => newPath(), { size: 'sm' }),
+          ap ? iconBtn('pencil', 'Rename path', () => renamePath(ap), { size: 'sm' }) : null,
+          ap ? iconBtn('trash', 'Delete path', () => deletePath(ap), { size: 'sm' }) : null,
+          ap ? sep() : null,
+          ap ? button({ label: 'Make selection', icon: 'square-dashed', size: 'sm', title: 'Turn the path into a selection (Ctrl+Enter). Shift adds to the selection, Alt takes away', onClick: (e) => pathToSelection(ap, e) }) : null,
+          ap ? button({ label: 'Fill', icon: 'paint-bucket', size: 'sm', title: 'Fill the path with the foreground color on a new layer', onClick: () => fillActivePath() }) : null,
+          ap ? button({ label: 'Stroke', icon: 'brush', size: 'sm', title: `Draw along the path with the foreground color, ${T.brush.size}px wide (the brush size), on a new layer`, onClick: () => strokeActivePath() }) : null,
+          ap && tools.pen.selected() ? button({ label: 'Delete point', icon: 'trash', size: 'sm', variant: 'ghost', title: 'Delete the chosen point (Backspace)', onClick: () => tools.pen.onKey({ key: 'Delete' }) && renderOptions() }) : null,
+          ap && tools.pen.drawing?.() ? button({ label: 'Done', icon: 'check', size: 'sm', variant: 'ghost', title: 'Stop adding points to this shape (Enter)', onClick: () => tools.pen.apply() }) : null,
+          doc?.selection ? button({ label: 'Path from selection', icon: 'spline', size: 'sm', title: 'Make a new path from the outline of the selection', onClick: () => pathFromSelection() }) : null,
+          h('span.opt-hint', ap?.subs.length ? 'Click: corner. Drag: curve. Click the first point to close. Click a line to add a point; Alt-click a point: corner or curve.' : 'Click to place corners, or click and drag to make smooth curves.'),
+        ].filter(Boolean));
+        break;
+      }
       case 'wand': optionsBar.append(h('span.opt-label', 'Tolerance'), slider({ min: 0, max: 100, value: T.wandTolerance, onInput: (v) => (T.wandTolerance = v), cls: 'opt-slider sm' }).el, toggle({ label: 'Contiguous', value: T.wandContiguous, onChange: (v) => (T.wandContiguous = v) }), toggle({ label: 'All layers', value: T.wandAllLayers, onChange: (v) => (T.wandAllLayers = v) }), ...selectionActions()); break;
       case 'brush': optionsBar.append(...brushOpts()); break;
       case 'tone': {
@@ -416,8 +448,15 @@ export default async function create(ctx) {
       case 'shape': optionsBar.append(segmented({ options: ['rectangle', 'ellipse', 'triangle', 'star', 'line', 'arrow'].map((k) => ({ value: k, icon: { rectangle: 'square', ellipse: 'circle', triangle: 'triangle', star: 'star', line: 'minus', arrow: 'arrow-right' }[k], title: k })), value: T.shapeKind, onChange: (v) => (T.shapeKind = v) }), h('span.opt-label', 'Corner radius'), num({ value: T.shapeRadius, min: 0, max: 500, onChange: (v) => (T.shapeRadius = v) }), h('span.opt-label', 'Outline'), num({ value: T.shapeStroke, min: 0, max: 100, onChange: (v) => (T.shapeStroke = v) }), h('span.opt-hint', 'Fill uses the foreground color')); break;
       case 'text': optionsBar.append(h('span.opt-hint', 'Click to add text, or click existing text to edit it.')); break;
       case 'crop': {
+        const modeSeg = segmented({ options: [{ value: 'rect', label: 'Crop', icon: 'crop', title: 'Trim to a rectangle' }, { value: 'perspective', label: 'Perspective', icon: 'scan', title: 'Straighten something flat photographed at an angle, like a page, sign or screen' }, { value: 'straighten', label: 'Straighten', icon: 'ruler', title: 'Draw along the horizon or a wall to level the picture' }], value: T.cropMode, onChange: (v) => { T.cropMode = v; if (v === 'perspective' && !T.cropQuad) T.cropQuad = defaultCropQuad(); view.draw(); renderOptions(); } });
+        if (T.cropStraighten) { optionsBar.append(modeSeg, h('span.opt-hint', 'Drag along the horizon or a wall. The picture turns to make it level and crops the empty corners.'), sep(), button({ label: 'Rotate canvas…', icon: 'rotate-cw-square', size: 'sm', title: 'Turn the picture by any angle', onClick: () => rotateCanvasDialog() })); break; }
+        if (T.cropPerspective) {
+          optionsBar.append(modeSeg, h('span.opt-hint', 'Drag the 4 corners onto something flat, like a page, sign or screen. It comes out straight.'),
+            sep(), button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', title: 'Apply (Enter)', onClick: () => applyCrop() }), button({ label: 'Reset corners', size: 'sm', variant: 'ghost', onClick: () => { T.cropQuad = defaultCropQuad(); view.draw(); } }), button({ label: 'Cancel', size: 'sm', variant: 'ghost', onClick: () => { T.cropQuad = null; T.cropMode = 'rect'; setTool('move'); } }));
+          break;
+        }
         const ratios = [['Free', 0], ['Original', -1], ['1:1', 1], ['4:5', 0.8], ['3:2', 1.5], ['16:9', 16 / 9], ['9:16', 9 / 16]];
-        optionsBar.append(segmented({ options: ratios.map(([l, v]) => ({ value: String(v), label: l })), value: String(T.cropAspect), onChange: (v) => { let a = +v; if (a === -1) a = doc.w / doc.h; T.cropAspect = a; if (a && T.cropRect) { T.cropRect.h = T.cropRect.w / a; view.draw(); } } }),
+        optionsBar.append(modeSeg, segmented({ options: ratios.map(([l, v]) => ({ value: String(v), label: l })), value: String(T.cropAspect), onChange: (v) => { let a = +v; if (a === -1) a = doc.w / doc.h; T.cropAspect = a; if (a && T.cropRect) { T.cropRect.h = T.cropRect.w / a; view.draw(); } } }),
           button({ label: 'AI suggest', icon: 'sparkles', size: 'sm', title: 'Find the best framing for this aspect ratio', onClick: () => withDoc(() => { const a = T.cropAspect || doc.w / doc.h; T.cropRect = smartCrop(compositeData(), a); view.draw(); }) }),
           sep(), button({ label: 'Apply crop', icon: 'check', size: 'sm', variant: 'primary', onClick: () => applyCrop() }), button({ label: 'Cancel', size: 'sm', variant: 'ghost', onClick: () => { T.cropRect = null; setTool('move'); } }));
         break;
@@ -425,10 +464,17 @@ export default async function create(ctx) {
       case 'transform': {
         const st = tools.transform.state();
         if (!st) { optionsBar.append(h('span.opt-hint', 'Choose a layer with something on it, then drag the corners to resize it.')); break; }
+        const modeSeg = st.text ? null : segmented({ options: [{ value: 'free', label: 'Free', icon: 'scaling', title: 'Resize and rotate' }, { value: 'distort', label: 'Distort', icon: 'vector-square', title: 'Drag each corner anywhere (or Ctrl-drag a corner in Free)' }, { value: 'perspective', label: 'Perspective', icon: 'scan', title: 'Corners move in pairs, like tilting the picture away from you' }], value: st.quad ? (T.tfMode === 'perspective' ? 'perspective' : 'distort') : 'free', onChange: (v) => tools.transform.setMode(v) });
+        if (st.quad) {
+          optionsBar.append(modeSeg, h('span.opt-hint', T.tfMode === 'perspective' ? 'Drag a corner: the corner next to it moves the opposite way. Drag inside to move.' : 'Drag any corner anywhere. Drag inside to move everything.'),
+            button({ label: 'Fit to canvas', size: 'sm', variant: 'ghost', onClick: () => tools.transform.fitCanvas() }), button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => tools.transform.reset() }), sep(),
+            button({ label: 'Apply', icon: 'check', size: 'sm', variant: 'primary', title: 'Apply (Enter)', onClick: () => tools.transform.apply() }), button({ label: 'Cancel', size: 'sm', variant: 'ghost', title: 'Cancel (Esc)', onClick: () => tools.transform.cancel() }));
+          break;
+        }
         const pct = (v) => Math.round(v * 1000) / 10;
         const wI = num({ value: pct(st.w / st.w0), min: 1, max: 5000, step: 1, width: 62, suffix: '%', title: 'Width', onChange: (v) => { const k = v / 100; tools.transform.set(T.tfKeep || st.text ? { w: st.w0 * k, h: st.h0 * k } : { w: st.w0 * k }); renderOptions(); } });
         const hI = num({ value: pct(st.h / st.h0), min: 1, max: 5000, step: 1, width: 62, suffix: '%', title: 'Height', onChange: (v) => { const k = v / 100; tools.transform.set(T.tfKeep || st.text ? { w: st.w0 * k, h: st.h0 * k } : { h: st.h0 * k }); renderOptions(); } });
-        const items = [h('span.opt-label', 'Width'), wI, h('span.opt-label', 'Height'), hI,
+        const items = [modeSeg, h('span.opt-label', 'Width'), wI, h('span.opt-label', 'Height'), hI,
           st.text ? null : h('span.opt-label', 'Angle'), st.text ? null : num({ value: Math.round(((st.rot * 180) / Math.PI) * 10) / 10, min: -360, max: 360, width: 58, suffix: '°', title: 'Rotation', onChange: (v) => { tools.transform.set({ rot: (v * Math.PI) / 180 }); renderOptions(); } }),
           toggle({ label: 'Keep proportions', value: T.tfKeep, onChange: (v) => (T.tfKeep = v) }),
           st.text ? null : iconBtn('flip-horizontal-2', 'Flip horizontally', () => { tools.transform.set({ flipX: !st.flipX }); renderOptions(); }, { size: 'sm' }),
@@ -493,7 +539,7 @@ export default async function create(ctx) {
   function docStatus() { const d = doc; const t = d ? `${d.name} · ${d.w} × ${d.h}px · ${d.layers.length} layer${d.layers.length > 1 ? 's' : ''}` : ''; if (t !== lastStatus) { lastStatus = t; ctx.setStatus(t); } }
   function activate_(d) {
     if (d !== doc) tools[tool]?.leave?.();
-    doc = d; previewSrc = null; adjust = defaultAdjust(); filterSel = null; T.cropRect = null;
+    doc = d; previewSrc = null; adjust = defaultAdjust(); filterSel = null; T.cropRect = null; T.cropQuad = null; tools.pen.reset?.();
     view.setDoc(d); applyView(); zoomLabel.textContent = Math.round(view.zoom * 100) + '%'; if (d) tools[tool]?.enter?.();
     empty.style.display = d ? 'none' : ''; zoomLabel.style.display = d ? '' : 'none';
     renderTabs(); renderPanel(); renderOptions(); docStatus();
@@ -878,17 +924,102 @@ export default async function create(ctx) {
       if (doc.w * doc.h * 4 > 64e6) { toast('This image is already very large.', { kind: 'warn' }); return; }
       const before = doc.structSnap(true);
       eachCanvas((src, isMask) => { if (isMask) { const c = makeCanvas(src.width * 2, src.height * 2); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height); return c; } const up = upscale(src, 2); const c = makeCanvas(up.width, up.height); c.getContext('2d').drawImage(up, 0, 0); return c; });
-      mapGuides(doc, (g) => ({ ...g, pos: g.pos * 2 }), doc.w * 2, doc.h * 2);
+      mapGuides(doc, (g) => ({ ...g, pos: g.pos * 2 }), doc.w * 2, doc.h * 2); mapPaths(doc, (q) => ({ x: q.x * 2, y: q.y * 2 }));
       doc.w *= 2; doc.h *= 2; doc.selection = null; doc.refreshFills(); doc.pushStruct('Upscale 2×', before, true); doc.changed(); view.fit(); toast(`Upscaled to ${doc.w} × ${doc.h}px`, { kind: 'ok' });
     });
   }
   function applyCrop() {
+    if (doc && T.cropPerspective) return applyPerspectiveCrop();
     const r = T.cropRect; if (!doc || !r) return; const x0 = Math.round(Math.max(0, r.x)), y0 = Math.round(Math.max(0, r.y)), w = Math.round(Math.min(doc.w - x0, r.w)), hh = Math.round(Math.min(doc.h - y0, r.h)); if (w < 2 || hh < 2) return;
     const before = doc.structSnap(true);
     eachCanvas((src) => { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(src, -x0, -y0); return c; });
     for (const l of doc.layers) if (l.text) { l.text.x -= x0; l.text.y -= y0; }
-    mapGuides(doc, (g) => ({ ...g, pos: g.pos - (g.axis === 'x' ? x0 : y0) }), w, hh);
+    mapGuides(doc, (g) => ({ ...g, pos: g.pos - (g.axis === 'x' ? x0 : y0) }), w, hh); mapPaths(doc, (q) => ({ x: q.x - x0, y: q.y - y0 }));
     doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); T.cropRect = null; doc.pushStruct('Crop', before, true); doc.changed(); view.fit(); setTool('move');
+  }
+  /** The starting corners for a perspective crop: the crop box, or the picture with a margin. */
+  function defaultCropQuad() { if (!doc) return null; const mx = doc.w * 0.1, my = doc.h * 0.1; return [{ x: mx, y: my }, { x: doc.w - mx, y: my }, { x: doc.w - mx, y: doc.h - my }, { x: mx, y: doc.h - my }]; }
+  /** Straighten what is inside the four corners into a flat rectangle the size of its longest sides. */
+  function applyPerspectiveCrop() {
+    const q = T.cropQuad; if (!q) return;
+    if (!quadOK(q)) { toast('The sides cross over each other. Drag the corners into a four-sided shape first.', { kind: 'warn' }); return; }
+    const { w, h: hh } = quadSize(q); if (w < 2 || hh < 2) return;
+    if (w * hh > 120e6) { toast('That would make a very large image. Drag the corners closer together.', { kind: 'warn' }); return; }
+    const before = doc.structSnap(true); const inv = quadToSquare(q);
+    eachCanvas((src) => perspectiveCrop(src, q, w, hh));
+    for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
+    // Paths follow the straightened picture; guides would no longer line up, so they are cleared.
+    mapPaths(doc, (p) => { const t = inv(p.x, p.y); return { x: t.u * w, y: t.v * hh }; }); doc.guides = [];
+    doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); T.cropQuad = null; T.cropRect = null; doc.pushStruct('Perspective crop', before, true); doc.changed(); view.fit(); T.cropMode = 'rect'; setTool('move');
+    toast(`Straightened to ${w} × ${hh}px.`, { kind: 'ok' });
+  }
+  /** Turn the whole picture by any angle. mode: 'grow' (nothing is cut off), 'crop' (no empty corners) or 'same' (keep the size). */
+  function rotateDoc(deg, mode = 'grow') {
+    if (!doc) return false; deg = ((((deg + 180) % 360) + 360) % 360) - 180; if (Math.abs(deg) < 0.005) return false;
+    tools[tool]?.leave?.();
+    const W0 = doc.w, H0 = doc.h; const { w: nw, h: nh } = rotatedSize(W0, H0, deg, mode);
+    const before = doc.structSnap(true);
+    eachCanvas((src, isMask) => rotateCanvasBy(src, deg, nw, nh, { fill: isMask ? '#fff' : null }));
+    for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
+    mapGuides(doc, (g) => ({ ...g, pos: g.pos + (g.axis === 'x' ? (nw - W0) / 2 : (nh - H0) / 2) }), nw, nh);
+    mapPaths(doc, (p) => rotatePoint(p, W0, H0, deg, nw, nh));
+    doc.w = nw; doc.h = nh; doc.selection = null; doc.refreshFills(); T.cropRect = null; T.cropQuad = null;
+    doc.pushStruct(`Rotate ${Math.round(Math.abs(deg) * 10) / 10}° ${deg > 0 ? 'right' : 'left'}`, before, true); doc.changed(); view.fit(); renderPanel(); tools[tool]?.enter?.();
+    return true;
+  }
+  /** Straighten tool: turn the picture so the dragged line becomes level (or upright, if it is closer to upright). */
+  function straightenAlong(a, b) {
+    let ang = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI; if (Math.abs(ang) > 90) ang -= Math.sign(ang) * 180;
+    const off = Math.abs(ang) > 45 ? Math.sign(ang) * 90 - ang : -ang;
+    if (Math.abs(off) < 0.05) { toast('That line is already straight.'); return; }
+    rotateDoc(off, 'crop'); T.cropMode = 'rect'; T.cropRect = { x: 0, y: 0, w: doc.w, h: doc.h }; renderOptions(); view.draw();
+    toast(`Turned ${Math.abs(off).toFixed(1)}° ${off > 0 ? 'right' : 'left'} and cropped away the empty corners.`, { kind: 'ok', action: { label: 'Undo', onClick: () => undoAction() } });
+  }
+  function rotateCanvasDialog(start = 0) {
+    withDoc(() => {
+      let deg = start, mode = 'grow';
+      const ts = Math.min(1, 360 / Math.max(doc.w, doc.h)); const thumb = makeCanvas(Math.max(1, Math.round(doc.w * ts)), Math.max(1, Math.round(doc.h * ts))); thumb.getContext('2d').drawImage(doc.composite, 0, 0, thumb.width, thumb.height);
+      const pv = h('canvas.photo-rotate-preview', { width: 360, height: 250 }); const note = h('div.small.muted');
+      const draw = () => {
+        const x = pv.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, pv.width, pv.height);
+        const r = rotatedSize(thumb.width, thumb.height, deg, mode); const k = Math.min((pv.width - 24) / Math.max(r.w, thumb.width), (pv.height - 24) / Math.max(r.h, thumb.height));
+        x.translate(pv.width / 2, pv.height / 2); x.scale(k, k);
+        x.save(); x.rotate((deg * Math.PI) / 180); x.globalAlpha = 0.25; x.drawImage(thumb, -thumb.width / 2, -thumb.height / 2); x.restore();
+        x.save(); x.beginPath(); x.rect(-r.w / 2, -r.h / 2, r.w, r.h); x.clip(); x.fillStyle = 'rgba(128,128,128,.25)'; x.fillRect(-r.w / 2, -r.h / 2, r.w, r.h); x.rotate((deg * Math.PI) / 180); x.drawImage(thumb, -thumb.width / 2, -thumb.height / 2); x.restore();
+        x.strokeStyle = '#4fd1ff'; x.lineWidth = 1.5 / k; x.strokeRect(-r.w / 2, -r.h / 2, r.w, r.h);
+        const R = rotatedSize(doc.w, doc.h, deg, mode); note.textContent = `New size: ${R.w} × ${R.h}px`;
+      };
+      const angI = num({ value: deg, min: -180, max: 180, step: 0.1, width: 84, suffix: '°', title: 'Angle (positive turns right)', onChange: (v) => { deg = v; sl.set(Math.max(-45, Math.min(45, v))); draw(); } });
+      const sl = slider({ min: -45, max: 45, step: 0.1, value: Math.max(-45, Math.min(45, deg)), unit: '°', onInput: (v) => { deg = v; angI.value = v; draw(); } });
+      const modeSeg = segmented({ options: [{ value: 'grow', label: 'Grow canvas', title: 'Make the canvas bigger so nothing is cut off' }, { value: 'crop', label: 'Crop corners', title: 'Crop away the empty corners' }, { value: 'same', label: 'Keep size', title: 'Keep the canvas size; the corners are cut off' }], value: mode, onChange: (v) => { mode = v; draw(); } });
+      modal({ title: 'Rotate canvas', icon: 'rotate-cw-square', width: 440, body: h('div.stack', pv, h('div.row', field('Angle', angI), h('div', { style: 'flex:1' }, sl.el)), modeSeg, note), actions: [{ label: 'Cancel' }, { label: 'Rotate', primary: true, onClick: () => { if (!rotateDoc(deg, mode)) toast('Choose an angle first.'); } }] });
+      draw();
+    });
+  }
+  /* ---------- Paths (Pen tool) ---------- */
+  function newPath() { withDoc(() => { const p = { id: uid(), name: `Path ${(doc.paths || []).length + 1}`, subs: [] }; setPaths(doc, [...(doc.paths || []), p], 'New path', p.id); tools.pen.reset(); if (tool !== 'pen') setTool('pen'); else renderOptions(); }); }
+  async function renamePath(p) { const name = await ask({ title: 'Rename path', label: 'Name', value: p.name, okLabel: 'Rename' }); if (!name?.trim()) return; setPaths(doc, doc.paths.map((x) => (x.id === p.id ? { ...x, name: name.trim().slice(0, 80) } : x)), 'Rename path'); renderOptions(); }
+  function deletePath(p) { const list = doc.paths.filter((x) => x.id !== p.id); setPaths(doc, list, 'Delete path', list[list.length - 1]?.id || null); tools.pen.reset(); view.draw(); renderOptions(); }
+  const pathHasArea = (p) => p?.subs.some((s) => s.pts.length > 2);
+  function pathToSelection(p, e) {
+    if (!pathHasArea(p)) { toast('Place at least three points to make a shape first.', { kind: 'warn' }); return; }
+    doc.setSelection(combineSelection(doc, pathMask(p.subs, doc.w, doc.h), e), 'Selection from path'); view.draw(); renderOptions();
+  }
+  function fillActivePath() {
+    const p = activePath(doc); if (!pathHasArea(p)) { toast('Place at least three points to make a shape first.', { kind: 'warn' }); return; }
+    const c = makeCanvas(doc.w, doc.h); fillPath(c.getContext('2d'), p.subs, T.fg); doc.addLayer({ name: `${p.name} fill`, canvas: c }); doc.render(); view.draw(); renderPanel();
+  }
+  function strokeActivePath() {
+    const p = activePath(doc); if (!p?.subs.some((s) => s.pts.length > 1)) { toast('Place at least two points first.', { kind: 'warn' }); return; }
+    const c = makeCanvas(doc.w, doc.h); strokePath(c.getContext('2d'), p.subs, T.fg, Math.max(1, T.brush.size)); doc.addLayer({ name: `${p.name} stroke`, canvas: c }); doc.render(); view.draw(); renderPanel();
+  }
+  function pathFromSelection() {
+    withDoc(() => {
+      if (!doc.selection) { toast('Make a selection first.', { kind: 'warn' }); return; }
+      const subs = selectionToSubs(doc.selection, doc.w, doc.h); if (!subs.length) { toast('The selection is too small to outline.', { kind: 'warn' }); return; }
+      const p = { id: uid(), name: `Path ${(doc.paths || []).length + 1}`, subs }; setPaths(doc, [...(doc.paths || []), p], 'Path from selection', p.id); tools.pen.reset(); setTool('pen');
+      toast(`Made “${p.name}” from the selection outline (${subs.reduce((n, s) => n + s.pts.length, 0)} points).`, { kind: 'ok' });
+    });
   }
   function transformDoc(kind) {
     withDoc(() => {
@@ -899,6 +1030,7 @@ export default async function create(ctx) {
       const W0 = doc.w, H0 = doc.h;
       mapGuides(doc, (g) => kind === 'cw' ? (g.axis === 'x' ? { axis: 'y', pos: g.pos } : { axis: 'x', pos: H0 - g.pos }) : kind === 'ccw' ? (g.axis === 'x' ? { axis: 'y', pos: W0 - g.pos } : { axis: 'x', pos: g.pos })
         : kind === 'fliph' ? (g.axis === 'x' ? { ...g, pos: W0 - g.pos } : g) : (g.axis === 'y' ? { ...g, pos: H0 - g.pos } : g), nw, nh);
+      mapPaths(doc, (q) => (kind === 'cw' ? { x: H0 - q.y, y: q.x } : kind === 'ccw' ? { x: q.y, y: W0 - q.x } : kind === 'fliph' ? { x: W0 - q.x, y: q.y } : { x: q.x, y: H0 - q.y }));
       doc.w = nw; doc.h = nh; doc.selection = null; doc.refreshFills(); doc.pushStruct({ cw: 'Rotate right', ccw: 'Rotate left', fliph: 'Flip horizontal', flipv: 'Flip vertical' }[kind], before, true); doc.changed(); view.fit();
     });
   }
@@ -934,7 +1066,7 @@ export default async function create(ctx) {
         // New space is empty on picture layers and shown (white) on masks.
         eachCanvas((src, isMask) => { const c = isMask ? makeMask(w, hh, true) : makeCanvas(w, hh); const x = c.getContext('2d'); if (isMask) x.clearRect(ox, oy, doc.w, doc.h); x.drawImage(src, ox, oy); return c; });
         for (const l of doc.layers) if (l.type === 'text' && l.text) { l.text.x += ox; l.text.y += oy; }
-        mapGuides(doc, (g) => ({ ...g, pos: g.pos + (g.axis === 'x' ? ox : oy) }), w, hh);
+        mapGuides(doc, (g) => ({ ...g, pos: g.pos + (g.axis === 'x' ? ox : oy) }), w, hh); mapPaths(doc, (q) => ({ x: q.x + ox, y: q.y + oy }));
         doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); doc.pushStruct('Canvas size', before, true); doc.changed(); view.fit();
       } }] });
     });
@@ -947,7 +1079,7 @@ export default async function create(ctx) {
       modal({ title: 'Resize image', width: 400, body: h('div.stack', h('div.row', field('Width', wI), field('Height', hI)), toggle({ label: 'Keep proportions', value: true, onChange: (v) => (lock = v) })), actions: [{ label: 'Cancel' }, { label: 'Resize', primary: true, onClick: () => {
         const before = doc.structSnap(true); eachCanvas((src) => { const c = makeCanvas(w, hh); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, w, hh); return c; });
         for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
-        const kx = w / doc.w, ky = hh / doc.h; mapGuides(doc, (g) => ({ ...g, pos: g.pos * (g.axis === 'x' ? kx : ky) }), w, hh);
+        const kx = w / doc.w, ky = hh / doc.h; mapGuides(doc, (g) => ({ ...g, pos: g.pos * (g.axis === 'x' ? kx : ky) }), w, hh); mapPaths(doc, (q) => ({ x: q.x * kx, y: q.y * ky }));
         doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); doc.pushStruct('Resize image', before, true); doc.changed(); view.fit();
       } }] });
     });
@@ -1454,7 +1586,9 @@ export default async function create(ctx) {
 
   // Undo/redo that knows about an unfinished Transform/Warp session: the first undo
   // cancels the session (nothing was committed yet), later ones walk the history.
-  function undoAction() { const t = tools[tool]; if (t?.pending?.()) { t.cancel(); return; } t?.cancel?.(); doc?.history.undo(); renderPanel(); t?.enter?.(); }
+  /** Undo or redo; when the picture's size changes back (crop, rotate, resize), the view fits it again. */
+  const keepFit = (fn) => { const w = doc?.w, hh = doc?.h; fn(); if (doc && (doc.w !== w || doc.h !== hh)) view.fit(); };
+  function undoAction() { const t = tools[tool]; if (t?.pending?.()) { t.cancel(); return; } if (!t?.keepOnUndo) t?.cancel?.(); keepFit(() => doc?.history.undo()); renderPanel(); t?.enter?.(); }
   /** AI edits change pixels: make sure a picture layer (not an adjustment or fill layer, a folder or a mask) is active. */
   function pixelLayerForAI() {
     doc.maskEdit = false; doc.viewMask = false; const l = doc.active; if (hasPixels(l) && l.type !== 'fill') return null;
@@ -1463,7 +1597,7 @@ export default async function create(ctx) {
     if (!below) return { error: `The active layer is ${what} and there is no picture layer below it to edit.`, fix: 'Use add_adjustment_layer instead, or ask the user to select a picture layer.' };
     doc.activeId = below.id; renderPanel(false); return null;
   }
-  function redoAction() { const t = tools[tool]; t?.cancel?.(); doc?.history.redo(); renderPanel(); t?.enter?.(); }
+  function redoAction() { const t = tools[tool]; if (!t?.keepOnUndo) t?.cancel?.(); keepFit(() => doc?.history.redo()); renderPanel(); t?.enter?.(); }
   // Settings left at 0 change nothing (a tint hue matters only with its amount): keep what really changes.
   const realChanges = (a) => Object.fromEntries(Object.entries(a).filter(([k, v]) => v !== 0 && (k !== 'shadowTint' || a.shadowAmt) && (k !== 'highlightTint' || a.highlightAmt)));
   const tool_ = (name, title, description, parameters, run, extra = {}) => ({ name, title, description, parameters: { type: 'object', properties: parameters, required: extra.required || [] }, run, mutates: extra.mutates ?? true, summarize: extra.summarize });
@@ -1496,9 +1630,9 @@ export default async function create(ctx) {
     ] : [],
     menus: () => [
       { label: 'File', items: [{ label: 'New canvas…', icon: 'file-plus', onClick: newDialog }, { label: 'Open image…', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', onClick: openFile }, { label: 'Open from media library', icon: 'images', submenu: () => mediaItems() }, '-', { label: 'Add image as layer…', icon: 'image-plus', onClick: () => withDoc(addImageLayer) }, { label: 'Add image from media library', icon: 'images', disabled: !doc, submenu: () => { const list = project.assets.list('image').slice(-20).reverse(); return list.length ? list.map((a) => ({ label: a.name, icon: 'image', onClick: () => placeAsset(a.id) })) : [{ label: 'No images in the media library yet', disabled: true }]; } }, '-', { label: 'Save to media library', icon: 'save', onClick: saveToLibrary }, { label: 'Export…', icon: 'download', shortcut: 'Ctrl+Shift+E', onClick: exportDialog }, { label: 'Export as PSD (keeps layers)', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('psd')) }, { label: 'Export as TIFF', icon: 'file-output', disabled: !doc, onClick: () => withDoc(() => exportAs('image/tiff')) }, '-', { label: 'Close image', disabled: !doc, onClick: () => doc && closeDoc(doc) }] },
-      { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: undoAction }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: redoAction }, '-', { label: 'Transform (resize, rotate)', icon: 'scaling', shortcut: 'Ctrl+T', onClick: () => withDoc(() => setTool('transform')) }, { label: 'Warp', icon: 'spline', onClick: () => withDoc(() => setTool('warp')) }, { label: 'Liquify', icon: 'waves', onClick: () => withDoc(() => setTool('liquify')) }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: clearSelectionArea }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) }] },
+      { label: 'Edit', items: [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: undoAction }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: redoAction }, '-', { label: 'Transform (resize, rotate)', icon: 'scaling', shortcut: 'Ctrl+T', onClick: () => withDoc(() => setTool('transform')) }, { label: 'Distort', icon: 'vector-square', onClick: () => withDoc(() => { setTool('transform'); tools.transform.setMode('distort'); }) }, { label: 'Perspective', icon: 'scan', onClick: () => withDoc(() => { setTool('transform'); tools.transform.setMode('perspective'); }) }, { label: 'Warp', icon: 'spline', onClick: () => withDoc(() => setTool('warp')) }, { label: 'Liquify', icon: 'waves', onClick: () => withDoc(() => setTool('liquify')) }, '-', { label: 'Delete selected pixels', shortcut: 'Delete', onClick: clearSelectionArea }, { label: 'Fill selection with color', onClick: () => withDoc(() => { const l = doc.active; const c = doc.beginEdit(l, 'Fill'); const x = l.canvas.getContext('2d'); const t = makeCanvas(doc.w, doc.h); const tx = t.getContext('2d'); tx.fillStyle = T.fg; tx.fillRect(0, 0, doc.w, doc.h); const s = selectionCanvas(doc); if (s) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(s, 0, 0); } x.drawImage(t, 0, 0); c(); }) }] },
       { label: 'Image', items: [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjKind = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-',
-        { label: 'Adjustments', icon: 'sliders-horizontal', disabled: !doc, submenu: () => adjGroups((k) => ({ label: k.name, icon: k.icon, onClick: () => withDoc(() => { clearPreview(); panel = 'adjust'; adjKind = k.id; renderPanel(); }) })) }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
+        { label: 'Adjustments', icon: 'sliders-horizontal', disabled: !doc, submenu: () => adjGroups((k) => ({ label: k.name, icon: k.icon, onClick: () => withDoc(() => { clearPreview(); panel = 'adjust'; adjKind = k.id; renderPanel(); }) })) }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Rotate canvas…', icon: 'rotate-cw-square', onClick: () => rotateCanvasDialog() }, { label: 'Straighten', icon: 'ruler', onClick: () => withDoc(() => { T.cropMode = 'straighten'; setTool('crop'); }) }, { label: 'Perspective crop', icon: 'scan', onClick: () => withDoc(() => { T.cropMode = 'perspective'; setTool('crop'); }) }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }] },
       { label: 'Layer', items: [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) },
         { label: 'New folder', icon: 'folder-plus', onClick: () => withDoc(() => doc.addLayer({ type: 'group' })) },
         { label: 'New fill layer', icon: 'paint-bucket', disabled: !doc, submenu: () => fillMenu() },
@@ -1520,7 +1654,7 @@ export default async function create(ctx) {
         { label: 'Merge visible', hint: 'All visible layers become one', onClick: () => withDoc(() => doc.mergeVisible()) },
         { label: 'Stamp visible', shortcut: 'Ctrl+Alt+Shift+E', hint: 'A new layer of everything you see; the layers stay', onClick: () => withDoc(() => doc.stampVisible()) },
         { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }] },
-      { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }] },
+      { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }, '-', { label: 'Make path from selection', icon: 'spline', onClick: pathFromSelection }, { label: 'Polygon lasso', icon: 'pentagon', onClick: () => withDoc(() => { T.lassoMode = 'poly'; setTool('lasso'); }) }, { label: 'Magnetic lasso', icon: 'magnet', onClick: () => withDoc(() => { T.lassoMode = 'magnetic'; setTool('lasso'); }) }] },
       { label: 'Filter', items: FILTERS.map((f) => ({ label: f.name, onClick: () => { panel = 'filters'; renderPanel(); setTimeout(() => panelBody.querySelector(`[data-id="${f.id}"]`)?.click(), 0); } })) },
       { label: 'View', items: () => viewItems() },
     ],

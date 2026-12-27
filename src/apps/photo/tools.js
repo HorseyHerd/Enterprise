@@ -1,6 +1,9 @@
 // Enterprise Photo: viewport (zoom/pan, marching ants) and the editing tools.
 import { h, clamp, makeCanvas, hexToRgb, rgbToHex } from '../../core/dom.js';
 import { createTransformTools } from './transform-tools.js';
+import { createClickLasso } from './lasso.js';
+import { createPenTool } from './paths.js';
+import { squareToQuad, quadOK } from './transform.js';
 import { resizeMask } from '../../vision/core.js';
 import { maskOutline, outlinePath, drawAnts } from '../../vision/outline.js';
 import { magicWand } from '../../vision/segment.js';
@@ -333,6 +336,14 @@ export function createTools(T) {
     },
   });
 
+  // Polygon and Magnetic lasso: built by clicking, finished by double-click, Enter or clicking the first point.
+  const clickLasso = createClickLasso(T, (pts, e0) => {
+    const m = shapeMask(T.doc, (x) => { x.beginPath(); pts.forEach((q, i) => (i ? x.lineTo(q.x, q.y) : x.moveTo(q.x, q.y))); x.closePath(); x.fill(); });
+    T.doc.setSelection(combineSelection(T.doc, m, e0), T.lassoMode === 'magnetic' ? 'Magnetic lasso' : 'Polygon lasso'); T.view.draw(); T.refreshOptions?.();
+  });
+  const defaultQuad = () => { const r = T.cropRect || { x: T.doc.w * 0.1, y: T.doc.h * 0.1, w: T.doc.w * 0.8, h: T.doc.h * 0.8 }; return [{ x: r.x, y: r.y }, { x: r.x + r.w, y: r.y }, { x: r.x + r.w, y: r.y + r.h }, { x: r.x, y: r.y + r.h }]; };
+  const inQuad = (p, q) => { let inside = false; for (let i = 0, j = 3; i < 4; j = i++) { const a = q[i], b = q[j]; if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside; } return inside; };
+
   const tools = {
     move: {
       name: 'Move', icon: 'move', key: 'v', cursor: 'move', tip: 'Move the selected layer, folder or chosen layers (V). Arrow keys nudge (Shift: 10 px)',
@@ -373,15 +384,18 @@ export function createTools(T) {
     marquee: { name: 'Rectangle select', icon: 'square-dashed', key: 'm', cursor: 'crosshair', tip: 'Rectangle select (M). Shift adds, Alt subtracts', ...selectTool('rect') },
     ellipse: { name: 'Ellipse select', icon: 'circle-dashed', key: 'shift+m', cursor: 'crosshair', tip: 'Ellipse select', ...selectTool('ellipse') },
     lasso: {
-      name: 'Lasso', icon: 'lasso', key: 'l', cursor: 'crosshair', tip: 'Lasso: draw around an area (L)',
-      down(e, p) { drag = { pts: [p] }; },
-      move(e, p) { if (drag) { drag.pts.push(p); T.view.draw(); } },
+      name: 'Lasso', icon: 'lasso', key: 'l', cursor: 'crosshair', tip: 'Lasso (L): draw around an area. Polygon and Magnetic lassos are in the options bar (Shift+L switches)',
+      down(e, p) { if (T.lassoMode === 'poly' || T.lassoMode === 'magnetic') { clickLasso.down(e, p, T.lassoMode); return; } drag = { pts: [p] }; },
+      move(e, p) { if (clickLasso.active()) { clickLasso.move(e, p); return; } if (drag) { drag.pts.push(p); T.view.draw(); } },
+      apply() { clickLasso.apply(); }, cancel() { return clickLasso.cancel(); }, onKey: (e) => clickLasso.onKey(e), leave() { clickLasso.cancel(); }, undoPoint: () => clickLasso.onKey({ key: 'Backspace' }),
+      pending: () => clickLasso.active(),
       up(e) {
+        if (clickLasso.active()) return;
         if (!drag || drag.pts.length < 3) { drag = null; return; } const pts = drag.pts; drag = null;
         const m = shapeMask(T.doc, (x) => { x.beginPath(); pts.forEach((q, i) => (i ? x.lineTo(q.x, q.y) : x.moveTo(q.x, q.y))); x.closePath(); x.fill(); });
         T.doc.setSelection(combineSelection(T.doc, m, e), 'Lasso select'); T.view.draw();
       },
-      overlay(ctx, v) { if (!drag) return; ctx.save(); ctx.strokeStyle = '#fff'; ctx.setLineDash([4, 3]); ctx.beginPath(); drag.pts.forEach((q, i) => { const s = v.toScreen(q.x, q.y); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); }); ctx.stroke(); ctx.restore(); },
+      overlay(ctx, v) { if (clickLasso.active()) { clickLasso.overlay(ctx, v); return; } if (!drag?.pts) return; ctx.save(); ctx.strokeStyle = '#fff'; ctx.setLineDash([4, 3]); ctx.beginPath(); drag.pts.forEach((q, i) => { const s = v.toScreen(q.x, q.y); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); }); ctx.stroke(); ctx.restore(); },
     },
     wand: {
       name: 'Magic wand', icon: 'wand', key: 'w', cursor: 'crosshair', tip: 'Magic wand: select similar color (W)',
@@ -460,10 +474,18 @@ export function createTools(T) {
     crop: {
       name: 'Crop', icon: 'crop', key: 'c', cursor: 'crosshair', tip: 'Crop (C). Drag, then press Enter',
       down(e, p) {
+        if (T.cropStraighten) { drag = { mode: 'straighten', a: p, b: p }; return; }
+        if (T.cropPerspective) {
+          const q = T.cropQuad || (T.cropQuad = defaultQuad()); const i = q.findIndex((c) => Math.hypot(c.x - p.x, c.y - p.y) <= 11 / T.view.zoom); T.snap?.start();
+          drag = i >= 0 ? { mode: 'corner', i } : inQuad(p, q) ? { mode: 'quadmove', start: p, orig: q.map((c) => ({ ...c })) } : null; return;
+        }
         const r = T.cropRect; const hit = r && handleHit(r, p, T.view.zoom); T.snap?.start();
         if (hit) drag = { mode: hit, start: p, orig: { ...r } }; else { const a = T.snap ? T.snap.point(p, e) : p; drag = { mode: 'new', start: a }; }
       },
       move(e, p) {
+        if (drag?.mode === 'straighten') { drag.b = p; T.view.draw(); return; }
+        if (drag?.mode === 'corner') { const t = T.snap ? T.snap.point(p, e) : p; T.cropQuad[drag.i] = { x: t.x, y: t.y }; T.view.draw(); return; }
+        if (drag?.mode === 'quadmove') { const dx = p.x - drag.start.x, dy = p.y - drag.start.y; T.cropQuad = drag.orig.map((c) => ({ x: c.x + dx, y: c.y + dy })); T.view.draw(); return; }
         if (!drag) return; const ar = T.cropAspect;
         if (T.snap) {
           if (drag.mode === 'move') { const o = drag.orig; const r = T.snap.box({ x: o.x + p.x - drag.start.x, y: o.y + p.y - drag.start.y, w: o.w, h: o.h }, e); p = { x: p.x + r.dx, y: p.y + r.dy }; }
@@ -483,8 +505,23 @@ export function createTools(T) {
           if (ar) hh = w / ar; T.cropRect = normRect({ x, y, w, h: hh }); }
         T.view.draw();
       },
-      up() { drag = null; T.snap?.end(); T.refreshOptions?.(); },
+      up() { const d = drag; drag = null; T.snap?.end(); if (d?.mode === 'straighten') { if (Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) * T.view.zoom > 8) T.straighten?.(d.a, d.b); T.view.draw(); return; } T.refreshOptions?.(); },
       overlay(ctx, v) {
+        if (T.cropStraighten) {
+          if (drag?.mode !== 'straighten') return; const a = v.toScreen(drag.a.x, drag.a.y), b = v.toScreen(drag.b.x, drag.b.y);
+          ctx.save(); ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.strokeStyle = '#ffd34d'; ctx.lineWidth = 1.5; ctx.stroke();
+          let ang = (Math.atan2(drag.b.y - drag.a.y, drag.b.x - drag.a.x) * 180) / Math.PI; if (Math.abs(ang) > 90) ang -= Math.sign(ang) * 180; const off = Math.abs(ang) > 45 ? Math.sign(ang) * 90 - ang : -ang;
+          const text = `Turn ${Math.abs(off).toFixed(1)}° ${off > 0 ? 'right' : 'left'}`; ctx.font = '600 12px Inter, system-ui, sans-serif'; const tw = ctx.measureText(text).width;
+          ctx.fillStyle = 'rgba(12,16,24,.84)'; ctx.beginPath(); ctx.roundRect(b.x + 12, b.y + 12, tw + 14, 22, 6); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(text, b.x + 19, b.y + 27); ctx.restore(); return;
+        }
+        if (T.cropPerspective) {
+          const q = T.cropQuad; if (!q) return; const S = q.map((c) => v.toScreen(c.x, c.y)); const ok = quadOK(q);
+          ctx.save(); ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.beginPath(); ctx.rect(0, 0, v.canvas.width, v.canvas.height); S.forEach((c, i) => (i ? ctx.lineTo(c.x, c.y) : ctx.moveTo(c.x, c.y))); ctx.closePath(); ctx.fill('evenodd');
+          ctx.strokeStyle = ok ? '#fff' : '#ff5a5a'; ctx.lineWidth = 1.5; ctx.beginPath(); S.forEach((c, i) => (i ? ctx.lineTo(c.x, c.y) : ctx.moveTo(c.x, c.y))); ctx.closePath(); ctx.stroke();
+          if (ok) { const H = squareToQuad(S); ctx.lineWidth = 0.8; ctx.strokeStyle = 'rgba(79,209,255,.75)'; ctx.beginPath(); for (const t of [0.25, 0.5, 0.75]) { const a = H(t, 0), b = H(t, 1), c = H(0, t), d = H(1, t); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y); } ctx.stroke(); }
+          ctx.fillStyle = '#fff'; ctx.strokeStyle = '#1b74e8'; ctx.lineWidth = 1.2; for (const c of S) { ctx.beginPath(); ctx.rect(c.x - 5, c.y - 5, 10, 10); ctx.fill(); ctx.stroke(); }
+          ctx.restore(); return;
+        }
         const r = T.cropRect; if (!r) return; const a = v.toScreen(r.x, r.y); const w = r.w * v.zoom, hh = r.h * v.zoom;
         ctx.save(); ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.beginPath(); ctx.rect(0, 0, v.canvas.width, v.canvas.height); ctx.rect(a.x, a.y, w, hh); ctx.fill('evenodd');
         ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(a.x, a.y, w, hh); ctx.lineWidth = 0.6; ctx.strokeStyle = 'rgba(255,255,255,.6)';
@@ -612,6 +649,7 @@ export function createTools(T) {
       },
       overlay(ctx, v) { if (!drag) return; ctx.save(); ctx.translate(v.panX, v.panY); ctx.scale(v.zoom, v.zoom); ctx.globalAlpha = 0.8; drawShape(ctx, T.shapeKind, drag.a, drag.b, T); ctx.restore(); },
     },
+    pen: createPenTool(T),
     eyedropper: {
       name: 'Eyedropper', icon: 'pipette', key: 'i', cursor: 'crosshair', tip: 'Eyedropper (I): pick a color',
       down(e, p) { const d = T.doc.composite.getContext('2d', { willReadFrequently: true }).getImageData(clamp(Math.floor(p.x), 0, T.doc.w - 1), clamp(Math.floor(p.y), 0, T.doc.h - 1), 1, 1).data; const c = rgbToHex(d[0], d[1], d[2]); if (e.altKey) T.setBg(c); else T.setFg(c); },

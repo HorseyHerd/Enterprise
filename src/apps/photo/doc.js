@@ -5,6 +5,7 @@
 // and a folder's layers always sit directly below the folder in the list (fixTree() keeps it that way).
 // A layer with `clip` set is clipped to the nearest unclipped layer below it in the same folder.
 import { uid, makeCanvas, canvasToBlob, loadImage } from '../../core/dom.js';
+import { cleanPaths } from './paths.js';
 import { CommandHistory } from '../../core/history.js';
 import { renderAdjustment, defaultParams, kindName, isIdentity } from '../../vision/colorops.js';
 import { ALL_BLENDS, blendDraw } from './blend.js';
@@ -45,6 +46,7 @@ export class PhotoDoc {
     this.maskEdit = false; // paint tools work on the active layer's mask
     this.viewMask = false; // show the active layer's mask in black and white instead of the picture
     this.guides = []; // {axis: 'x'|'y', pos} in document pixels
+    this.paths = []; this.activePathId = null; // Pen tool paths (see paths.js)
     this._below = null; this._scratch = null; this._pool = [];
     // While you paint or drag a slider on a big image, adjustment layers are worked out on a smaller copy;
     // the app turns this off (and redraws sharp) as soon as you stop.
@@ -321,10 +323,11 @@ export class PhotoDoc {
   /* ---------- Undo ---------- */
   /** Snapshot of document structure. withPixels copies every layer bitmap (for crop/resize/merge). */
   structSnap(withPixels) {
-    return { w: this.w, h: this.h, activeId: this.activeId, guides: this.guides.map((g) => ({ ...g })), layers: this.layers.map((l) => copyLayer(l, withPixels)) };
+    return { w: this.w, h: this.h, activeId: this.activeId, guides: this.guides.map((g) => ({ ...g })), paths: JSON.parse(JSON.stringify(this.paths || [])), activePathId: this.activePathId, layers: this.layers.map((l) => copyLayer(l, withPixels)) };
   }
   restoreStruct(s) {
     this.w = s.w; this.h = s.h; this.activeId = s.activeId; if (s.guides) this.guides = s.guides.map((g) => ({ ...g }));
+    if (s.paths) { this.paths = JSON.parse(JSON.stringify(s.paths)); this.activePathId = s.activePathId ?? null; }
     this.layers = s.layers.map((l) => copyLayer(l, false));
     for (const l of this.layers) { touch(l); if (l.type === 'fill') renderFill(l.canvas, l.fill, this.w, this.h); }
     this.picked = new Set([...this.picked].filter((id) => this.layerById(id)));
@@ -728,7 +731,7 @@ export class PhotoDoc {
     const keep = new Set(layers.flatMap((l) => [l.assetId, l.maskId]).filter(Boolean));
     for (const a of [...project.current.assets]) if (a.id.startsWith('photo-' + this.id + '-') && !keep.has(a.id)) await project.assets.remove(a.id);
     this.saved = this.version;
-    this.meta = { id: this.id, name: this.name, w: this.w, h: this.h, activeId: this.activeId, layers, source: this.source, guides: this.guides.map((g) => ({ ...g })) };
+    this.meta = { id: this.id, name: this.name, w: this.w, h: this.h, activeId: this.activeId, layers, source: this.source, guides: this.guides.map((g) => ({ ...g })), paths: this.paths?.length ? JSON.parse(JSON.stringify(this.paths)) : undefined, activePathId: this.activePathId || undefined };
     return this.meta;
   }
   static async load(meta, project) {
@@ -742,6 +745,7 @@ export class PhotoDoc {
       delete l.assetId; delete l.maskId; if (l.type === 'fill') renderFill(l.canvas, l.fill, meta.w, meta.h); touch(l);
       d.layers.push(l);
     }
+    d.paths = cleanPaths(meta.paths); d.activePathId = d.paths.some((p) => p.id === meta.activePathId) ? meta.activePathId : d.paths[0]?.id || null;
     d.fixTree(); d.guides = Array.isArray(meta.guides) ? meta.guides.filter((g) => (g.axis === 'x' || g.axis === 'y') && Number.isFinite(g.pos)).map((g) => ({ axis: g.axis, pos: g.pos })) : [];
     d.activeId = meta.activeId || d.layers[0]?.id; d.source = meta.source || null;
     d.render(); d.history.clear(); d.saved = d.version; d.meta = meta;
