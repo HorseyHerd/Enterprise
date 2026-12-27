@@ -13,6 +13,7 @@ import { writeTIFF } from './tiff.js';
 import { ADJ_KINDS, kindName, defaultParams, renderAdjustment, histogram, isIdentity, CURVE_PRESETS, BW_PRESETS, GRADIENT_MAPS, autoLevels, HUESAT_PRESETS, PHOTO_FILTERS, MIXER_PRESETS } from '../../vision/colorops.js';
 import { LOOKS } from '../../vision/lut.js';
 import { Viewport, createTools, selectionCanvas } from './tools.js';
+import { Rulers, Snapper, viewPrefs, setViewPref, setGuides, mapGuides, layoutGuides, unionBounds, drawGrid, drawGuides, drawSnapLines, guideAt } from './guides.js';
 import { WARP_PRESETS } from './transform.js';
 import { ADJ, PRESETS, defaultAdjust, presetParams, applyAdjust, autoEnhance, FILTERS, applyFilter, upscale, smartCrop, isNeutral } from '../../vision/adjust.js';
 import { selectObject, selectSky, colorRange } from '../../vision/segment.js';
@@ -50,7 +51,8 @@ export default async function create(ctx) {
   const panelBody = h('div.panel-body.photo-panel-body');
   const side = h('aside.app-side.right.photo-side', panelTabs, panelBody);
   const zoomLabel = h('button.chip.photo-zoom', { type: 'button', onclick: (e) => dropdown(e.currentTarget, [25, 50, 100, 200, 400].map((z) => ({ label: z + '%', onClick: () => view.setZoom(z / 100) })).concat(['-', { label: 'Fit to screen', shortcut: 'Ctrl+0', onClick: () => view.fit() }])) });
-  const el = h('div.photo', optionsBar, h('div.app-layout', vtools, h('div.app-center', tabsBar, h('div.photo-stage-wrap', stage, empty, zoomLabel)), side));
+  const stageWrap = h('div.photo-stage-wrap', stage, empty, zoomLabel);
+  const el = h('div.photo', optionsBar, h('div.app-layout', vtools, h('div.app-center', tabsBar, stageWrap), side));
   view.onZoom = (z) => (zoomLabel.textContent = Math.round(z * 100) + '%');
 
   /* ---------- Fast drawing while you work ---------- */
@@ -104,19 +106,183 @@ export default async function create(ctx) {
     refreshOptions: () => renderOptions(),
   };
   const tools = createTools(T);
-  view.overlay = (c, v) => tools[spaceHand ? 'hand' : tool]?.overlay?.(c, v);
+  view.overlay = (c, v) => { tools[spaceHand ? 'hand' : tool]?.overlay?.(c, v); if (T.snap?.lines.length) drawSnapLines(c, v, T.snap.lines); drawGuideDrag(c, v); };
+
+  /* ---------- Rulers, guides, grid and snapping ---------- */
+  let vp = viewPrefs(); let guideDrag = null; let layoutPreview = null;
+  const rulers = new Rulers(stageWrap, view, { onDown: (e, axis, el) => rulerDown(e, axis, el) });
+  T.snap = new Snapper(() => doc, view);
+  function setPref(k, v) { setViewPref(k, v); vp = viewPrefs(); applyView(); }
+  function applyView() { const on = !!(vp.rulers && doc); stageWrap.classList.toggle('rulers-on', on); rulers.show(on); view.drawOverlay(); }
+  view.underlay = (c, v) => {
+    drawGrid(c, v, vp); drawGuides(c, v, vp, { active: guideDrag?.g || null });
+    if (layoutPreview) { const W = v.over.width / (v.dpr || 1), H = v.over.height / (v.dpr || 1); c.save(); c.strokeStyle = vp.guideColor; c.setLineDash([6, 4]); c.lineWidth = 1; c.beginPath(); for (const g of layoutPreview) { if (g.axis === 'x') { const X = Math.round(v.panX + g.pos * v.zoom) + 0.5; c.moveTo(X, 0); c.lineTo(X, H); } else { const Y = Math.round(v.panY + g.pos * v.zoom) + 0.5; c.moveTo(0, Y); c.lineTo(W, Y); } } c.stroke(); c.restore(); }
+  };
+  view.onDraw = () => rulers.drawSoon();
+  const fmtPos = (n) => String(Math.round(n * 10) / 10);
+  const guideUnder = (e) => { const r = view.canvas.getBoundingClientRect(); return guideAt(doc, view, e.clientX - r.left, e.clientY - r.top, e.pointerType === 'touch' ? 12 : 4); };
+  function guideHover(e) {
+    const g = vp.guides && !vp.lockGuides ? guideUnder(e) : null; const c = g ? (g.axis === 'x' ? 'ew-resize' : 'ns-resize') : tools.move.cursor || 'default';
+    if (view.canvas.style.cursor !== c) view.canvas.style.cursor = c;
+  }
+  function drawGuideDrag(c, v) {
+    const d = guideDrag; if (!d || d.pos == null) return;
+    if (!d.g || d.out) {
+      const W = v.over.width / (v.dpr || 1), H = v.over.height / (v.dpr || 1);
+      c.save(); c.strokeStyle = d.out ? 'rgba(255,90,90,.9)' : vp.guideColor; c.lineWidth = 1; if (d.out) c.setLineDash([5, 4]); c.beginPath();
+      if (d.axis === 'x') { const X = Math.round(v.panX + d.pos * v.zoom) + 0.5; c.moveTo(X, 0); c.lineTo(X, H); } else { const Y = Math.round(v.panY + d.pos * v.zoom) + 0.5; c.moveTo(0, Y); c.lineTo(W, Y); }
+      c.stroke(); c.restore();
+    }
+    drawSnapLines(c, v, [], { x: d.sx, y: d.sy, text: d.out ? (d.g ? 'Let go to remove this guide' : 'Let go to cancel') : `${d.axis === 'x' ? 'X' : 'Y'}: ${fmtPos(d.pos)} px` });
+  }
+  function rulerDown(e, axis, rulerEl) {
+    if (!doc || e.button !== 0 || guideDrag) return; e.preventDefault();
+    if (vp.lockGuides) { toast('Guides are locked. Unlock them in View > Lock guides.', { kind: 'warn' }); return; }
+    if (!vp.guides) setPref('guides', true);
+    startGuideDrag(e, axis, null, rulerEl);
+  }
+  /** Drag a guide: a new one out of a ruler (g null) or one already there. Let go over a ruler or outside the view to remove it. */
+  function startGuideDrag(e, axis, g, target) {
+    try { target.setPointerCapture(e.pointerId); } catch { }
+    const d = guideDrag = { axis, g, before: doc.guides.map((x) => ({ ...x })), pos: g ? g.pos : null, out: !g, sx: 0, sy: 0 };
+    T.snap.start({ skipGuide: g });
+    const move = (ev) => guideMove(ev), up = (ev) => guideEnd(ev, false), cancel = (ev) => guideEnd(ev, true);
+    d.off = () => { target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', up); target.removeEventListener('pointercancel', cancel); try { target.releasePointerCapture(e.pointerId); } catch { } };
+    target.addEventListener('pointermove', move); target.addEventListener('pointerup', up); target.addEventListener('pointercancel', cancel);
+    if (g) guideMove(e); else view.drawOverlay();
+  }
+  function guideMove(e) {
+    const d = guideDrag; if (!d) return; const r = view.canvas.getBoundingClientRect();
+    d.sx = e.clientX - r.left; d.sy = e.clientY - r.top;
+    const along = d.axis === 'x' ? d.sx : d.sy, len = d.axis === 'x' ? r.width : r.height;
+    d.out = along < 0 || along > len || rulers.over(e);
+    const p = view.toDoc(e); const raw = d.axis === 'x' ? p.x : p.y; const s = T.snap.value(d.axis, raw, e);
+    d.pos = s !== raw ? s : Math.round(raw); if (d.g) d.g.pos = d.pos;
+    if (rulers.on) rulers.setCursor(p);
+    view.drawOverlay();
+  }
+  function guideEnd(e, cancelled) {
+    const d = guideDrag; if (!d) return; guideDrag = null; d.off(); T.snap.end();
+    const idx = d.g ? doc.guides.indexOf(d.g) : -1; const after = doc.guides.map((x) => ({ ...x }));
+    doc.guides = d.before;
+    if (!cancelled && d.pos != null) {
+      if (d.g) { if (d.out) { after.splice(idx, 1); setGuides(doc, after, 'Remove guide'); } else setGuides(doc, after, 'Move guide'); }
+      else if (!d.out) setGuides(doc, [...d.before, { axis: d.axis, pos: d.pos }], 'Add guide');
+    }
+    view.drawOverlay();
+  }
+  /** New guide, or change one (g): orientation and position in pixels or percent. */
+  function guideDialog(g = null) {
+    withDoc(() => {
+      let axis = g?.axis || 'y', unit = 'px', pos = g ? g.pos : Math.round(doc.h / 2);
+      const size = () => (axis === 'x' ? doc.w : doc.h); const toPx = () => (unit === '%' ? (pos / 100) * size() : pos);
+      const posI = num({ value: pos, min: -100000, max: 100000, step: 1, width: 110, onChange: (v) => (pos = v) });
+      const unitS = select({ options: [{ value: 'px', label: 'pixels' }, { value: '%', label: 'percent' }], value: unit, onChange: (v) => { const px = toPx(); unit = v; pos = v === '%' ? Math.round((px / size()) * 1000) / 10 : Math.round(px * 10) / 10; posI.value = pos; } });
+      const axisS = segmented({ options: [{ value: 'y', label: 'Horizontal' }, { value: 'x', label: 'Vertical' }], value: axis, onChange: (v) => { if (unit === 'px' && !g && pos === Math.round(size() / 2)) { axis = v; pos = Math.round(size() / 2); posI.value = pos; } else axis = v; } });
+      modal({ title: g ? 'Guide' : 'New guide', icon: 'ruler', width: 400, body: h('div.stack', field('Orientation', axisS), h('div.row', field('Position', posI), field('Unit', unitS)), h('div.small.muted', 'Horizontal guides are measured from the top, vertical guides from the left edge.')),
+        actions: [g ? { label: 'Remove', danger: true, onClick: () => { setGuides(doc, doc.guides.filter((x) => x !== g).map((x) => ({ ...x })), 'Remove guide'); } } : null, { label: 'Cancel' },
+          { label: g ? 'Move' : 'Add guide', primary: true, onClick: () => { if (!vp.guides) setPref('guides', true); const list = doc.guides.map((x) => (x === g ? { axis, pos: toPx() } : { ...x })); if (!g) list.push({ axis, pos: toPx() }); setGuides(doc, list, g ? 'Move guide' : 'Add guide'); } }].filter(Boolean) });
+    });
+  }
+  const LAYOUTS = [
+    { id: 'thirds', name: 'Rule of thirds', o: { cols: 3, colGutter: 0, rows: 3, rowGutter: 0, margin: 0, center: false } },
+    { id: 'center', name: 'Center lines', o: { cols: 0, rows: 0, margin: 0, center: true } },
+    { id: 'cols2', name: '2 columns', o: { cols: 2, colGutter: 40, rows: 0, margin: 60, center: false } },
+    { id: 'cols3', name: '3 columns', o: { cols: 3, colGutter: 30, rows: 0, margin: 60, center: false } },
+    { id: 'cols12', name: '12 columns', o: { cols: 12, colGutter: 20, rows: 0, margin: 60, center: false } },
+    { id: 'safe', name: 'Safe margins (5%)', o: { cols: 0, rows: 0, margin: -5, center: false } },
+  ];
+  /** Columns, rows, gutters and margins as guides, shown on the picture while the dialog is open. */
+  function guideLayoutDialog() {
+    withDoc(() => {
+      const o = { cols: 3, colGutter: 0, rows: 3, rowGutter: 0, margin: 0, center: false, replace: true, ...(vp.layout || {}) };
+      const marginPx = () => (o.margin < 0 ? Math.round((Math.min(doc.w, doc.h) * -o.margin) / 100) : o.margin);
+      const make = () => layoutGuides(doc.w, doc.h, { cols: o.cols, colGutter: o.colGutter, rows: o.rows, rowGutter: o.rowGutter, top: marginPx(), left: marginPx(), bottom: marginPx(), right: marginPx(), center: o.center });
+      const preview = () => { layoutPreview = make(); view.drawOverlay(); count.textContent = `${layoutPreview.length} guide${layoutPreview.length === 1 ? '' : 's'}`; };
+      const n = (k, min, max, w = 76) => num({ value: o[k], min, max, width: w, onChange: (v) => { o[k] = v; preview(); } });
+      const inputs = { cols: n('cols', 0, 48), colGutter: n('colGutter', 0, 4000), rows: n('rows', 0, 48), rowGutter: n('rowGutter', 0, 4000), margin: n('margin', -40, 4000) };
+      const count = h('span.small.muted');
+      const presetRow = h('div.photo-layout-presets', LAYOUTS.map((L) => button({ label: L.name, size: 'sm', onClick: () => { Object.assign(o, { colGutter: 0, rowGutter: 0 }, L.o); for (const k in inputs) inputs[k].value = o[k]; centerT.set(!!o.center); preview(); } })));
+      const centerT = toggle({ label: 'Center lines', value: !!o.center, onChange: (v) => { o.center = v; preview(); } });
+      const replaceT = toggle({ label: 'Replace the guides already there', value: o.replace !== false, onChange: (v) => (o.replace = v) });
+      preview();
+      modal({ title: 'New guide layout', icon: 'layout-grid', width: 480, onClose: () => { layoutPreview = null; view.drawOverlay(); },
+        body: h('div.stack', presetRow, h('div.row', field('Columns', inputs.cols), field('Gutter (px)', inputs.colGutter)), h('div.row', field('Rows', inputs.rows), field('Gutter (px)', inputs.rowGutter)),
+          h('div.row', field('Margin (px)', inputs.margin), h('span.small.muted', { style: 'align-self:end;padding-bottom:6px' }, 'A negative margin is a percent of the shorter side.')), centerT, replaceT, count),
+        actions: [{ label: 'Cancel' }, { label: 'Add guides', primary: true, onClick: () => { const list = make(); setViewPref('layout', { cols: o.cols, colGutter: o.colGutter, rows: o.rows, rowGutter: o.rowGutter, margin: o.margin, center: o.center, replace: o.replace }); vp = viewPrefs(); if (!vp.guides) setPref('guides', true); const base = o.replace ? [] : doc.guides.map((x) => ({ ...x })); for (const g of list) if (!base.some((b) => b.axis === g.axis && Math.abs(b.pos - g.pos) < 0.01)) base.push(g); setGuides(doc, base, 'Guide layout'); } }] });
+    });
+  }
+  function guidesAroundLayer() {
+    withDoc(() => {
+      const l = doc.active; const b = l && unionBounds(doc, [l]);
+      if (!b) { toast('This layer has no pixels to put guides around.', { kind: 'warn' }); return; }
+      const list = doc.guides.map((x) => ({ ...x }));
+      for (const g of [{ axis: 'x', pos: b.x }, { axis: 'x', pos: b.x + b.w / 2 }, { axis: 'x', pos: b.x + b.w }, { axis: 'y', pos: b.y }, { axis: 'y', pos: b.y + b.h / 2 }, { axis: 'y', pos: b.y + b.h }]) if (!list.some((x) => x.axis === g.axis && Math.abs(x.pos - g.pos) < 0.01)) list.push(g);
+      if (!vp.guides) setPref('guides', true); setGuides(doc, list, 'Guides around layer');
+    });
+  }
+  function viewSettingsDialog() {
+    const o = { ...vp };
+    const gridI = num({ value: o.gridSize, min: 2, max: 10000, width: 90, onChange: (v) => { o.gridSize = v; live(); } });
+    const subI = num({ value: o.gridSub, min: 1, max: 20, width: 70, onChange: (v) => { o.gridSub = v; live(); } });
+    const live = () => { for (const k of ['gridSize', 'gridSub', 'gridColor', 'guideColor', 'pixelGrid']) setViewPref(k, o[k]); vp = viewPrefs(); view.drawOverlay(); };
+    modal({ title: 'Grid and guides', icon: 'grid-3x3', width: 420, body: h('div.stack',
+      h('div.row', field('Grid line every (px)', gridI), field('Subdivisions', subI)),
+      h('div.row', field('Grid color', colorInput({ value: o.gridColor, onInput: (v) => { o.gridColor = v; live(); } })), field('Guide color', colorInput({ value: o.guideColor, onInput: (v) => { o.guideColor = v; live(); } }))),
+      toggle({ label: 'Pixel grid when zoomed in close', value: o.pixelGrid, onChange: (v) => { o.pixelGrid = v; live(); } }),
+      !vp.grid ? button({ label: 'Show the grid', icon: 'grid-3x3', size: 'sm', onClick: (e) => { setPref('grid', true); e.currentTarget.remove(); } }) : null),
+      actions: [{ label: 'Done', primary: true }] });
+  }
+  function viewItems() {
+    const tg = (k) => () => setPref(k, !vp[k]);
+    return [
+      { label: 'Zoom in', icon: 'zoom-in', disabled: !doc, onClick: () => view.setZoom(view.zoom * 1.25) },
+      { label: 'Zoom out', icon: 'zoom-out', disabled: !doc, onClick: () => view.setZoom(view.zoom / 1.25) },
+      { label: 'Fit on screen', shortcut: 'Ctrl+0', disabled: !doc, onClick: () => view.fit() },
+      { label: 'Actual size (100%)', shortcut: 'Ctrl+Alt+0', disabled: !doc, onClick: () => view.setZoom(1) },
+      '-',
+      { label: 'Rulers', icon: 'ruler', shortcut: 'Ctrl+R', checked: vp.rulers, onClick: tg('rulers') },
+      { label: 'Grid', icon: 'grid-3x3', shortcut: "Ctrl+'", checked: vp.grid, onClick: tg('grid') },
+      { label: 'Guides', shortcut: 'Ctrl+;', checked: vp.guides, onClick: tg('guides') },
+      { label: 'Pixel grid (zoomed in)', checked: vp.pixelGrid, onClick: tg('pixelGrid') },
+      '-',
+      { label: 'Snap', icon: 'magnet', shortcut: 'Ctrl+Shift+;', checked: vp.snap, onClick: tg('snap') },
+      { label: 'Snap to', submenu: () => [
+        { label: 'Guides', checked: vp.snapGuides, onClick: tg('snapGuides') },
+        { label: 'Grid', checked: vp.snapGrid, hint: vp.grid ? '' : 'when shown', onClick: tg('snapGrid') },
+        { label: 'Layers (edges and centers)', checked: vp.snapLayers, onClick: tg('snapLayers') },
+        { label: 'Picture edges and center', checked: vp.snapDoc, onClick: tg('snapDoc') },
+        '-', { label: 'Hold Ctrl while dragging to not snap', disabled: true },
+      ] },
+      '-',
+      { label: 'New guide…', icon: 'plus', disabled: !doc, onClick: () => guideDialog() },
+      { label: 'New guide layout…', icon: 'layout-grid', disabled: !doc, onClick: guideLayoutDialog },
+      { label: 'Guides around layer', icon: 'frame', disabled: !doc, onClick: guidesAroundLayer },
+      { label: 'Lock guides', icon: 'lock', shortcut: 'Ctrl+Alt+;', checked: vp.lockGuides, onClick: tg('lockGuides') },
+      { label: 'Clear guides', icon: 'trash-2', disabled: !doc?.guides.length, onClick: () => withDoc(() => setGuides(doc, [], 'Clear guides')) },
+      '-',
+      { label: 'Grid and guide settings…', icon: 'settings', onClick: viewSettingsDialog },
+    ];
+  }
 
   /* ---------- Pointer & keyboard ---------- */
   let pointerDown = false;
   view.canvas.addEventListener('pointerdown', (e) => {
-    if (!doc) return; if (e.button === 2) return;
+    if (!doc || guideDrag) return; if (e.button === 2) return;
+    // The Move tool drags guides (unless they are locked).
+    if (e.button === 0 && !spaceHand && tool === 'move' && vp.guides && !vp.lockGuides) { const g = guideUnder(e); if (g) { startGuideDrag(e, g.axis, g, view.canvas); return; } }
     view.canvas.setPointerCapture(e.pointerId); pointerDown = true; doc.interactive = true;
     const t = e.button === 1 || spaceHand ? 'hand' : tool; tools[t].down?.(e, view.toDoc(e));
   });
-  view.canvas.addEventListener('pointermove', (e) => { if (!doc) return; const t = spaceHand || (pointerDown && e.buttons === 4) ? 'hand' : tool; tools[t].move?.(e, view.toDoc(e)); });
-  view.canvas.addEventListener('pointerup', (e) => { if (!doc) return; pointerDown = false; doc.interactive = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); sharpen(); });
+  view.canvas.addEventListener('pointermove', (e) => {
+    if (!doc || guideDrag) return; const p = view.toDoc(e); if (rulers.on) rulers.setCursor(p);
+    if (!pointerDown && tool === 'move' && !spaceHand) guideHover(e);
+    const t = spaceHand || (pointerDown && e.buttons === 4) ? 'hand' : tool; tools[t].move?.(e, p);
+  });
+  view.canvas.addEventListener('pointerup', (e) => { if (!doc || guideDrag) return; pointerDown = false; doc.interactive = false; const t = spaceHand ? 'hand' : tool; tools[t].up?.(e, view.toDoc(e)); sharpen(); });
   view.canvas.addEventListener('pointercancel', () => { pointerDown = false; if (doc) { doc.interactive = false; tools[tool].abort?.(); sharpen(); } });
-  view.canvas.addEventListener('pointerleave', () => { T.cursor = null; if (tool === 'aiselect') smartHover(null); view.draw(); });
+  view.canvas.addEventListener('pointerleave', () => { T.cursor = null; rulers.setCursor(null); if (tool === 'aiselect') smartHover(null); view.draw(); });
+  view.canvas.addEventListener('dblclick', (e) => { if (!doc || tool !== 'move' || !vp.guides) return; const g = guideUnder(e); if (g) guideDialog(g); });
   view.canvas.addEventListener('wheel', (e) => {
     if (!doc) return; e.preventDefault(); const r = view.canvas.getBoundingClientRect();
     if (e.ctrlKey || e.metaKey) view.setZoom(view.zoom * Math.exp(-e.deltaY * 0.0022), e.clientX - r.left, e.clientY - r.top);
@@ -328,7 +494,7 @@ export default async function create(ctx) {
   function activate_(d) {
     if (d !== doc) tools[tool]?.leave?.();
     doc = d; previewSrc = null; adjust = defaultAdjust(); filterSel = null; T.cropRect = null;
-    view.setDoc(d); zoomLabel.textContent = Math.round(view.zoom * 100) + '%'; if (d) tools[tool]?.enter?.();
+    view.setDoc(d); applyView(); zoomLabel.textContent = Math.round(view.zoom * 100) + '%'; if (d) tools[tool]?.enter?.();
     empty.style.display = d ? 'none' : ''; zoomLabel.style.display = d ? '' : 'none';
     renderTabs(); renderPanel(); renderOptions(); docStatus();
     state.activeId = d?.id || null;
@@ -712,6 +878,7 @@ export default async function create(ctx) {
       if (doc.w * doc.h * 4 > 64e6) { toast('This image is already very large.', { kind: 'warn' }); return; }
       const before = doc.structSnap(true);
       eachCanvas((src, isMask) => { if (isMask) { const c = makeCanvas(src.width * 2, src.height * 2); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height); return c; } const up = upscale(src, 2); const c = makeCanvas(up.width, up.height); c.getContext('2d').drawImage(up, 0, 0); return c; });
+      mapGuides(doc, (g) => ({ ...g, pos: g.pos * 2 }), doc.w * 2, doc.h * 2);
       doc.w *= 2; doc.h *= 2; doc.selection = null; doc.refreshFills(); doc.pushStruct('Upscale 2×', before, true); doc.changed(); view.fit(); toast(`Upscaled to ${doc.w} × ${doc.h}px`, { kind: 'ok' });
     });
   }
@@ -720,6 +887,7 @@ export default async function create(ctx) {
     const before = doc.structSnap(true);
     eachCanvas((src) => { const c = makeCanvas(w, hh); c.getContext('2d').drawImage(src, -x0, -y0); return c; });
     for (const l of doc.layers) if (l.text) { l.text.x -= x0; l.text.y -= y0; }
+    mapGuides(doc, (g) => ({ ...g, pos: g.pos - (g.axis === 'x' ? x0 : y0) }), w, hh);
     doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); T.cropRect = null; doc.pushStruct('Crop', before, true); doc.changed(); view.fit(); setTool('move');
   }
   function transformDoc(kind) {
@@ -728,6 +896,9 @@ export default async function create(ctx) {
       const nw = rot ? doc.h : doc.w, nh = rot ? doc.w : doc.h;
       eachCanvas((src) => { const c = makeCanvas(nw, nh); const x = c.getContext('2d'); x.translate(nw / 2, nh / 2); if (kind === 'cw') x.rotate(Math.PI / 2); if (kind === 'ccw') x.rotate(-Math.PI / 2); if (kind === 'fliph') x.scale(-1, 1); if (kind === 'flipv') x.scale(1, -1); x.drawImage(src, -doc.w / 2, -doc.h / 2); return c; });
       for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
+      const W0 = doc.w, H0 = doc.h;
+      mapGuides(doc, (g) => kind === 'cw' ? (g.axis === 'x' ? { axis: 'y', pos: g.pos } : { axis: 'x', pos: H0 - g.pos }) : kind === 'ccw' ? (g.axis === 'x' ? { axis: 'y', pos: W0 - g.pos } : { axis: 'x', pos: g.pos })
+        : kind === 'fliph' ? (g.axis === 'x' ? { ...g, pos: W0 - g.pos } : g) : (g.axis === 'y' ? { ...g, pos: H0 - g.pos } : g), nw, nh);
       doc.w = nw; doc.h = nh; doc.selection = null; doc.refreshFills(); doc.pushStruct({ cw: 'Rotate right', ccw: 'Rotate left', fliph: 'Flip horizontal', flipv: 'Flip vertical' }[kind], before, true); doc.changed(); view.fit();
     });
   }
@@ -763,6 +934,7 @@ export default async function create(ctx) {
         // New space is empty on picture layers and shown (white) on masks.
         eachCanvas((src, isMask) => { const c = isMask ? makeMask(w, hh, true) : makeCanvas(w, hh); const x = c.getContext('2d'); if (isMask) x.clearRect(ox, oy, doc.w, doc.h); x.drawImage(src, ox, oy); return c; });
         for (const l of doc.layers) if (l.type === 'text' && l.text) { l.text.x += ox; l.text.y += oy; }
+        mapGuides(doc, (g) => ({ ...g, pos: g.pos + (g.axis === 'x' ? ox : oy) }), w, hh);
         doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); doc.pushStruct('Canvas size', before, true); doc.changed(); view.fit();
       } }] });
     });
@@ -775,6 +947,7 @@ export default async function create(ctx) {
       modal({ title: 'Resize image', width: 400, body: h('div.stack', h('div.row', field('Width', wI), field('Height', hI)), toggle({ label: 'Keep proportions', value: true, onChange: (v) => (lock = v) })), actions: [{ label: 'Cancel' }, { label: 'Resize', primary: true, onClick: () => {
         const before = doc.structSnap(true); eachCanvas((src) => { const c = makeCanvas(w, hh); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, w, hh); return c; });
         for (const l of doc.layers) if (l.type === 'text') l.type = 'raster';
+        const kx = w / doc.w, ky = hh / doc.h; mapGuides(doc, (g) => ({ ...g, pos: g.pos * (g.axis === 'x' ? kx : ky) }), w, hh);
         doc.w = w; doc.h = hh; doc.selection = null; doc.refreshFills(); doc.pushStruct('Resize image', before, true); doc.changed(); view.fit();
       } }] });
     });
@@ -1349,6 +1522,7 @@ export default async function create(ctx) {
         { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }] },
       { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }] },
       { label: 'Filter', items: FILTERS.map((f) => ({ label: f.name, onClick: () => { panel = 'filters'; renderPanel(); setTimeout(() => panelBody.querySelector(`[data-id="${f.id}"]`)?.click(), 0); } })) },
+      { label: 'View', items: () => viewItems() },
     ],
     commands: [
       { id: 'photo.open', title: 'Open image', icon: 'folder-open', shortcut: 'Ctrl+Shift+O', run: openFile },
@@ -1371,6 +1545,14 @@ export default async function create(ctx) {
       { id: 'photo.style', title: 'Layer style (shadow, stroke, glow…)', icon: 'sparkles', keywords: ['drop shadow', 'stroke', 'outline', 'glow', 'bevel', 'emboss', 'effects', 'fx'], run: () => openLayerStyle() },
       { id: 'photo.fillLayer', title: 'New fill layer (color, gradient, pattern)', icon: 'paint-bucket', run: () => withDoc(() => newFillLayer('solid')) },
       { id: 'photo.fit', title: 'Fit image to screen', shortcut: 'Ctrl+0', run: () => view.fit() },
+      { id: 'photo.rulers', title: 'Show or hide rulers', icon: 'ruler', shortcut: 'Ctrl+R', run: () => setPref('rulers', !vp.rulers) },
+      { id: 'photo.grid', title: 'Show or hide the grid', icon: 'grid-3x3', shortcut: "Ctrl+'", run: () => setPref('grid', !vp.grid) },
+      { id: 'photo.guides', title: 'Show or hide guides', shortcut: 'Ctrl+;', run: () => setPref('guides', !vp.guides) },
+      { id: 'photo.snap', title: 'Turn snapping on or off', icon: 'magnet', shortcut: ['Ctrl+Shift+;', 'Ctrl+Shift+:'], keywords: ['snap', 'align'], run: () => { setPref('snap', !vp.snap); toast(vp.snap ? 'Snapping is on' : 'Snapping is off', { ms: 1500 }); } },
+      { id: 'photo.lockGuides', title: 'Lock or unlock guides', icon: 'lock', shortcut: 'Ctrl+Alt+;', run: () => { setPref('lockGuides', !vp.lockGuides); toast(vp.lockGuides ? 'Guides are locked' : 'Guides are unlocked', { ms: 1500 }); } },
+      { id: 'photo.newGuide', title: 'New guide', icon: 'ruler', keywords: ['guide', 'line'], run: () => guideDialog() },
+      { id: 'photo.guideLayout', title: 'New guide layout (columns, rows, margins)', icon: 'layout-grid', keywords: ['columns', 'grid', 'thirds', 'margins', 'guides'], run: guideLayoutDialog },
+      { id: 'photo.clearGuides', title: 'Clear guides', run: () => withDoc(() => setGuides(doc, [], 'Clear guides')) },
       { id: 'photo.zoom100', title: 'Actual size', shortcut: 'Ctrl+Alt+0', run: () => view.setZoom(1) },
       { id: 'photo.removeBg', title: 'Remove background', icon: 'eraser', keywords: ['cutout', 'transparent', 'background'], run: removeBackground },
       { id: 'photo.blurBg', title: 'Blur background (portrait mode)', icon: 'focus', keywords: ['bokeh', 'background', 'blur'], run: () => blurBackground() },

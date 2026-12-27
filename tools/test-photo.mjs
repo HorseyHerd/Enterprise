@@ -7,6 +7,7 @@
 //  3. layer styles (shadow, stroke, glow, overlays, bevel) and fill layers,
 //  3b. the newer adjustment kinds (hue & saturation, color balance, selective color, channel mixer, photo filter,
 //     color lookup with built-in looks and .cube files): GPU and CPU give the same pixels, and known answers,
+//  3c. guides, guide layouts, snapping (points, boxes, grid) and guides following crops,
 //  4. the app: Layers panel rows, folders, drag and drop, the style dialog, new tools, filters and menus.
 // Run: npm run test:photo
 import path from 'node:path';
@@ -300,6 +301,55 @@ ok(adj.lutSame <= 2 && adj.mono[0] === adj.mono[1] && adj.mono[1] === adj.mono[2
 ok(adj.identity.every(Boolean), 'settings that change nothing are skipped (and monochrome is not)', adj.identity);
 ok(adj.cube[0] === 2 && adj.cube[1] === 'Test' && adj.cube[2] === 33 && adj.cube[3].join() === '25,50,75' && adj.cube1d, '.cube files: read, resized to 33 points, stored and read back; 1D LUTs are refused clearly', adj.cube);
 ok(Object.values(adj.layers).every(Boolean), 'the new kinds work as adjustment layers in a document', adj.layers);
+
+/* ---------- 3c. Guides, grid and snapping ---------- */
+const gd = await E(async () => {
+  const { PhotoDoc, alphaBox } = await import('/src/apps/photo/doc.js');
+  const G = await import('/src/apps/photo/guides.js');
+  const out = {};
+  // The faster pixel-bounds search gives the same box as reading every pixel.
+  const naive = (c) => { const w = c.width, h = c.height; const d = c.getContext('2d').getImageData(0, 0, w, h).data; let x0 = w, y0 = h, x1 = -1, y1 = -1; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 2) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }; };
+  let same = 0, total = 0; let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let t = 0; t < 40; t++) {
+    const c = document.createElement('canvas'); c.width = 30 + Math.floor(rnd() * 300); c.height = 30 + Math.floor(rnd() * 300); const x = c.getContext('2d');
+    const n = t % 8 === 0 ? 0 : 1 + Math.floor(rnd() * 3);
+    for (let i = 0; i < n; i++) { x.fillStyle = `rgba(200,50,50,${t % 5 === 0 ? 0.02 : 1})`; x.fillRect(Math.floor(rnd() * c.width), Math.floor(rnd() * c.height), 1 + Math.floor(rnd() * 60), 1 + Math.floor(rnd() * 60)); }
+    if (t === 3) { x.clearRect(0, 0, c.width, c.height); x.fillStyle = '#000'; x.fillRect(c.width - 1, c.height - 1, 1, 1); }
+    if (t === 4) { x.clearRect(0, 0, c.width, c.height); x.fillStyle = '#000'; x.fillRect(0, 0, 1, 1); }
+    total++; if (JSON.stringify(alphaBox(c)) === JSON.stringify(naive(c))) same++;
+  }
+  out.box = [same, total];
+  // Guide layouts.
+  const th = G.layoutGuides(300, 300, { cols: 3, rows: 3 }); out.thirds = th.map((g) => g.axis + g.pos).join(',');
+  const cols = G.layoutGuides(1000, 500, { cols: 4, colGutter: 20, left: 50, right: 50 }); out.cols = cols.filter((g) => g.axis === 'x').map((g) => g.pos);
+  out.center = G.layoutGuides(400, 200, { center: true }).map((g) => g.axis + g.pos).join(',');
+  // Snapping: points, boxes, the grid, holding Ctrl.
+  const d = PhotoDoc.blank(400, 300, '#ffffff'); d.guides = [{ axis: 'x', pos: 120 }, { axis: 'y', pos: 80 }];
+  const sq = d.addLayer({ name: 'sq' }); sq.canvas.getContext('2d').fillRect(250, 200, 50, 40);
+  const prefs = { ...G.VIEW_DEFAULTS, snap: true, guides: true, grid: false };
+  const T = G.snapTargets(d, prefs);
+  const sp = G.snapPoint({ x: 123, y: 77 }, T, 6); out.point = [sp.x, sp.y, sp.lines.length];
+  out.layerEdge = G.snapPoint({ x: 297, y: 150 }, T, 6).x; out.docCenter = G.snapPoint({ x: 10, y: 153 }, T, 6).y;
+  out.far = G.snapPoint({ x: 60, y: 30 }, T, 6);
+  const sb = G.snapBox({ x: 117, y: 10, w: 40, h: 40 }, T, 6); out.box2 = [sb.dx, sb.lines.map((l) => l.axis + l.pos).join()];
+  const sbr = G.snapBox({ x: 75, y: 10, w: 40, h: 40 }, T, 6); out.boxRight = sbr.dx; // right edge 115 → guide 120
+  const Tg = G.snapTargets(d, { ...prefs, grid: true, gridSize: 100, gridSub: 4 }); out.grid = G.snapPoint({ x: 52, y: 199 }, Tg, 4); // grid step 25
+  const Tx = G.snapTargets(d, prefs, { exclude: [sq] }); out.excluded = !Tx.xs.includes(250) && T.xs.includes(250);
+  out.off = G.snapTargets(d, { ...prefs, snap: false }).on === false;
+  // Guides as undo steps; picture changes move them.
+  G.setGuides(d, [...d.guides, { axis: 'x', pos: 300 }], 'Add guide'); out.added = d.guides.length;
+  d.history.undo(); out.undone = d.guides.length; d.history.redo(); out.redone = d.guides.length;
+  out.same = G.setGuides(d, d.guides.map((g) => ({ ...g })), 'Nothing');
+  G.mapGuides(d, (g) => ({ ...g, pos: g.pos - (g.axis === 'x' ? 100 : 50) }), 150, 200); out.cropped = d.guides.map((g) => g.axis + g.pos).join(',');
+  return out;
+});
+ok(gd.box[0] === gd.box[1], `the faster pixel-bounds search matches reading every pixel (${gd.box[0]}/${gd.box[1]} canvases)`, gd.box);
+ok(gd.thirds === 'x0,x100,x200,x300,y0,y100,y200,y300' && gd.cols.join() === '50,260,280,490,510,720,740,950' && gd.center === 'x200,y100', 'guide layouts: thirds, columns with gutters and margins, center lines', [gd.thirds, gd.cols, gd.center]);
+ok(gd.point.join() === '120,80,2' && gd.layerEdge === 300 && gd.docCenter === 150 && gd.far.x === 60 && gd.far.lines.length === 0, 'snapping a point to guides, layer edges and the picture center (and not when far away)', gd);
+ok(gd.box2[0] === 3 && gd.boxRight === 5 && gd.grid.x === 50 && gd.grid.y === 200, 'snapping a moved box by its left or right edge, and to the grid', [gd.box2, gd.boxRight, gd.grid]);
+ok(gd.excluded && gd.off, 'a layer being moved does not snap to itself; snapping can be turned off', [gd.excluded, gd.off]);
+ok(gd.added === 3 && gd.undone === 2 && gd.redone === 3 && gd.same === false, 'adding a guide is one undo step, and nothing changed is no step', gd);
+ok(gd.cropped === 'x20,y30', 'cropping moves the guides with the picture and drops the ones cut away', gd.cropped);
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));
 await browser.close(); await srv.close?.();

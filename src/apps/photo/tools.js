@@ -14,7 +14,7 @@ export class Viewport {
   constructor(host) {
     this.host = host; this.canvas = h('canvas.photo-canvas'); this.over = h('canvas.photo-over'); host.append(this.canvas, this.over);
     this.ctx = this.canvas.getContext('2d'); this.octx = this.over.getContext('2d');
-    this.zoom = 1; this.panX = 0; this.panY = 0; this.doc = null; this.overlay = null; this.hover = null;
+    this.zoom = 1; this.panX = 0; this.panY = 0; this.doc = null; this.overlay = null; this.underlay = null; this.onDraw = null; this.hover = null;
     this.sel = null; // cached outline of the selection: {for, polys, k, path, screen, sx}
     this.tintOn = false; this.tint = null; this.painting = false; // selection tint (Selection brush)
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(host);
@@ -58,7 +58,7 @@ export class Viewport {
       ctx.imageSmoothingEnabled = this.zoom < 2; ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(doc.composite, x, y, w, hh);
     }
-    this.drawOverlay();
+    this.drawOverlay(); this.onDraw?.();
   }
   /** The AI Select preview: {tint (canvas), path (Path2D in doc pixels), label, box, pending, subtract, at} or null. */
   setHover(hv) { this.hover = hv; this.drawOverlay(); }
@@ -67,6 +67,7 @@ export class Viewport {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this.over.width, this.over.height);
     if (!doc) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.underlay?.(ctx, this);
     if (this.tintOn && doc.selection) this.drawTint(ctx);
     if (this.hover) this.drawHover(ctx, this.hover, time);
     if (doc.selection && !this.painting) this.drawSelection(ctx, time);
@@ -315,10 +316,10 @@ export function createTools(T) {
     T.view.draw();
   };
   const selectTool = (shape) => ({
-    down(e, p) { drag = { a: p, b: p, e }; },
-    move(e, p) { if (drag) { drag.b = p; T.view.draw(); } },
+    down(e, p) { T.snap?.start(); const a = T.snap ? T.snap.point(p, e) : p; drag = { a, b: a, e }; },
+    move(e, p) { if (drag) { drag.b = T.snap ? T.snap.point(p, e) : p; T.view.draw(); } },
     up(e, p) {
-      if (!drag) return; const { a } = drag; const b = p; drag = null;
+      if (!drag) return; const { a } = drag; const b = T.snap ? T.snap.point(p, e) : p; drag = null; T.snap?.end();
       const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), hh = Math.abs(b.y - a.y);
       if (w < 2 || hh < 2) { if (!e.shiftKey && !e.altKey) T.doc.setSelection(null, 'Deselect'); T.view.draw(); return; }
       const m = shapeMask(T.doc, (x) => { x.beginPath(); if (shape === 'ellipse') x.ellipse(x0 + w / 2, y0 + hh / 2, w / 2, hh / 2, 0, 0, Math.PI * 2); else x.rect(x0, y0, w, hh); x.fill(); });
@@ -344,16 +345,24 @@ export function createTools(T) {
         // While dragging, the layers are drawn moved (nothing is copied); the move is made for real on release.
         const all = new Set([...set, ...list]); for (const x of all) x._shift = { x: 0, y: 0 };
         d._moving = list.length > 1;
-        drag = { start: p, list, all, s: { x: 0, y: 0 }, label: list.length > 1 ? 'Move layers' : isGroupLayer(l) ? 'Move folder' : 'Move' };
+        // Snapping: the box around what moves lines up with guides, the grid, the picture and other layers.
+        const box = T.snap ? T.snap.boundsOf(set.filter((x) => x.type === 'raster' || x.type === 'text')) : null;
+        T.snap?.start({ exclude: [...all] });
+        drag = { start: p, list, all, box, s: { x: 0, y: 0 }, label: list.length > 1 ? 'Move layers' : isGroupLayer(l) ? 'Move folder' : 'Move' };
       },
       move(e, p) {
-        if (!drag) return; let dx = p.x - drag.start.x, dy = p.y - drag.start.y; if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
-        const s = { x: Math.round(dx), y: Math.round(dy) }; if (s.x === drag.s.x && s.y === drag.s.y) return;
+        if (!drag) return; let dx = p.x - drag.start.x, dy = p.y - drag.start.y; let lock = null; if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) { dy = 0; lock = 'y'; } else { dx = 0; lock = 'x'; } }
+        if (drag.box && T.snap) { const b = drag.box; const r = T.snap.box({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, e, lock); dx += r.dx; dy += r.dy; }
+        const s = { x: Math.round(dx), y: Math.round(dy) }; if (s.x === drag.s.x && s.y === drag.s.y) { T.view.drawOverlay(); return; }
         drag.s = s; for (const x of drag.all) x._shift = s;
         T.doc.render(); T.view.draw();
       },
-      up() { if (!drag) return; const d = drag; drag = null; for (const x of d.all) delete x._shift; T.doc._moving = false; if (!T.doc.moveBy(d.list, d.s.x, d.s.y, d.label)) T.doc.render(); T.view.draw(); },
-      abort() { if (!drag) return; for (const x of drag.all) delete x._shift; T.doc._moving = false; drag = null; T.doc.render(); T.view.draw(); },
+      up() { if (!drag) return; const d = drag; drag = null; T.snap?.end(); for (const x of d.all) delete x._shift; T.doc._moving = false; if (!T.doc.moveBy(d.list, d.s.x, d.s.y, d.label)) T.doc.render(); T.view.draw(); },
+      abort() { if (!drag) return; T.snap?.end(); for (const x of drag.all) delete x._shift; T.doc._moving = false; drag = null; T.doc.render(); T.view.draw(); },
+      overlay(ctx, v) {
+        if (!drag?.box || !(drag.s.x || drag.s.y)) return; const b = drag.box; const a = v.toScreen(b.x + drag.s.x, b.y + drag.s.y);
+        ctx.save(); ctx.strokeStyle = 'rgba(64,150,255,.9)'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(Math.round(a.x) + 0.5, Math.round(a.y) + 0.5, Math.round(b.w * v.zoom), Math.round(b.h * v.zoom)); ctx.restore();
+      },
       cancel() { this.abort(); },
       pending() { return !!drag; },
       nudge(dx, dy) {
@@ -451,11 +460,22 @@ export function createTools(T) {
     crop: {
       name: 'Crop', icon: 'crop', key: 'c', cursor: 'crosshair', tip: 'Crop (C). Drag, then press Enter',
       down(e, p) {
-        const r = T.cropRect; const hit = r && handleHit(r, p, T.view.zoom);
-        if (hit) drag = { mode: hit, start: p, orig: { ...r } }; else drag = { mode: 'new', start: p };
+        const r = T.cropRect; const hit = r && handleHit(r, p, T.view.zoom); T.snap?.start();
+        if (hit) drag = { mode: hit, start: p, orig: { ...r } }; else { const a = T.snap ? T.snap.point(p, e) : p; drag = { mode: 'new', start: a }; }
       },
       move(e, p) {
         if (!drag) return; const ar = T.cropAspect;
+        if (T.snap) {
+          if (drag.mode === 'move') { const o = drag.orig; const r = T.snap.box({ x: o.x + p.x - drag.start.x, y: o.y + p.y - drag.start.y, w: o.w, h: o.h }, e); p = { x: p.x + r.dx, y: p.y + r.dy }; }
+          else if (drag.mode === 'new') p = T.snap.point(p, e);
+          else {
+            // Snap the edge being dragged (not the pointer, which may have grabbed it a few pixels off).
+            const o = drag.orig, m = drag.mode; const ex = m.includes('l') ? o.x : o.x + o.w, ey = m.includes('t') ? o.y : o.y + o.h;
+            const q = T.snap.point({ x: ex + p.x - drag.start.x, y: ey + p.y - drag.start.y }, e);
+            p = { x: /[lr]/.test(m) ? q.x - ex + drag.start.x : p.x, y: /[tb]/.test(m) ? q.y - ey + drag.start.y : p.y };
+            T.snap.lines = T.snap.lines.filter((l) => (l.axis === 'x' ? /[lr]/.test(m) : /[tb]/.test(m)));
+          }
+        }
         if (drag.mode === 'new') { let w = p.x - drag.start.x, hh = p.y - drag.start.y; if (ar) hh = Math.sign(hh || 1) * Math.abs(w) / ar; T.cropRect = normRect({ x: drag.start.x, y: drag.start.y, w, h: hh }); }
         else if (drag.mode === 'move') { T.cropRect = { ...drag.orig, x: drag.orig.x + p.x - drag.start.x, y: drag.orig.y + p.y - drag.start.y }; }
         else { const o = drag.orig; let { x, y, w, h: hh } = o; const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
@@ -463,7 +483,7 @@ export function createTools(T) {
           if (ar) hh = w / ar; T.cropRect = normRect({ x, y, w, h: hh }); }
         T.view.draw();
       },
-      up() { drag = null; T.refreshOptions?.(); },
+      up() { drag = null; T.snap?.end(); T.refreshOptions?.(); },
       overlay(ctx, v) {
         const r = T.cropRect; if (!r) return; const a = v.toScreen(r.x, r.y); const w = r.w * v.zoom, hh = r.h * v.zoom;
         ctx.save(); ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.beginPath(); ctx.rect(0, 0, v.canvas.width, v.canvas.height); ctx.rect(a.x, a.y, w, hh); ctx.fill('evenodd');
@@ -583,10 +603,10 @@ export function createTools(T) {
     },
     shape: {
       name: 'Shape', icon: 'shapes', key: 'u', cursor: 'crosshair', tip: 'Shapes (U): drag to draw',
-      down(e, p) { drag = { a: p, b: p }; },
-      move(e, p) { if (drag) { drag.b = p; if (e.shiftKey) { const s = Math.max(Math.abs(p.x - drag.a.x), Math.abs(p.y - drag.a.y)); drag.b = { x: drag.a.x + Math.sign(p.x - drag.a.x) * s, y: drag.a.y + Math.sign(p.y - drag.a.y) * s }; } T.view.draw(); } },
+      down(e, p) { T.snap?.start(); const a = T.snap ? T.snap.point(p, e) : p; drag = { a, b: a }; },
+      move(e, p) { if (drag) { if (T.snap) p = T.snap.point(p, e); drag.b = p; if (e.shiftKey) { const s = Math.max(Math.abs(p.x - drag.a.x), Math.abs(p.y - drag.a.y)); drag.b = { x: drag.a.x + Math.sign(p.x - drag.a.x) * s, y: drag.a.y + Math.sign(p.y - drag.a.y) * s }; } T.view.draw(); } },
       up() {
-        if (!drag) return; const { a, b } = drag; drag = null; if (Math.hypot(b.x - a.x, b.y - a.y) < 3) return;
+        if (!drag) return; const { a, b } = drag; drag = null; T.snap?.end(); if (Math.hypot(b.x - a.x, b.y - a.y) < 3) return;
         const l = T.doc.addLayer({ name: T.shapeKind[0].toUpperCase() + T.shapeKind.slice(1) });
         drawShape(l.canvas.getContext('2d'), T.shapeKind, a, b, T); T.doc.render(); T.view.draw();
       },

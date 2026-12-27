@@ -750,12 +750,32 @@ export class PhotoDoc {
   async removeFrom(project) { for (const a of [...project.current.assets]) if (a.id.startsWith('photo-' + this.id + '-')) await project.assets.remove(a.id); }
 }
 
-/** The box around the pixels of a canvas that are not fully transparent, or null. */
+/**
+ * The box around the pixels of a canvas that are not fully transparent, or null. It reads bands of rows from the
+ * top and the bottom, then bands of columns between them, so a layer with content near its edges is measured
+ * without reading every pixel.
+ */
 export function alphaBox(c) {
-  const w = c.width, h = c.height; const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-  let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  for (let y = 0; y < h; y++) { let row = false; const o = y * w * 4; for (let x = 0; x < w; x++) if (d[o + x * 4 + 3] > 2) { row = true; if (x < x0) x0 = x; if (x > x1) x1 = x; } if (row) { if (y < y0) y0 = y; y1 = y; } }
-  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  const w = c.width, h = c.height; if (!w || !h) return null; const x = c.getContext('2d', { willReadFrequently: true });
+  const BAND = 64; const rowHit = (d, rw, rows, fromEnd) => {
+    for (let k = 0; k < rows; k++) { const r = fromEnd ? rows - 1 - k : k; const o = r * rw * 4; for (let i = 3; i < rw * 4; i += 4) if (d[o + i] > 2) return r; }
+    return -1;
+  };
+  let y0 = -1;
+  for (let y = 0; y < h && y0 < 0; y += BAND) { const n = Math.min(BAND, h - y); const r = rowHit(x.getImageData(0, y, w, n).data, w, n, false); if (r >= 0) y0 = y + r; }
+  if (y0 < 0) return null;
+  let y1 = y0;
+  for (let y = h; y > y0; y -= BAND) { const top = Math.max(y0, y - BAND); const n = y - top; const r = rowHit(x.getImageData(0, top, w, n).data, w, n, true); if (r >= 0) { y1 = top + r; break; } }
+  const hh = y1 - y0 + 1;
+  const colHit = (d, cw, fromEnd) => {
+    for (let k = 0; k < cw; k++) { const col = fromEnd ? cw - 1 - k : k; for (let r = 0; r < hh; r++) if (d[(r * cw + col) * 4 + 3] > 2) return col; }
+    return -1;
+  };
+  let x0 = 0;
+  for (let xx = 0; xx < w; xx += BAND) { const n = Math.min(BAND, w - xx); const col = colHit(x.getImageData(xx, y0, n, hh).data, n, false); if (col >= 0) { x0 = xx + col; break; } }
+  let x1 = x0;
+  for (let xx = w; xx > x0; xx -= BAND) { const left = Math.max(x0, xx - BAND); const n = xx - left; const col = colHit(x.getImageData(left, y0, n, hh).data, n, true); if (col >= 0) { x1 = left + col; break; } }
+  return { x: x0, y: y0, w: x1 - x0 + 1, h: hh };
 }
 export function unionBox(a, b) { if (!a) return b ? { ...b } : null; if (!b) return { ...a }; const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }; }
 

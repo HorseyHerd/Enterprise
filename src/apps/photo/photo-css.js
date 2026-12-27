@@ -27,6 +27,13 @@ export const CSS = `
 .photo-over { display: block; position: absolute; inset: 0; pointer-events: none; }
 .photo-empty { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); }
 .photo-zoom { position: absolute; left: 12px; bottom: 12px; background: var(--bg-2); }
+.photo-stage-wrap.rulers-on { padding: 20px 0 0 20px; }
+.photo-stage-wrap.rulers-on .photo-zoom { left: 32px; }
+.photo-ruler { position: absolute; z-index: 2; display: block; touch-action: none; --ruler-bg: var(--bg-1); --ruler-page: var(--bg-2); --ruler-fg: var(--text-3); --ruler-cursor: var(--accent); }
+.photo-ruler.top { top: 0; left: 20px; right: 0; height: 20px; width: calc(100% - 20px); cursor: ns-resize; }
+.photo-ruler.left { top: 20px; left: 0; bottom: 0; width: 20px; height: calc(100% - 20px); cursor: ew-resize; }
+.photo-ruler-corner { position: absolute; z-index: 2; top: 0; left: 0; width: 20px; height: 20px; background: var(--bg-1); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.photo-layout-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .photo-side { width: 320px; }
 .photo-tabs { padding: 0 4px; } .photo-tabs .tab { padding: 9px 7px 8px; font-size: 12px; }
 .photo-panel-body .pad { padding: 12px; }
