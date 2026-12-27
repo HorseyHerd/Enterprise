@@ -12,7 +12,8 @@ import { writePSD, readPSD } from './psd.js';
 import { writeTIFF } from './tiff.js';
 import { ADJ_KINDS, kindName, defaultParams, renderAdjustment, histogram, isIdentity, CURVE_PRESETS, BW_PRESETS, GRADIENT_MAPS, autoLevels, HUESAT_PRESETS, PHOTO_FILTERS, MIXER_PRESETS } from '../../vision/colorops.js';
 import { LOOKS } from '../../vision/lut.js';
-import { Viewport, createTools, selectionCanvas, combineSelection } from './tools.js';
+import { Viewport, createTools, selectionCanvas, combineSelection, quickMaskCanvas, quickMaskSelection } from './tools.js';
+import { fixRedEye, seamlessPaste, maskBox, cropMask, shiftMask, clipBox } from './retouch.js';
 import { Rulers, Snapper, viewPrefs, setViewPref, setGuides, mapGuides, layoutGuides, unionBounds, drawGrid, drawGuides, drawSnapLines, guideAt } from './guides.js';
 import { WARP_PRESETS, perspectiveCrop, quadSize, quadOK, quadToSquare, rotatedSize, rotateCanvasBy, rotatePoint } from './transform.js';
 import { activePath, setPaths, mapPaths, pathMask, fillPath, strokePath, selectionToSubs } from './paths.js';
@@ -28,6 +29,12 @@ import { ai } from '../../ai/ai.js';
 import { CSS } from './photo-css.js';
 
 const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'selbrush', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'pen', 'eyedropper', 'hand', 'zoom'];
+// Tools that share a button (right-click or hold it for the others); the button shows the one used last.
+const TOOL_GROUPS = { brush: ['brush', 'pencil'], clone: ['clone', 'historybrush'], heal: ['heal', 'patch', 'camove', 'redeye'] };
+const GROUP_OF = Object.fromEntries(Object.entries(TOOL_GROUPS).flatMap(([g, ids]) => ids.map((id) => [id, g])));
+const keyLabel = (k) => (k ? k.split('+').map((p) => p[0].toUpperCase() + p.slice(1)).join('+') : '');
+// Tools that can paint in Quick mask.
+const QM_TOOLS = ['brush', 'pencil', 'eraser', 'fill', 'gradient'];
 /** Layers whose look comes from settings, not painted pixels: 'adjust', 'group' or 'fill' (else null). */
 const settingsLayer = (l) => (l && (l.type === 'adjust' || l.type === 'group' || l.type === 'fill') ? l.type : null);
 const isPSD = (f) => /\.psd$/i.test(f?.name || '') || f?.type === 'image/vnd.adobe.photoshop';
@@ -37,7 +44,7 @@ export default async function create(ctx) {
   const { project, shell, platform } = ctx;
   const state = project.data('photo', () => ({ docs: [], activeId: null }));
   let docs = []; let doc = null;
-  let tool = 'aiselect'; let spaceHand = false;
+  let tool = 'aiselect'; let spaceHand = false; const groupPick = { brush: 'brush', clone: 'clone', heal: 'heal' };
   let adjust = defaultAdjust(); let previewSrc = null; let filterSel = null; let filterParams = {};
   let adjKind = 'adjust'; const opParams = {}; let histView = null; let lookName = ''; let adjEd = null;
 
@@ -66,7 +73,7 @@ export default async function create(ctx) {
   const T = {
     get doc() { return doc; }, view,
     fg: '#ffffff', bg: '#000000',
-    brush: { size: 40, hardness: 0.7, opacity: 1, flow: 1 },
+    brush: { size: 40, hardness: 0.7, opacity: 1, flow: 1, pressure: 'size' }, pencilSize: 1,
     wandTolerance: 28, wandContiguous: true, wandAllLayers: true,
     selBrush: { size: 60, mode: 'add', snap: true, hardness: 0.75 }, selAlt: false,
     cropRect: null, cropAspect: 0, cloneSource: null, cloneOffset: null, cloneAligned: true, cloneSampleAll: true,
@@ -74,12 +81,14 @@ export default async function create(ctx) {
     tfKeep: true, warpN: 4, liquifyMode: 'push', liquifySize: 120, liquifyStrength: 0.6,
     toneMode: 'dodge', toneRange: 'mid', toneStrength: 0.3, smudgeMode: 'blur', smudgeStrength: 0.5,
     lassoMode: 'free', tfMode: 'free', cropMode: 'rect', cropQuad: null,
+    patchMode: 'source', patchBlend: 1, camoveMode: 'move', camoveBlend: 0.35, redEye: { pupil: 0.5, darken: 0.5 },
     get cropPerspective() { return this.cropMode === 'perspective'; }, get cropStraighten() { return this.cropMode === 'straighten'; },
     straighten: (a, b) => straightenAlong(a, b),
     toast: (m, k) => toast(m, { kind: k || 'info' }),
     setFg: (c) => { T.fg = c; renderTools(); }, setBg: (c) => { T.bg = c; renderTools(); },
     // maskOk: the tool can paint on a layer mask (brush, eraser, fill, gradient).
     canPaint: ({ maskOk = false } = {}) => {
+      if (doc?.quickMask) { if (maskOk) return true; toast('Quick mask is on. Paint the selection with the Brush, Pencil, Eraser, Fill or Gradient, then press Q.', { kind: 'warn' }); return false; }
       const l = doc?.active; if (!l) return false;
       if (l.locked) { toast('This layer is locked.', { kind: 'warn' }); return false; }
       if (!doc.shownDeep(l)) { toast(l.visible ? 'This layer is in a hidden folder.' : 'This layer is hidden.', { kind: 'warn' }); return false; }
@@ -99,7 +108,7 @@ export default async function create(ctx) {
       return true;
     },
     /** Where paint goes: the active layer's pixels, or its mask (always the mask for adjustment, fill layers and folders). */
-    paintTarget: () => { const l = doc.active; const m = !!l.mask && (doc.maskEdit || !!settingsLayer(l)); return { layer: l, canvas: m ? l.mask : l.canvas, mask: m }; },
+    paintTarget: () => { if (doc.quickMask) { const q = quickMaskCanvas(doc); return { layer: q.layer, canvas: q.canvas, mask: true, qm: true }; } const l = doc.active; const m = !!l.mask && (doc.maskEdit || !!settingsLayer(l)); return { layer: l, canvas: m ? l.mask : l.canvas, mask: m }; },
     runAISelect: (points, e, prompt, box) => doAISelect(points, e, prompt, box),
     // The flattened picture as pixels, kept while the Selection brush is out (it reads it on every stroke).
     compositeImage: () => { const k = doc.id + ':' + doc.pixelVersion; if (T._ci?.k !== k) T._ci = { k, img: compositeData() }; return T._ci.img; },
@@ -108,6 +117,11 @@ export default async function create(ctx) {
     healFrom: (mc) => healWith(mc),
     editText: (l, isNew) => editText(l, isNew),
     refreshOptions: () => renderOptions(),
+    // Quick mask: each stroke becomes the selection (one undo step).
+    commitQuickMask: (label) => { const m = quickMaskSelection(doc); if (!m) return; doc.quickMask.for = m; doc.setSelection(m, label); view.drawOverlay(); },
+    historySource: (id) => historySource(id),
+    areaMove: (kind, off) => areaMove(kind, off),
+    fixRedEye: (box, p) => redEyeAt(box, p),
   };
   const tools = createTools(T);
   view.overlay = (c, v) => { tools[spaceHand ? 'hand' : tool]?.overlay?.(c, v); if (T.snap?.lines.length) drawSnapLines(c, v, T.snap.lines); drawGuideDrag(c, v); };
@@ -307,12 +321,13 @@ export default async function create(ctx) {
     if (e.key === 'Escape' && tools[tool].cancel) { tools[tool].cancel(); return; }
     if (mod(e) || e.altKey) return;
     if (tool === 'move' && doc && e.key.startsWith('Arrow')) { const k = e.shiftKey ? 10 : 1; const d = { ArrowLeft: [-k, 0], ArrowRight: [k, 0], ArrowUp: [0, -k], ArrowDown: [0, k] }[e.key]; if (d) { e.preventDefault(); tools.move.nudge(...d); return; } }
-    if (e.key === '[') { if (tool === 'liquify') T.liquifySize = Math.max(10, Math.round(T.liquifySize * 0.85)); else if (tool === 'selbrush') T.selBrush.size = Math.max(2, Math.round(T.selBrush.size * 0.85)); else T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
-    if (e.key === ']') { if (tool === 'liquify') T.liquifySize = Math.min(2000, Math.round(T.liquifySize * 1.18 + 1)); else if (tool === 'selbrush') T.selBrush.size = Math.min(2000, Math.round(T.selBrush.size * 1.18 + 1)); else T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
+    if (e.key === '[') { if (tool === 'pencil') T.pencilSize = Math.max(1, T.pencilSize <= 10 ? T.pencilSize - 1 : Math.round(T.pencilSize * 0.85)); else if (tool === 'liquify') T.liquifySize = Math.max(10, Math.round(T.liquifySize * 0.85)); else if (tool === 'selbrush') T.selBrush.size = Math.max(2, Math.round(T.selBrush.size * 0.85)); else T.brush.size = Math.max(1, Math.round(T.brush.size * 0.85)); renderOptions(); view.draw(); return; }
+    if (e.key === ']') { if (tool === 'pencil') T.pencilSize = Math.min(500, T.pencilSize < 10 ? T.pencilSize + 1 : Math.round(T.pencilSize * 1.18 + 1)); else if (tool === 'liquify') T.liquifySize = Math.min(2000, Math.round(T.liquifySize * 1.18 + 1)); else if (tool === 'selbrush') T.selBrush.size = Math.min(2000, Math.round(T.selBrush.size * 1.18 + 1)); else T.brush.size = Math.min(1500, Math.round(T.brush.size * 1.18 + 1)); renderOptions(); view.draw(); return; }
     if (e.key === 'Enter' && tool === 'crop' && (T.cropPerspective ? T.cropQuad : T.cropRect)) { applyCrop(); return; }
     if (e.key === 'Escape') { if (tool === 'crop') { T.cropRect = null; if (T.cropPerspective) T.cropQuad = defaultCropQuad(); view.draw(); } return; }
     if (tools[tool].onKey?.(e)) { e.preventDefault(); return; }
     if (e.shiftKey && e.key.toLowerCase() === 'l') { if (tool !== 'lasso') { setTool('lasso'); return; } const order = ['free', 'poly', 'magnetic']; tools.lasso.cancel(); T.lassoMode = order[(order.indexOf(T.lassoMode) + 1) % 3]; renderOptions(); toast({ free: 'Freehand lasso', poly: 'Polygon lasso', magnetic: 'Magnetic lasso' }[T.lassoMode], { ms: 1200 }); return; }
+    if (!e.shiftKey && e.key.toLowerCase() === 'q') { withDoc(() => toggleQuickMask()); return; }
     if (e.key === 'x') { [T.fg, T.bg] = [T.bg, T.fg]; renderTools(); return; }
     if (e.key === 'd') { T.fg = '#ffffff'; T.bg = '#000000'; renderTools(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { clearSelectionArea(); return; }
@@ -336,19 +351,29 @@ export default async function create(ctx) {
   });
 
   /* ---------- Tools column ---------- */
-  function setTool(id) { if (id !== tool) tools[tool]?.leave?.(); tool = id; T.cursor = null; tools[id].enter?.(); view.canvas.style.cursor = tools[id].cursor || 'default'; if (id === 'crop' && !T.cropRect && doc) T.cropRect = { x: 0, y: 0, w: doc.w, h: doc.h }; if (id === 'crop' && T.cropPerspective && !T.cropQuad && doc) T.cropQuad = defaultCropQuad(); renderTools(); renderOptions(); view.draw(); }
+  function setTool(id) { if (GROUP_OF[id]) groupPick[GROUP_OF[id]] = id; if (id !== tool) tools[tool]?.leave?.(); tool = id; T.cursor = null; tools[id].enter?.(); view.canvas.style.cursor = tools[id].cursor || 'default'; if (id === 'crop' && !T.cropRect && doc) T.cropRect = { x: 0, y: 0, w: doc.w, h: doc.h }; if (id === 'crop' && T.cropPerspective && !T.cropQuad && doc) T.cropQuad = defaultCropQuad(); renderTools(); renderOptions(); view.draw(); }
   function renderTools() {
     clear(vtools);
     for (const id of TOOL_ORDER) {
       if (id === '-') { vtools.append(h('div.vtools-sep')); continue; }
-      const t = tools[id];
-      const b = button({ icon: t.icon, title: t.tip, variant: 'ghost', active: tool === id, onClick: () => setTool(id) });
+      const group = TOOL_GROUPS[id]; const shown = group ? (group.includes(tool) ? tool : groupPick[id]) : id; const t = tools[shown];
+      const b = button({ icon: t.icon, title: t.tip + (group ? '. Right-click or hold for more' : ''), variant: 'ghost', active: group ? group.includes(tool) : tool === id, onClick: () => { if (b._held) { b._held = false; return; } setTool(shown); } });
+      if (group) {
+        b.classList.add('tool-group');
+        const open = () => { const r = b.getBoundingClientRect(); contextMenu({ preventDefault() {}, stopPropagation() {}, clientX: r.right + 4, clientY: r.top }, group.map((tid) => ({ label: tools[tid].name, icon: tools[tid].icon, shortcut: keyLabel(tools[tid].key), checked: tool === tid, onClick: () => setTool(tid) }))); };
+        // A long press on a touch screen can also fire the browser's own context menu: open the list only once.
+        b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); if (!b._held) open(); });
+        let timer = 0; const stop = () => { clearTimeout(timer); timer = 0; };
+        b.addEventListener('pointerdown', (e) => { if (e.button) return; stop(); b._held = false; timer = setTimeout(() => { timer = 0; b._held = true; open(); }, 420); });
+        for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
+      }
       if (id === 'aiselect') { b.classList.add('ai-tool'); b.addEventListener('contextmenu', (e) => contextMenu(e, engineMenu(() => { setTool('aiselect'); toast('AI Select will use ' + engineLabel()); }))); }
       vtools.append(b);
     }
     const fgI = colorInput({ value: T.fg, title: 'Foreground color', onInput: (c) => (T.fg = c) });
     const bgI = colorInput({ value: T.bg, title: 'Background color', onInput: (c) => (T.bg = c) });
-    vtools.append(h('div.vtools-sep'), h('div.photo-colors', fgI, bgI, iconBtn('repeat', 'Swap colors (X)', () => { [T.fg, T.bg] = [T.bg, T.fg]; renderTools(); }, { size: 'sm' })));
+    vtools.append(h('div.vtools-sep'), h('div.photo-colors', fgI, bgI, iconBtn('repeat', 'Swap colors (X)', () => { [T.fg, T.bg] = [T.bg, T.fg]; renderTools(); }, { size: 'sm' })),
+      button({ icon: 'venetian-mask', title: 'Quick mask (Q): see the selection as a red film and paint it. White selects, black unselects', variant: 'ghost', active: !!doc?.quickMask, cls: 'photo-qm-btn', onClick: () => withDoc(() => toggleQuickMask()) }));
   }
 
   /* ---------- Tool options bar ---------- */
@@ -356,14 +381,17 @@ export default async function create(ctx) {
     clear(optionsBar);
     const t = tools[tool];
     optionsBar.append(h('div.photo-tool-name', icon(t.icon, 15), t.name), sep());
-    const onMask = doc?.active?.mask && (doc.maskEdit || !!settingsLayer(doc.active));
-    if (onMask && ['brush', 'eraser', 'fill', 'gradient'].includes(tool)) optionsBar.append(h('span.chip.mask-chip', { dataset: { tip: 'You are painting on the layer mask. Click the picture thumbnail in Layers to paint on the picture.' } }, icon('square-dashed', 13), 'Mask: white shows, black hides'), sep());
+    if (doc?.quickMask) optionsBar.append(h('span.chip.qm-chip', { dataset: { tip: 'The red film covers what is not selected. Paint with white to select and black to unselect (X swaps the colors).' } }, icon('venetian-mask', 12), QM_TOOLS.includes(tool) ? 'Quick mask' : 'Quick mask: use the Brush to paint'),
+      button({ label: 'Done', icon: 'check', size: 'sm', variant: 'primary', title: 'Use what you painted as the selection (Q)', onClick: () => toggleQuickMask(false) }), sep());
+    const onMask = !doc?.quickMask && doc?.active?.mask && (doc.maskEdit || !!settingsLayer(doc.active));
+    if (onMask && ['brush', 'pencil', 'eraser', 'fill', 'gradient'].includes(tool)) optionsBar.append(h('span.chip.mask-chip', { dataset: { tip: 'You are painting on the layer mask. Click the picture thumbnail in Layers to paint on the picture.' } }, icon('square-dashed', 13), 'Mask: white shows, black hides'), sep());
     const brushOpts = () => [
       h('span.opt-label', 'Size'), num({ value: T.brush.size, min: 1, max: 1500, width: 60, onChange: (v) => { T.brush.size = v; view.draw(); } }),
       slider({ min: 1, max: 400, value: Math.min(400, T.brush.size), onInput: (v) => { T.brush.size = v; view.draw(); }, cls: 'opt-slider' }).el,
       h('span.opt-label', 'Hardness'), slider({ min: 0, max: 100, value: T.brush.hardness * 100, unit: '%', onInput: (v) => (T.brush.hardness = v / 100), cls: 'opt-slider sm' }).el,
       h('span.opt-label', 'Opacity'), slider({ min: 1, max: 100, value: T.brush.opacity * 100, unit: '%', onInput: (v) => (T.brush.opacity = v / 100), cls: 'opt-slider sm' }).el,
     ];
+    const pressureOpt = () => select({ options: [{ value: 'size', label: 'Pen pressure: size' }, { value: 'opacity', label: 'Pen pressure: opacity' }, { value: 'both', label: 'Pen pressure: both' }, { value: 'off', label: 'Pen pressure: off' }], value: T.brush.pressure, onChange: (v) => (T.brush.pressure = v) });
     switch (tool) {
       case 'aiselect': {
         optionsBar.append(
@@ -421,7 +449,36 @@ export default async function create(ctx) {
         break;
       }
       case 'wand': optionsBar.append(h('span.opt-label', 'Tolerance'), slider({ min: 0, max: 100, value: T.wandTolerance, onInput: (v) => (T.wandTolerance = v), cls: 'opt-slider sm' }).el, toggle({ label: 'Contiguous', value: T.wandContiguous, onChange: (v) => (T.wandContiguous = v) }), toggle({ label: 'All layers', value: T.wandAllLayers, onChange: (v) => (T.wandAllLayers = v) }), ...selectionActions()); break;
-      case 'brush': optionsBar.append(...brushOpts()); break;
+      case 'brush': optionsBar.append(...brushOpts(), pressureOpt()); break;
+      case 'pencil':
+        optionsBar.append(h('span.opt-label', 'Size'), num({ value: T.pencilSize, min: 1, max: 500, width: 56, onChange: (v) => { T.pencilSize = v; view.draw(); } }),
+          slider({ min: 1, max: 64, value: Math.min(64, T.pencilSize), onInput: (v) => { T.pencilSize = v; view.draw(); }, cls: 'opt-slider sm' }).el,
+          h('span.opt-label', 'Opacity'), slider({ min: 1, max: 100, value: T.brush.opacity * 100, unit: '%', onInput: (v) => (T.brush.opacity = v / 100), cls: 'opt-slider sm' }).el,
+          pressureOpt(), h('span.opt-hint', 'Hard edges with no smoothing, for pixel art and crisp lines.'));
+        break;
+      case 'historybrush':
+        optionsBar.append(...brushOpts(), pressureOpt(), sep(), h('span.opt-label', 'Paints from'),
+          button({ label: historySourceName(), icon: 'history', iconRight: 'chevron-right', size: 'sm', title: 'Choose the step in History: click the clock next to it', onClick: () => { panel = 'history'; renderPanel(true); } }));
+        break;
+      case 'patch':
+        optionsBar.append(
+          segmented({ options: [{ value: 'source', label: 'Source', title: 'Drag the area onto clean texture: that texture is copied into the area' }, { value: 'destination', label: 'Destination', title: 'Drag the area to where it should be copied' }], value: T.patchMode, onChange: (v) => { T.patchMode = v; renderOptions(); } }),
+          h('span.opt-label', 'Color blend'), slider({ min: 0, max: 100, value: Math.round(T.patchBlend * 100), unit: '%', onInput: (v) => (T.patchBlend = v / 100), cls: 'opt-slider sm' }).el,
+          h('span.opt-hint', !doc?.selection ? 'Draw around the area to fix.' : T.patchMode === 'source' ? 'Drag the area onto clean texture.' : 'Drag the area to where it should go.'),
+          ...selectionActions());
+        break;
+      case 'camove':
+        optionsBar.append(
+          segmented({ options: [{ value: 'move', label: 'Move', icon: 'move', title: 'Move it, and fill in the place it left' }, { value: 'extend', label: 'Extend', icon: 'copy', title: 'Copy it to the new place and keep the original' }], value: T.camoveMode, onChange: (v) => (T.camoveMode = v) }),
+          h('span.opt-label', 'Color blend'), slider({ min: 0, max: 100, value: Math.round(T.camoveBlend * 100), unit: '%', onInput: (v) => (T.camoveBlend = v / 100), cls: 'opt-slider sm' }).el,
+          h('span.opt-hint', doc?.selection ? 'Drag it to its new place.' : 'Draw around it, leaving a little room.'),
+          ...selectionActions());
+        break;
+      case 'redeye':
+        optionsBar.append(h('span.opt-label', 'Pupil size'), slider({ min: 0, max: 100, value: Math.round(T.redEye.pupil * 100), unit: '%', onInput: (v) => (T.redEye.pupil = v / 100), cls: 'opt-slider sm' }).el,
+          h('span.opt-label', 'Darken'), slider({ min: 0, max: 100, value: Math.round(T.redEye.darken * 100), unit: '%', onInput: (v) => (T.redEye.darken = v / 100), cls: 'opt-slider sm' }).el,
+          h('span.opt-hint', 'Click a red pupil, or drag a box around the eye.'));
+        break;
       case 'tone': {
         const dodgeBurn = T.toneMode === 'dodge' || T.toneMode === 'burn';
         optionsBar.append(...[
@@ -440,8 +497,8 @@ export default async function create(ctx) {
           h('span.opt-label', 'Strength'), slider({ min: 5, max: 100, value: Math.round(T.smudgeStrength * 100), unit: '%', onInput: (v) => (T.smudgeStrength = v / 100), cls: 'opt-slider sm' }).el,
           h('span.opt-hint', { blur: 'Paint to soften details, like skin or a busy background.', sharpen: 'Paint to bring out detail, like eyes.', smudge: 'Drag to push color, like a finger through wet paint.' }[T.smudgeMode]));
         break;
-      case 'eraser': optionsBar.append(...brushOpts()); break;
-      case 'clone': optionsBar.append(...brushOpts(), toggle({ label: 'Aligned', value: T.cloneAligned, onChange: (v) => { T.cloneAligned = v; T.cloneOffset = null; } }), toggle({ label: 'All layers', value: T.cloneSampleAll, onChange: (v) => (T.cloneSampleAll = v) }), h('span.opt-hint', 'Alt+click sets the source')); break;
+      case 'eraser': optionsBar.append(...brushOpts(), pressureOpt(), doc?.active?.lockAlpha && !doc.quickMask ? h('span.opt-hint', 'Transparent pixels are locked, so the eraser paints the background color.') : null); break;
+      case 'clone': optionsBar.append(...brushOpts(), pressureOpt(), toggle({ label: 'Aligned', value: T.cloneAligned, onChange: (v) => { T.cloneAligned = v; T.cloneOffset = null; } }), toggle({ label: 'All layers', value: T.cloneSampleAll, onChange: (v) => (T.cloneSampleAll = v) }), h('span.opt-hint', 'Alt+click sets the source')); break;
       case 'heal': optionsBar.append(h('span.opt-label', 'Size'), slider({ min: 2, max: 400, value: T.brush.size, onInput: (v) => { T.brush.size = v; view.draw(); }, cls: 'opt-slider' }).el, h('span.opt-hint', 'Paint over a blemish, wire or object. Enterprise fills it in on this computer.')); break;
       case 'fill': optionsBar.append(h('span.opt-label', 'Tolerance'), slider({ min: 0, max: 100, value: T.wandTolerance, onInput: (v) => (T.wandTolerance = v), cls: 'opt-slider sm' }).el); break;
       case 'gradient': optionsBar.append(toggle({ label: 'Fade to transparent', value: !!T.gradientToTransparent, onChange: (v) => (T.gradientToTransparent = v) })); break;
@@ -891,6 +948,103 @@ export default async function create(ctx) {
       const x = l.canvas.getContext('2d', { willReadFrequently: true }); const img = x.getImageData(0, 0, doc.w, doc.h);
       const commit = doc.beginEdit(l, 'Heal'); const out = await inpaint(img, mask); x.putImageData(out, 0, 0); commit();
     } catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); view.draw(); }
+  }
+  /* ---------- Quick mask, History brush, Patch, Content-aware move, Red eye ---------- */
+  /** Quick mask: show the selection as a red film over what is not selected, and paint it (white selects, black unselects). */
+  function toggleQuickMask(on = !doc?.quickMask) {
+    if (!doc || on === !!doc.quickMask) return;
+    if (tools[tool].pending?.()) tools[tool].cancel?.();
+    if (on) {
+      doc.quickMask = { layer: { id: '__quickmask', name: 'Quick mask', type: 'raster' }, canvas: null, for: undefined, rev: 0 };
+      if (!QM_TOOLS.includes(tool)) setTool('brush');
+      toast('Quick mask: paint with white to select and black to unselect (X swaps the colors). Press Q when you are done.', { ms: 5000 });
+    } else doc.quickMask = null;
+    view.draw(); renderTools(); renderOptions();
+  }
+  // Each step in History gets a number the first time it is asked for (to remember pictures made from it).
+  const stepIds = new WeakMap(); let stepN = 0;
+  const stepId = (c) => { if (!c) return 'none'; if (!stepIds.has(c)) stepIds.set(c, ++stepN); return stepIds.get(c); };
+  let histCache = null;
+  function historySourceName() {
+    const src = doc?._histSrc; return src && doc.history.undoStack.includes(src) ? src.label : 'Opened';
+  }
+  /**
+   * The pixels of layer `id` as they were at the History brush's step (the clock in History; at first the
+   * oldest step kept): {canvas} or {error}. Steps are undone and redone quietly to get there, and the picture
+   * is kept while that step stays in History.
+   */
+  function historySource(id) {
+    const stack = doc.history.undoStack; let src = doc._histSrc || null;
+    if (src && !stack.includes(src)) { src = doc._histSrc = null; toast('That step is no longer in History, so the History brush paints from the oldest step instead.', { kind: 'warn' }); }
+    const n = src ? stack.length - 1 - stack.indexOf(src) : stack.length;
+    const L0 = doc.layerById(id); if (!L0?.canvas || !hasPixels(L0)) return { error: 'The History brush paints on picture layers. Choose one in Layers.' };
+    if (!n) return { canvas: cloneCanvas(L0.canvas) };
+    const key = doc.id + '|' + id + '|' + (src ? 's' + stepId(src) : 'o' + stepId(stack[0]));
+    if (histCache?.key === key) return histCache.out;
+    const keep = { selection: doc.selection, picked: new Set(doc.picked), maskEdit: doc.maskEdit, viewMask: doc.viewMask, w: doc.w, h: doc.h };
+    const cmds = stack.slice(stack.length - n); let undone = 0, out;
+    doc.quiet = (doc.quiet || 0) + 1;
+    try {
+      for (let k = cmds.length - 1; k >= 0; k--) { cmds[k].undo(); undone++; }
+      const L = doc.layerById(id);
+      out = doc.w !== keep.w || doc.h !== keep.h ? { error: 'The picture was a different size at that step, so the History brush cannot paint from it.' }
+        : !L?.canvas || !hasPixels(L) ? { error: 'This layer was not there yet at that step. Choose a later step in History (click its clock).' } : { canvas: cloneCanvas(L.canvas) };
+    } catch (err) { out = { error: 'The History brush could not go back to that step: ' + err.message }; }
+    finally {
+      for (const c of cmds.slice(cmds.length - undone)) c.redo();
+      doc.quiet--; doc.selection = keep.selection; doc.picked = keep.picked; doc.maskEdit = keep.maskEdit; doc.viewMask = keep.viewMask;
+      doc.changed(); view.draw();
+    }
+    histCache = { key, out }; return out;
+  }
+  /** Patch and Content-aware move, after the area was dragged by `off` (whole pixels). */
+  async function areaMove(kind, off) {
+    const l = doc.active, sel = doc.selection; if (!sel) return; const W = doc.w, H = doc.h;
+    const x = l.canvas.getContext('2d', { willReadFrequently: true });
+    const b0 = maskBox(sel, W, H, 2); if (!b0) return;
+    // dsh: how far the area that changes is from the selection; ssh: how far the pixels copied into it are.
+    const paste = (img, dsh, ssh, adapt, srcImg) => {
+      const box = clipBox({ x: b0.x + dsh.x, y: b0.y + dsh.y, w: b0.w, h: b0.h }, W, H); if (!box) return false;
+      const dst = img ? new ImageData(box.w, box.h) : x.getImageData(box.x, box.y, box.w, box.h);
+      if (img) for (let y = 0; y < box.h; y++) dst.data.set(img.data.subarray(((box.y + y) * W + box.x) * 4, ((box.y + y) * W + box.x + box.w) * 4), y * box.w * 4);
+      const sx0 = box.x - dsh.x + ssh.x, sy0 = box.y - dsh.y + ssh.y; let src;
+      if (srcImg) { src = new ImageData(box.w, box.h); for (let y = 0; y < box.h; y++) { const sy = sy0 + y; if (sy < 0 || sy >= H) continue; for (let xx = 0; xx < box.w; xx++) { const sx = sx0 + xx; if (sx < 0 || sx >= W) continue; const o = (sy * W + sx) * 4, q = (y * box.w + xx) * 4; src.data[q] = srcImg.data[o]; src.data[q + 1] = srcImg.data[o + 1]; src.data[q + 2] = srcImg.data[o + 2]; src.data[q + 3] = srcImg.data[o + 3]; } } }
+      else src = x.getImageData(sx0, sy0, box.w, box.h);
+      const mask = cropMask(sel, W, box, dsh.x, dsh.y, H);
+      for (let y = 0; y < box.h; y++) for (let xx = 0; xx < box.w; xx++) { const sx = sx0 + xx, sy = sy0 + y; if (sx < 0 || sy < 0 || sx >= W || sy >= H) mask[y * box.w + xx] = 0; }
+      seamlessPaste(dst, src, mask, { adapt, open: { left: box.x === 0, top: box.y === 0, right: box.x + box.w === W, bottom: box.y + box.h === H } });
+      if (img) for (let y = 0; y < box.h; y++) img.data.set(dst.data.subarray(y * box.w * 4, (y + 1) * box.w * 4), ((box.y + y) * W + box.x) * 4);
+      else x.putImageData(dst, box.x, box.y);
+      return true;
+    };
+    if (kind === 'patch') {
+      const dest = T.patchMode === 'destination'; const commit = doc.beginEdit(l, 'Patch');
+      paste(null, dest ? off : { x: 0, y: 0 }, dest ? { x: 0, y: 0 } : off, T.patchBlend); commit(); view.draw(); return;
+    }
+    const busy = T.camoveMode === 'extend' ? null : toast('Moving…', { ms: 0 });
+    try {
+      const orig = x.getImageData(0, 0, W, H); let img = new ImageData(new Uint8ClampedArray(orig.data), W, H);
+      if (T.camoveMode !== 'extend') { // fill in where it was, from what is around it
+        const hole = new Float32Array(W * H); for (let i = 0; i < hole.length; i++) hole[i] = sel[i] > 0.1 ? 1 : 0;
+        img = await inpaint(img, morph(hole, W, H, 2));
+      }
+      const mark = doc.history.mark(); const commit = doc.beginEdit(l, 'Content-aware move');
+      paste(img, off, { x: 0, y: 0 }, T.camoveBlend, orig);
+      x.putImageData(img, 0, 0); commit();
+      doc.setSelection(shiftMask(sel, W, H, off.x, off.y), 'Content-aware move'); doc.history.combineSince(mark, 'Content-aware move');
+    } catch (err) { toast(err.message, { kind: 'error' }); } finally { busy?.(); view.draw(); }
+  }
+  /** Red eye: a click (p) searches a growing box around it; a dragged box is searched as it is. */
+  function redEyeAt(box, p) {
+    const l = doc.active; const x = l.canvas.getContext('2d', { willReadFrequently: true });
+    const attempt = (b) => { const c = clipBox(b, doc.w, doc.h); if (!c || c.w < 3 || c.h < 3) return null; const img = x.getImageData(c.x, c.y, c.w, c.h); return { c, img, r: fixRedEye(img, { x: 0, y: 0, w: c.w, h: c.h }, T.redEye) }; };
+    let res = null;
+    if (box) res = attempt(box);
+    else for (let rad = 14; rad <= 224; rad *= 2) { const t = attempt({ x: p.x - rad, y: p.y - rad, w: rad * 2, h: rad * 2 }); if (!t) break; res = t; if (t.r.n && !t.r.edge) break; if (!t.r.n && rad >= 56) break; }
+    if (res?.r.notRound) { toast('That red area is not round like a pupil, so it was left alone. Drag a box around just the eye.', { kind: 'warn' }); return; }
+    if (!res?.r.n) { toast('No red eye found there. Click the middle of a red pupil, or drag a box around the eye.', { kind: 'warn' }); return; }
+    if (!box && res.r.edge) { toast('That does not look like a red pupil (the red goes on too far). Drag a box around just the eye instead.', { kind: 'warn' }); return; }
+    const commit = doc.beginEdit(l, 'Red eye'); x.putImageData(res.img, res.c.x, res.c.y); commit(); view.draw();
   }
   async function contentAwareFill() { await withDoc(async () => { if (!doc.selection) { toast('Select the area to remove first (try AI Select).', { kind: 'warn' }); return; } const mc = selectionCanvas(doc); await healWith(mc); doc.setSelection(null, 'Deselect'); renderOptions(); }); }
   async function generativeFill() {
@@ -1547,10 +1701,14 @@ export default async function create(ctx) {
       act('scan-eye', 'Describe & suggest', hasVis ? 'Get alt text and edit ideas.' : 'Needs a vision-capable AI model.', describeImage, false)));
   }
   function historyPanel() {
-    const labels = doc.history.labels();
-    const list = h('div.history-list', h('div.list-row', { onclick: () => { while (doc.history.canUndo) doc.history.undo(); renderPanel(); } }, icon('image', 14), 'Opened'));
-    labels.forEach((lbl, i) => list.append(h('div', { class: 'list-row' + (i === labels.length - 1 ? ' sel' : ''), onclick: () => { let n = labels.length - 1 - i; while (n-- > 0) doc.history.undo(); renderPanel(); } }, icon('history', 14), lbl)));
-    panelBody.append(h('div.pad', list, h('div.row', { style: 'margin-top:8px' }, button({ label: 'Undo', icon: 'undo-2', size: 'sm', onClick: undoAction }), button({ label: 'Redo', icon: 'redo-2', size: 'sm', onClick: redoAction }))));
+    const stack = doc.history.undoStack; const src = doc._histSrc && stack.includes(doc._histSrc) ? doc._histSrc : null;
+    // The clock on the left: where the History brush paints from.
+    const mark = (cmd) => h('button', { class: 'photo-hsrc' + (cmd === src ? ' on' : ''), type: 'button', 'aria-label': 'History brush paints from here', dataset: { tip: 'History brush paints from here' },
+      onclick: (ev) => { ev.stopPropagation(); doc._histSrc = cmd; renderPanel(); if (tool === 'historybrush') renderOptions(); } }, icon('history', 12));
+    const list = h('div.history-list', h('div.list-row', { onclick: () => { while (doc.history.canUndo) doc.history.undo(); renderPanel(); } }, mark(null), icon('image', 14), 'Opened'));
+    stack.forEach((cmd, i) => list.append(h('div', { class: 'list-row' + (i === stack.length - 1 ? ' sel' : ''), onclick: () => { let n = stack.length - 1 - i; while (n-- > 0) doc.history.undo(); renderPanel(); } }, mark(cmd), icon('history', 14), cmd.label)));
+    panelBody.append(h('div.pad', list, h('div.row', { style: 'margin-top:8px' }, button({ label: 'Undo', icon: 'undo-2', size: 'sm', onClick: undoAction }), button({ label: 'Redo', icon: 'redo-2', size: 'sm', onClick: redoAction }))),
+      h('p.muted.small.pad', 'The clock next to a step is where the History brush (Y) paints from.'));
   }
 
   function canvasMenu() {
@@ -1654,7 +1812,7 @@ export default async function create(ctx) {
         { label: 'Merge visible', hint: 'All visible layers become one', onClick: () => withDoc(() => doc.mergeVisible()) },
         { label: 'Stamp visible', shortcut: 'Ctrl+Alt+Shift+E', hint: 'A new layer of everything you see; the layers stay', onClick: () => withDoc(() => doc.stampVisible()) },
         { label: 'Flatten image', onClick: () => withDoc(() => doc.flattenAll()) }] },
-      { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }, '-', { label: 'Make path from selection', icon: 'spline', onClick: pathFromSelection }, { label: 'Polygon lasso', icon: 'pentagon', onClick: () => withDoc(() => { T.lassoMode = 'poly'; setTool('lasso'); }) }, { label: 'Magnetic lasso', icon: 'magnet', onClick: () => withDoc(() => { T.lassoMode = 'magnetic'; setTool('lasso'); }) }] },
+      { label: 'Select', items: [{ label: 'All', shortcut: 'Ctrl+A', onClick: () => withDoc(() => doc.setSelection(new Float32Array(doc.w * doc.h).fill(1), 'Select all')) }, { label: 'Deselect', shortcut: 'Ctrl+D', onClick: () => withDoc(() => doc.setSelection(null, 'Deselect')) }, { label: 'Inverse', shortcut: 'Ctrl+Shift+I', onClick: invertSelection }, '-', { label: 'Subject', icon: 'scan-face', onClick: selectSubject }, { label: 'Sky', icon: 'cloud', onClick: () => withDoc(() => doc.setSelection(selectSky(compositeData()), 'Select sky')) }, { label: 'Foreground color range', onClick: () => withDoc(() => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(T.fg.slice(i, i + 2), 16)); doc.setSelection(colorRange(compositeData(), [r, g, b], 25), 'Color range'); }) }, '-', { label: 'AI Select engine', icon: 'brain', submenu: () => engineMenu(() => renderOptions()), subWidth: 330 }, '-', { label: 'Make path from selection', icon: 'spline', onClick: pathFromSelection }, { label: 'Quick mask on or off', icon: 'venetian-mask', shortcut: 'Q', onClick: () => withDoc(() => toggleQuickMask()) }, { label: 'Polygon lasso', icon: 'pentagon', onClick: () => withDoc(() => { T.lassoMode = 'poly'; setTool('lasso'); }) }, { label: 'Magnetic lasso', icon: 'magnet', onClick: () => withDoc(() => { T.lassoMode = 'magnetic'; setTool('lasso'); }) }] },
       { label: 'Filter', items: FILTERS.map((f) => ({ label: f.name, onClick: () => { panel = 'filters'; renderPanel(); setTimeout(() => panelBody.querySelector(`[data-id="${f.id}"]`)?.click(), 0); } })) },
       { label: 'View', items: () => viewItems() },
     ],

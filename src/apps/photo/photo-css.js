@@ -14,6 +14,14 @@ export const CSS = `
 .opt-prompt { width: 200px; flex: none; } .opt-prompt .input { height: 28px; }
 .vtools-sep { height: 1px; background: var(--line); margin: 4px 6px; flex: none; }
 .vtools .ai-tool { color: var(--accent); position: relative; }
+.vtools .tool-group { position: relative; }
+.vtools .tool-group::after { content: ''; position: absolute; right: 3px; bottom: 3px; width: 0; height: 0; border-left: 4px solid transparent; border-bottom: 4px solid currentColor; opacity: .55; }
+.vtools .photo-qm-btn { margin-top: 2px; flex: none; }
+.vtools .photo-qm-btn.active { color: #ff4d5e; }
+.qm-chip { display: inline-flex; align-items: center; gap: 5px; background: rgba(255, 60, 80, .16); border-color: rgba(255, 60, 80, .5); }
+.photo-hsrc { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border: 0; border-radius: 5px; background: transparent; color: var(--text-3); opacity: .35; cursor: pointer; padding: 0; margin-right: 2px; }
+.photo-hsrc:hover { opacity: .8; background: var(--bg-3); }
+.photo-hsrc.on { opacity: 1; color: var(--accent); }
 .vtools .ai-tool::after { content: ''; position: absolute; right: 4px; bottom: 4px; width: 0; height: 0; border-left: 4px solid transparent; border-bottom: 4px solid currentColor; opacity: .7; }
 .photo-colors { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 0; }
 .photo-colors .color-input { width: 26px; height: 26px; }

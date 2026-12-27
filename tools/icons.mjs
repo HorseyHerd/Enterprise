@@ -34,6 +34,7 @@ calendar-days calendar-range calendar-check calendar-plus calendar-clock calenda
 briefcase graduation-cap party-popper megaphone alarm-clock hourglass paperclip chevrons-up-down chevrons-left chevrons-right layout-list shopping-cart dumbbell heart-pulse square-kanban
 arrow-down-wide-narrow flag-triangle-right cake ticket utensils hammer code-xml newspaper sprout piggy-bank store calendar-sync
 user-round armchair arrow-down-right person-arms-spread person-walking person-running person-sitting person-ellipse baby building
+venetian-mask
 `.split(/\s+/).filter(Boolean);
 const iconDir = path.join(root, 'node_modules', 'lucide/dist/esm/icons');
 const data = {}; const missing = [];

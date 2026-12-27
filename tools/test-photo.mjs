@@ -10,7 +10,10 @@
 //  3c. guides, guide layouts, snapping (points, boxes, grid) and guides following crops,
 //  3d. perspective maths (corner mapping, perspective crop), turning by any angle, the magnetic lasso's edge
 //     following, and paths (curves, selection masks, outlines from selections, undo, saving),
-//  4. the app: Layers panel rows, folders, drag and drop, the style dialog, new tools, filters and menus.
+//  3e. retouching maths: red eye (finds the pupil, keeps the catch light, leaves skin and lips alone) and
+//     seamless pasting (the seam disappears, the texture stays),
+//  4. the app: the retouching and painting tools (tool groups, Patch, Content-aware move, Red eye, Quick mask,
+//     History brush, Pencil, pen pressure, locked transparency, the Clone stamp).
 // Run: npm run test:photo
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -27,7 +30,7 @@ const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 const errors = [];
 page.on('pageerror', (e) => errors.push('[pageerror] ' + (e.stack || e.message)));
-page.on('console', (m) => { if (m.type() === 'error' && !/favicon|net::ERR_|Failed to load resource|11434|1234/.test(m.text())) errors.push('[console] ' + m.text()); });
+page.on('console', (m) => { if (m.type() === 'error' && !/favicon|net::ERR_|Failed to load resource|11434|1234|XNNPACK/.test(m.text())) errors.push('[console] ' + m.text()); });
 await page.goto(srv.url + '#home'); await page.waitForSelector('.dock', { timeout: 30000 });
 const E = (fn, a) => page.evaluate(fn, a);
 
@@ -426,6 +429,145 @@ ok(geo.split[0] === 3 && geo.split[1] === 1 && geo.split[2] < 0.5 && geo.corner 
 ok(geo.fromSel[0] === 2 && geo.fromSel[1] > 0.97, `a selection outline becomes a path that selects the same pixels (${(geo.fromSel[1] * 100).toFixed(1)}% overlap, ${geo.fromSel[2]} points)`, geo.fromSel);
 ok(geo.clean.join() === '2,1,5,true' && geo.undo.join() === '1,Outline,0,,1,Outline' && geo.snap === 1, 'messy saved paths are cleaned; making a path is one undo step', [geo.clean, geo.undo, geo.snap]);
 ok(geo.saved.join() === '1,p1,60' && geo.mapped === '5,5', 'paths are saved with the picture, load back, and move with crops', [geo.saved, geo.mapped]);
+
+/* ---------- 3e. Retouching maths ---------- */
+const rt = await E(async () => {
+  const { fixRedEye, seamlessPaste, shiftMask, clipBox } = await import('/src/apps/photo/retouch.js');
+  const out = {};
+  const img = (w, h, f) => { const d = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const [r, g, b] = f(x, y); const o = (y * w + x) * 4; d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255; } return new ImageData(d, w, h); };
+  const W = 80, H = 60;
+  const eye = img(W, H, (x, y) => { const r = Math.hypot(x - 40, y - 30); if (Math.hypot(x - 43, y - 27) < 2.2) return [250, 250, 245]; if (r < 10) return [190 - r * 4, 40, 45]; if (r < 16) return [100, 70, 50]; if (r < 22) return [240, 240, 235]; return [220, 170, 140]; });
+  const before = new Uint8ClampedArray(eye.data); const res = fixRedEye(eye, { x: 20, y: 10, w: 40, h: 40 });
+  let red = 0, skin = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const o = (y * W + x) * 4; const r = Math.hypot(x - 40, y - 30); if (r < 8 && Math.hypot(x - 43, y - 27) > 3.5) red = Math.max(red, eye.data[o] - Math.max(eye.data[o + 1], eye.data[o + 2])); if (r > 11.5 && (eye.data[o] !== before[o] || eye.data[o + 1] !== before[o + 1])) skin++; }
+  const cl = (43 * 1 + 27 * W) * 4; out.eye = { n: res.n, red, skin, catch: eye.data[cl] === before[cl] };
+  out.skinOnly = fixRedEye(img(40, 40, () => [225, 160, 130]), { x: 0, y: 0, w: 40, h: 40 }).n;
+  out.lips = fixRedEye(img(60, 40, (x, y) => (((x - 30) / 22) ** 2 + ((y - 20) / 6) ** 2 < 1 ? [200, 95, 100] : [225, 165, 135])), { x: 0, y: 0, w: 60, h: 40 });
+  // Seamless paste: a reddish texture into a brown ramp.
+  const S = 120; const noise = (x, y) => ((Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1 + 1) % 1;
+  const dst = img(S, S, (x, y) => { const v = 60 + x * 1.2, t = noise(x, y) * 30; return [v + t, v * 0.8 + t, v * 0.6 + t]; });
+  const src = img(S, S, (x, y) => { const t = noise(x + 7, y + 3) * 30; return [180 + t, 60 + t, 40 + t]; });
+  const mask = new Float32Array(S * S); for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) mask[y * S + x] = Math.hypot(x - 60, y - 60) < 30 ? 1 : 0;
+  const seam = (im) => { let t = 0, k = 0; for (let y = 0; y < S; y++) for (let x = 1; x < S; x++) if (mask[y * S + x] !== mask[y * S + x - 1]) { for (let c = 0; c < 3; c++) t += Math.abs(im.data[(y * S + x) * 4 + c] - im.data[(y * S + x - 1) * 4 + c]); k += 3; } return t / k; };
+  const naive = new ImageData(new Uint8ClampedArray(dst.data), S, S); for (let i = 0; i < S * S; i++) if (mask[i]) for (let c = 0; c < 3; c++) naive.data[i * 4 + c] = src.data[i * 4 + c];
+  const outI = new ImageData(new Uint8ClampedArray(dst.data), S, S); seamlessPaste(outI, src, mask);
+  const hp = (im, x, y, c) => im.data[(y * S + x) * 4 + c] - (im.data[(y * S + x - 1) * 4 + c] + im.data[(y * S + x + 1) * 4 + c]) / 2;
+  let e = 0, k = 0; for (let y = 40; y < 80; y++) for (let x = 40; x < 80; x++) for (let c = 0; c < 3; c++) { e += Math.abs(hp(outI, x, y, c) - hp(src, x, y, c)); k++; }
+  const keep = new ImageData(new Uint8ClampedArray(dst.data), S, S); seamlessPaste(keep, src, mask, { adapt: 0.3 });
+  out.paste = { naive: seam(naive), blended: seam(outI), texture: e / k, keepMid: Math.abs(keep.data[(60 * S + 60) * 4] - src.data[(60 * S + 60) * 4]), keepSeam: seam(keep) };
+  out.helpers = [JSON.stringify(clipBox({ x: -5, y: 3, w: 20, h: 100 }, 10, 50)), shiftMask(new Float32Array([1, 0, 0, 0]), 2, 2, 1, 1).join()];
+  return out;
+});
+ok(rt.eye.n > 250 && rt.eye.red <= 2 && rt.eye.skin === 0 && rt.eye.catch, 'red eye: the pupil turns dark and neutral; the catch light, iris and skin stay', rt.eye);
+ok(rt.skinOnly === 0 && rt.lips.n === 0 && rt.lips.notRound, 'red eye leaves skin and lips alone', [rt.skinOnly, rt.lips]);
+ok(rt.paste.naive > 30 && rt.paste.blended < 12 && rt.paste.texture < 1, `seamless paste: the seam drops from ${rt.paste.naive.toFixed(1)} to ${rt.paste.blended.toFixed(1)} and the texture is kept`, rt.paste);
+ok(rt.paste.keepMid < 8 && rt.paste.keepSeam < 12, 'with less color blending, a moved thing keeps its own colors in the middle and still blends at the edge', rt.paste);
+ok(rt.helpers[0] === '{"x":0,"y":3,"w":10,"h":47}' && rt.helpers[1] === '0,0,0,1', 'boxes are clipped to the picture and masks move', rt.helpers);
+
+/* ---------- 4. The app: retouching and painting tools ---------- */
+await page.evaluate(() => (location.hash = 'photo'));
+await page.waitForSelector('.app-view[data-app="photo"].active > :not(.loading-block)', { timeout: 30000 }); await page.waitForTimeout(400);
+await E(async () => {
+  const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo');
+  const c = document.createElement('canvas'); c.width = 1200; c.height = 800; const x = c.getContext('2d');
+  const im = x.createImageData(1200, 800); const d = im.data; const noise = (a, b) => ((Math.sin(a * 12.9898 + b * 78.233) * 43758.5453) % 1 + 1) % 1;
+  for (let y = 0; y < 800; y++) for (let xx = 0; xx < 1200; xx++) { const o = (y * 1200 + xx) * 4; const n = noise(xx, y) * 22; if (y > 470) { d[o] = 60 + n; d[o + 1] = 130 + n * 1.5; d[o + 2] = 50 + n; } else { d[o] = 214 + n; d[o + 1] = 168 + n; d[o + 2] = 140 + n; } d[o + 3] = 255; }
+  x.putImageData(im, 0, 0);
+  x.fillStyle = '#4a2c22'; x.beginPath(); x.arc(200, 200, 12, 0, 7); x.fill();
+  x.fillStyle = '#f3f1ec'; x.beginPath(); x.ellipse(900, 200, 44, 24, 0, 0, 7); x.fill(); x.fillStyle = '#6b4a32'; x.beginPath(); x.arc(900, 200, 17, 0, 7); x.fill();
+  x.fillStyle = '#c8202c'; x.beginPath(); x.arc(900, 200, 10, 0, 7); x.fill(); x.fillStyle = '#fbfbf8'; x.beginPath(); x.arc(904, 196, 2.5, 0, 7); x.fill();
+  x.fillStyle = '#2f5fd0'; x.beginPath(); x.arc(300, 620, 40, 0, 7); x.fill();
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  await inst.receive({ kind: 'image', blob, name: 'Retouch test' }); await new Promise((r) => setTimeout(r, 300)); inst.view.fit();
+});
+await page.waitForTimeout(300);
+const toScreen = (x, y) => E(async ([x, y]) => { const { shell } = await import('/src/core/shell.js'); const v = shell.instance('photo').view; const r = v.canvas.getBoundingClientRect(); return { x: r.left + v.panX + x * v.zoom, y: r.top + v.panY + y * v.zoom }; }, [x, y]);
+const px = (x, y) => E(async ([x, y]) => { const { shell } = await import('/src/core/shell.js'); return Array.from(shell.instance('photo').doc.active.canvas.getContext('2d').getImageData(x, y, 1, 1).data); }, [x, y]);
+const docInfo = () => E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; return { steps: d.history.undoStack.length, last: d.history.undoStack.at(-1)?.label, layers: d.layers.length, qm: !!d.quickMask, sel: !!d.selection }; });
+const selAt = (x, y) => E(async ([x, y]) => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; return d.selection ? +d.selection[y * d.w + x].toFixed(2) : null; }, [x, y]);
+const drag = async (pts, steps = 4) => { let q = await toScreen(...pts[0]); await page.mouse.move(q.x, q.y); await page.mouse.down(); for (const p of pts.slice(1)) { q = await toScreen(...p); await page.mouse.move(q.x, q.y, { steps }); } await page.mouse.up(); await page.waitForTimeout(120); };
+const circle = (cx, cy, r, n = 24) => Array.from({ length: n + 1 }, (_, i) => [cx + r * Math.cos((i / n) * Math.PI * 2), cy + r * Math.sin((i / n) * Math.PI * 2)]);
+const toolName = () => page.locator('.photo-tool-name').innerText();
+const fromGroup = async (tip, name) => { await page.locator(`.vtools .tool-group[data-tip^="${tip}"]`).first().click({ button: 'right' }); await page.waitForTimeout(150); await page.locator('.menu .menu-item', { hasText: name }).first().click(); await page.waitForTimeout(150); };
+const setFg = (c) => E((c) => { const el = document.querySelector('.photo-colors input[type=color]'); el.value = c; el.dispatchEvent(new Event('input', { bubbles: true })); }, c);
+const lum = (p) => 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+const waitStep = async (label) => { for (let i = 0; i < 300; i++) { if ((await docInfo()).last === label) return true; await page.waitForTimeout(100); } return false; };
+await page.mouse.click(1300, 860);
+const pupil0 = await px(897, 203);
+
+await page.locator('.vtools .tool-group[data-tip^="Heal"]').first().click({ button: 'right' }); await page.waitForTimeout(150);
+const healMenu = await page.locator('.menu .menu-item').allInnerTexts();
+await page.locator('.menu .menu-item', { hasText: 'Patch' }).first().click(); await page.waitForTimeout(150);
+ok(healMenu.length === 4 && /Patch/.test(healMenu[1]) && /Red eye/.test(healMenu[3]) && (await toolName()) === 'Patch' && (await page.locator('.vtools .tool-group.active[data-tip^="Patch"]').count()) === 1,
+  'tools share buttons: right-click Heal for Patch, Content-aware move and Red eye; the button then shows the tool picked', healMenu);
+
+await drag(circle(200, 200, 22)); const patchSel = (await docInfo()).sel;
+await drag([[200, 200], [260, 205], [330, 200]]);
+const patched = await px(200, 200), skinNear = await px(200, 226);
+ok(patchSel && lum(patched) > 160 && Math.abs(lum(patched) - lum(skinNear)) < 25 && (await docInfo()).last === 'Patch', `Patch: draw around a blemish and drag it onto clean skin; it is gone (brightness ${Math.round(lum(patched))}, skin ${Math.round(lum(skinNear))})`, [patched, skinNear]);
+await page.keyboard.press('Control+d'); await page.waitForTimeout(100);
+
+await fromGroup('Patch', 'Content-aware move');
+await drag(circle(300, 620, 56)); const camSteps = (await docInfo()).steps;
+await drag([[300, 620], [400, 622], [480, 620]]); const camDone = await waitStep('Content-aware move'); await page.waitForTimeout(150);
+const oldSpot = await px(300, 620), newSpot = await px(480, 620);
+const camInfo = await docInfo(); const selMoved = [await selAt(480, 620), await selAt(300, 620)];
+ok(camDone && oldSpot[1] > oldSpot[2] + 30 && newSpot[2] > newSpot[1] + 30 && camInfo.steps - camSteps === 1 && selMoved.join() === '1,0', 'Content-aware move: the ball moves, grass fills where it was, the selection follows, one undo step', [oldSpot, newSpot, camInfo, selMoved]);
+await page.keyboard.press('Control+z'); await page.waitForTimeout(200);
+const undone = [await px(300, 620), await px(480, 620)];
+ok(undone[0][2] > 150 && undone[1][1] > undone[1][2], 'one undo puts the ball back', undone);
+await page.keyboard.press('Control+y'); await page.keyboard.press('Control+d'); await page.waitForTimeout(150);
+
+await fromGroup('Content-aware move', 'Red eye');
+let q = await toScreen(900, 200); await page.mouse.click(q.x, q.y); await page.waitForTimeout(150);
+const fixedEye = await px(897, 203), catchL = await px(904, 196);
+ok(pupil0[0] > 150 && fixedEye[0] < 60 && Math.abs(fixedEye[0] - fixedEye[1]) < 15 && catchL[0] > 240 && (await docInfo()).last === 'Red eye', 'Red eye: one click turns the red pupil dark and keeps the catch light', [pupil0, fixedEye, catchL]);
+const stepsNow = (await docInfo()).steps; q = await toScreen(600, 300); await page.mouse.click(q.x, q.y); await page.waitForTimeout(150);
+ok((await docInfo()).steps === stepsNow && /No red eye/.test(await page.locator('.toast').last().innerText()), 'Red eye on plain skin changes nothing and says why');
+
+await page.keyboard.press('m'); await drag([[600, 400], [800, 560]]);
+await page.keyboard.press('q'); await page.waitForTimeout(100); const qmOn = await docInfo(); const qmTool = await toolName();
+await drag([[560, 330], [840, 330]], 8); const added = await selAt(700, 330);
+await page.keyboard.press('x'); await drag([[650, 480], [750, 480]], 8); const removed = await selAt(700, 480), kept = await selAt(620, 420);
+const film = await E(async () => { const { shell } = await import('/src/core/shell.js'); const v = shell.instance('photo').view; const dpr = v.dpr || 1; const s = v.toScreen(100, 100); return Array.from(v.octx.getImageData(Math.round(s.x * dpr), Math.round(s.y * dpr), 1, 1).data); });
+await page.keyboard.press('q'); await page.waitForTimeout(100); const qmOff = await docInfo();
+const after = [await selAt(700, 330), await selAt(700, 480)];
+await page.keyboard.press('Control+z'); await page.waitForTimeout(100); const undoQm = await selAt(700, 480);
+ok(qmOn.qm && qmTool === 'Brush' && added === 1 && removed === 0 && kept === 1 && film[0] > 200 && film[1] < 80 && film[3] > 60, 'Quick mask: Q shows a red film; painting white selects, black unselects', { qmOn, qmTool, added, removed, kept, film });
+ok(!qmOff.qm && after.join() === '1,0' && undoQm === 1, 'Q again keeps what was painted as the selection; each stroke is one undo step', { qmOff, after, undoQm });
+await page.keyboard.press('x'); await page.keyboard.press('Control+d'); await page.waitForTimeout(100);
+
+await page.keyboard.press('b'); await setFg('#ff00ff'); await drag([[560, 120], [760, 120]], 6); await setFg('#00ffff'); await drag([[560, 120], [760, 120]], 6);
+await page.keyboard.press('y'); await page.waitForTimeout(100); const hbTool = await toolName();
+await drag([[600, 120], [620, 120]], 3); const fromOpened = await px(610, 120);
+await page.locator('.photo-tabs button', { hasText: 'History' }).first().click(); await page.waitForTimeout(200);
+const rows = page.locator('.history-list .list-row'); const nRows = await rows.count();
+await rows.nth(nRows - 3).locator('.photo-hsrc').click(); await page.waitForTimeout(150);
+const srcBtn = await page.locator('.photo-options button', { hasText: 'Brush' }).count();
+const hb0 = await docInfo(); await drag([[700, 120], [720, 120]], 3); const fromStep = await px(710, 120); const hb1 = await docInfo();
+ok(hbTool === 'History brush' && fromOpened[0] > 200 && fromOpened[1] > 150 && fromOpened[1] < 190, 'History brush: paints back the picture as it was when opened', fromOpened);
+ok(srcBtn === 1 && fromStep.slice(0, 3).join() === '255,0,255' && hb1.steps === hb0.steps + 1 && hb1.layers === hb0.layers, 'History brush: the clock in History picks the step to paint from (the magenta stroke under the cyan one)', [fromStep, hb0, hb1]);
+await page.locator('.photo-tabs button', { hasText: 'Layers' }).first().click(); await page.waitForTimeout(150);
+
+await E(async () => { const { shell } = await import('/src/core/shell.js'); shell.instance('photo').doc.addLayer({ name: 'Pencil test' }); });
+await fromGroup('Brush', 'Pencil'); await setFg('#202020'); await drag([[100.3, 50.2], [180.7, 50.2]], 10);
+const pencil = await E(async () => { const { shell } = await import('/src/core/shell.js'); const a = shell.instance('photo').doc.active.canvas.getContext('2d').getImageData(90, 40, 100, 20).data; let partial = 0, solid = 0; const rows2 = new Set(); for (let y = 0; y < 20; y++) for (let x = 0; x < 100; x++) { const v = a[(y * 100 + x) * 4 + 3]; if (v > 0 && v < 255) partial++; if (v === 255) { solid++; rows2.add(y + 40); } } return { partial, solid, rows: [...rows2] }; });
+ok(pencil.partial === 0 && pencil.rows.join() === '50' && pencil.solid >= 75, 'Pencil: a 1-pixel line with hard edges (no soft pixels)', pencil);
+
+await page.keyboard.press('b');
+const pen = async (y, pressure) => { const a = await toScreen(300, y), b = await toScreen(500, y); await E(([x0, x1, sy, pressure]) => { const v = document.querySelector('.app-view[data-app="photo"] canvas.photo-canvas'); const ev = (type, x) => v.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'pen', pressure, clientX: x, clientY: sy, buttons: type === 'pointerup' ? 0 : 1, button: 0, bubbles: true })); ev('pointerdown', x0); for (let x = x0; x <= x1; x += 6) ev('pointermove', x); ev('pointerup', x1); }, [a.x, b.x, a.y, pressure]); await page.waitForTimeout(80); };
+await pen(200, 0.25); await pen(300, 1);
+const widths = await E(async () => { const { shell } = await import('/src/core/shell.js'); const c = shell.instance('photo').doc.active.canvas.getContext('2d'); const col = (y0) => { const a = c.getImageData(400, y0 - 40, 1, 80).data; let n = 0; for (let i = 3; i < a.length; i += 4) if (a[i] > 128) n++; return n; }; return [col(200), col(300)]; });
+ok(widths[0] >= 6 && widths[0] <= 14 && widths[1] >= 30, `pen pressure: a light stroke is thin (${widths[0]}px), a firm one full size (${widths[1]}px)`, widths);
+
+await E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; const l = d.addLayer({ name: 'Locked' }); const x = l.canvas.getContext('2d'); x.fillStyle = '#ffffff'; x.beginPath(); x.arc(1000, 600, 50, 0, 7); x.fill(); l.lockAlpha = true; d.changed(); });
+await setFg('#ff0000'); await drag([[900, 600], [1100, 600]], 8); const lockIn = await px(1000, 600), lockOut = await px(920, 600);
+await page.keyboard.press('e'); await drag([[960, 640], [1040, 640]], 6); const erIn = await px(1000, 640), erOut = await px(1080, 640);
+ok(lockIn.join() === '255,0,0,255' && lockOut[3] === 0 && erIn[3] === 255 && erIn[0] === 0 && erOut[3] === 0, 'locked transparency: paint changes only pixels that are there; the eraser paints the background color', [lockIn, lockOut, erIn, erOut]);
+
+await E(async () => { const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc; d.activeId = d.layers[0].id; d.changed(); });
+await page.keyboard.press('s'); q = await toScreen(900, 200); await page.keyboard.down('Alt'); await page.mouse.click(q.x, q.y); await page.keyboard.up('Alt'); await page.waitForTimeout(100);
+await drag([[700, 700], [740, 700]], 4); const cloned = await px(725, 700);
+ok(cloned[0] > 200 && cloned[1] > 200 && cloned[2] > 200 && (await docInfo()).last === 'Clone stamp', 'Clone stamp copies from the Alt+clicked spot (the white of the eye onto the grass)', cloned);
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));
 await browser.close(); await srv.close?.();

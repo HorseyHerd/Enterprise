@@ -443,6 +443,8 @@ export class PhotoDoc {
 
   changed(selectionOnly = false) {
     this.version++;
+    // quiet: steps are being undone and redone to look at an earlier state (the History brush); no drawing meanwhile.
+    if (this.quiet) { if (!selectionOnly) { this.pixelVersion++; this.preview = null; } return; }
     if (!selectionOnly) { this.pixelVersion++; this.preview = null; touch(this.active); this.render(); }
     this.onChange?.(selectionOnly);
   }

@@ -9,6 +9,7 @@ import { maskOutline, outlinePath, drawAnts } from '../../vision/outline.js';
 import { magicWand } from '../../vision/segment.js';
 import { SelectionBrush } from '../../vision/selbrush.js';
 import { renderTextLayer, textBounds, cloneCanvas, isGroup as isGroupLayer } from './doc.js';
+import { maskBox } from './retouch.js';
 
 /* ============================ Viewport ============================ */
 // Two stacked canvases: the picture below, and an overlay with the selection's marching ants, the
@@ -73,7 +74,8 @@ export class Viewport {
     this.underlay?.(ctx, this);
     if (this.tintOn && doc.selection) this.drawTint(ctx);
     if (this.hover) this.drawHover(ctx, this.hover, time);
-    if (doc.selection && !this.painting) this.drawSelection(ctx, time);
+    if (doc.quickMask) this.drawQuickMask(ctx);
+    else if (doc.selection && !this.painting) this.drawSelection(ctx, time);
     this.overlay?.(ctx, this);
   }
   /** Screen-space copy of a doc-space path (dashes and line widths stay the same at every zoom). */
@@ -92,6 +94,17 @@ export class Viewport {
       this.sel = { for: doc.selection, path: outlinePath(maskOutline(m, mw, mh), doc.w / mw, doc.h / mh) };
     }
     drawAnts(ctx, this.toScreenPath(this.sel.path, this.sel), time);
+  }
+  /** Quick mask: a red film over what is not selected (drawn small and stretched: it only has to look right). */
+  drawQuickMask(ctx) {
+    const { doc } = this; const q = quickMaskCanvas(doc); if (!q) return;
+    const s = Math.min(1, 1600 / Math.max(doc.w, doc.h)); const tw = Math.max(1, Math.round(doc.w * s)), th = Math.max(1, Math.round(doc.h * s));
+    let t = q.tint; if (!t || t.width !== tw || t.height !== th) { t = q.tint = makeCanvas(tw, th); q.tintRev = -1; }
+    if (q.tintRev !== q.rev) {
+      const x = t.getContext('2d'); x.globalCompositeOperation = 'copy'; x.fillStyle = 'rgba(255,36,56,0.5)'; x.fillRect(0, 0, tw, th);
+      x.globalCompositeOperation = 'destination-out'; x.drawImage(q.canvas, 0, 0, tw, th); x.globalCompositeOperation = 'source-over'; q.tintRev = q.rev;
+    }
+    ctx.save(); ctx.imageSmoothingEnabled = true; ctx.drawImage(t, this.panX, this.panY, doc.w * this.zoom, doc.h * this.zoom); ctx.restore();
   }
   /** Show everything selected in light blue (while the Selection brush is out), so soft edges show too. */
   showTint(on) { this.tintOn = on; if (!on) this.tint = null; this.drawOverlay(); }
@@ -161,47 +174,123 @@ function makeDab(size, hardness, color) {
   x.fillStyle = g; x.fillRect(0, 0, s, s); return c;
 }
 
+/** A pencil dab: hard edges and no smoothing, so lines down to 1 pixel stay crisp. */
+function makePencilDab(size, color) {
+  const s = Math.max(1, Math.round(size)); const c = makeCanvas(s, s); const x = c.getContext('2d'); x.fillStyle = color;
+  if (s <= 2) { x.fillRect(0, 0, s, s); return c; }
+  const r = s / 2;
+  for (let y = 0; y < s; y++) { const dy = y + 0.5 - r; const half = Math.sqrt(Math.max(0, r * r - dy * dy)); const x0 = Math.round(r - half), x1 = Math.round(r + half); if (x1 > x0) x.fillRect(x0, y, x1 - x0, 1); }
+  return c;
+}
+/** A point with the pen's pressure (pr, 0-1) when a drawing pen is used and pen pressure is on; mice and fingers paint at full strength. */
+export function withPressure(T, e, p) {
+  return e && e.pointerType === 'pen' && T.brush.pressure && T.brush.pressure !== 'off' ? { x: p.x, y: p.y, pr: clamp(e.pressure || 0, 0.02, 1) } : p;
+}
+/** Every point of a pointer move, including the ones the browser merged into it (smoother lines, and the pen's pressure along them). */
+function strokePoints(T, e, p) {
+  const evs = e?.getCoalescedEvents?.();
+  if (!evs || evs.length < 2) return [withPressure(T, e, p)];
+  return evs.map((ce) => withPressure(T, ce, T.view.toDoc(ce)));
+}
+/** Add a pointer move to a stroke: each merged point, then one redraw. */
+function strokeTo(T, st, e, p) { const pts = strokePoints(T, e, p); pts.forEach((q, i) => st.add(q, i === pts.length - 1)); }
+
 /* ============================ Brush engine ============================ */
+// mode: paint | erase | clone (copies from `source`, `offset` away: the Clone stamp and the History brush).
+// pencil: hard-edged dabs. pressure: what a drawing pen's pressure changes (size, opacity, both or off).
 class Stroke {
-  constructor(T, { mode = 'paint', color, size, hardness, opacity, flow }) {
-    const tg = T.paintTarget(); this.T = T; this.doc = T.doc; this.layer = tg.layer; this.target = tg.canvas; this.isMask = tg.mask;
-    // On a mask, light colors paint "show" and dark colors paint "hide".
+  constructor(T, { mode = 'paint', color, size, hardness, opacity, flow, pencil = false, source = null, offset = null, label = '', pressure = 'off' }) {
+    const tg = T.paintTarget(); this.T = T; this.doc = T.doc; this.layer = tg.layer; this.target = tg.canvas; this.isMask = tg.mask; this.qm = !!tg.qm;
+    // On a mask (and in Quick mask), light colors paint "show" and dark colors paint "hide".
     if (this.isMask && mode === 'paint') { const [r, g, b] = hexToRgb(color); if (0.2126 * r + 0.7152 * g + 0.0722 * b < 128) mode = 'erase'; color = '#ffffff'; }
-    this.mode = mode;
-    this.size = size; this.flow = flow; this.opacity = opacity;
+    const erasing = mode === 'erase';
+    // Locked transparency: paint changes only pixels that are there, and the eraser paints with the background color.
+    this.lock = !this.isMask && !!this.layer.lockAlpha;
+    if (this.lock && mode === 'erase') { mode = 'paint'; color = T.bg; }
+    // The dab's color matters only when painting; for erasing and copying it is just a shape.
+    this.mode = mode; this.pencil = pencil; this.color = mode === 'paint' ? color : '#000000';
+    this.size = size; this.flow = flow; this.opacity = opacity; this.hardness = hardness; this.pressure = pressure || 'off';
     this.base = cloneCanvas(this.target);
     this.stroke = makeCanvas(this.doc.w, this.doc.h); this.sx = this.stroke.getContext('2d');
-    this.dab = makeDab(size, hardness, mode === 'erase' ? '#000000' : color);
-    this.commit = this.doc.beginEdit(this.layer, this.isMask ? (mode === 'erase' ? 'Hide with mask' : 'Show with mask') : mode === 'erase' ? 'Erase' : mode === 'clone' ? 'Clone stamp' : 'Brush', { mask: this.isMask });
-    this.last = null; this.residue = 0;
-    if (mode === 'clone') { this.source = cloneCanvas(T.cloneSampleAll ? this.doc.composite : this.layer.canvas); this.tmp = makeCanvas(this.dab.width, this.dab.height); }
+    this.dab = pencil ? makePencilDab(size, this.color) : makeDab(size, hardness, this.color); this.dabs = new Map();
+    const name = label || (this.qm ? (mode === 'erase' ? 'Quick mask: unselect' : 'Quick mask: select') : this.isMask ? (mode === 'erase' ? 'Hide with mask' : 'Show with mask')
+      : erasing ? 'Erase' : mode === 'clone' ? 'Clone stamp' : pencil ? 'Pencil' : 'Brush');
+    this.commit = this.qm ? () => T.commitQuickMask(name) : this.doc.beginEdit(this.layer, name, { mask: this.isMask });
+    this.last = null; this.lastPr = 1; this.residue = 0;
+    if (mode === 'clone') {
+      this.source = source || cloneCanvas(T.cloneSampleAll ? this.doc.composite : this.layer.canvas);
+      const o = offset || T.cloneOffset || { x: 0, y: 0 }; this.offset = { x: Math.round(o.x), y: Math.round(o.y) };
+      this.tmp = makeCanvas(this.dab.width + 2, this.dab.height + 2);
+    }
   }
-  dabAt(x, y) {
-    const s = this.dab.width; const ox = x - s / 2, oy = y - s / 2;
+  /** The dab at a size factor k (from the pen's pressure). */
+  dabFor(k) {
+    if (k >= 0.999) return this.dab;
+    const s = Math.max(1, Math.round(this.size * k)); let d = this.dabs.get(s);
+    if (!d) { d = this.pencil ? makePencilDab(s, this.color) : makeDab(s, this.hardness, this.color); if (this.dabs.size > 64) this.dabs.clear(); this.dabs.set(s, d); }
+    return d;
+  }
+  dabAt(x, y, pr = 1) {
+    const bySize = this.pressure === 'size' || this.pressure === 'both', byAlpha = this.pressure === 'opacity' || this.pressure === 'both';
+    const dab = bySize ? this.dabFor(Math.max(0.04, pr)) : this.dab; const s = dab.width;
+    let ox = x - s / 2, oy = y - s / 2;
+    // Hard dabs and copied pixels land on whole pixels (no blur from in-between positions).
+    if (this.pencil || this.mode === 'clone') { ox = Math.round(ox); oy = Math.round(oy); }
+    this.sx.globalAlpha = this.flow * (byAlpha ? pr : 1);
     if (this.mode === 'clone') {
-      const t = this.tmp.getContext('2d'); t.globalCompositeOperation = 'source-over'; t.clearRect(0, 0, s, s);
-      t.drawImage(this.source, -(ox + this.T.cloneOffset.x), -(oy + this.T.cloneOffset.y)); t.globalCompositeOperation = 'destination-in'; t.drawImage(this.dab, 0, 0);
-      this.sx.globalAlpha = this.flow; this.sx.drawImage(this.tmp, ox, oy);
-    } else { this.sx.globalAlpha = this.flow; this.sx.drawImage(this.dab, ox, oy); }
+      const t = this.tmp.getContext('2d'); t.globalCompositeOperation = 'source-over'; t.clearRect(0, 0, this.tmp.width, this.tmp.height);
+      t.drawImage(this.source, -(ox + this.offset.x), -(oy + this.offset.y)); t.globalCompositeOperation = 'destination-in'; t.drawImage(dab, 0, 0);
+      this.sx.drawImage(this.tmp, 0, 0, s, s, ox, oy, s, s);
+    } else this.sx.drawImage(dab, ox, oy);
   }
-  add(p) {
-    if (!this.last) { this.dabAt(p.x, p.y); this.last = p; this.render(); return; }
-    const dx = p.x - this.last.x, dy = p.y - this.last.y; const dist = Math.hypot(dx, dy); const spacing = Math.max(0.5, this.size * 0.12);
+  /** p: {x, y, pr?}. render: redraw now (false while adding several points of one move). */
+  add(p, render = true) {
+    const pr = p.pr ?? 1;
+    if (!this.last) { this.dabAt(p.x, p.y, pr); this.last = p; this.lastPr = pr; if (render) this.render(); return; }
+    const dx = p.x - this.last.x, dy = p.y - this.last.y; const dist = Math.hypot(dx, dy);
+    const bySize = this.pressure === 'size' || this.pressure === 'both';
+    const spacing = Math.max(0.5, this.size * (bySize ? Math.max(0.04, (pr + this.lastPr) / 2) : 1) * 0.12);
     let t = spacing - this.residue;
-    while (t <= dist) { this.dabAt(this.last.x + (dx * t) / dist, this.last.y + (dy * t) / dist); t += spacing; }
-    this.residue = dist - (t - spacing); this.last = p; this.render();
+    while (t <= dist) { const f = t / dist; this.dabAt(this.last.x + dx * f, this.last.y + dy * f, this.lastPr + (pr - this.lastPr) * f); t += spacing; }
+    this.residue = dist - (t - spacing); this.last = p; this.lastPr = pr; if (render) this.render();
   }
   render() {
     const x = this.target.getContext('2d'); const { w, h } = this.doc;
-    const sel = selectionCanvas(this.doc);
+    const sel = this.qm ? null : selectionCanvas(this.doc);
     let stroke = this.stroke;
     if (sel) { const m = makeCanvas(w, h); const mx = m.getContext('2d'); mx.drawImage(this.stroke, 0, 0); mx.globalCompositeOperation = 'destination-in'; mx.drawImage(sel, 0, 0); stroke = m; }
     x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1; x.clearRect(0, 0, w, h); x.drawImage(this.base, 0, 0);
-    x.globalAlpha = this.opacity; x.globalCompositeOperation = this.mode === 'erase' ? 'destination-out' : 'source-over';
+    x.globalAlpha = this.opacity; x.globalCompositeOperation = this.mode === 'erase' ? 'destination-out' : this.lock ? 'source-atop' : 'source-over';
     x.drawImage(stroke, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
+    if (this.qm) { quickMaskTouched(this.doc); this.T.view.drawOverlay(); return; }
     this.doc.render(); this.T.view.draw();
   }
   end() { if (!this.isMask && this.layer.type === 'text') { this.layer.type = 'raster'; } this.commit(); }
+}
+
+/* ============================ Quick mask ============================ */
+// The selection shown as a red film over what is not selected, painted with the Brush, Pencil, Eraser, Fill
+// or Gradient: white selects, black unselects. A canvas (alpha = how selected) follows doc.selection; each
+// stroke turns it back into the selection, so undo, the selection tools and Select > Invert all keep working.
+/** The Quick mask of doc, brought in step with its selection, or null when Quick mask is off. */
+export function quickMaskCanvas(doc) {
+  const q = doc?.quickMask; if (!q) return null;
+  if (!q.canvas || q.canvas.width !== doc.w || q.canvas.height !== doc.h) { q.canvas = makeCanvas(doc.w, doc.h); q.canvas.getContext('2d', { willReadFrequently: true }); q.for = undefined; q.layer.mask = q.canvas; }
+  if (q.for !== doc.selection) {
+    const x = q.canvas.getContext('2d'); const s = doc.selection;
+    if (!s) { x.globalCompositeOperation = 'copy'; x.fillStyle = '#fff'; x.fillRect(0, 0, doc.w, doc.h); x.globalCompositeOperation = 'source-over'; }
+    else { const img = x.createImageData(doc.w, doc.h); const d = img.data; for (let i = 0; i < s.length; i++) { const o = i * 4; d[o] = d[o + 1] = d[o + 2] = 255; d[o + 3] = s[i] * 255; } x.putImageData(img, 0, 0); }
+    q.for = doc.selection; q.rev++;
+  }
+  return q;
+}
+export function quickMaskTouched(doc) { if (doc?.quickMask) doc.quickMask.rev++; }
+/** The Quick mask's canvas as a selection (all ones when everything is selected). */
+export function quickMaskSelection(doc) {
+  const q = quickMaskCanvas(doc); if (!q) return null;
+  const d = q.canvas.getContext('2d').getImageData(0, 0, doc.w, doc.h).data; const m = new Float32Array(doc.w * doc.h);
+  for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] / 255;
+  return m;
 }
 
 /* ===================== Dodge, burn, sponge, blur, sharpen ===================== */
@@ -278,7 +367,7 @@ class SmudgeStroke {
   constructor(T, { size, hardness, strength }) {
     this.T = T; this.doc = T.doc; this.layer = T.doc.active; this.size = Math.max(2, Math.round(size)); this.strength = clamp(strength, 0.05, 0.98);
     this.mask = makeDab(this.size, hardness, '#ffffff'); this.buf = makeCanvas(this.size, this.size); this.tmp = makeCanvas(this.size, this.size); this.under = makeCanvas(this.size, this.size);
-    this.lx = this.layer.canvas.getContext('2d'); this.sel = selectionCanvas(this.doc);
+    this.lx = this.layer.canvas.getContext('2d'); this.sel = selectionCanvas(this.doc); this.op = this.layer.lockAlpha ? 'source-atop' : 'source-over';
     this.commit = this.doc.beginEdit(this.layer, 'Smudge'); this.last = null; this.residue = 0;
   }
   grab(c, x, y) { const s = this.size; const g = c.getContext('2d'); g.globalCompositeOperation = 'copy'; g.drawImage(this.layer.canvas, Math.round(x - s / 2), Math.round(y - s / 2), s, s, 0, 0, s, s); g.globalCompositeOperation = 'source-over'; }
@@ -286,10 +375,10 @@ class SmudgeStroke {
     const s = this.size; const ox = Math.round(x - s / 2), oy = Math.round(y - s / 2);
     if (this.sel) this.grab(this.under, x, y);
     const t = this.tmp.getContext('2d'); t.globalCompositeOperation = 'copy'; t.drawImage(this.buf, 0, 0); t.globalCompositeOperation = 'destination-in'; t.drawImage(this.mask, 0, 0); t.globalCompositeOperation = 'source-over';
-    this.lx.globalAlpha = this.strength; this.lx.drawImage(this.tmp, ox, oy); this.lx.globalAlpha = 1;
+    this.lx.globalAlpha = this.strength; this.lx.globalCompositeOperation = this.op; this.lx.drawImage(this.tmp, ox, oy); this.lx.globalAlpha = 1; this.lx.globalCompositeOperation = 'source-over';
     if (this.sel) { // keep what is outside the selection as it was
       const p = this.tmp.getContext('2d'); p.globalCompositeOperation = 'copy'; p.drawImage(this.layer.canvas, ox, oy, s, s, 0, 0, s, s); p.globalCompositeOperation = 'destination-in'; p.drawImage(this.sel, ox, oy, s, s, 0, 0, s, s); p.globalCompositeOperation = 'source-over';
-      this.lx.save(); this.lx.beginPath(); this.lx.rect(ox, oy, s, s); this.lx.clip(); this.lx.globalCompositeOperation = 'copy'; this.lx.drawImage(this.under, ox, oy); this.lx.globalCompositeOperation = 'source-over'; this.lx.drawImage(this.tmp, ox, oy); this.lx.restore();
+      this.lx.save(); this.lx.beginPath(); this.lx.rect(ox, oy, s, s); this.lx.clip(); this.lx.globalCompositeOperation = 'copy'; this.lx.drawImage(this.under, ox, oy); this.lx.globalCompositeOperation = this.op; this.lx.drawImage(this.tmp, ox, oy); this.lx.restore();
     }
     this.grab(this.buf, x, y); // pick up the smudged color for the next dab
   }
@@ -307,6 +396,55 @@ class SmudgeStroke {
 export function createTools(T) {
   // T: {doc (getter), view, fg, bg, brush:{size, hardness, opacity, flow}, ui helpers...}
   let drag = null, aiDrag = null, selStroke = null;
+  /** Patch and Content-aware move: draw around an area (or use the selection), then drag it. */
+  const areaTool = (kind) => {
+    let st = null;
+    const inSel = (p) => { const s = T.doc.selection; if (!s) return false; const x = Math.floor(p.x), y = Math.floor(p.y); return x >= 0 && y >= 0 && x < T.doc.w && y < T.doc.h && s[y * T.doc.w + x] > 0.5; };
+    // The active layer's pixels from the box moved by (sx, sy), cut to the selection's shape.
+    const cutout = (box, sx, sy) => {
+      if (!st.tmp) st.tmp = makeCanvas(box.w, box.h); const t = st.tmp.getContext('2d');
+      t.globalCompositeOperation = 'copy'; t.drawImage(T.doc.active.canvas, box.x + sx, box.y + sy, box.w, box.h, 0, 0, box.w, box.h);
+      t.globalCompositeOperation = 'destination-in'; t.drawImage(st.selC, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h); t.globalCompositeOperation = 'source-over';
+      return st.tmp;
+    };
+    return {
+      down(e, p) {
+        if (!T.canPaint()) return;
+        if (inSel(p) && !e.shiftKey && !e.altKey) { const box = maskBox(T.doc.selection, T.doc.w, T.doc.h, 0); if (box) st = { mode: 'drag', start: p, off: { x: 0, y: 0 }, box, selC: selectionCanvas(T.doc) }; return; }
+        st = { mode: 'draw', pts: [p] };
+      },
+      move(e, p) { if (!st) return; if (st.mode === 'draw') st.pts.push(p); else st.off = { x: Math.round(p.x - st.start.x), y: Math.round(p.y - st.start.y) }; T.view.drawOverlay(); },
+      up(e) {
+        const s = st; st = null; if (!s) return;
+        if (s.mode === 'draw') {
+          if (s.pts.length < 3) { T.view.drawOverlay(); return; }
+          const m = shapeMask(T.doc, (x) => { x.beginPath(); s.pts.forEach((q, i) => (i ? x.lineTo(q.x, q.y) : x.moveTo(q.x, q.y))); x.closePath(); x.fill(); });
+          T.doc.setSelection(combineSelection(T.doc, m, e), kind === 'patch' ? 'Patch area' : 'Select'); T.view.draw(); T.refreshOptions(); return;
+        }
+        T.view.drawOverlay(); if (s.off.x || s.off.y) T.areaMove(kind, s.off);
+      },
+      cancel() { if (!st) return false; st = null; T.view.drawOverlay(); return true; },
+      pending: () => !!st,
+      overlay(ctx, v) {
+        if (!st) return; ctx.save();
+        if (st.mode === 'draw') {
+          ctx.strokeStyle = '#fff'; ctx.setLineDash([4, 3]); ctx.beginPath(); st.pts.forEach((q, i) => { const s = v.toScreen(q.x, q.y); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); }); ctx.stroke();
+        } else {
+          const { box, off } = st; const z = v.zoom; const dest = kind === 'camove' || T.patchMode === 'destination';
+          const img = dest ? cutout(box, 0, 0) : cutout(box, off.x, off.y);
+          const at = dest ? v.toScreen(box.x + off.x, box.y + off.y) : v.toScreen(box.x, box.y);
+          ctx.imageSmoothingEnabled = z < 2; ctx.drawImage(img, at.x, at.y, box.w * z, box.h * z);
+          // The outline where the pixels come from (Patch) or where they go (Destination, Content-aware move).
+          const path = v.sel?.for === T.doc.selection ? v.sel.path : null;
+          if (path) {
+            const P = new Path2D(); P.addPath(path, new DOMMatrix([z, 0, 0, z, v.panX + off.x * z, v.panY + off.y * z]));
+            ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.stroke(P); ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]); ctx.strokeStyle = '#fff'; ctx.stroke(P);
+          }
+        }
+        ctx.restore();
+      },
+    };
+  };
   const selMode = (alt) => { const m = T.selBrush.mode; return m === 'edges' ? 'edges' : alt ? (m === 'add' ? 'remove' : 'add') : m; };
   // Selection brush: work out what was painted once per frame, then commit the whole stroke as one step.
   const selFrame = () => { const st = selStroke; if (!st) return; st.raf = 0; const r = st.brush.apply(); if (r) T.view.paintTint(r); T.view.drawOverlay(); };
@@ -532,15 +670,22 @@ export function createTools(T) {
     },
     brush: {
       name: 'Brush', icon: 'brush', key: 'b', cursor: 'none', tip: 'Brush (B). [ and ] change size',
-      down(e, p) { if (!T.canPaint({ maskOk: true })) return; drag = new Stroke(T, { mode: 'paint', color: T.fg, ...T.brush }); drag.add(p); },
-      move(e, p) { T.cursor = p; if (drag) drag.add(p); else T.view.draw(); },
+      down(e, p) { if (!T.canPaint({ maskOk: true })) return; drag = new Stroke(T, { mode: 'paint', color: T.fg, ...T.brush }); drag.add(withPressure(T, e, p)); },
+      move(e, p) { T.cursor = p; if (drag) strokeTo(T, drag, e, p); else T.view.draw(); },
       up() { drag?.end(); drag = null; },
       overlay: (ctx, v) => brushCursor(ctx, v, T),
     },
+    pencil: {
+      name: 'Pencil', icon: 'pencil', key: 'shift+b', cursor: 'none', tip: 'Pencil (Shift+B): hard-edged lines, down to single pixels',
+      down(e, p) { if (!T.canPaint({ maskOk: true })) return; drag = new Stroke(T, { mode: 'paint', color: T.fg, ...T.brush, size: T.pencilSize, hardness: 1, flow: 1, pencil: true }); drag.add(withPressure(T, e, p)); },
+      move(e, p) { T.cursor = p; if (drag) strokeTo(T, drag, e, p); else T.view.draw(); },
+      up() { drag?.end(); drag = null; },
+      overlay: (ctx, v) => brushCursor(ctx, v, T, T.pencilSize, true),
+    },
     eraser: {
       name: 'Eraser', icon: 'eraser', key: 'e', cursor: 'none', tip: 'Eraser (E)',
-      down(e, p) { if (!T.canPaint({ maskOk: true })) return; drag = new Stroke(T, { mode: 'erase', ...T.brush }); drag.add(p); },
-      move(e, p) { T.cursor = p; if (drag) drag.add(p); else T.view.draw(); },
+      down(e, p) { if (!T.canPaint({ maskOk: true })) return; drag = new Stroke(T, { mode: 'erase', ...T.brush }); drag.add(withPressure(T, e, p)); },
+      move(e, p) { T.cursor = p; if (drag) strokeTo(T, drag, e, p); else T.view.draw(); },
       up() { drag?.end(); drag = null; },
       overlay: (ctx, v) => brushCursor(ctx, v, T),
     },
@@ -551,11 +696,22 @@ export function createTools(T) {
         if (!T.cloneSource) { T.toast('Alt+click to choose where to copy from first.', 'warn'); return; }
         if (!T.canPaint()) return;
         if (!T.cloneAligned || !T.cloneOffset) T.cloneOffset = { x: T.cloneSource.x - p.x, y: T.cloneSource.y - p.y };
-        drag = new Stroke(T, { mode: 'clone', ...T.brush }); drag.add(p);
+        drag = new Stroke(T, { mode: 'clone', ...T.brush }); drag.add(withPressure(T, e, p));
       },
-      move(e, p) { T.cursor = p; if (drag) drag.add(p); else T.view.draw(); },
+      move(e, p) { T.cursor = p; if (drag) strokeTo(T, drag, e, p); else T.view.draw(); },
       up() { drag?.end(); drag = null; },
       overlay(ctx, v) { brushCursor(ctx, v, T); if (T.cloneSource && T.cursor && T.cloneOffset) { const s = v.toScreen(T.cursor.x + T.cloneOffset.x, T.cursor.y + T.cloneOffset.y); ctx.save(); ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.moveTo(s.x - 6, s.y); ctx.lineTo(s.x + 6, s.y); ctx.moveTo(s.x, s.y - 6); ctx.lineTo(s.x, s.y + 6); ctx.stroke(); ctx.restore(); } },
+    },
+    historybrush: {
+      name: 'History brush', icon: 'history', key: 'y', cursor: 'none', tip: 'History brush (Y): paint back how the picture was at an earlier step. Choose the step in History',
+      down(e, p) {
+        if (!T.canPaint()) return; const src = T.historySource(T.doc.active.id);
+        if (!src.canvas) { T.toast(src.error, 'warn'); return; }
+        drag = new Stroke(T, { mode: 'clone', ...T.brush, source: src.canvas, offset: { x: 0, y: 0 }, label: 'History brush' }); drag.add(withPressure(T, e, p));
+      },
+      move(e, p) { T.cursor = p; if (drag) strokeTo(T, drag, e, p); else T.view.draw(); },
+      up() { drag?.end(); drag = null; },
+      overlay: (ctx, v) => brushCursor(ctx, v, T),
     },
     heal: {
       name: 'Heal', icon: 'bandage', key: 'j', cursor: 'none', tip: 'Heal (J): paint over a spot or object to remove it',
@@ -563,6 +719,29 @@ export function createTools(T) {
       move(e, p) { T.cursor = p; if (drag) { paintHeal(T, drag.pts[drag.pts.length - 1], p); drag.pts.push(p); } T.view.draw(); },
       up() { if (!drag) return; drag = null; const mc = T.healMask; T.healMask = null; T.healFrom(mc); },
       overlay(ctx, v) { if (T.healMask) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(T.healMask, v.panX, v.panY, T.doc.w * v.zoom, T.doc.h * v.zoom); ctx.restore(); } brushCursor(ctx, v, T); },
+    },
+    patch: {
+      name: 'Patch', icon: 'square-dashed-mouse-pointer', key: null, cursor: 'crosshair', tip: 'Patch: draw around a flaw, then drag it onto clean skin or texture. That texture is copied in and blended to match',
+      ...areaTool('patch'),
+    },
+    camove: {
+      name: 'Content-aware move', icon: 'replace', key: null, cursor: 'crosshair', tip: 'Content-aware move: draw around something, then drag it somewhere else. The place it left fills itself in',
+      ...areaTool('camove'),
+    },
+    redeye: {
+      name: 'Red eye', icon: 'scan-eye', key: null, cursor: 'crosshair', tip: 'Red eye: click a red pupil, or drag a box around the eye',
+      down(e, p) { if (T.canPaint()) drag = { a: p, b: p, redeye: true }; },
+      move(e, p) { if (drag?.redeye) { drag.b = p; T.view.drawOverlay(); } },
+      up() {
+        if (!drag?.redeye) return; const { a, b } = drag; drag = null; T.view.drawOverlay(); const z = T.view.zoom;
+        const boxed = Math.abs(b.x - a.x) * z > 6 && Math.abs(b.y - a.y) * z > 6;
+        T.fixRedEye(boxed ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) } : null, a);
+      },
+      cancel() { if (!drag?.redeye) return false; drag = null; T.view.drawOverlay(); return true; },
+      overlay(ctx, v) {
+        if (!drag?.redeye) return; const a = v.toScreen(drag.a.x, drag.a.y), b = v.toScreen(drag.b.x, drag.b.y);
+        ctx.save(); ctx.setLineDash([5, 4]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y)); ctx.restore();
+      },
     },
     tone: {
       name: 'Dodge & burn', icon: 'sun-dim', key: 'o', cursor: 'none', tip: 'Dodge & burn (O): paint to lighten, darken, or change how colorful an area is. Hold Alt for the opposite',
@@ -590,6 +769,14 @@ export function createTools(T) {
       down(e, p) {
         if (!T.canPaint({ maskOk: true })) return; const l = T.doc.active;
         const tg = T.paintTarget();
+        if (tg.qm) { // Quick mask: select (light color) or unselect (dark color) the area of similar color in the picture
+          const [r, g, b] = hexToRgb(T.fg); const show = 0.2126 * r + 0.7152 * g + 0.0722 * b >= 128;
+          const img = T.doc.composite.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, T.doc.w, T.doc.h);
+          const m = magicWand(img, p.x, p.y, { tolerance: T.wandTolerance, contiguous: true });
+          const q = quickMaskCanvas(T.doc); const mx = q.canvas.getContext('2d'); const md = mx.getImageData(0, 0, T.doc.w, T.doc.h); const d = md.data;
+          for (let i = 0; i < m.length; i++) if (m[i] > 0) { const a = d[i * 4 + 3]; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255; d[i * 4 + 3] = show ? Math.max(a, 255 * m[i]) : a * (1 - m[i]); }
+          mx.putImageData(md, 0, 0); quickMaskTouched(T.doc); T.commitQuickMask(show ? 'Quick mask: select' : 'Quick mask: unselect'); return;
+        }
         if (tg.mask) { // on a mask: show (light color) or hide (dark color) the selection, or everything
           const [r, g, b] = hexToRgb(T.fg); const show = 0.2126 * r + 0.7152 * g + 0.0722 * b >= 128;
           const commit = T.doc.beginEdit(l, show ? 'Show with mask' : 'Hide with mask', { mask: true }); const mx = tg.canvas.getContext('2d'); const sel = selectionCanvas(T.doc);
@@ -602,7 +789,8 @@ export function createTools(T) {
         const img = x.getImageData(0, 0, T.doc.w, T.doc.h); let m = magicWand(img, p.x, p.y, { tolerance: T.wandTolerance, contiguous: true });
         if (T.doc.selection) { const s = T.doc.selection; for (let i = 0; i < m.length; i++) m[i] *= s[i]; }
         const commit = T.doc.beginEdit(l, 'Fill'); const [r, g, b] = hexToRgb(T.fg);
-        for (let i = 0; i < m.length; i++) if (m[i] > 0) { const j = i * 4, a = m[i]; img.data[j] = img.data[j] * (1 - a) + r * a; img.data[j + 1] = img.data[j + 1] * (1 - a) + g * a; img.data[j + 2] = img.data[j + 2] * (1 - a) + b * a; img.data[j + 3] = Math.max(img.data[j + 3], 255 * a); }
+        const lock = !!l.lockAlpha; // locked transparency: only pixels that are there change
+        for (let i = 0; i < m.length; i++) if (m[i] > 0) { const j = i * 4, a = m[i]; img.data[j] = img.data[j] * (1 - a) + r * a; img.data[j + 1] = img.data[j + 1] * (1 - a) + g * a; img.data[j + 2] = img.data[j + 2] * (1 - a) + b * a; if (!lock) img.data[j + 3] = Math.max(img.data[j + 3], 255 * a); }
         x.putImageData(img, 0, 0); commit();
       },
     },
@@ -615,9 +803,9 @@ export function createTools(T) {
         const tg = T.paintTarget();
         if (tg.mask) { // on a mask the gradient fades the layer in or out (light shows, dark hides)
           const lum = (c) => { const [r, g, bb] = hexToRgb(c); return (0.2126 * r + 0.7152 * g + 0.0722 * bb) / 255; };
-          const commit = T.doc.beginEdit(l, 'Mask gradient', { mask: true }); const tmp = makeCanvas(T.doc.w, T.doc.h); const tx = tmp.getContext('2d');
+          const commit = tg.qm ? () => { quickMaskTouched(T.doc); T.commitQuickMask('Quick mask: gradient'); } : T.doc.beginEdit(l, 'Mask gradient', { mask: true }); const tmp = makeCanvas(T.doc.w, T.doc.h); const tx = tmp.getContext('2d');
           const g = tx.createLinearGradient(a.x, a.y, b.x, b.y); g.addColorStop(0, `rgba(255,255,255,${lum(T.fg)})`); g.addColorStop(1, `rgba(255,255,255,${T.gradientToTransparent ? 0 : lum(T.bg)})`); tx.fillStyle = g; tx.fillRect(0, 0, T.doc.w, T.doc.h);
-          const sel = selectionCanvas(T.doc); const mx = tg.canvas.getContext('2d');
+          const sel = tg.qm ? null : selectionCanvas(T.doc); const mx = tg.canvas.getContext('2d');
           if (sel) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(sel, 0, 0); mx.globalCompositeOperation = 'destination-out'; mx.drawImage(sel, 0, 0); mx.globalCompositeOperation = 'source-over'; mx.drawImage(tmp, 0, 0); }
           else { mx.globalCompositeOperation = 'copy'; mx.drawImage(tmp, 0, 0); mx.globalCompositeOperation = 'source-over'; }
           commit(); return;
@@ -625,7 +813,7 @@ export function createTools(T) {
         const commit = T.doc.beginEdit(l, 'Gradient');
         const tmp = makeCanvas(T.doc.w, T.doc.h); const tx = tmp.getContext('2d'); const g = tx.createLinearGradient(a.x, a.y, b.x, b.y); g.addColorStop(0, T.fg); g.addColorStop(1, T.gradientToTransparent ? T.fg + '00' : T.bg); tx.fillStyle = g; tx.fillRect(0, 0, T.doc.w, T.doc.h);
         const sel = selectionCanvas(T.doc); if (sel) { tx.globalCompositeOperation = 'destination-in'; tx.drawImage(sel, 0, 0); }
-        l.canvas.getContext('2d').drawImage(tmp, 0, 0); commit();
+        const lx = l.canvas.getContext('2d'); lx.globalCompositeOperation = l.lockAlpha ? 'source-atop' : 'source-over'; lx.drawImage(tmp, 0, 0); lx.globalCompositeOperation = 'source-over'; commit();
       },
       overlay(ctx, v) { if (!drag) return; const a = v.toScreen(drag.a.x, drag.a.y), b = v.toScreen(drag.b.x, drag.b.y); ctx.save(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.fillStyle = T.fg; ctx.beginPath(); ctx.arc(a.x, a.y, 5, 0, 7); ctx.fill(); ctx.fillStyle = T.bg; ctx.beginPath(); ctx.arc(b.x, b.y, 5, 0, 7); ctx.fill(); ctx.restore(); },
     },
@@ -669,9 +857,16 @@ export function createTools(T) {
   return tools;
 }
 
-function brushCursor(ctx, v, T) {
-  if (!T.cursor) return; const s = v.toScreen(T.cursor.x, T.cursor.y); const r = (T.brush.size / 2) * v.zoom;
-  ctx.save(); ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(s.x, s.y, Math.max(1.5, r), 0, Math.PI * 2); ctx.stroke(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
+function brushCursor(ctx, v, T, size = T.brush.size, hard = false) {
+  if (!T.cursor) return; const s = v.toScreen(T.cursor.x, T.cursor.y); const r = (size / 2) * v.zoom;
+  ctx.save(); ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 2.5; ctx.beginPath();
+  if (hard && r < 4) { // a small pencil: a crosshair, and the pixel it will paint
+    ctx.moveTo(s.x - 9, s.y); ctx.lineTo(s.x - 3, s.y); ctx.moveTo(s.x + 3, s.y); ctx.lineTo(s.x + 9, s.y); ctx.moveTo(s.x, s.y - 9); ctx.lineTo(s.x, s.y - 3); ctx.moveTo(s.x, s.y + 3); ctx.lineTo(s.x, s.y + 9);
+    ctx.stroke(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke();
+    if (v.zoom >= 4) { const n = Math.max(1, Math.round(size)); const q = v.toScreen(Math.round(T.cursor.x - n / 2), Math.round(T.cursor.y - n / 2)); ctx.strokeRect(q.x + 0.5, q.y + 0.5, n * v.zoom - 1, n * v.zoom - 1); }
+    ctx.restore(); return;
+  }
+  ctx.arc(s.x, s.y, Math.max(1.5, r), 0, Math.PI * 2); ctx.stroke(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
 }
 function paintHeal(T, a, b) {
   const x = T.healMask.getContext('2d'); x.strokeStyle = 'rgba(255,60,80,1)'; x.lineCap = 'round'; x.lineJoin = 'round'; x.lineWidth = T.brush.size;
