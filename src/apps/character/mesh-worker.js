@@ -2,7 +2,7 @@
 // settings; this sends back the body (and hair and clothes) as arrays ready for three.js.
 import { buildHuman, hairlineOf } from './human.js';
 import { fillHuman } from './params.js';
-import { buildMesh } from './mesher.js';
+import { buildMesh, vertexAO } from './mesher.js';
 import { buildHair } from './hair.js';
 import { buildClothes } from './clothing.js';
 
@@ -34,7 +34,14 @@ self.onmessage = async (e) => {
     const marks = msg.marks;
     // hair can be lighter than the body (while a slider is dragged) or denser (High detail)
     if (want.hair) msg.hair = buildHair(full, marks, body.mesh.ev, body.scene.bones, { quality: m.hairQuality ?? Math.min(quality, 1) });
-    if (want.clothes) msg.clothes = buildClothes(full, body.mesh, body.scene, marks);
+    if (want.clothes) {
+      msg.clothes = buildClothes(full, body.mesh, body.scene, marks);
+      // creases where cloth meets the body (armpits, the crotch, under a collar) are shaded too
+      for (const c of msg.clothes) if (c && c.position && c.normal) {
+        c.ao = vertexAO(c.position, c.normal, body.mesh.ev, body.scene.size || 1.75);
+        if (c.aoFrom) { for (let i = 0; i < c.ao.length; i++) c.ao[i] = c.ao[c.aoFrom[i]]; delete c.aoFrom; }
+      }
+    }
     msg.ms = Math.round(performance.now() - t0);
     const list = transfers(msg.mesh); transfers(msg.hair, list); for (const c of msg.clothes || []) transfers(c, list);
     self.postMessage(msg, uniq(list));

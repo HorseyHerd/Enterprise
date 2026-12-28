@@ -212,6 +212,9 @@ export function buildMesh(scene, opts = {}) {
   const coords = bodyCoords(scene, pos, info.part, nv);
   stats.weightsMs = Math.round(now() - t0);
 
+  /* ---- how open the surface is to light (for shading in creases) ---- */
+  const ao = vertexAO(pos, nrm, ev, H, nv, quality === 0 ? 4 : 6); stats.aoMs = Math.round(now() - t0);
+
   /* ---- texture layout ---- */
   const out = atlasLayout({ pos, nrm, idx, part: info.part, nv }, atlas, scene.texel);
   const remap = out.remap; const nvo = remap.length;
@@ -219,7 +222,7 @@ export function buildMesh(scene, opts = {}) {
   const result = {
     position: pick(pos, 3, Float32Array), normal: pick(nrm, 3, Float32Array), uv: out.uv,
     skinIndex: pick(skinIndex, 4, Uint16Array), skinWeight: pick(skinWeight, 4, Float32Array),
-    slots: pick(info.slots, 4, Float32Array), coords: pick(coords, 6, Float32Array), part: pick(info.part, 1, Uint8Array),
+    slots: pick(info.slots, 4, Float32Array), coords: pick(coords, 6, Float32Array), part: pick(info.part, 1, Uint8Array), ao: pick(ao, 1, Float32Array),
     index: out.index, weld: remap, stats,
   };
   // the distance field stays with the result for hair and clothes (not sent between threads)
@@ -229,6 +232,23 @@ export function buildMesh(scene, opts = {}) {
 }
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+/**
+ * Ambient occlusion for each point: how much nearby surface closes over it, found by stepping out along the
+ * normal and comparing the distance field with the step (1 = open, 0 = deep in a crease). H: the
+ * character's size (m), so the steps scale with it.
+ */
+export function vertexAO(pos, nrm, ev, H, n = pos.length / 3, steps = 6) {
+  const k = H / 1.75; const D = [0.004, 0.009, 0.016, 0.026, 0.04, 0.06].slice(0, steps).map((d) => d * k);
+  const ao = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2], nx = nrm[i * 3], ny = nrm[i * 3 + 1], nz = nrm[i * 3 + 2];
+    let occ = 0, w = 1, ws = 0;
+    for (const d of D) { const s = ev.dist(x + nx * d, y + ny * d, z + nz * d); occ += w * Math.max(0, (d - s) / d); ws += w; w *= 0.7; }
+    ao[i] = Math.max(0, Math.min(1, 1 - 1.2 * occ / ws));
+  }
+  return ao;
+}
 
 /** Each point's neighbors (compressed lists). */
 export function neighbors(nv, idx) {

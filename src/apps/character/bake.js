@@ -31,14 +31,14 @@ float segDist(vec3 p, vec3 a, vec3 b) { vec3 ab = b - a; float t = clamp(dot(p -
 `;
 
 const VERT = /* glsl */`
-attribute vec4 slots; attribute vec3 coordsA; attribute vec3 coordsB;
-varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB;
-void main() { vP = position; vN = normal; vS = slots; vCA = coordsA; vCB = coordsB; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); gl_PointSize = 2.0; }
+attribute vec4 slots; attribute vec3 coordsA; attribute vec3 coordsB; attribute float ao;
+varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO;
+void main() { vP = position; vN = normal; vS = slots; vCA = coordsA; vCB = coordsB; vAO = ao; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); gl_PointSize = 2.0; }
 `;
 
 const SKIN_FRAG = /* glsl */`
 precision highp float;
-varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB;
+varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO;
 uniform float uMode;
 uniform vec3 uSkin; uniform float uRed, uFreckles, uMoles, uWrinkles, uAgeSpots, uShine, uPores, uBlush, uAge, uFem;
 uniform vec3 uLip; uniform float uLipAuto; uniform vec3 uLipstickC; uniform float uLipstick;
@@ -104,6 +104,8 @@ void scars(vec3 P, inout vec3 col, inout float hgt, inout float rough) {
     rough -= m * mix(0.2, 0.1, age);
   }
 }
+float lt(float x, float e, float w) { return 1.0 - smoothstep(e - w, e + w, x); } // x below e, with a soft edge
+float gt(float x, float e, float w) { return smoothstep(e - w, e + w, x); } // x above e, with a soft edge
 void main() {
   vec3 P = vP; vec3 N = normalize(vN); float h = uh;
   vec3 col = uSkin; float hgt = 0.0; float rough = clamp(0.56 - uShine * 0.3, 0.18, 0.8);
@@ -117,13 +119,21 @@ void main() {
   red += 0.3 * blob(P, uChin, 0.06 * h) + 0.35 * blob(P, uMouth, 0.07 * h);
   float arm = vCA.x, leg = vCA.y;
   red += 0.45 * smoothstep(1.85, 2.1, arm) + 0.25 * step(0.01, arm) * blob(vec3(arm, 0.0, 0.0), vec3(1.0, 0.0, 0.0), 0.12) + 0.3 * step(0.01, leg) * blob(vec3(leg, 0.0, 0.0), vec3(1.0, 0.0, 0.0), 0.1);
-  col = mix(col, col * vec3(1.06, 0.8, 0.78), clamp(uRed * red * 0.55, 0.0, 0.8));
+  col = mix(col, col * vec3(1.06, 0.8, 0.78), clamp(uRed * red * 0.85, 0.0, 0.8));
+  // the face's colour zones: a slightly golden forehead, a cooler mouth and jaw (in men the beard under the
+  // skin shows even when clean-shaven, more with dark hair) and thin, darker skin round the eyes
+  if (onHead > 0.5) {
+    col *= mix(vec3(1.0), vec3(1.01, 0.995, 0.955), smoothstep(0.05, 0.2, q.y));
+    float lowFace = (1.0 - smoothstep(-0.32, -0.2, q.y)) * smoothstep(-0.62, -0.5, q.y) * step(0.0, N.z + 0.4);
+    float beardTone = (1.0 - uFem) * clamp(1.2 - dot(uHairC, vec3(0.6)), 0.2, 1.0);
+    col *= mix(vec3(1.0), vec3(0.93, 0.95, 0.985), lowFace * beardTone * 0.8);
+  }
   // palms and soles are lighter
   float palm = smoothstep(2.05, 2.25, arm) * smoothstep(0.1, 0.6, -N.y + abs(N.x) * 0.3);
   col = mix(col, mix(col, vec3(0.75, 0.55, 0.45) * 0.9 + col * 0.4, 0.5), palm * fall(0.05, 0.35, dot(uSkin, vec3(0.33))));
   // around the eyes a little darker, under the brows
   float orb = blob(P, uEyeL + vec3(0.0, -0.02 * h, 0.0), 0.06 * h) + blob(P, uEyeR + vec3(0.0, -0.02 * h, 0.0), 0.06 * h);
-  col *= 1.0 - 0.06 * orb * (0.5 + 0.5 * smoothstep(30.0, 70.0, uAge));
+  col *= mix(vec3(1.0), vec3(0.88, 0.85, 0.88), orb * (0.45 + 0.55 * smoothstep(30.0, 70.0, uAge)));
   // freckles: nose, cheeks, shoulders and arms
   float frZone = clamp(1.3 * (blob(P, uNose + vec3(0.0, 0.02 * h, -0.02 * h), 0.13 * h) + 0.6 * (blob(P, uCheekL, 0.08 * h) + blob(P, uCheekR, 0.08 * h))) + 0.6 * smoothstep(uChestY, uShoulderY, P.y) * (1.0 - onHead) + 0.4 * step(0.01, arm) * fall(0.4, 1.6, arm), 0.0, 1.0);
   vec2 fc = cellN(P * 260.0);
@@ -131,6 +141,7 @@ void main() {
   col = mix(col, col * vec3(0.78, 0.62, 0.5), fr * (0.35 + 0.35 * fc.y));
   // moles
   vec2 mc = cellN(P * 34.0); float mole = (1.0 - smoothstep(0.035, 0.075, mc.x)) * step(mc.y, uMoles * 0.07);
+  mole *= 1.0 - onHead * step(abs(q.x), 0.13) * step(-0.5, q.y) * step(q.y, 0.35); // not in the middle of the face
   col = mix(col, col * vec3(0.42, 0.3, 0.24), mole * 0.85); hgt += mole * 0.00012;
   // age spots on the face, hands and forearms
   float aged = smoothstep(40.0, 85.0, uAge);
@@ -141,8 +152,11 @@ void main() {
   float wr = clamp(smoothstep(26.0, 82.0, uAge) * 1.1 + uWrinkles * 0.5, 0.0, 1.6);
   if (wr > 0.01 && onHead > 0.5) {
     float fh = step(abs(q.x), 0.24) * smoothstep(0.1, 0.14, q.y) * (1.0 - smoothstep(0.28, 0.34, q.y)) * step(0.0, N.z);
-    float lines = pow(abs(sin(q.y * 75.0 + (vnoise(P * 30.0) - 0.5) * 2.5)), 10.0) * fall(0.1, 0.24, abs(q.x));
-    hgt -= fh * lines * wr * 0.00035;
+    // three or four uneven lines across the forehead, each broken into lengths and fading at the ends
+    float ph = q.y * 36.0 + (vnoise(P * 16.0) - 0.5) * 3.2; float row = floor(ph / 3.14159);
+    float broken = smoothstep(0.3, 0.6, vnoise(vec3(q.x * 7.0, row * 1.7, 3.0)));
+    float lines = pow(abs(sin(ph)), 7.0) * fall(0.1, 0.24, abs(q.x)) * broken * (0.6 + 0.6 * vnoise(vec3(q.x * 3.0, row, 9.0)));
+    hgt -= fh * lines * wr * 0.0003;
     for (int s = 0; s < 2; s++) {
       float sg = s == 0 ? 1.0 : -1.0; vec3 E = s == 0 ? uEyeL : uEyeR;
       vec3 corner = E + vec3(sg * uEyeRad * 1.25, 0.0, -0.01 * h);
@@ -162,13 +176,15 @@ void main() {
   }
   if (wr > 0.01 && P.y < uNeckB.y + 0.05 * uH && P.y > uNeckB.y - 0.01 * uH && onHead < 0.5 + 1.0) {
     float neck = smoothstep(uNeckB.y - 0.01 * uH, uNeckB.y + 0.005 * uH, P.y) * (1.0 - smoothstep(uJawL.y - 0.01 * uH, uJawL.y, P.y));
-    hgt -= neck * pow(abs(sin(P.y / h * 60.0 + vnoise(P * 20.0) * 2.0)), 12.0) * wr * 0.0003;
+    // a few soft rings around the neck, not even stripes
+    float nph = P.y / h * 28.0 + vnoise(P * 14.0) * 2.0;
+    hgt -= neck * pow(abs(sin(nph)), 6.0) * smoothstep(0.3, 0.6, vnoise(vec3(P.x * 25.0, floor(nph / 3.14159), 5.0))) * wr * 0.0002;
   }
   // pores and fine skin texture (strongest on the nose and cheeks)
   float poreZone = 0.35 + 0.9 * clamp(blob(P, uNose, 0.07 * h) + blob(P, uCheekL, 0.08 * h) + blob(P, uCheekR, 0.08 * h), 0.0, 1.0) * onHead;
   vec2 pc = cellN(P * 1500.0);
   float pore = 1.0 - smoothstep(0.0, 0.32, pc.x);
-  hgt -= pore * uPores * poreZone * 0.00005;
+  hgt -= pore * uPores * poreZone * 0.00007;
   hgt += (vnoise(P * 700.0) - 0.5) * uPores * 0.00003;
   col *= 1.0 - pore * uPores * poreZone * 0.03;
   // T-zone shine
@@ -186,23 +202,29 @@ void main() {
   if (uBeardStyle > 0.5 && onHead > 0.5) {
     float mY = (uMouth.y - uO.y) / h, nY = (uNose.y - uO.y) / h, cY = (uChin.y - uO.y) / h, jY = ((uJawL.y + uJawR.y) * 0.5 - uO.y) / h, eZ = (uEarL.z - uO.z) / h;
     float ax = abs(q.x); float mw = uMouthW / h;
-    float lips = step(abs(q.y - mY), 0.03) * step(ax, mw * 0.55) * step(-0.05, q.z);
-    float must = step(mY + 0.016, q.y) * step(q.y, nY - 0.02) * step(ax, mw * 0.62 + 0.01) * step(-0.02, q.z);
-    float chin = step(q.y, mY - 0.032) * step(cY - 0.08, q.y) * step(ax, 0.11) * step(-0.08, q.z);
-    float jaw = step(q.y, -0.2 - 0.05 * (1.0 - min(1.0, ax / 0.2))) * step(eZ + 0.04, q.z) * step(jY - 0.1, q.y);
-    float neck = step(q.y, jY) * step(cY - 0.2, q.y) * step(eZ + 0.06, q.z) * step(ax, 0.17);
-    float strap = step(abs(q.y - mix(jY - 0.02, cY - 0.03, 1.0 - min(1.0, ax / 0.22))), 0.03) * step(eZ + 0.03, q.z);
+    // every edge is soft: real facial hair thins out over a few millimetres
+    float lips = lt(abs(q.y - mY), 0.028, 0.006) * lt(ax, mw * 0.55, 0.01) * gt(q.z, -0.05, 0.02);
+    float must = gt(q.y, mY + 0.018, 0.006) * lt(q.y, nY - 0.022, 0.008) * lt(ax, mw * 0.62 + 0.01, 0.012) * gt(q.z, -0.02, 0.02);
+    float chin = lt(q.y, mY - 0.032, 0.008) * gt(q.y, cY - 0.08, 0.02) * lt(ax, 0.11, 0.015) * gt(q.z, -0.08, 0.03);
+    // the cheek line runs from the sideburn down toward the corner of the mouth
+    float cheekLine = mix(mY + 0.03, -0.07, smoothstep(0.06, 0.26, ax));
+    float jaw = lt(q.y, cheekLine, 0.02) * gt(q.z, eZ + 0.03, 0.015) * gt(q.y, jY - 0.1, 0.02);
+    // under the jaw it stops along a curve from below the ear to the top of the throat
+    float neckLine = mix(cY - 0.12, jY - 0.04, smoothstep(0.0, 0.2, ax));
+    float neck = lt(q.y, jY + 0.01, 0.02) * gt(q.y, neckLine, 0.025) * gt(q.z, eZ + 0.05, 0.02);
+    float strap = lt(abs(q.y - mix(jY - 0.02, cY - 0.03, 1.0 - min(1.0, ax / 0.22))), 0.03, 0.008) * gt(q.z, eZ + 0.03, 0.015);
     int st = int(uBeardStyle + 0.5); float zone = 0.0;
     if (st == 1) zone = max(max(must, chin), max(jaw, neck * 0.7));
     else if (st == 2) zone = must;
-    else if (st == 3) zone = max(must, chin * step(ax, 0.075));
+    else if (st == 3) zone = max(must, chin * lt(ax, 0.075, 0.01));
     else if (st == 4) zone = max(must, max(chin, jaw));
     else if (st == 5) zone = max(max(must, chin), max(jaw, neck));
-    else if (st == 6) zone = max(strap, chin * step(q.y, cY + 0.01));
+    else if (st == 6) zone = max(strap, chin * lt(q.y, cY + 0.01, 0.01));
     zone *= 1.0 - lips;
     float stub = step(0.55 - 0.4 * uBeardDens, vnoise(P * 3200.0));
-    float k = zone * (st == 1 ? 0.55 * stub + 0.15 : 0.5 + 0.3 * stub) * uBeardDens;
-    col = mix(col, uBeardC * 0.7, clamp(k, 0.0, 0.85));
+    // stubble is a shadow of short hairs with the skin showing through; under a beard it is fuller
+    float k = zone * (st == 1 ? 0.3 * stub + 0.14 : 0.45 + 0.25 * stub) * uBeardDens;
+    col = mix(col, uBeardC * 0.6, clamp(k, 0.0, 0.8));
   }
   // eyebrows (painted under the hairs)
   if (uBrowThick > 0.02 && onHead > 0.5) {
@@ -241,7 +263,9 @@ void main() {
   col = mix(col, mix(nail, uTusk, step(0.3, nearMouth)), vS.y); rough = mix(rough, 0.28, vS.y);
   float nearEye = max(blob(P, uEyeL, uEyeRad * 1.7), blob(P, uEyeR, uEyeRad * 1.7));
   vec3 inner = mix(vec3(0.07, 0.015, 0.02), vec3(0.6, 0.28, 0.27) * uSkin * 1.6, step(0.4, nearEye));
-  col = mix(col, inner, vS.z); rough = mix(rough, 0.25, vS.z);
+  inner = mix(inner, uSkin * vec3(0.3, 0.17, 0.15), smoothstep(0.2, 0.5, blob(P, uNose, 0.09 * h)) * (1.0 - step(0.4, nearEye))); // inside the nostrils: dark skin, not the mouth's red
+  float inW = smoothstep(0.3, 0.75, vS.z); // kept to the opening itself, not the skin around it
+  col = mix(col, inner, inW); rough = mix(rough, 0.25, inW);
   float soleTop = uShoeKind < 0.5 ? 0.018 * uH : uShoeKind < 1.5 ? 0.02 * uH : 0.012 * uH;
   vec3 sole = uShoeKind < 0.5 ? vec3(0.9) : uShoeKind < 1.5 ? vec3(0.06, 0.045, 0.035) : vec3(0.08, 0.05, 0.035);
   vec3 shoe = mix(uShoe * (0.93 + 0.1 * vnoise(P * 300.0)), sole, step(P.y, soleTop));
@@ -251,8 +275,10 @@ void main() {
   rough = mix(rough, mix(uShoeKind > 1.5 ? 0.35 : 0.62, 0.45, horn), vS.w);
   hgt += vS.w * horn * 0.0003 * pow(abs(sin(length(P - uHeadC) * 420.0)), 3.0);
   scars(P, col, hgt, rough);
+  // deep creases catch less light of every kind, so the paint itself darkens a little there too
+  col *= mix(1.0, vAO, 0.3);
   if (uMode < 0.5) gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
-  else gl_FragColor = vec4(clamp(0.5 + hgt * 200.0, 0.0, 1.0), clamp(rough, 0.05, 1.0), 0.0, 1.0);
+  else gl_FragColor = vec4(vAO, clamp(rough, 0.05, 1.0), clamp(0.5 + hgt * 200.0, 0.0, 1.0), 1.0); // occlusion, roughness, height
 }
 `;
 
@@ -260,7 +286,7 @@ void main() {
 // few sewn details (jean seams and pockets, shirt buttons)
 const CLOTH_FRAG = /* glsl */`
 precision highp float;
-varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB;
+varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO;
 uniform float uMode, uPattern, uFabric, uGarment, uH, uHipY, uWaistY, uChestY; uniform vec3 uC1, uC2, uNeckB;
 ${NOISE}
 void main() {
@@ -301,8 +327,10 @@ void main() {
     float by = fract((P.y - uChestY) / 0.075); float btn = front * (1.0 - smoothstep(0.0035, 0.0048, length(vec2(P.x, (by - 0.5) * 0.075))));
     col = mix(col, mix(uC2, vec3(0.9), 0.5), btn); hgt += btn * 0.0006; rough = mix(rough, 0.3, btn);
   }
+  // deep creases catch less light of every kind, so the paint itself darkens a little there too
+  col *= mix(1.0, vAO, 0.3);
   if (uMode < 0.5) gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
-  else gl_FragColor = vec4(clamp(0.5 + hgt * 200.0, 0.0, 1.0), clamp(rough, 0.05, 1.0), 0.0, 1.0);
+  else gl_FragColor = vec4(vAO, clamp(rough, 0.05, 1.0), clamp(0.5 + hgt * 200.0, 0.0, 1.0), 1.0); // occlusion, roughness, height
 }
 `;
 
@@ -323,7 +351,7 @@ void main() {
 const NORMAL_FRAG = /* glsl */`
 precision highp float;
 uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uK; varying vec2 vUv;
-float H(vec2 o) { return (texture2D(uSrc, vUv + o * uTexel).r - 0.5) / 200.0; }
+float H(vec2 o) { return (texture2D(uSrc, vUv + o * uTexel).b - 0.5) / 200.0; }
 void main() {
   float du = (H(vec2(1.0, 0.0)) - H(vec2(-1.0, 0.0))) * uK, dv = (H(vec2(0.0, 1.0)) - H(vec2(0.0, -1.0))) * uK;
   gl_FragColor = vec4(normalize(vec3(-du, -dv, 1.0)) * 0.5 + 0.5, 1.0);
@@ -380,6 +408,7 @@ export class Baker {
   run(geometry, material, t, strength = 1) {
     const r = this.r; const prevRT = r.getRenderTarget(); const prevClear = r.getClearColor(new THREE.Color()); const prevAlpha = r.getClearAlpha(); const prevAuto = r.autoClear; const prevXR = r.xr.enabled;
     r.xr.enabled = false; r.autoClear = false; r.setClearColor(0x000000, 0);
+    if (!geometry.getAttribute('ao')) geometry.setAttribute('ao', new THREE.BufferAttribute(new Float32Array(geometry.getAttribute('position').count).fill(1), 1));
     this.mesh.geometry = geometry; this.mesh.material = material; this.points.geometry = geometry; this.points.material = material;
     for (const [mode, rt, tmp] of [[0, t.color, t.tmp], [1, t.data, t.tmpLin]]) {
       material.uniforms.uMode.value = mode;
@@ -400,7 +429,7 @@ export class Baker {
   /** Paint the skin. g: the body geometry (with slots, coordsA, coordsB); u: settings from skinSettings(). */
   skin(g, u, size = 2048) {
     const U = this.skinMat.uniforms; for (const [k, v] of Object.entries(u)) { if (!U[k]) continue; if (U[k].value?.copy && v?.isColor === undefined && Array.isArray(v)) U[k].value.set(...v); else if (U[k].value?.copy && (v?.isColor || v?.isVector3)) U[k].value.copy(v); else U[k].value = v; }
-    return this.run(g, this.skinMat, this.target('skin', size));
+    return this.run(g, this.skinMat, this.target('skin', size), 0.7);
   }
   /** Paint one garment. name: which texture pair to use. */
   cloth(name, g, u, size = 1024) {

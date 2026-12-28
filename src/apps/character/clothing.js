@@ -143,20 +143,37 @@ function lift(name, garment, m, names, M, cover, g, layer) {
     for (const q of [a, b, c]) { nrm[q] += nx; nrm[q + 1] += ny; nrm[q + 2] += nz; }
   }
   for (let k = 0; k < nw; k++) { const l = Math.hypot(nrm[k * 3], nrm[k * 3 + 1], nrm[k * 3 + 2]) || 1; nrm[k * 3] /= l; nrm[k * 3 + 1] /= l; nrm[k * 3 + 2] /= l; }
+  // the hem strip faces into the opening (at a neckline, toward the neck): its own normal, in the cloth's
+  // plane and away from the cloth, so it is lit like the edge it is (with the outer normal the far side of
+  // a neckline faced away from every light and showed as a black line)
+  const stripN = new Map();
+  for (let e = 0; e < rimEdges.length; e += 2) {
+    const a = wOf[rimEdges[e]], b = wOf[rimEdges[e + 1]];
+    const ex = pos[b * 3] - pos[a * 3], ey = pos[b * 3 + 1] - pos[a * 3 + 1], ez = pos[b * 3 + 2] - pos[a * 3 + 2];
+    for (const k of [a, b]) {
+      const nx = nrm[k * 3], ny = nrm[k * 3 + 1], nz = nrm[k * 3 + 2];
+      const m = stripN.get(k) || [0, 0, 0]; m[0] += ey * nz - ez * ny; m[1] += ez * nx - ex * nz; m[2] += ex * ny - ey * nx; stripN.set(k, m);
+    }
+  }
   const map = new Map(); const o = new Out();
-  const vert = (v, inset) => {
-    const key = inset ? -1 - v : v; let r = map.get(key); if (r !== undefined) return r;
+  const vert = (v, inset, strip) => {
+    const key = strip ? (inset ? -1 - v : -1e9 - v) : v; let r = map.get(key); if (r !== undefined) return r;
     const k = wOf[v]; r = o.n++;
-    const s = inset ? -(g.thick + layer + 0.0012) : 0;
+    // the turned-in hem reaches right down to the skin, so no gap shows between cloth and body
+    let s = 0;
+    if (inset) { const d = ev.dist(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); s = -Math.max(g.thick * 0.5, (isFinite(d) ? d : g.thick + layer) - 0.0006); }
     o.pos.push(pos[k * 3] + nrm[k * 3] * s, pos[k * 3 + 1] + nrm[k * 3 + 1] * s, pos[k * 3 + 2] + nrm[k * 3 + 2] * s);
-    o.nrm.push(nrm[k * 3], nrm[k * 3 + 1], nrm[k * 3 + 2]); o.uv.push(V.uv[v * 2], V.uv[v * 2 + 1]);
+    let nx = nrm[k * 3], ny = nrm[k * 3 + 1], nz = nrm[k * 3 + 2];
+    if (strip) { const m = stripN.get(k); if (m) { const l = Math.hypot(m[0], m[1], m[2]) || 1; nx = m[0] / l * 0.85 + nx * 0.15; ny = m[1] / l * 0.85 + ny * 0.15; nz = m[2] / l * 0.85 + nz * 0.15; const l2 = Math.hypot(nx, ny, nz) || 1; nx /= l2; ny /= l2; nz /= l2; } }
+    o.nrm.push(nx, ny, nz); o.uv.push(V.uv[v * 2], V.uv[v * 2 + 1]);
     for (let j = 0; j < 4; j++) { o.si.push(V.si[v * 4 + j]); o.sw.push(V.sw[v * 4 + j]); }
-    map.set(key, r); return r;
+    map.set(key, r); if (strip) { const main = map.get(v); if (main !== undefined) (o.aoFrom ||= new Map()).set(r, main); }
+    return r;
   };
-  for (let t = 0; t < tris.length; t++) o.idx.push(vert(tris[t], false));
+  for (let t = 0; t < tris.length; t++) o.idx.push(vert(tris[t], false, false));
   for (let e = 0; e < rimEdges.length; e += 2) {
     const a = rimEdges[e], b = rimEdges[e + 1];
-    const A = vert(a, false), B = vert(b, false), A2 = vert(a, true), B2 = vert(b, true);
+    const A = vert(a, false, true), B = vert(b, false, true), A2 = vert(a, true, true), B2 = vert(b, true, true);
     o.idx.push(B, A, A2, B, A2, B2);
   }
   return o.result(name, garment, g.fabric);
@@ -201,8 +218,11 @@ function skirtTube(name, garment, m, scene, M, lengthPct, g, topY) {
 }
 
 class Out {
-  constructor() { this.pos = []; this.nrm = []; this.uv = []; this.si = []; this.sw = []; this.idx = []; this.n = 0; }
+  constructor() { this.pos = []; this.nrm = []; this.uv = []; this.si = []; this.sw = []; this.idx = []; this.n = 0; this.aoFrom = null; }
   result(name, garment, fabric, ownUV = false) {
-    return { name, garment, fabric, ownUV, position: Float32Array.from(this.pos), normal: Float32Array.from(this.nrm), uv: Float32Array.from(this.uv), skinIndex: Uint16Array.from(this.si), skinWeight: Float32Array.from(this.sw), index: Uint32Array.from(this.idx) };
+    const r = { name, garment, fabric, ownUV, position: Float32Array.from(this.pos), normal: Float32Array.from(this.nrm), uv: Float32Array.from(this.uv), skinIndex: Uint16Array.from(this.si), skinWeight: Float32Array.from(this.sw), index: Uint32Array.from(this.idx) };
+    // hem points take their shading from the edge they hang from (their own spot, against the skin, is dark)
+    if (this.aoFrom) { const a = new Int32Array(this.n); for (let i = 0; i < this.n; i++) a[i] = this.aoFrom.get(i) ?? i; r.aoFrom = a; }
+    return r;
   }
 }

@@ -31,11 +31,18 @@ function texelSize(g, size) {
   }
   return uvArea > 0 ? Math.sqrt(area / (uvArea * size * size)) : 0.001;
 }
-/** A tangent-space normal map from the painted height (red channel: 0.5 + metres * 200). */
+/** The painted surface texture as a standard occlusion-roughness-metalness texture (red, green, blue). */
+function ormOf(dataCanvas) {
+  const w = dataCanvas.width, hh = dataCanvas.height; const out = document.createElement('canvas'); out.width = w; out.height = hh;
+  const ctx = out.getContext('2d'); ctx.drawImage(dataCanvas, 0, 0); const img = ctx.getImageData(0, 0, w, hh); const d = img.data;
+  for (let i = 0; i < d.length; i += 4) { d[i + 2] = 0; d[i + 3] = 255; } // blue held the height here; it is metalness (none) in the file
+  ctx.putImageData(img, 0, 0); return out;
+}
+/** A tangent-space normal map from the painted height (blue channel: 0.5 + metres * 200). */
 function normalFromHeight(dataCanvas, texel, strength = 1) {
   const w = dataCanvas.width, hh = dataCanvas.height; const src = dataCanvas.getContext('2d').getImageData(0, 0, w, hh).data;
   const out = document.createElement('canvas'); out.width = w; out.height = hh; const ctx = out.getContext('2d'); const img = ctx.createImageData(w, hh); const d = img.data;
-  const H = (x, y) => src[(Math.min(hh - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))) * 4] / 255 / 200; // metres
+  const H = (x, y) => src[(Math.min(hh - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))) * 4 + 2] / 255 / 200; // metres (blue channel)
   const k = strength / (2 * Math.max(1e-5, texel));
   for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) {
     // rows run from the top (v = 1) down, so v grows upwards
@@ -67,7 +74,8 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
   const skinMat = new THREE.MeshStandardMaterial({ name: `${safe} skin`, roughness: 1, metalness: 0 });
   if (skinT) {
     const color = baker.canvasOf(skinT.color), data = baker.canvasOf(skinT.data);
-    skinMat.map = canvasTexture(color, true, 'image/jpeg'); skinMat.roughnessMap = canvasTexture(data, false, 'image/png');
+    skinMat.map = canvasTexture(color, true, 'image/jpeg');
+    skinMat.roughnessMap = skinMat.metalnessMap = skinMat.aoMap = canvasTexture(ormOf(data), false, 'image/png');
     if (normalMaps) { skinMat.normalMap = canvasTexture(skinT.normal ? baker.canvasOf(skinT.normal) : normalFromHeight(data, texelSize(S.body.geometry, data.width), 1), false, 'image/png'); skinMat.normalScale.set(1, 1); }
   } else skinMat.color.set(S.params?.skinColor || '#c78a60');
   skinned(cleanGeometry(S.body.geometry), skinMat, 'Body');
@@ -78,7 +86,8 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
     const mat = new THREE.MeshStandardMaterial({ name: `${safe} ${c.name.toLowerCase()}`, roughness: 1, metalness: 0, side: piece.ownUV ? THREE.DoubleSide : THREE.FrontSide });
     if (t) {
       const color = baker.canvasOf(t.color), data = baker.canvasOf(t.data);
-      mat.map = canvasTexture(color, true, 'image/jpeg'); mat.roughnessMap = canvasTexture(data, false, 'image/png');
+      mat.map = canvasTexture(color, true, 'image/jpeg');
+      mat.roughnessMap = mat.metalnessMap = mat.aoMap = canvasTexture(ormOf(data), false, 'image/png');
       if (normalMaps) mat.normalMap = canvasTexture(t.normal ? baker.canvasOf(t.normal) : normalFromHeight(data, texelSize(c.geometry, data.width), 0.8), false, 'image/png');
     }
     skinned(cleanGeometry(c.geometry), mat, c.name);
@@ -97,10 +106,12 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
     const bone = bones.find((b) => b.name === e.parent?.name); if (!bone) continue;
     const em = e.material; const eyeCanvas = em.userData.canvas, glowCanvas = em.userData.glowCanvas;
     const copy = (cv) => { const c2 = document.createElement('canvas'); c2.width = cv.width; c2.height = cv.height; c2.getContext('2d').drawImage(cv, 0, 0); return c2; };
-    const mat = new THREE.MeshPhysicalMaterial({ name: `${safe} eye`, roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.05 });
+    const mat = new THREE.MeshPhysicalMaterial({ name: `${safe} eye`, roughness: 0.45, metalness: 0 });
     if (eyeCanvas) mat.map = canvasTexture(copy(eyeCanvas), true, 'image/jpeg');
     if (glowCanvas && em.emissiveIntensity > 0) { mat.emissive.set(0xffffff); mat.emissiveMap = canvasTexture(copy(glowCanvas), true, 'image/png'); mat.emissiveIntensity = em.emissiveIntensity; }
     const m = new THREE.Mesh(e.geometry.clone(), mat); m.name = e.name; m.position.copy(e.position); m.quaternion.copy(e.quaternion); m.scale.copy(e.scale); bone.add(m);
+    // the clear cornea over the iris (glass-like in other apps: it refracts and reflects)
+    for (const c of e.children) if (c.isMesh) { const cm = new THREE.Mesh(c.geometry.clone(), new THREE.MeshPhysicalMaterial({ name: `${safe} cornea`, roughness: 0.03, metalness: 0, transmission: 1, ior: 1.376, thickness: 0.0005 })); cm.name = c.name; m.add(cm); }
   }
 
   // motions: sample each loop at 30 frames a second
@@ -129,6 +140,6 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
   const scene = new THREE.Scene(); scene.add(root);
   const out = await new GLTFExporter().parseAsync(scene, { binary: true, animations: clips, onlyVisible: false, maxTextureSize: 4096 });
   // free the copies (the viewer keeps its own)
-  root.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); for (const k of ['map', 'roughnessMap', 'normalMap', 'emissiveMap']) o.material[k]?.dispose(); o.material.dispose(); } });
+  root.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); for (const k of ['map', 'roughnessMap', 'normalMap', 'emissiveMap', 'aoMap']) o.material[k]?.dispose(); o.material.dispose(); } });
   return new Blob([out], { type: 'model/gltf-binary' });
 }

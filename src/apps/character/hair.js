@@ -408,20 +408,22 @@ function growBeard(p, marks, ev, out, rand, scale) {
 
 /* ---------- eyebrows: short hairs over the painted brow ---------- */
 function growBrows(p, marks, ev, out, rand, scale) {
-  const h = marks.h; const thick = (p.browThick ?? 50) / 100; const n = Math.round(70 * scale * (0.5 + thick));
+  // many fine hairs lying close along the skin (the painted brow underneath gives the shape)
+  const h = marks.h; const thick = (p.browThick ?? 50) / 100; const n = Math.round(130 * scale * (0.5 + thick));
   for (const s of [1, -1]) {
     const B = s > 0 ? marks.browL : marks.browR; const E = s > 0 ? marks.eyeL : marks.eyeR;
     for (let i = 0; i < n; i++) {
-      const t = rand(); const arch = (p.browArch || 0) / 100;
+      // more hairs toward the inner end, where a brow is fullest; it thins out along the tail
+      const t = Math.pow(rand(), 1.25); const arch = (p.browArch || 0) / 100; const spread = (0.5 + thick) * (1.15 - 0.75 * t);
       // along the brow: from the inner end (near the nose) out and slightly down at the end
-      const x = E[0] + s * (-0.045 + 0.105 * t) * h; const yy = B[1] + (Math.sin(t * Math.PI) * (0.012 + 0.01 * arch) - 0.012 * t - 0.004 + (rand() - 0.5) * 0.016 * (0.5 + thick)) * h;
+      const x = E[0] + s * (-0.045 + 0.105 * t) * h; const yy = B[1] + (Math.sin(t * Math.PI) * (0.012 + 0.01 * arch) - 0.012 * t - 0.004 + (rand() - 0.5) * 0.016 * spread) * h;
       const P = toSurface(ev, [x, yy, B[2] + 0.04 * h]);
       if (!isFinite(P[0])) continue;
       const nrm = gradAt(ev, P);
-      const dir = norm(add(mul(nrm, 0.25), [s * (0.4 + 0.6 * t), t < 0.25 ? 0.8 : 0.15, 0]));
-      const L = (0.006 + 0.004 * rand()) * h / 0.23; const pts = [add(P, mul(nrm, 0.0004))];
-      for (let k = 1; k <= 3; k++) pts.push(keepOut(ev, add(pts[k - 1], mul(norm(add(dir, [0, -0.15 * k, 0])), L / 3)), 0.0007));
-      out.strand(pts, 0.0011 * h / 0.23, rand(), ev, { taper: 0.2, kind: 2 });
+      const dir = norm(add(mul(nrm, 0.06), [s * (0.4 + 0.6 * t), t < 0.2 ? 0.5 : 0.12, 0]));
+      const L = (0.0045 + 0.0035 * rand()) * h / 0.23; const pts = [add(P, mul(nrm, 0.0002))];
+      for (let k = 1; k <= 3; k++) pts.push(keepOut(ev, add(pts[k - 1], mul(norm(add(dir, [0, -0.12 * k, 0])), L / 3)), 0.00035));
+      out.strand(pts, 0.0004 * h / 0.23, rand(), ev, { taper: 0.45, kind: 2 });
     }
   }
 }
@@ -437,15 +439,17 @@ function growLashes(p, marks, out) {
       const up = lower ? [Math.sin(tz) * Math.cos(th), -Math.cos(tz) * Math.cos(th), -Math.sin(th)] : [-Math.sin(tz) * Math.cos(th), Math.cos(tz) * Math.cos(th), -Math.sin(th)];
       const X = [Math.cos(tz), Math.sin(tz), 0]; let F = norm(cross(X, up)); if (F[2] < 0) F = mul(F, -1);
       const rx = marks.lidR * 1.17 + 0.006 * h, rz = marks.lidR + 0.006 * h;
-      const n = lower ? 9 : 16; const L = (lower ? 0.035 : 0.06) * h * (0.4 + 0.9 * k);
+      // a fringe of fine lashes: long and full above, short and sparse below
+      const n = lower ? 16 : 40; const L = (lower ? 0.022 : 0.055) * h * (0.4 + 0.9 * k);
+      let seed = (s > 0 ? 7 : 11) + (lower ? 3 : 0); const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
       for (let i = 0; i < n; i++) {
-        const t = (i + 0.5) / n; const psi = lerp(0.14, 0.86, t) * Math.PI;
+        const t = (i + 0.2 + 0.6 * rnd()) / n; const psi = lerp(lower ? 0.2 : 0.1, lower ? 0.82 : 0.9, t) * Math.PI;
         const E = add(c, add(mul(X, Math.cos(psi) * rx), mul(F, Math.sin(psi) * rz)));
         const outward = norm(sub(E, c)); const upish = mul(up, -1);
-        const len0 = L * (0.55 + 0.45 * Math.sin(t * Math.PI)) * (s > 0 ? (t > 0.5 ? 1.1 : 0.9) : (t < 0.5 ? 1.1 : 0.9));
-        const pts = [E]; let D = norm(add(mul(outward, 0.8), mul(upish, 0.6)));
-        for (let j = 1; j <= 4; j++) { D = norm(add(D, mul(upish, 0.35))); pts.push(add(pts[j - 1], mul(D, len0 / 4))); }
-        out.strand(pts, 0.0026 * h, 0.5, null, { taper: 0.3, kind: 3, nrm: F });
+        const len0 = L * (0.5 + 0.5 * Math.sin(t * Math.PI)) * (s > 0 ? (t > 0.5 ? 1.12 : 0.88) : (t < 0.5 ? 1.12 : 0.88)) * (0.8 + 0.4 * rnd());
+        const pts = [E]; let D = norm(add(mul(outward, lower ? 0.55 : 0.8), mul(upish, lower ? 0.85 : 0.6)));
+        for (let j = 1; j <= 4; j++) { D = norm(add(D, mul(upish, lower ? 0.12 : 0.35))); pts.push(add(pts[j - 1], mul(D, len0 / 4))); }
+        out.strand(pts, (lower ? 0.0009 : 0.0016) * h, 0.5, null, { taper: 0.6, kind: 3, nrm: F });
       }
     }
   }

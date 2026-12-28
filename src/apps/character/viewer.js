@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { OrbitControls, RoomEnvironment } from 'three/addons';
 import { Baker, skinSettings, clothSettings } from './bake.js';
+import { skinShading, eyeShading, corneaMaterial, eyeGeometries, hairShading } from './shading.js';
 import { presetPose, gaitPose, idlePose, IDLE_PERIOD, POSES } from '../three/character.js';
 
 const D2R = Math.PI / 180;
@@ -20,7 +21,7 @@ export const VIEW_POSES = [['bind', 'Shaping pose'], ['stand', 'Stand'], ['idle'
 export function createViewer(host, opts = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-  renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+  renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 1.0; // AgX keeps skin tones true where others turn them orange
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.className = 'char-canvas'; host.appendChild(renderer.domElement);
   const scene = new THREE.Scene();
@@ -39,14 +40,14 @@ export function createViewer(host, opts = {}) {
   const disc = new THREE.Mesh(new THREE.CircleGeometry(1.1, 64), new THREE.MeshBasicMaterial({ map: radialTexture(), transparent: true, depthWrite: false })); disc.rotation.x = -Math.PI / 2; disc.position.y = 0.0005; scene.add(disc);
 
   const root = new THREE.Group(); root.name = 'Character'; scene.add(root);
-  const S = { skeleton: null, bones: [], byName: new Map(), body: null, eyes: [], hair: null, clothes: [], marks: null, H: 1.75, pose: 'bind', poseData: null, anim: null, t0: performance.now(), turntable: false, light: 'studio', params: null, scars: [], quality: 1, kind: 'human' };
-  const mats = { skin: new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.2, sheenRoughness: 0.6, specularIntensity: 0.38 }), hair: hairMaterial(), eye: null };
+  const S = { skeleton: null, bones: [], byName: new Map(), body: null, eyes: [], corneas: [], hair: null, clothes: [], marks: null, H: 1.75, pose: 'bind', poseData: null, anim: null, t0: performance.now(), turntable: false, light: 'studio', params: null, scars: [], quality: 1, kind: 'human' };
+  const mats = { skin: skinShading(new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.15, sheenRoughness: 0.55, ior: 1.4, specularIntensity: 0.75 })), hair: hairMaterial(), eye: null, cornea: corneaMaterial() };
   let dirty = true, raf = 0, disposed = false;
 
   /* ---------- building ---------- */
   function clearChar() {
-    for (const o of [S.body, S.hair, ...S.clothes, ...S.eyes]) if (o) { o.parent?.remove(o); o.geometry.dispose(); if (o.userData.ownMat) o.material.dispose(); }
-    S.body = null; S.hair = null; S.clothes = []; S.eyes = [];
+    for (const o of [S.body, S.hair, ...S.clothes, ...S.eyes, ...S.corneas]) if (o) { o.parent?.remove(o); o.geometry.dispose(); if (o.userData.ownMat) o.material.dispose(); }
+    S.body = null; S.hair = null; S.clothes = []; S.eyes = []; S.corneas = [];
     if (S.bones[0]) root.remove(S.bones[0]);
     S.bones = []; S.byName.clear(); S.skeleton = null;
   }
@@ -71,8 +72,10 @@ export function createViewer(host, opts = {}) {
     const M = S.marks; mats.eye ||= eyeMaterial();
     for (const side of ['L', 'R']) {
       const bone = S.byName.get('eye' + side); if (!bone) continue;
-      const geo = new THREE.SphereGeometry(M.eyeRadius * 0.985, 40, 28); geo.rotateX(Math.PI / 2);
-      const eye = new THREE.Mesh(geo, mats.eye); eye.name = 'Eye' + side; eye.castShadow = false;
+      const { ball, shell } = eyeGeometries(M.eyeRadius * 0.985);
+      const eye = new THREE.Mesh(ball, mats.eye); eye.name = 'Eye' + side; eye.castShadow = false; eye.receiveShadow = true;
+      // the clear, wet cornea over it, drawn after the solid parts so it only adds reflections
+      const cornea = new THREE.Mesh(shell, mats.cornea); cornea.name = 'Cornea' + side; cornea.castShadow = false; cornea.renderOrder = 2; eye.add(cornea); S.corneas.push(cornea);
       bone.updateMatrixWorld(true); eye.position.copy(bone.worldToLocal(new THREE.Vector3(...M['eye' + side])));
       // undo the bone's own turn so the eye looks straight ahead
       eye.quaternion.copy(bone.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(root.getWorldQuaternion(new THREE.Quaternion())));
@@ -86,8 +89,9 @@ export function createViewer(host, opts = {}) {
     g.setAttribute('position', new THREE.BufferAttribute(hd.position, 3)); g.setAttribute('normal', new THREE.BufferAttribute(hd.normal, 3)); g.setAttribute('uv', new THREE.BufferAttribute(hd.uv, 2));
     g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(hd.skinIndex, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(hd.skinWeight, 4));
     g.setAttribute('strand', new THREE.BufferAttribute(hd.strand, 3)); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array((hd.position.length / 3) * 3), 3));
+    if (hd.tangent) { const n = hd.position.length / 3, d = new Float32Array(n * 3); for (let i = 0; i < n; i++) { d[i * 3] = hd.tangent[i * 4]; d[i * 3 + 1] = hd.tangent[i * 4 + 1]; d[i * 3 + 2] = hd.tangent[i * 4 + 2]; } g.setAttribute('hairDir', new THREE.BufferAttribute(d, 3)); }
     g.setIndex(new THREE.BufferAttribute(hd.index, 1));
-    const m = new THREE.SkinnedMesh(g, mats.hair); m.name = 'Hair'; m.castShadow = true; m.frustumCulled = false;
+    const m = new THREE.SkinnedMesh(g, mats.hair); m.name = 'Hair'; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
     root.add(m); m.bind(S.skeleton, IDENTITY); S.hair = m;
     if (S.params) colorHair(S.params);
     request();
@@ -100,6 +104,7 @@ export function createViewer(host, opts = {}) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(piece.position, 3)); g.setAttribute('normal', new THREE.BufferAttribute(piece.normal, 3)); g.setAttribute('uv', new THREE.BufferAttribute(piece.uv, 2));
       g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(piece.skinIndex, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(piece.skinWeight, 4));
+      if (piece.ao) g.setAttribute('ao', new THREE.BufferAttribute(piece.ao, 1));
       g.setIndex(new THREE.BufferAttribute(piece.index, 1)); withTangents(g);
       const mat = new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.35, sheenRoughness: 0.85, specularIntensity: 0.4, side: piece.ownUV ? THREE.DoubleSide : THREE.FrontSide });
       const m = new THREE.SkinnedMesh(g, mat); m.name = { top: 'Top', bottom: 'Bottom', skirt: 'Skirt', dress: 'Dress skirt' }[piece.name] || piece.name; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
@@ -116,7 +121,7 @@ export function createViewer(host, opts = {}) {
     S.params = p; S.scars = scars;
     if (!S.body || S.kind !== 'human') return;
     const t = baker.skin(S.body.geometry, skinSettings(p, S.marks, scars), texSize());
-    mats.skin.map = t.color.texture; mats.skin.roughnessMap = t.data.texture; mats.skin.normalMap = t.normal.texture;
+    mats.skin.map = t.color.texture; mats.skin.roughnessMap = t.data.texture; mats.skin.normalMap = t.normal.texture; mats.skin.aoMap = t.data.texture;
     mats.skin.sheenColor.set(p.skinColor).multiplyScalar(0.6); mats.skin.needsUpdate = true;
     request();
   }
@@ -124,7 +129,7 @@ export function createViewer(host, opts = {}) {
     S.params = p;
     for (const m of S.clothes) {
       const piece = m.userData.piece; const t = baker.cloth(m.name, m.geometry, clothSettings(p, S.marks, piece), piece.ownUV ? 512 : 1024);
-      m.material.map = t.color.texture; m.material.roughnessMap = t.data.texture; m.material.normalMap = t.normal.texture;
+      m.material.map = t.color.texture; m.material.roughnessMap = t.data.texture; m.material.normalMap = t.normal.texture; m.material.aoMap = t.data.texture;
       m.material.sheenColor.set(piece.name === 'top' || piece.name === 'dress' ? p.topColor : p.bottomColor); m.material.needsUpdate = true;
     }
     request();
@@ -140,8 +145,8 @@ export function createViewer(host, opts = {}) {
       if (kind === 3) { c.copy(base).multiplyScalar(0.35); col.setXYZ(i, c.r, c.g, c.b); continue; } // lashes
       if (kind === 4) { col.setXYZ(i, 0.05, 0.05, 0.06); continue; } // hair tie
       c.copy(kind === 1 ? beard : kind === 2 ? brow : base);
-      const v = 0.82 + 0.36 * fract(r * 7.13);
-      c.multiplyScalar(v * (0.72 + 0.28 * Math.min(1, t * 3)));
+      const v = 0.88 + 0.24 * fract(r * 7.13);
+      c.multiplyScalar(v * (kind === 0 ? 0.6 + 0.4 * Math.min(1, t * 2.5) : 0.8 + 0.2 * Math.min(1, t * 3))); // darker toward the roots, where less light gets in
       if (fract(r * 3.7) < hk) c.lerp(hi, 0.65 * Math.min(1, 0.3 + t));
       if (fract(r * 11.3) < gk) c.lerp(fract(r * 5.1) < 0.5 ? gray : white, 0.85);
       col.setXYZ(i, c.r, c.g, c.b);
@@ -318,55 +323,131 @@ function bodyGeometry(m) {
   g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(m.skinIndex, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(m.skinWeight, 4));
   g.setAttribute('slots', new THREE.BufferAttribute(m.slots, 4));
   const ib = new THREE.InterleavedBuffer(m.coords, 6); g.setAttribute('coordsA', new THREE.InterleavedBufferAttribute(ib, 3, 0)); g.setAttribute('coordsB', new THREE.InterleavedBufferAttribute(ib, 3, 3));
+  if (m.ao) g.setAttribute('ao', new THREE.BufferAttribute(m.ao, 1));
   g.setIndex(new THREE.BufferAttribute(m.index, 1)); g.computeBoundingSphere(); g.computeBoundingBox();
   withTangents(g);
   return g;
 }
 /** Tangents along the texture's u direction, which the painted normal maps are measured against. */
-function withTangents(g) { try { g.computeTangents(); } catch { /* the normal maps then fall back to screen-space tangents */ } return g; }
+/**
+ * Tangents for the normal maps. Where a triangle has no area in the texture (a hem strip, a sliver) the
+ * computed tangent is not a number and the normal map turned those spots black: they get any direction
+ * across the normal instead (such spots show no texture detail anyway).
+ */
+function withTangents(g) {
+  try { g.computeTangents(); } catch { return g; } // the normal maps then fall back to screen-space tangents
+  const t = g.getAttribute('tangent'), n = g.getAttribute('normal'); if (!t || !n) return g;
+  for (let i = 0; i < t.count; i++) {
+    const x = t.getX(i), y = t.getY(i), z = t.getZ(i);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && x * x + y * y + z * z > 1e-12 && Number.isFinite(t.getW(i))) continue;
+    const nx = n.getX(i), ny = n.getY(i), nz = n.getZ(i); const up = Math.abs(ny) < 0.9;
+    const ax = up ? 0 : 1, ay = up ? 1 : 0; // any axis not along the normal
+    const tx = ay * nz, ty = -ax * nz, tz = ax * ny - ay * nx; const l = Math.hypot(tx, ty, tz) || 1;
+    t.setXYZW(i, tx / l, ty / l, tz / l, 1);
+  }
+  t.needsUpdate = true; return g;
+}
 function radialTexture() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d');
   const gr = x.createRadialGradient(128, 128, 10, 128, 128, 128); gr.addColorStop(0, 'rgba(255,255,255,0.10)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 256, 256);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 /** Hair: a strip of fibers with soft sides and uneven tips; the strands' own colors tint it. */
+/** Hair cards: many fine strands per card, thinning toward the card's edges and tip so no card edge shows. */
 function hairMaterial() {
-  const c = document.createElement('canvas'); c.width = 128; c.height = 512; const x = c.getContext('2d');
+  const W = 256, H = 1024; const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
   let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (let i = 0; i < 150; i++) {
-    const fx = 4 + rnd() * 120, end = 512 * (0.01 + Math.pow(rnd(), 2) * 0.35), w = 1.2 + rnd() * 2.2, v = Math.round(150 + rnd() * 105);
-    x.strokeStyle = `rgba(${v},${v},${v},${0.6 + rnd() * 0.4})`; x.lineWidth = w; x.beginPath();
-    let px = fx; x.moveTo(px, 512);
-    for (let y = 512; y > end; y -= 16) { px += (rnd() - 0.5) * 2.2; x.lineTo(px, y); }
+  const gauss = () => (rnd() + rnd() + rnd() - 1.5) / 1.5; // about -1..1, most near 0
+  x.lineCap = 'round';
+  for (let i = 0; i < 520; i++) {
+    const fx = W / 2 + gauss() * W * 0.46, edge = Math.abs(fx - W / 2) / (W / 2); // strands near the edges are fewer, shorter and fainter
+    const end = H * (0.02 + Math.pow(rnd(), 1.6) * 0.45 + edge * 0.3), w = 1.1 + rnd() * 1.6, v = Math.round(185 + rnd() * 70);
+    x.strokeStyle = `rgba(${v},${v},${v},${(0.55 + rnd() * 0.45) * (1 - 0.55 * edge * edge)})`; x.lineWidth = w; x.beginPath();
+    let px = fx, dx = (rnd() - 0.5) * 0.6; x.moveTo(px, H);
+    for (let y = H; y > end; y -= 24) { dx += (rnd() - 0.5) * 0.5; dx *= 0.9; px += dx; x.lineTo(px, y); }
     x.stroke();
   }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  return new THREE.MeshPhysicalMaterial({ map: t, vertexColors: true, alphaTest: 0.3, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.45, sheen: 0.6, sheenRoughness: 0.32, specularIntensity: 0.55 });
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return hairShading(new THREE.MeshPhysicalMaterial({ map: t, vertexColors: true, alphaTest: 0.35, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.5, specularIntensity: 0.5 }));
 }
 function eyeMaterial() {
-  const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512; const glowCanvas = document.createElement('canvas'); glowCanvas.width = 256; glowCanvas.height = 256;
+  const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 1024; const glowCanvas = document.createElement('canvas'); glowCanvas.width = 256; glowCanvas.height = 256;
   const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
   const glow = new THREE.CanvasTexture(glowCanvas); glow.colorSpace = THREE.SRGBColorSpace;
-  const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.04, emissive: 0xffffff, emissiveMap: glow, emissiveIntensity: 0 });
+  // the shine is on the cornea above it; the eyeball itself is the soft, moist white and the iris under it
+  const m = eyeShading(new THREE.MeshPhysicalMaterial({ map, roughness: 0.5, specularIntensity: 0.4, emissive: 0xffffff, emissiveMap: glow, emissiveIntensity: 0 }));
   m.userData.canvas = canvas; m.userData.glowCanvas = glowCanvas; drawEye(canvas, glowCanvas, '#5a3a22', 42, 0);
   return m;
 }
-/** An eye laid out round its front: the pupil at the top edge, then the iris, the white and the back. */
+/**
+ * An eye laid out round its front (the texture's top edge is the centre of the pupil; down the texture is
+ * the angle from the front, across it the angle round): pupil, iris, the white and the back. The iris has
+ * fibres running out from the pupil, a ring of a different shade round the pupil, small dark crypts and a
+ * dark rim; the white has fine blood vessels where it shows between the lids (left and right).
+ */
 export function drawEye(canvas, glowCanvas, color = '#5a3a22', pupil = 42, glowAmt = 0) {
   const W = canvas.width, H = canvas.height; const x = canvas.getContext('2d');
-  const iris = H * (31 / 180), pup = iris * clamp(pupil / 100, 0.15, 0.85);
-  x.fillStyle = '#ece6de'; x.fillRect(0, 0, W, H);
-  const sg = x.createLinearGradient(0, iris, 0, H); sg.addColorStop(0, '#f2ede6'); sg.addColorStop(0.5, '#e8ddd6'); sg.addColorStop(1, '#c9a8a0'); x.fillStyle = sg; x.fillRect(0, iris, W, H - iris);
+  const irisY = H * (31 / 180), pupY = irisY * clamp(pupil / 100, 0.15, 0.85);
+  const base = hexRgb(color).map((v) => v / 255); const lum = base[0] * 0.3 + base[1] * 0.55 + base[2] * 0.15;
+  // the ring round the pupil: amber in light eyes (as in hazel and many green or blue eyes), deeper in brown ones
+  const amber = [0.62, 0.42, 0.16].map((v) => v * clamp(lum * 1.6 + 0.25, 0.35, 1.1));
+  const inner = base.map((v, i) => v * (1 - clamp(1.2 - lum * 2.4, 0, 0.55)) + amber[i] * clamp(1.2 - lum * 2.4, 0, 0.55));
+  const hash = (i) => { let h = Math.imul(i | 0, 374761393) ^ 0x5bd1e995; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const n1 = (t, per, salt = 0) => { const i = Math.floor(t), f = t - i, s = f * f * (3 - 2 * f); const a = hash((((i % per) + per) % per) + salt * 7919), b = hash(((((i + 1) % per) + per) % per) + salt * 7919); return a + (b - a) * s; };
+  const n2 = (u, v, per, salt = 0) => { const j = Math.floor(v), f = v - j, s = f * f * (3 - 2 * f); const a = n1(u, per, salt + j * 31), b = n1(u, per, salt + (j + 1) * 31); return a + (b - a) * s; };
+  const img = x.createImageData(W, H); const d = img.data;
+  const scl0 = [0.9, 0.875, 0.85], scl1 = [0.84, 0.74, 0.7], back = [0.6, 0.38, 0.36];
+  for (let py = 0; py < H; py++) {
+    const y = py + 0.5, theta = (y / H) * 180;
+    for (let px = 0; px < W; px++) {
+      const u = (px + 0.5) / W; let r, g, b;
+      if (y < irisY + 1.5) {
+        const t = clamp((y - pupY) / (irisY - pupY), 0, 1);
+        const tc = 0.3 + 0.07 * (n1(u * 14, 14, 3) - 0.5); // the collarette, a wavy ring a third of the way out
+        const fib = 0.55 * n1(u * 150 + t * 2.5, 150, 1) + 0.3 * n1(u * 420 - t * 4, 420, 2) + 0.15 * n1(u * 900, 900, 5);
+        const zone = t < tc ? inner : base;
+        let k = 0.62 + 0.62 * fib; // fibres
+        k *= 1 + 0.45 * Math.exp(-(((t - tc) / 0.045) ** 2)); // the collarette is raised and catches light
+        k *= 0.88 + 0.24 * Math.sin(Math.PI * clamp(t, 0, 1)); // a little lighter mid-iris
+        if (t > tc) { const cr = n2(u * 46, t * 7, 46, 9); k *= 1 - 0.45 * clamp((cr - 0.68) / 0.12, 0, 1); } // crypts
+        k *= 1 - 0.12 * Math.exp(-(((t - 0.72) / 0.025) ** 2)) - 0.1 * Math.exp(-(((t - 0.83) / 0.02) ** 2)); // contraction furrows
+        const rim = clamp((t - 0.78) / 0.22, 0, 1); k *= 1 - 0.72 * rim * rim; // the dark rim at the iris's edge
+        const ruff = clamp(1 - (y - pupY) / 2.2, 0, 1); k *= 1 - 0.7 * ruff; // the dark edge of the pupil
+        r = zone[0] * k; g = zone[1] * k; b = zone[2] * k;
+        if (y < pupY) { const e = clamp((pupY - y) / 1.5, 0, 1); r = r * (1 - e) + 0.012 * e; g = g * (1 - e) + 0.01 * e; b = b * (1 - e) + 0.01 * e; }
+        if (y > irisY - 1.5) { const e = clamp((y - (irisY - 1.5)) / 3, 0, 1) * 0.5; r = r * (1 - e) + 0.55 * e; g = g * (1 - e) + 0.52 * e; b = b * (1 - e) + 0.52 * e; } // a soft limbus
+      } else {
+        // the white: a soft grey-blue just past the iris, warmer and pinker toward the corners and the back
+        const a = clamp((theta - 33) / 50, 0, 1), c = clamp((theta - 85) / 30, 0, 1);
+        const limb = Math.exp(-(((theta - 31) / 3.5) ** 2));
+        const mott = 0.97 + 0.06 * n2(u * 60, theta / 6, 60, 11);
+        r = (scl0[0] * (1 - a) + scl1[0] * a) * (1 - c) + back[0] * c; g = (scl0[1] * (1 - a) + scl1[1] * a) * (1 - c) + back[1] * c; b = (scl0[2] * (1 - a) + scl1[2] * a) * (1 - c) + back[2] * c;
+        r = (r * (1 - 0.25 * limb)) * mott; g = (g * (1 - 0.22 * limb)) * mott; b = (b * (1 - 0.16 * limb)) * mott;
+      }
+      const o = (py * W + px) * 4; d[o] = Math.round(clamp(r, 0, 1) * 255); d[o + 1] = Math.round(clamp(g, 0, 1) * 255); d[o + 2] = Math.round(clamp(b, 0, 1) * 255); d[o + 3] = 255;
+    }
+  }
+  x.putImageData(img, 0, 0);
+  // blood vessels: fine, branching, coming in from the corners and fading before they reach the iris
   let seed = 3; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  x.strokeStyle = 'rgba(170,40,40,0.18)';
-  for (let i = 0; i < 28; i++) { let px = rnd() * W, py = H * (0.55 + rnd() * 0.4); x.lineWidth = 0.6 + rnd(); x.beginPath(); x.moveTo(px, py); for (let k = 0; k < 8; k++) { px += (rnd() - 0.5) * 18; py -= rnd() * H * 0.05; x.lineTo(px, py); } x.stroke(); }
-  const base = hexRgb(color); const light = base.map((v) => Math.min(255, v * 1.55 + 25)), dark = base.map((v) => v * 0.45);
-  const ig = x.createLinearGradient(0, pup, 0, iris); ig.addColorStop(0, `rgb(${light.map(Math.round)})`); ig.addColorStop(0.35, `rgb(${base.map(Math.round)})`); ig.addColorStop(0.85, `rgb(${base.map((v) => Math.round(v * 0.8))})`); ig.addColorStop(1, `rgb(${dark.map(Math.round)})`);
-  x.fillStyle = ig; x.fillRect(0, pup, W, iris - pup);
-  for (let i = 0; i < 260; i++) { const fx = rnd() * W; const b = rnd(); x.strokeStyle = b > 0.5 ? `rgba(255,255,255,${0.05 + rnd() * 0.12})` : `rgba(0,0,0,${0.06 + rnd() * 0.14})`; x.lineWidth = 1 + rnd() * 2; x.beginPath(); x.moveTo(fx, pup + rnd() * 4); x.lineTo(fx + (rnd() - 0.5) * 6, iris - rnd() * (iris - pup) * 0.4); x.stroke(); }
-  const lg = x.createLinearGradient(0, iris * 0.86, 0, iris * 1.04); lg.addColorStop(0, 'rgba(0,0,0,0)'); lg.addColorStop(0.6, 'rgba(10,8,6,0.75)'); lg.addColorStop(1, 'rgba(10,8,6,0)'); x.fillStyle = lg; x.fillRect(0, iris * 0.86, W, iris * 0.18);
-  x.fillStyle = '#050403'; x.fillRect(0, 0, W, pup); const pg = x.createLinearGradient(0, pup - 2, 0, pup + 3); pg.addColorStop(0, '#050403'); pg.addColorStop(1, 'rgba(5,4,3,0)'); x.fillStyle = pg; x.fillRect(0, pup - 2, W, 5);
+  x.lineCap = 'round';
+  const vein = (px0, py0, ang, len, w, alpha, depth) => {
+    let px = px0, py = py0;
+    for (let k = 0; k < len; k++) {
+      const nx = px + Math.cos(ang) * W * 0.004, ny = py - Math.abs(Math.sin(ang)) * H * 0.006 - H * 0.002;
+      const fade = clamp((ny - irisY * 1.15) / (H * 0.12), 0, 1);
+      x.strokeStyle = `rgba(165,38,38,${(alpha * fade).toFixed(3)})`; x.lineWidth = w; x.beginPath(); x.moveTo(px, py); x.lineTo(nx, ny); x.stroke();
+      px = nx; py = ny; ang += (rnd() - 0.5) * 0.7; w *= 0.96;
+      if (depth < 2 && rnd() < 0.12) vein(px, py, ang + (rnd() < 0.5 ? 0.9 : -0.9), Math.round(len * 0.4), w * 0.7, alpha * 0.8, depth + 1);
+      if (ny < irisY * 1.1) break;
+    }
+  };
+  for (let i = 0; i < 26; i++) {
+    const side = i % 2 ? 0.5 : (i % 4 === 0 ? 0 : 1); const px0 = (side + (rnd() - 0.5) * 0.16) * W, py0 = H * (0.36 + rnd() * 0.16);
+    vein(px0, py0, -Math.PI / 2 + (rnd() - 0.5) * 1.2, 14 + Math.round(rnd() * 16), (0.8 + rnd() * 1.2) * W / 512, 0.18 + rnd() * 0.22, 0);
+  }
   if (glowCanvas) {
+    const light = hexRgb(color).map((v) => Math.min(255, v * 1.55 + 25));
     const g = glowCanvas.getContext('2d'); const gh = glowCanvas.height, gi = gh * (31 / 180), gp = gi * clamp(pupil / 100, 0.15, 0.85);
     g.fillStyle = '#000'; g.fillRect(0, 0, glowCanvas.width, gh); if (glowAmt > 0) { g.fillStyle = `rgb(${light.map(Math.round)})`; g.fillRect(0, gp, glowCanvas.width, gi - gp); }
   }
