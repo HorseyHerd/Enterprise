@@ -1,10 +1,10 @@
 // Enterprise Character: save the character as a 3D model (.glb) that other apps and engines can use. The model
 // keeps its skeleton and skin weights, its painted textures (color, roughness and a normal map made from the
-// painted surface detail), hair cards with see-through tips, eyes, clothes, and three looping motions
-// (idle, walk and run) so it can move in 3D and in games straight away.
+// painted surface detail), hair cards with see-through tips, eyes, clothes, an animal's coat as a few
+// see-through layers over its body, and its looping motions (idle, walk and run; an animal's trot too) so it can
+// move in 3D and in games straight away.
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons';
-import { CYCLES } from './viewer.js';
 
 const IDENTITY = new THREE.Matrix4();
 const KEEP = ['position', 'normal', 'uv', 'skinIndex', 'skinWeight', 'color', 'tangent'];
@@ -78,7 +78,8 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
     skinMat.roughnessMap = skinMat.metalnessMap = skinMat.aoMap = canvasTexture(ormOf(data), false, 'image/png');
     if (normalMaps) { skinMat.normalMap = canvasTexture(skinT.normal ? baker.canvasOf(skinT.normal) : normalFromHeight(data, texelSize(S.body.geometry, data.width), 1), false, 'image/png'); skinMat.normalScale.set(1, 1); }
   } else skinMat.color.set(S.params?.skinColor || '#c78a60');
-  skinned(cleanGeometry(S.body.geometry), skinMat, 'Body');
+  const bodyGeo = cleanGeometry(S.body.geometry);
+  skinned(bodyGeo, skinMat, 'Body');
 
   // clothes
   for (const c of S.clothes) {
@@ -101,6 +102,10 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
     skinned(cleanGeometry(S.hair.geometry), mat, 'Hair');
   }
 
+  // an animal's coat: a few see-through layers over the body, each strand ending at its own height (the texture's
+  // alpha holds the height each strand reaches there; a layer shows what reaches past it), darker deeper in
+  if (S.kind === 'animal' && S.fur?.len && S.shells?.length && skinT) addFurLayers();
+
   // eyes ride on their bones
   for (const e of S.eyes) {
     const bone = bones.find((b) => b.name === e.parent?.name); if (!bone) continue;
@@ -116,8 +121,8 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
 
   // motions: sample each loop at 30 frames a second
   const clips = [];
-  if (motions && S.kind === 'human' && viewer.poseInto) {
-    for (const [clipName, period] of Object.entries(CYCLES)) {
+  if (motions && viewer.poseInto && viewer.motionCycles) {
+    for (const [clipName, period] of Object.entries(viewer.motionCycles())) {
       const fps = 30, n = Math.max(2, Math.round(period * fps)); const times = new Float32Array(n + 1);
       const rot = bones.map(() => new Float32Array((n + 1) * 4)); const hipsPos = new Float32Array((n + 1) * 3);
       for (let f = 0; f <= n; f++) {
@@ -135,6 +140,56 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
       clips.push(new THREE.AnimationClip(clipName[0].toUpperCase() + clipName.slice(1), period, tracks));
     }
     viewer.poseInto(bones, 'bind', 0); root.updateMatrixWorld(true);
+  }
+
+  function addFurLayers() {
+    const g = S.body.geometry, P = g.getAttribute('position'), N = g.getAttribute('normal'), n = P.count;
+    const furLen = S.fur.len, furDir = S.fur.dir, U = S.furU || {};
+    const lie = U.uLie?.value ?? 0.8, grav = U.uGravity?.value ?? 0.3, strandW = U.uStrandW?.value ?? 0.42;
+    const color = baker.canvasOf(skinT.color), data = baker.canvasOf(skinT.data);
+    const W = Math.min(2048, color.width), Hh = Math.min(2048, color.height);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = Hh; const ctx = cv.getContext('2d'); ctx.drawImage(color, 0, 0, W, Hh);
+    const img = ctx.getImageData(0, 0, W, Hh), d = img.data;
+    const dcv = document.createElement('canvas'); dcv.width = W; dcv.height = Hh; const dctx = dcv.getContext('2d'); dctx.drawImage(data, 0, 0, W, Hh);
+    const dd = dctx.getImageData(0, 0, W, Hh).data;
+    // tufts no closer than 3 texels, so each still reads as one in the file's texture
+    const dens = Math.min(U.uDensity?.value ?? 600, W / 3);
+    const hash = (x, y) => { let px = (x * 0.1031) % 1, py = (y * 0.1137) % 1; if (px < 0) px += 1; if (py < 0) py += 1; const q = px * (py + 19.19) + py * (px + 19.19); px += q; py += q; return ((px + py) * px) % 1; };
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4, densK = Math.max(0, Math.min(1, (dd[o + 3] / 255 - 0.51) / 0.49));
+      if (densK <= 0) { d[o + 3] = 0; continue; }
+      const gx = ((x + 0.5) / W) * dens, gy = (1 - (y + 0.5) / Hh) * dens, cx = Math.floor(gx), cy = Math.floor(gy), fx = gx - cx, fy = gy - cy;
+      let best = 9, rnd = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+        const ix = cx + i, iy = cy + j, r1 = hash(ix, iy), r2 = hash(ix + 17.31, iy + 17.31), r3 = hash(ix + 5.77, iy + 5.77);
+        const dx = i + 0.1 + 0.8 * r1 - fx, dy = j + 0.1 + 0.8 * r2 - fy, q = dx * dx + dy * dy;
+        if (q < best) { best = q; rnd = r3; }
+      }
+      // a strand's radius shrinks toward its tip: this texel stays covered up to the height where it passes
+      const lenK = (0.55 + 0.45 * rnd) * densK, rel = Math.sqrt(best) / strandW;
+      d[o + 3] = rel >= 1 ? 0 : Math.round(Math.min(lenK, (lenK * (1 - rel)) / 0.8) * 255);
+    }
+    ctx.putImageData(img, 0, 0);
+    const tex = canvasTexture(cv, true, 'image/png');
+    const layers = 6;
+    for (let k = 1; k <= layers; k++) {
+      const h = k / (layers + 1), pos = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const L = furLen[i], i3 = i * 3;
+        pos[i3] = P.getX(i) + (N.getX(i) * h + furDir[i3] * lie * h * h) * L;
+        pos[i3 + 1] = P.getY(i) + (N.getY(i) * h + furDir[i3 + 1] * lie * h * h - grav * h * h) * L;
+        pos[i3 + 2] = P.getZ(i) + (N.getZ(i) * h + furDir[i3 + 2] * lie * h * h) * L;
+      }
+      // each layer has its own positions; the rest (directions, texture places, skin weights, triangles) is the
+      // body's own, shared, so the file stores it once
+      const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      for (const a of ['normal', 'uv', 'skinIndex', 'skinWeight']) if (bodyGeo.getAttribute(a)) geo.setAttribute(a, bodyGeo.getAttribute(a));
+      if (bodyGeo.index) geo.setIndex(bodyGeo.index);
+      geo.computeBoundingBox(); geo.computeBoundingSphere();
+      const shade = 0.62 + 0.38 * Math.pow(h, 0.6);
+      const mat = new THREE.MeshStandardMaterial({ name: `${safe} fur ${k}`, map: tex, color: new THREE.Color(shade, shade, shade), roughness: 0.85, metalness: 0, alphaTest: Math.max(0.02, h), transparent: false });
+      skinned(geo, mat, 'Fur' + k);
+    }
   }
 
   const scene = new THREE.Scene(); scene.add(root);

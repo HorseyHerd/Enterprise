@@ -58,9 +58,14 @@ export function buildAnimal(p) {
   const carpY = elbowY * (hoof ? 0.46 : 0.33), carpZ = elbowZ + 0.012;
   const pawK = S('pawSize') * lerp(1, 1.28, baby) * (big ? 1.45 : 1);
   const pawJY = hoof ? 0.13 * Math.sqrt(legF / 0.58) : 0.04 * pawK, pawJZ = carpZ + (hoof ? 0.012 : 0.035 * pawK);
-  const stifleY = hipJY * 0.6, stifleZ = hipJZ + 0.13 * hindK;
-  const hockY = (hoof ? 0.33 : 0.25) * hindK * Math.pow(legF / 0.5, 0.8), hockZ = hipJZ - 0.08 * hindK;
-  const hPawJY = pawJY, hPawJZ = hockZ + (hoof ? 0.015 : 0.035 * pawK);
+  // the hind foot (hock to toes) stands up on dogs, cats and hoofed animals; rabbits and bears set it down on the
+  // ground, the heel at the hock, the stifle then lower and further forward
+  const heel = hoof ? 0 : P01('heels'), fA = heel * 82 * D2R;
+  const crouch = heel * smoothstep(1.4, 2.4, S('footLength')); // long flat feet (a rabbit's) rest with the legs folded
+  const hockY0 = (hoof ? 0.33 : 0.25) * hindK * Math.pow(legF / 0.5, 0.8), metaL = (hockY0 - pawJY) * (hoof ? 1 : S('footLength'));
+  const stifleY = hipJY * lerp(lerp(0.6, 0.46, heel), 0.34, crouch), stifleZ = hipJZ + (0.13 + 0.09 * heel + 0.05 * crouch) * hindK;
+  const hockY = pawJY + metaL * Math.cos(fA) + 0.015 * heel * pawK, hockZ = hipJZ - 0.08 * hindK;
+  const hPawJY = pawJY, hPawJZ = hockZ + (hoof ? 0.015 : 0.035 * pawK * (1 - heel) + metaL * Math.sin(fA));
   const legT = S('legThickness') * musK(0.94, 1.12) * fatK(0.95, 1.12) * lerp(1, 1.15, baby);
 
   /* ---------- neck and head placement ---------- */
@@ -69,12 +74,12 @@ export function buildAnimal(p) {
   const nb = [0, lerp(shJY, 1, 0.5), zF - 0.07]; // where the neck leaves the chest (its middle)
   const dirN = [0, Math.sin(neckAng), Math.cos(neckAng)];
   const hj = add(nb, mul(dirN, neckLen)); // the head joint, behind the skull
-  const headDown = clamp(4 + (neckAng / D2R - 25) * 0.9, 0, 60) + (hoof ? 12 : 0);
-  // the head is about 0.38 shoulder heights long in most species; the muzzle setting shares that length between
+  const headDown = clamp(4 + (neckAng / D2R - 25) * 0.6, 0, 50) + (hoof ? 20 : 0);
+  // the head is about 0.4 shoulder heights long in most species; the muzzle setting shares that length between
   // the braincase and the face (a long muzzle makes a horse's or a deer's head, a short one a cat's or a pug's)
   const Lm = clamp(S('muzzleLength'), 0.15, 2.6) * lerp(1, 0.62, baby);
   const ml = 0.85 * Lm; // the muzzle's length in skull lengths
-  const headLen = 0.38 * S('headSize') * lerp(1, 1.35, baby);
+  const headLen = 0.4 * S('headSize') * lerp(1, 1.3, baby);
   const hs = headLen / (1 + ml); // the braincase's length (back of the skull to the stop), in shoulder heights
   const tailBase = [0, croupY - 0.07, zB - 0.02];
 
@@ -102,7 +107,7 @@ export function buildAnimal(p) {
   const sw = S('skullWidth') * lerp(1, 1.1, baby), dome = 1 + 0.16 * Q('forehead') + 0.2 * baby;
   const stop = P01('stop'), cheekK = P01('cheeks'), jowl = P01('jowls'), mwK = S('muzzleWidth'), mdK = S('muzzleDepth');
   const longFace = smoothstep(1.0, 2.0, ml); // horses, cattle and deer: deep jaws, the mouth's corners well forward
-  const topF = 0.42 * dome, topE = topF - 0.05 - 0.04 * stop;
+  const topF = 0.46 * dome, topE = topF - 0.06 - 0.04 * stop;
   const topS = topE - lerp(0.03, 0.2, stop), topN = topS - 0.035 * ml - 0.015;
   const dM0 = 0.48 * mdK * lerp(1, 1.1, longFace), dM1 = dM0 * lerp(0.82, 0.66, clamp(ml / 2.2, 0, 1));
   const yL0 = topS - dM0, yL1 = topN - dM1; // the line of the lips under the stop and at the nose
@@ -113,18 +118,18 @@ export function buildAnimal(p) {
   const lipRows = [[0.8, lerp(-0.22, yL0, 0.6)], [1.0, yL0], [zN, yL1]]; // the lip line
   const headRows = [ // [z, top, bottom, half width]
     [-0.06, 0.2 * dome, -0.15, 0.26 * sw],
-    [0.15, topF - 0.035, -0.22, 0.4 * sw],
-    [0.45, topF, -0.24 - ov, 0.48 * sw * (1 + 0.16 * cheekK) * lerp(1, 1.06, longFace)],
-    [0.8, topE, lerp(-0.22, yL0, 0.6) - ov, 0.42 * sw * (1 + 0.08 * cheekK)],
-    [1.0, topS, yL0 - ov, Math.min(0.42 * sw, wS * 1.05)],
-    ...(ml > 0.3 ? [[1 + 0.55 * ml, lerp(topS, topN, 0.55), lerp(yL0, yL1, 0.55) - ov * 0.8, lerp(wS, wN, 0.6)]] : []),
-    [zN, topN, yL1 - ov * 0.6, wN],
+    [0.15, topF - 0.035, -0.24, 0.43 * sw],
+    [0.45, topF, -0.26 - ov, 0.52 * sw * (1 + 0.16 * cheekK) * lerp(1, 1.08, longFace)],
+    [0.8, topE, lerp(-0.24, yL0, 0.6) - ov, 0.44 * sw * (1 + 0.08 * cheekK) * lerp(1, 1.22, longFace)],
+    [1.0, topS, yL0 - ov, lerp(Math.min(0.42 * sw, wS * 1.05), 0.42 * sw, longFace)],
+    ...(ml > 0.3 ? [[1 + 0.55 * ml, lerp(topS, topN, 0.55), lerp(yL0, yL1, 0.55) - ov * 0.8, lerp(wS, wN, 0.6) * lerp(1, 1.12, longFace)]] : []),
+    [zN, topN, yL1 - ov * 0.6, wN * lerp(1, 1.15, longFace)],
   ];
   // the lower jaw (closed), from under the ear to the chin
-  const jd1 = (0.15 + 0.05 * longFace) * mdK + 0.03, jdB = lerp(0.28, 0.78, longFace) * mdK;
+  const jd1 = (0.15 + 0.05 * longFace) * mdK + 0.03, jdB = lerp(0.36, 0.78, longFace) * mdK;
   const zChin = zN - 0.05 * ml - 0.03, jo = 0.06 * (1 - mouthA / 32);
   const jawRows = [
-    [0.3, -0.08, -0.1 - jdB * lerp(1, 0.8, longFace), 0.38 * sw * lerp(1, 1.25, longFace)],
+    [0.3, -0.08, -0.1 - jdB * lerp(1, 0.8, longFace), 0.42 * sw * lerp(1, 1.18, longFace)],
     [0.65, lerp(-0.1, yL0, 0.6), -0.12 - jdB * lerp(0.85, 1, longFace), 0.36 * sw * lerp(1, 1.12, longFace)],
     [1.0, yL0 + jo, yL0 - jd1 * 1.15 - 0.04 * (1 - longFace) - 0.12 * longFace, wS * 0.92],
     [zChin, yL1 + jo * 0.6, yL1 - jd1, wN * 0.82],
@@ -146,7 +151,7 @@ export function buildAnimal(p) {
   // ears: upright cups at the top of the skull, or flaps hanging down its sides
   const droop = P01('earDroop'), tipK = (Q('earTip') + 1) / 2, earOut = Q('earAngle');
   const earL = 0.8 * S('earSize') * lerp(1, 0.82, baby), earWd = 0.55 * earL * S('earWidth') * lerp(1, 1.1, baby);
-  const floppy = droop >= 0.5;
+  const floppy = droop >= 0.5, lng = smoothstep(1.4, 2.3, S('earSize'));
   // the ear's thickness behind its hollow (skull lengths); long ears (a rabbit's) a little thicker, which fur hides
   // anyway and which keeps them from needing very fine detail
   const earWall = (0.022 + 0.006 * baby) * Math.max(1, Math.sqrt(S('earSize')));
@@ -167,7 +172,7 @@ export function buildAnimal(p) {
   }
   // tail: a curve from its root, hanging, carried up, or curled over the back
   const tailType = p.tail || 'thin';
-  const tailF = { none: 0, thin: 1, bushy: 0.92, horse: 0.38, tuft: 1, stub: 0.16, curled: 0.7 }[tailType] ?? 1;
+  const tailF = { none: 0, thin: 1, bushy: 0.92, horse: 0.82, tuft: 1, stub: 0.16, curled: 0.7 }[tailType] ?? 1;
   const TL = 0.78 * BL * S('tailLength') * tailF * lerp(1, 0.7, baby);
   const carriage = Q('tailCarriage'), curl = P01('tailCurl') + (tailType === 'curled' ? 0.5 : 0);
   const tailPts = [tailBase];
@@ -221,8 +226,11 @@ export function buildAnimal(p) {
   const nkW = nk * (hoof ? 0.74 : 1) / Math.sqrt(Math.max(0.6, neckLen / 0.4)), nkD = nk / Math.pow(Math.max(0.6, neckLen / 0.4), 0.3);
   const nU = [1, 0, 0], nW = cross(dirN, nU); // nW: toward the crest
   const crest = 1 + 0.25 * mus * (hoof ? 1 : 0.4);
-  const endW = Math.min(0.085 * nkW, 0.36 * hs * sw), endUp = Math.min(0.09 * nkD, 0.3 * hs * dome), endDn = Math.min(0.1 * nkD, 0.4 * hs);
-  const nsec = [[-0.18, chestHW * 0.72, 0.2, 0.24], [0.0, 0.135 * nkW, 0.13 * nkD * crest, 0.16 * nkD], [0.5, lerp(0.135 * nkW, endW, 0.55), lerp(0.13 * nkD, endUp, 0.5) * crest, lerp(0.16 * nkD, endDn, 0.55)], [1.0, endW, endUp, endDn]];
+  // its end is as big as the back of the head it carries (crown to the jaw's angle, and across the cheeks)
+  const hbD = (topF * 0.85 - jawRows[0][2]) * hs, hbW = rowAt(headRows, 0.15)[2] * hs, nkS = Math.sqrt(nk);
+  const endW = hbW * lerp(0.92, 0.8, longFace) * nkS, endUp = hbD * lerp(0.4, 0.34, longFace) * nkS, endDn = hbD * lerp(0.52, 0.3, longFace) * nkS;
+  const baseW = Math.max(0.14 * nkW, endW * 1.1), baseUp = Math.max(0.135 * nkD * crest, endUp * 1.15), baseDn = Math.max(0.17 * nkD, endDn * 1.1) * (hoof ? 1.25 : 1);
+  const nsec = [[-0.18, chestHW * 0.72, 0.2, 0.24], [0.0, baseW, baseUp, baseDn], [0.5, lerp(baseW, endW, 0.45), lerp(baseUp, endUp, 0.5), lerp(baseDn, endDn, 0.5)], [1.0, endW, endUp, endDn]];
   const NP = part('neck', 'body', U(0.03));
   prims.push({
     t: 'loft', o: V(...nb), axes: { u: nU, v: dirN, w: nW }, cap0: 0, cap1: U(0.03), part: NP, bone: B('neck'), k: 0, sigma: U(0.05),
@@ -245,7 +253,7 @@ export function buildAnimal(p) {
   headLoft(jawRows, R.pos('jaw'), { u: R.dir('jaw', [1, 0, 0]), v: R.dir('jaw', [0, 0, 1]), w: R.dir('jaw', [0, 1, 0]) }, jb, { z0: jawHinge[2], y0: jawHinge[1], cap0: 0.1, cap1: 0.06 });
   // the brows over the eyes, the cheekbones, the forehead's dome
   for (const s of [1, -1]) {
-    Hbump([s * 0.3 * sw, topE - 0.05, zE - 0.02], [0.14, 0.08, 0.12], 0.025 + 0.03 * stop);
+    Hbump([s * 0.3 * sw, topE - 0.035, zE - 0.04], [0.14, 0.08, 0.12], 0.012 + 0.02 * stop);
     Hbump([s * 0.4 * sw, -0.02, 0.6], [0.14, 0.12, 0.22], 0.03 + 0.05 * cheekK);
   }
   Hbump([0, 0.24 * dome, 0.04], [0.16 * sw, 0.12, 0.14], 0.035);
@@ -258,22 +266,29 @@ export function buildAnimal(p) {
     for (const s of [1, -1]) Hell([s * wN * 0.55, noseC[1] + dN * 0.04, zN + 0.02], [0.07 * ns, dN * 0.24 * ns, 0.08], AX([s * 0.6, 0.1, 1]), { op: 'sub', k: 0.02, tag: 2, w: 0 });
   } else {
     Hell(noseC, [wN * 0.72 * ns, dN * 0.34 * ns, 0.11 * ns], null, { k: 0.03, tag: 0 });
-    for (const s of [1, -1]) Hell([s * wN * 0.34 * ns, noseC[1] - dN * 0.06 * ns, zN + 0.12 * ns], [0.065 * ns, 0.04 * ns, 0.07 * ns], AX([s * 0.5, -0.2, 1]), { op: 'sub', k: 0.012, tag: 2, w: 0 });
+    for (const s of [1, -1]) Hell([s * wN * 0.36 * ns, noseC[1] - dN * 0.07 * ns, zN + 0.11 * ns], [0.05 * ns, 0.028 * ns, 0.06 * ns], AX([s * 0.7, -0.25, 1]), { op: 'sub', k: 0.01, tag: 2, w: 0 });
     // the groove from the nose down the upper lip
-    Hell([0, yL1 + dN * 0.3, zN + 0.06], [0.012, dN * 0.32, 0.06], null, { op: 'sub', k: 0.01, tag: 2, w: 0 });
+    Hell([0, yL1 + dN * 0.3, zN + 0.06], [0.008, dN * 0.28, 0.04], null, { op: 'sub', k: 0.01, tag: 2, w: 0 });
   }
   // the mouth's line, from its corner (below the eye on dogs and cats, well forward on long faces) to the front
-  const zc = lerp(0.86, 1 + 0.62 * ml, longFace);
+  const zc = lerp(lerp(0.95, 0.86, smoothstep(0.3, 0.9, ml)), 1 + 0.62 * ml, longFace);
   {
     const yc = rowAt(lipRows, zc)[0], a = [0, yc - 0.004, zc], b = [0, yL1 - 0.006, zN + 0.02];
     const d = sub(b, a), L2 = len(d) / 2;
-    Hell(lerp3(a, b, 0.5), [rowAt(headRows, zc)[2] * 1.05, 0.007 + 0.07 * (mouthA / 32), L2 + 0.03], AX(d), { op: 'sub', k: 0.012, tag: 2, w: 0 });
+    // (a closed mouth's line is as fine as the cells round the mouth allow: thinner, and the mesh breaks it into dashes)
+    Hell(lerp3(a, b, 0.5), [rowAt(headRows, zc)[2] * 1.05, 0.013 + 0.006 * longFace + 0.07 * (mouthA / 32), L2 + 0.03], AX(d), { op: 'sub', k: 0.014, tag: 2, w: 0 });
   }
   // the upper lips hang over the lower jaw at the sides (loose, droopy jowls on some dogs); whisker pads
   for (const s of [1, -1]) {
     const z = lerp(zc, zN, 0.5), y = lerp(rowAt(lipRows, zc)[0], yL1, 0.5);
     if (!hoof) Hell([s * lerp(wS, wN, 0.5) * 0.74, y - 0.02 - 0.08 * jowl, z], [lerp(wS, wN, 0.5) * 0.36, 0.05 + 0.12 * jowl, (zN - zc) * 0.46], null, { k: 0.05, stage: 1 });
-    if (!hoof) Hbump([s * wN * 0.72, yL1 + dN * 0.45, zN - 0.12 - 0.05 * ml], [0.12, 0.09, 0.14], 0.025 + 0.02 * P01('whiskers'));
+    if (!hoof) Hbump([s * wN * 0.72, yL1 + dN * 0.36, zN - 0.12 - 0.05 * ml], [0.13, 0.1, 0.15], 0.025 + 0.035 * P01('whiskers'));
+  }
+  if (longFace > 0.05) {
+    // long faces (horses, cattle, deer): the big round cheek of the chewing muscle over the back of the lower jaw,
+    // the deepest, widest part of the head, with the face narrowing quickly in front of it
+    const jawP = (x, y, z) => R.at('jaw', [HU(x - jawHinge[0]), HU(y - jawHinge[1]), HU(z - jawHinge[2])]);
+    for (const s of [1, -1]) ell(jawP(s * 0.36 * sw, -0.44 * mdK, 0.48), [HU(0.17 * sw * longFace + 0.02), HU(0.36 * mdK * longFace), HU(0.3 * longFace)], R.axes('jaw'), { part: HP, bone: jb, k: HU(0.1) });
   }
   if (mouthA > 2) {
     // inside the open mouth: the tongue on the jaw's floor; long canine teeth on meat eaters
@@ -294,7 +309,9 @@ export function buildAnimal(p) {
     const lp = part('lid' + L, 'head', HU(0.02));
     const rm = er + 0.016;
     ell(Fh(...add(c, mul(d, 0.004))), [HU(rm * 1.12), HU(rm * 1.02), HU(rm)], toW(AX(d, up)), { part: lp, bone: hb, k: HU(0.01), shell: HU(0.013) });
-    const thU = (34 - 6 * baby) * D2R, thL = 30 * D2R;
+    // the lids' opening: from about 42 degrees above the eye's axis to 36 below (round, alert eyes; a narrower
+    // opening reads as sleepy or cross)
+    const thU = (42 - 4 * baby) * D2R, thL = 36 * D2R;
     const upN = sub(mul(up, Math.cos(thU)), mul(d, Math.sin(thU))), dnN = sub(mul(up, -Math.cos(thL)), mul(d, Math.sin(thL)));
     prims.push({ t: 'wedge', c: Fh(...sub(c, mul(d, 0.01))), up: Dh(...upN), down: Dh(...dnN), reach: HU(rm * 1.7), part: lp, bone: hb, op: 'sub', k: HU(0.012), w: 0 });
     eyes[L] = { c: Fh(...c), dir: Dh(...d), up: Dh(...up) };
@@ -308,17 +325,19 @@ export function buildAnimal(p) {
     const base = earBase(s);
     let axis, fr, root;
     if (!floppy) {
-      const out = (10 + 34 * Math.max(0, earOut) + 90 * droop) * D2R, fwd = (-14 + 24 * Math.max(0, -earOut)) * D2R;
+      const out = (10 + 6 * lng + 34 * Math.max(0, earOut) + 90 * droop) * D2R, fwd = (-14 - 16 * lng + 24 * Math.max(0, -earOut)) * D2R;
       axis = norm([s * Math.sin(out), Math.cos(out) * Math.cos(fwd), Math.sin(fwd)]);
       const th = (12 + 45 * earOut) * D2R; fr = [s * Math.sin(th), 0, Math.cos(th)];
       root = base;
     } else {
-      const out = lerp(22, -2, (droop - 0.5) / 0.5) * D2R;
-      axis = norm([s * Math.sin(out), -Math.cos(out), 0.12]);
+      const out = lerp(10, -8, (droop - 0.5) / 0.5) * D2R;
+      axis = norm([s * Math.sin(out), -Math.cos(out), 0.16]);
       fr = [s, 0.1, 0];
-      root = [s * (rowAt(headRows, 0.36)[2] * 0.96 + 0.035), topF * 0.62, 0.36];
-      // the fold over the top of the skull
-      Hell(lerp3(base, root, 0.5), [earWd * 0.2, 0.07, earWd * 0.42], null, { ...oE, k: 0.05 });
+      root = [s * (rowAt(headRows, 0.36)[2] * 0.96 + 0.02), topF * 0.66, 0.38];
+      // the fold over the top of the skull: a short, thin sweep from the ear's base out to where it hangs
+      const fd = norm(sub(root, base)), fa = norm(sub([0, 0, 1], mul(fd, fd[2]))), fn = norm(cross(fd, fa)), fl = len(sub(root, base));
+      prims.push({ t: 'loft', o: Fh(...base), axes: { u: Dh(...fa), v: Dh(...fd), w: Dh(...fn) }, ...oE, k: HU(0.03), sigma: HU(0.2), cap0: HU(0.03), cap1: 0,
+        secs: [[0, 0.3, 0.075], [1, 0.36, 0.085]].map(([t, hw, th]) => ({ s: HU(t * fl), cu: 0, cw: 0, ru: HU(hw * earWd), rn: HU(hw * earWd), rw: HU(th * earWd), rb: HU(th * earWd), b1: eb, b2: eb, mix: 0 })) });
     }
     fr = norm(sub(fr, mul(axis, dot(fr, axis))));
     const across = norm(cross(axis, fr));
@@ -327,16 +346,25 @@ export function buildAnimal(p) {
     const loftE = (secs, o) => prims.push({ t: 'loft', o: Fh(...root), axes: AXE, part: ep, bone: eb, k: HU(o.k ?? 0.02), sigma: HU(0.2), cap0: HU(o.cap0 ?? 0), cap1: HU(o.cap1 ?? 0.04), op: o.op, tag: o.tag, w: o.w,
       secs: secs.map(([t, hw, f, bk, cw = 0]) => ({ s: HU(t * earL), cu: 0, cw: HU(cw * earWd), ru: HU(hw * earWd), rn: HU(hw * earWd), rw: HU(f * earWd), rb: HU(bk * earWd), b1: eb, b2: eb, mix: 0 })) });
     if (!floppy) {
-      const tipW = lerp(0.3, 0.07, tipK), thick = earWall / Math.max(0.05, earWd);
-      const outer = [[0, 0.5, 0.22, 0.26, 0], [0.35, 0.46, 0.15, 0.19, -0.03], [0.7, lerp(0.38, 0.22, tipK), 0.1, 0.13, -0.06], [0.92, tipW, 0.06, 0.08, -0.08]];
-      loftE(outer, { cap1: lerp(0.1, 0.04, tipK) * earL, k: 0.03 });
-      // the hollow of the ear, open to the front: its back keeps a wall of even thickness behind it
-      const cup = [[0.1, 0.38, 0.4, 0.12], [0.4, 0.36, 0.32, 0.09], [0.72, lerp(0.29, 0.15, tipK), 0.24, 0.04], [0.86, tipW * 0.6, 0.16, 0.0]].map(([t, hw, f, cw]) => {
-        const [, , bO, cwO] = rowAt(outer, t); return [t, hw, f, Math.max(0.02, cw - cwO + bO - thick * 1.25), cw];
+      const thick = earWall / Math.max(0.05, earWd);
+      // long ears (a rabbit's, a donkey's) are narrow at the base and widest past the middle; toward the tip the
+      // outline is a quarter ellipse on round ears and straight on pointed ones
+      const wBase = lerp(0.5, 0.3, lng), wMid = lerp(0.46, 0.5, lng), wHi = lerp(lerp(0.4, 0.24, tipK), lerp(0.46, 0.32, tipK), lng);
+      const tipC = (x) => lerp(Math.sqrt(Math.max(0, 1 - x * x)), 1 - x, tipK);
+      const outer = [[0, wBase, 0.22, 0.26, 0], [0.35, wMid, 0.15, 0.19, -0.03], [0.6, wHi, 0.11, 0.14, -0.05]];
+      for (const x of [0.4, 0.7, 0.9, 1]) outer.push([0.6 + 0.4 * x, Math.max(0.03, wHi * tipC(x)), lerp(0.11, 0.06, x), lerp(0.14, 0.07, x), lerp(-0.05, -0.09, x)]);
+      loftE(outer, { cap1: 0.025 * earL, k: 0.03 });
+      // the hollow of the ear, open to the front, a rim around it; its back keeps a wall of even thickness behind it
+      const rim = lerp(0.11, 0.08, lng);
+      const cup = [0.1, 0.4, 0.7, 0.86, 0.95].map((t) => {
+        const [hwO, , bO, cwO] = rowAt(outer, t), cw = lerp(0.12, 0, t);
+        return [t, Math.max(0.015, hwO - rim * (t > 0.8 ? 0.75 : 1)), lerp(0.4, 0.14, t), Math.max(0.02, cw - cwO + bO - thick * 1.25), cw];
       });
-      loftE(cup, { op: 'sub', tag: 3, w: 0, k: 0.012, cap0: 0.04, cap1: 0.03 });
+      loftE(cup, { op: 'sub', tag: 3, w: 0, k: 0.012, cap0: 0.04, cap1: 0.02 });
     } else {
-      loftE([[0, 0.36, 0.1, 0.1], [0.22, 0.5, 0.065, 0.065], [0.7, 0.52, 0.06, 0.06], [0.94, 0.4, 0.06, 0.06]], { cap1: 0.14 * earL, k: 0.03 });
+      // a soft, rounded triangle: widest just below the fold, thinner toward its edge and tip, its lower part
+      // curling in a little against the cheek
+      loftE([[0, 0.42, 0.09, 0.09], [0.2, 0.53, 0.062, 0.062, -0.01], [0.5, 0.5, 0.05, 0.05, -0.03], [0.78, 0.38, 0.045, 0.045, -0.045], [0.95, 0.22, 0.04, 0.04, -0.05]], { cap1: 0.1 * earL, k: 0.03 });
     }
     earInfo[L] = { base: Fh(...root), tip: Fh(...at(1)), front: Dh(...fr), axis: Dh(...axis) };
   }
@@ -374,14 +402,31 @@ export function buildAnimal(p) {
     ell(add(el, V(0, 0, -0.03)), V(0.028 * legT, 0.045, 0.03 * legT), null, { part: lp, bone: B('frontLower' + L), k: U(0.03) }); // the point of the elbow
     bump(add(lerp3(el, ca, 0.28), V(s * 0.008, 0, 0.012)), V(0.045 * legT, 0.13, 0.04 * legT), null, U(0.008 * legT * musK(0.6, 1.5)), { part: lp, bone: B('frontLower' + L) }); // forearm muscles
     foot(lp, s, L, ca, pj, 'frontFoot' + L, 'frontToes' + L, true);
-    // the thigh: the big muscle mass of the haunch is part of the body down to the stifle, the hamstrings behind it
+    // the hind leg down to the hock: the haunch and thigh in one sweep along the thigh bone, the gaskin in another
+    // along the shin, each measured to its front and its back, so the outline runs smoothly from the flank and the
+    // buttock to the stifle and the point of the hock (as wide as the haunch at the top, narrowing to the hock)
     const hjp = R.pos('thigh' + L), st = R.pos('shin' + L), hk = R.pos('hindFoot' + L), hpj = R.pos('hindToes' + L);
-    ell(add(lerp3(hjp, st, 0.34), V(s * 0.01, 0.02, -0.05)), [U(hipHW * 0.4 * musK(0.9, 1.15) * fatK(0.92, 1.18)), U(0.15 * Math.sqrt(legT)), len(sub(st, hjp)) * 0.6], AX(sub(st, hjp), [0, 0, 1]), { part: P0, bone: B('thigh' + L), k: U(0.07) });
-    ell(add(lerp3(hjp, st, 0.45), V(0, -0.01, -0.1)), [U(hipHW * 0.3), U(0.085), U(0.15)], AX(sub(hk, hjp), [0, 0, 1]), { part: P0, bone: B('thigh' + L), k: U(0.06) });
-    const lpH = part('legH' + L, 'body', U(0.045));
-    cone(add(st, V(0, 0.05, -0.02)), hk, U(0.058 * legT), U(0.028 * legT), { part: lpH, bone: B('shin' + L), k: U(0.02), chain: ++chainId });
-    ell(add(lerp3(st, hk, 0.32), V(0, 0, -0.03)), V(0.04 * legT, 0.1, 0.045 * legT), AX(sub(hk, st), [0, 0, -1]), { part: lpH, bone: B('shin' + L), k: U(0.03) }); // the calf
-    ell(add(hk, V(0, 0.015, -0.028)), V(0.022 * legT, 0.035, 0.025 * legT), null, { part: lpH, bone: B('hindFoot' + L), k: U(0.02) }); // the point of the hock
+    const limb = (a, b, secs, o) => {
+      const v = norm(sub(b, a)), ux = norm(sub([1, 0, 0], mul(v, v[0]))), w = norm(cross(v, ux)), Ln = len(sub(b, a));
+      prims.push({ t: 'loft', o: a, axes: { u: mul(ux, s), v, w }, part: o.part, bone: B(o.bone), k: o.k, sigma: U(0.035), cap0: U(o.cap0 ?? 0.04), cap1: U(o.cap1 ?? 0.03),
+        secs: secs.map(([t, fr, bk, out, inn, bn]) => ({ s: t * Ln, cu: 0, cw: 0, ru: U(out), rn: U(inn), rw: U(fr), rb: U(bk), b1: B(bn[0]), b2: B(bn[1]), mix: bn[2] })) });
+    };
+    const th = hipHW * musK(0.92, 1.12) * fatK(0.94, 1.15) * (1 + 0.25 * crouch), lt = legT * (hoof ? 1.1 : 1) * (1 + 0.5 * crouch), T = 'thigh' + L, Sh = 'shin' + L, ck = 1 + 0.45 * crouch;
+    limb(add(hjp, V(0, 0.1, -0.02)), st, [
+      [0, 0.15, 0.2 * ck, th * 0.55, th * 0.42, ['hips', T, 0.5]],
+      [0.3, 0.16, 0.2 * ck, th * 0.58, th * 0.44, [T, T, 0]],
+      [0.62, 0.125 * ck, 0.155 * ck, th * 0.48, th * 0.38, [T, T, 0]],
+      [0.86, 0.08 * ck, 0.115 * ck, 0.075 * lt, 0.062 * lt, [T, T, 0]],
+      [1.0, 0.058 * ck, 0.1 * ck, 0.06 * lt, 0.05 * lt, [T, Sh, 0.3]],
+      [1.1, 0.05 * ck, 0.088 * ck, 0.055 * lt, 0.046 * lt, [T, Sh, 0.6]],
+    ], { part: P0, bone: T, cap0: 0.06, cap1: 0.02, k: U(0.06) });
+    const lpH = part('legH' + L, 'body', U(0.03));
+    limb(add(st, V(0, 0.015, 0)), hk, [
+      [0, 0.05, 0.095, 0.054 * lt, 0.047 * lt, [T, Sh, 0.7]],
+      [0.32, 0.044, 0.088, 0.05 * lt, 0.043 * lt, [Sh, Sh, 0]],
+      [0.72, 0.033, 0.052, 0.036 * lt, 0.032 * lt, [Sh, Sh, 0]],
+      [1.0, 0.028, 0.04, 0.03 * lt, 0.027 * lt, [Sh, 'hindFoot' + L, 0.3]],
+    ], { part: lpH, bone: Sh, cap0: 0.02, cap1: 0.025, k: U(0.02) });
     foot(lpH, s, L, hk, hpj, 'hindFoot' + L, 'hindToes' + L, false);
   }
   /** The leg below the wrist or hock: a hoof, or a paw of toes over soft pads, each toe with a claw. */
@@ -427,7 +472,9 @@ export function buildAnimal(p) {
     const tp = part('tail', 'body', U(0.03));
     const r0 = 0.04 * S('tailThickness') * (tailType === 'horse' ? 1.3 : tailType === 'bushy' ? 1.1 : tailType === 'stub' ? 1.4 : 1) * lerp(1, 1.2, baby);
     const n = tailPts.length - 1, tch = ++chainId;
-    const rr = (t) => r0 * lerp(1, tailType === 'stub' ? 0.6 : 0.28, Math.pow(t, 0.8));
+    // a horse's tail is long hair falling from a short bone: full below the root, then gathering to its end
+    const rr = tailType === 'horse' ? (t) => r0 * lerp(0.85, 1.25, smoothstep(0, 0.3, t)) * lerp(1, 0.45, smoothstep(0.55, 1, t))
+      : (t) => r0 * lerp(1, tailType === 'stub' ? 0.6 : 0.28, Math.pow(t, 0.8));
     for (let i = 0; i < n; i++) {
       const t0 = i / n, t1 = (i + 1) / n;
       const bi = Math.min(6, 1 + Math.floor(t0 * 6)), bj = Math.min(6, 1 + Math.floor(t1 * 6));
@@ -459,7 +506,7 @@ export function buildAnimal(p) {
     for (const t of [0.15, 0.5, 0.85]) regions.push({ c: lerp3(earInfo[L].base, earInfo[L].tip, t), r: rr, size: fine(need, 4) });
   }
   if (!hoof) for (const L of ['L', 'R']) for (const b of ['frontToes', 'hindToes']) regions.push({ c: add(R.pos(b + L), V(0, -0.01, 0.03 * pawK)), r: U(0.075 * pawK), size: fine(U(0.011 * pawK), 4) });
-  if (mouthA > 2) regions.push({ c: Fh(0, yL1, lerp(1, zN, 0.6)), r: HU(ml * 0.6 + 0.2), size: cell / 4 });
+  regions.push({ c: Fh(0, yL1, lerp(zc, zN, 0.55)), r: HU((zN - zc) * 0.6 + 0.12), size: cell / 4 }); // the mouth's line, open or closed
   for (let i = 1; i < tailR.length; i += 2) if (U(tailR[i]) < cell * 3) regions.push({ c: V(...tailPts[i]), r: U(tailR[i]) * 3 + cell, size: cell / 2 });
   const tipW = Fh(0, topN, zN + 0.1);
   const spineLine = [V(...tailPts[0]), R.pos('hips'), R.pos('spine'), R.pos('chest'), R.pos('neck'), R.pos('head'), tipW];
@@ -523,6 +570,11 @@ export function furField(mesh, scene, marks, p) {
   const names = scene.parts.map((q) => q.name); const regs = names.map(regionOf);
   const bushy = marks.tailType === 'bushy' ? 1.9 : marks.tailType === 'thin' ? 0.75 : marks.tailType === 'curled' ? 1.5 : 0.8;
   const mane = p.mane || 'none', maneK = clamp((p.maneLength ?? 50) / 100, 0, 1);
+  // a mane and the long hair of a horse's tail are measured on their own (in metres, from the animal's size), not
+  // as a share of the coat: a horse's coat is a couple of millimetres but its mane hangs a hand's length or more
+  const Hs = marks.Hs;
+  const maneLen = mane === 'lion' ? (0.03 + 0.16 * maneK) * Hs : mane === 'horse' ? (0.025 + 0.12 * maneK) * Hs : mane === 'ruff' ? (0.008 + 0.06 * maneK) * Hs : 0;
+  const tailHair = marks.tailType === 'horse' ? 0.04 * Hs : marks.tailType === 'tuft' ? 0.035 * Hs : 0;
   const chains = scene.chains || []; const byPart = new Map();
   for (const c of chains) for (const q of c.parts) { if (!byPart.has(q)) byPart.set(q, []); byPart.get(q).push(c); }
   const spine = chains.find((c) => c.ch === 4)?.pts || [[0, 0, -1], [0, 0, 1]];
@@ -530,20 +582,32 @@ export function furField(mesh, scene, marks, p) {
   for (let i = 0; i < n; i++) {
     const pi = mesh.part[i], nm = names[pi] || 'body', rg = regs[pi] ?? 0; region[i] = rg;
     const s0 = mesh.slots[i * 4], s1 = mesh.slots[i * 4 + 1], s2 = mesh.slots[i * 4 + 2], s3 = mesh.slots[i * 4 + 3];
-    const bare = clamp(1 - Math.max(s0, s1, s2) * 2.2, 0, 1) * (1 - 0.75 * clamp(s3 * 2, 0, 1));
+    // bare at the nose, hooves and claws; along the mouth's line only right at it, so the lips' fur meets over it
+    const bare = clamp(1 - Math.max(s0, s1, s2 * 0.7) * 2.2, 0, 1) * (1 - 0.75 * clamp(s3 * 2, 0, 1));
     const legF = c[i * 6], legH = c[i * 6 + 1], tl = c[i * 6 + 2], hd = c[i * 6 + 3], along = c[i * 6 + 4], side = c[i * 6 + 5];
-    let k = 1;
+    let k = 1, long = 0; // long: metres of mane or tail hair here (0 for none)
     if (rg === 5 || rg === 6 || rg === 7 || rg === 8) {
       const t = Math.max(legF, legH); k = lerp(0.9, 0.4, smoothstep(1.4, 3.6, t));
       if (rg === 7) k = 0.35; if (rg === 8) k = 0;
-    } else if (rg === 9) k = lerp(0.9, bushy, smoothstep(0.3, 2.5, tl));
+    } else if (rg === 9) {
+      k = lerp(0.9, bushy, smoothstep(0.3, 2.5, tl));
+      if (marks.tailType === 'horse') long = tailHair * smoothstep(0.2, 1.6, tl);
+      else if (marks.tailType === 'tuft') long = tailHair * smoothstep(5.6, 7.4, tl);
+    }
     else if (rg === 3) k = 0.32;
     else if (rg === 4) k = 0.12;
     else if (rg === 10) k = 0;
-    else if (rg === 2) { k = lerp(0.6, 0.22, smoothstep(1.7, 2.6, hd)); if (mane === 'lion') k = lerp(k, 3.2 * maneK + 0.6, smoothstep(1.55, 1.05, hd) * 0.9); }
-    else if (rg === 1) { k = 1.05; if (mane === 'lion') k = 1 + 3.4 * maneK; else if (mane === 'ruff') k = 1 + 1.4 * maneK * smoothstep(-0.1, 0.6, side); else if (mane === 'horse') k = 1 + 2.2 * maneK * smoothstep(0.55, 0.85, side); }
-    else { k = lerp(0.85, 1.05, smoothstep(-0.6, 0.4, side)); if (mane === 'lion') k *= 1 + 2.6 * maneK * smoothstep(3.6, 4.2, along); }
-    len[i] = L * k * bare;
+    else if (rg === 2) {
+      k = lerp(0.6, 0.22, smoothstep(1.7, 2.6, hd));
+      if (mane === 'lion') long = maneLen * 0.75 * smoothstep(1.55, 1.05, hd); // round the face, from behind the eyes
+      else if (mane === 'horse') long = maneLen * 0.55 * smoothstep(0.7, 0.92, side) * smoothstep(1.35, 1.0, hd); // the forelock
+    } else if (rg === 1) {
+      k = 1.05;
+      if (mane === 'lion') long = maneLen * lerp(0.85, 1, smoothstep(-0.4, 0.5, side));
+      else if (mane === 'ruff') long = maneLen * smoothstep(-0.1, 0.6, side);
+      else if (mane === 'horse') long = maneLen * smoothstep(0.6, 0.86, side); // along the crest
+    } else { k = lerp(0.85, 1.05, smoothstep(-0.6, 0.4, side)); if (mane === 'lion') long = maneLen * 0.7 * smoothstep(3.6, 4.2, along); }
+    len[i] = Math.max(L * k, long) * bare;
     // which way it lies
     const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2]; let droop = 0.35;
     const own = byPart.get(pi);

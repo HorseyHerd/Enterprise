@@ -161,7 +161,7 @@ export function createViewer(host, opts = {}) {
     const n = S.quality === 0 ? 10 : S.quality === 2 ? 34 : 22;
     for (let i = 0; i < n; i++) {
       const m = new THREE.SkinnedMesh(S.body.geometry, furShellMaterial((i + 0.5) / n, S.furU, mats.skin.map));
-      m.name = 'Fur' + (i + 1); m.castShadow = false; m.receiveShadow = true; m.frustumCulled = false; m.renderOrder = 1 + i;
+      m.name = 'Fur' + (i + 1); m.castShadow = false; m.receiveShadow = true; m.frustumCulled = false; m.renderOrder = 1 + i; keepAlpha(m);
       root.add(m); m.bind(S.skeleton, IDENTITY); S.shells.push(m);
     }
     if (S.params) setFurLook(S.params);
@@ -186,7 +186,7 @@ export function createViewer(host, opts = {}) {
     g.setAttribute('strand', new THREE.BufferAttribute(hd.strand, 3)); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array((hd.position.length / 3) * 3), 3));
     if (hd.tangent) { const n = hd.position.length / 3, d = new Float32Array(n * 3); for (let i = 0; i < n; i++) { d[i * 3] = hd.tangent[i * 4]; d[i * 3 + 1] = hd.tangent[i * 4 + 1]; d[i * 3 + 2] = hd.tangent[i * 4 + 2]; } g.setAttribute('hairDir', new THREE.BufferAttribute(d, 3)); }
     g.setIndex(new THREE.BufferAttribute(hd.index, 1));
-    const m = new THREE.SkinnedMesh(g, mats.hair); m.name = 'Hair'; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+    const m = new THREE.SkinnedMesh(g, mats.hair); m.name = 'Hair'; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; keepAlpha(m);
     root.add(m); m.bind(S.skeleton, IDENTITY); S.hair = m;
     if (S.params) colorHair(S.params);
     request();
@@ -225,6 +225,7 @@ export function createViewer(host, opts = {}) {
     const t = baker.skin(S.body.geometry, skinSettings(p, S.marks, scars), texSize());
     mats.skin.map = t.color.texture; mats.skin.roughnessMap = t.data.texture; mats.skin.normalMap = t.normal.texture; mats.skin.aoMap = t.data.texture;
     mats.skin.sheenColor.set(p.skinColor).multiplyScalar(0.6); mats.skin.needsUpdate = true;
+    setScatter(mats.skin, [0.42, 0.2, 0.13], 0.45); // bare skin again (after an animal in the same view)
     request();
   }
   function paintClothes(p) {
@@ -351,7 +352,20 @@ export function createViewer(host, opts = {}) {
   }
 
   /* ---------- drawing ---------- */
-  function resize() { const w = host.clientWidth || 1, hh = host.clientHeight || 1; renderer.setSize(w, hh, false); renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = hh + 'px'; camera.aspect = w / hh; camera.updateProjectionMatrix(); request(); }
+  function resize() { const w = host.clientWidth || 1, hh = host.clientHeight || 1; renderer.setSize(w, hh, false); renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = hh + 'px'; camera.aspect = w / hh; camera.updateProjectionMatrix(); paintBackdrop(w, hh); request(); }
+  // The view draws its own backdrop (the soft gradient the page shows behind it), so the see-through edges of
+  // fur and hair blend with it as they would in a photograph instead of with an empty picture.
+  const backdrop = { canvas: document.createElement('canvas'), tex: null, w: 0, h: 0 };
+  function paintBackdrop(w, hh) {
+    const W = Math.max(8, Math.round(w / 3)), H = Math.max(8, Math.round(hh / 3));
+    if (W === backdrop.w && H === backdrop.h) return;
+    const c = backdrop.canvas; c.width = W; c.height = H; const ctx = c.getContext('2d');
+    const cx = W * 0.5, cy = H * 0.36, R = Math.max(Math.hypot(cx, cy), Math.hypot(cx, H - cy));
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R); g.addColorStop(0, '#3a404b'); g.addColorStop(0.72, '#1b1e24'); g.addColorStop(1, '#1b1e24');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    backdrop.tex?.dispose(); backdrop.tex = new THREE.CanvasTexture(c); backdrop.tex.colorSpace = THREE.SRGBColorSpace;
+    backdrop.w = W; backdrop.h = H; if (scene.background == null || scene.background.isTexture) scene.background = backdrop.tex;
+  }
   const ro = new ResizeObserver(resize); ro.observe(host);
   function request() { dirty = true; if (!raf && !disposed) raf = requestAnimationFrame(tick); }
   function loop() { if (animated()) request(); }
@@ -367,7 +381,7 @@ export function createViewer(host, opts = {}) {
   async function snapshot(w, hh, bg) {
     const prev = renderer.getSize(new THREE.Vector2()); const prevPR = renderer.getPixelRatio(); const prevBg = scene.background;
     if (w && hh) { renderer.setPixelRatio(1); renderer.setSize(w, hh, false); camera.aspect = w / hh; camera.updateProjectionMatrix(); }
-    if (bg) scene.background = new THREE.Color(bg);
+    scene.background = bg ? new THREE.Color(bg) : null; // no colour asked for: a see-through picture
     renderer.render(scene, camera);
     const blob = await new Promise((res) => renderer.domElement.toBlob(res, 'image/png'));
     scene.background = prevBg; if (w && hh) { renderer.setPixelRatio(prevPR); renderer.setSize(prev.x, prev.y, false); resize(); }
@@ -384,10 +398,10 @@ export function createViewer(host, opts = {}) {
     const fitH = Math.max(size.y, (size.x * hh) / w) * 1.08; const dist = fitH / (2 * Math.tan((camera.fov * D2R) / 2));
     camera.position.set(c.x + dist * 0.2, c.y + size.y * 0.04, c.z + dist); camera.lookAt(c);
     renderer.setPixelRatio(1); renderer.setSize(w, hh, false);
-    const groundWas = [ground.visible, disc.visible]; ground.visible = false; disc.visible = false;
+    const groundWas = [ground.visible, disc.visible], bgWas = scene.background; ground.visible = false; disc.visible = false; scene.background = null;
     renderer.render(scene, camera);
     const url = renderer.domElement.toDataURL('image/webp', 0.86);
-    ground.visible = groundWas[0]; disc.visible = groundWas[1];
+    ground.visible = groundWas[0]; disc.visible = groundWas[1]; scene.background = bgWas;
     root.rotation.y = prevRot; camera.position.copy(prevPos); controls.target.copy(prevTarget); camera.aspect = prevAspect;
     renderer.setPixelRatio(prevPR); renderer.setSize(prev.x, prev.y, false); camera.updateProjectionMatrix(); controls.update(); resize();
     return url.startsWith('data:image/webp') ? url : renderer.domElement.toDataURL('image/jpeg', 0.86);
@@ -435,6 +449,15 @@ export function createViewer(host, opts = {}) {
 }
 
 /* ---------- helpers ---------- */
+/**
+ * Strands drawn with see-through edges (fur layers, hair) use their alpha to say how much of each pixel they
+ * cover; they must not also write it into the picture's own transparency, or the page behind the view would
+ * show through the coat and hair (pale, bluish fur). The body and the background under them keep theirs.
+ */
+function keepAlpha(mesh) {
+  mesh.onBeforeRender = (r) => r.getContext().colorMask(true, true, true, false);
+  mesh.onAfterRender = (r) => r.getContext().colorMask(true, true, true, true);
+}
 /** How far apart the drawn tufts stand (metres): fine for short, dense coats, wider for long, thin ones. */
 function furSpacing(p, maxLen) {
   const dens = clamp(((p?.furDensity ?? 60) / 100), 0, 1);

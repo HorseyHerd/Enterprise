@@ -437,9 +437,11 @@ void main() {
     float which = smoothstep(0.44, 0.56, fbm(Xs * 2.4 + 11.0));
     pm = m * (1.0 - which); pm3 = m * which;
   } else if (pat == 5) { // tabby: narrow stripes round the body, a line down the spine, rings on the legs and tail, the M on the forehead
-    float wob = (fbm(Xs * 2.5) - 0.5) * 1.2;
-    float w = mix(0.18, 0.42, A) * (0.7 + 0.6 * fbm(Xs * 6.0)) * smoothstep(-0.8, -0.1, side);
-    pm = band(X.z * 7.0 / uScale + side * 0.9 + wob, w, sw * 0.6);
+    // narrow, wavy stripes that break up here and there (a real coat's are never ruled lines), on a ticked coat
+    float wob = (fbm(Xs * 2.5) - 0.5) * 1.5 + (fbm(Xs * 7.0) - 0.5) * 0.5;
+    float w = mix(0.16, 0.38, A) * (0.65 + 0.7 * fbm(Xs * 6.0)) * smoothstep(-0.8, -0.1, side);
+    pm = band(X.z * 10.0 / uScale + side * 1.2 + wob, w, sw * 0.6) * smoothstep(0.22, 0.42, fbm(Xs * 4.5 + 3.1));
+    col *= 0.86 + 0.28 * vnoise(X * 140.0);
     if (isBody || isTail) pm = max(pm, smoothstep(0.8, 0.94, side));
     if (isNeck) pm = band(along * 4.0 / uScale + wob * 0.4, w * 0.8, sw * 0.6);
     if (isLeg) pm = band(legT * 2.3 / uScale + wob * 0.3, mix(0.18, 0.4, A), sw * 0.6) * smoothstep(-0.5, 0.3, outer) * (1.0 - smoothstep(3.6, 4.4, legT));
@@ -576,16 +578,17 @@ void main() {
   // the lips and the inside of a closed mouth are dark (pigmented like the nose); teeth, gums and the tongue
   // only show as the mouth opens
   float open = smoothstep(0.02, 0.25, uMouthOpen);
-  vec3 lipC = uNoseC * 0.6 + vec3(0.012, 0.009, 0.008);
+  vec3 lipC = uNoseC * 0.42 + vec3(0.01, 0.008, 0.007);
   ker = mix(ker, mix(lipC, vec3(0.86, 0.82, 0.72), open), nearMouth * step(float(rg), 2.5)); // teeth
   col = mix(col, ker, vS.y); rough = mix(rough, mix(0.42, 0.3, nearMouth), vS.y);
   float nearNose = 1.0 - smoothstep(0.15, 0.3, distance(P, uNoseP) / uh);
-  col = mix(col, lipC, smoothstep(0.0, 0.35, vS.z) * (1.0 - vS.x)); // the lip edge
+  col = mix(col, lipC, smoothstep(0.1, 0.42, vS.z) * (1.0 - vS.x) * 0.85); // the lip edge
   vec3 gum = mix(vec3(0.07, 0.02, 0.02), uSkin * vec3(0.55, 0.25, 0.25), 0.5);
   vec3 inner = mix(lipC * 0.5, gum, open * (1.0 - nearNose));
   vec3 tongue = vec3(0.72, 0.36, 0.38) * (0.92 + 0.12 * vnoise(P * 2000.0));
   inner = mix(inner, tongue, uMouthOpen * step(P.y, uMouth.y + 0.01 * uh) * (1.0 - nearNose) * nearMouth);
-  float inW = smoothstep(0.3, 0.75, vS.z); col = mix(col, inner, inW); rough = mix(rough, 0.3, inW);
+  // wet inside an open mouth; a closed mouth's line is in shadow and reflects little
+  float inW = smoothstep(0.3, 0.75, vS.z); col = mix(col, inner, inW); rough = mix(rough, mix(0.7, 0.3, open), inW);
   scars(P, col, hgt, rough);
   col *= mix(1.0, vAO, 0.35);
   if (uMode < 0.5) gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
