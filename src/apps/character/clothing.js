@@ -7,16 +7,16 @@ import { lerp, clamp, smoothstep } from './rigmath.js';
 
 /** Garment kinds: how thick and loose the cloth is (m) and which texture it gets (0 knit, 1 woven, 2 denim, 3 fleece, 4 stretch). */
 export const GARMENTS = {
-  tshirt: { sleeve: 0.5, thick: 0.004, loose: 0.006, fabric: 0, neck: 'crew' },
-  longsleeve: { sleeve: 1.93, thick: 0.004, loose: 0.005, fabric: 0, neck: 'crew' },
-  tank: { sleeve: 0, thick: 0.003, loose: 0.004, fabric: 0, neck: 'scoop', armhole: true },
-  sweater: { sleeve: 1.95, thick: 0.008, loose: 0.01, fabric: 3, neck: 'crew' },
-  hoodie: { sleeve: 1.95, thick: 0.009, loose: 0.012, fabric: 3, neck: 'crew', hood: true },
-  shirt: { sleeve: 1.93, thick: 0.004, loose: 0.007, fabric: 1, neck: 'collar' },
-  dress: { sleeve: 0.32, thick: 0.004, loose: 0.005, fabric: 1, neck: 'scoop', dress: true },
-  pants: { leg: 1.94, thick: 0.004, loose: 0.009, fabric: 1 },
-  jeans: { leg: 1.94, thick: 0.004, loose: 0.006, fabric: 2 },
-  shorts: { leg: 0.5, thick: 0.004, loose: 0.009, fabric: 1 },
+  tshirt: { sleeve: 0.5, thick: 0.004, loose: 0.006, fabric: 0, neck: 'crew', span: 0.09 },
+  longsleeve: { sleeve: 1.93, thick: 0.004, loose: 0.005, fabric: 0, neck: 'crew', span: 0.08 },
+  tank: { sleeve: 0, thick: 0.003, loose: 0.004, fabric: 0, neck: 'scoop', armhole: true, span: 0.07 },
+  sweater: { sleeve: 1.95, thick: 0.008, loose: 0.01, fabric: 3, neck: 'crew', span: 0.1 },
+  hoodie: { sleeve: 1.95, thick: 0.009, loose: 0.012, fabric: 3, neck: 'crew', hood: true, span: 0.1 },
+  shirt: { sleeve: 1.93, thick: 0.004, loose: 0.007, fabric: 1, neck: 'collar', span: 0.09 },
+  dress: { sleeve: 0.32, thick: 0.004, loose: 0.005, fabric: 1, neck: 'scoop', dress: true, span: 0.08 },
+  pants: { leg: 1.94, thick: 0.004, loose: 0.009, fabric: 1, span: 0.015 },
+  jeans: { leg: 1.94, thick: 0.004, loose: 0.006, fabric: 2, span: 0.012 },
+  shorts: { leg: 0.5, thick: 0.004, loose: 0.009, fabric: 1, span: 0.015 },
   leggings: { leg: 1.96, thick: 0.0015, loose: 0, fabric: 4 },
   skirt: { skirt: true, thick: 0.004, fabric: 1 },
 };
@@ -45,7 +45,8 @@ export function buildClothes(p, mesh, scene, marks) {
 function coverTop(m, names, M, g) {
   const nv = m.position.length / 3; const s = new Float32Array(nv); const H = M.H;
   const hemY = g.dress ? M.waistY : M.hipY + 0.035 * H;
-  const nb = M.neckBase; const neckR = M.neckW * (g.neck === 'collar' ? 1.2 : 1.4);
+  // a crew neck sits close round the base of the neck and dips a little in front
+  const nb = M.neckBase; const neckR = M.neckW * (g.neck === 'collar' ? 1.2 : 1.27);
   const scoop = g.neck === 'scoop' ? 0.06 * H : 0.016 * H;
   for (let i = 0; i < nv; i++) {
     const n = names[m.part[i]]; const x = m.position[i * 3], y = m.position[i * 3 + 1], z = m.position[i * 3 + 2];
@@ -79,9 +80,9 @@ function coverBottom(m, names, M, g) {
 function lift(name, garment, m, names, M, cover, g, layer) {
   const ev = m.ev; const P = m.position, N = m.normal, UV = m.uv, SI = m.skinIndex, SW = m.skinWeight, Wd = m.weld, idx = m.index;
   // the garment's points: body points inside it, plus new points where its edge cuts the body's triangles
-  const V = { pos: [], nrm: [], uv: [], si: [], sw: [], w: [] }; const outMap = new Map(), weldMap = new Map(), edgeMap = new Map();
+  const V = { pos: [], nrm: [], uv: [], si: [], sw: [], w: [], src: [] }; const outMap = new Map(), weldMap = new Map(), edgeMap = new Map();
   const wid = (key) => { let k = weldMap.get(key); if (k === undefined) { k = weldMap.size; weldMap.set(key, k); } return k; };
-  const pushV = (pos, nrm, uv, wfrom) => { V.pos.push(...pos); V.nrm.push(...nrm); V.uv.push(...uv); for (let j = 0; j < 4; j++) { V.si.push(SI[wfrom * 4 + j]); V.sw.push(SW[wfrom * 4 + j]); } return V.w.length; };
+  const pushV = (pos, nrm, uv, wfrom) => { V.pos.push(...pos); V.nrm.push(...nrm); V.uv.push(...uv); V.src.push(wfrom); for (let j = 0; j < 4; j++) { V.si.push(SI[wfrom * 4 + j]); V.sw.push(SW[wfrom * 4 + j]); } return V.w.length; };
   const orig = (v) => { let r = outMap.get(v); if (r !== undefined) return r; r = pushV([P[v * 3], P[v * 3 + 1], P[v * 3 + 2]], [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]], [UV[v * 2], UV[v * 2 + 1]], v); V.w.push(wid(Wd[v])); outMap.set(v, r); return r; };
   const cut = (a, b) => { // a inside, b outside
     const key = a < b ? a * 4194304 + b : b * 4194304 + a; let r = edgeMap.get(key); if (r !== undefined) return r;
@@ -130,12 +131,26 @@ function lift(name, garment, m, names, M, cover, g, layer) {
       tmp[k * 3] = pos[k * 3] + (sx / c - pos[k * 3]) * lam; tmp[k * 3 + 1] = pos[k * 3 + 1] + (sy / c - pos[k * 3 + 1]) * lam; tmp[k * 3 + 2] = pos[k * 3 + 2] + (sz / c - pos[k * 3 + 2]) * lam;
     }
     pos.set(tmp);
+    // hems and necklines get more smoothing along themselves: the cut through the body's triangles leaves
+    // small waves in them that read as a scalloped edge
+    if (it === iters - 1) for (let e = 0; e < 16; e++) {
+      for (let k = 0; k < nw; k++) {
+        tmp[k * 3] = pos[k * 3]; tmp[k * 3 + 1] = pos[k * 3 + 1]; tmp[k * 3 + 2] = pos[k * 3 + 2];
+        if (!onEdge[k]) continue;
+        let sx = 0, sy = 0, sz = 0, c = 0; for (const j of nb[k]) { if (!onEdge[j]) continue; sx += pos[j * 3]; sy += pos[j * 3 + 1]; sz += pos[j * 3 + 2]; c++; }
+        if (c !== 2) continue;
+        tmp[k * 3] += (sx / c - pos[k * 3]) * 0.5; tmp[k * 3 + 1] += (sy / c - pos[k * 3 + 1]) * 0.5; tmp[k * 3 + 2] += (sz / c - pos[k * 3 + 2]) * 0.5;
+      }
+      pos.set(tmp);
+    }
     const minOff = g.thick * 0.6 + layer;
     for (let k = 0; k < nw; k++) {
       const x = pos[k * 3], y = pos[k * 3 + 1], z = pos[k * 3 + 2]; const d = ev.dist(x, y, z);
       if (d < minOff) { const gr = [0, 0, 0]; ev.grad(x, y, z, 0.002, gr); const l = Math.hypot(gr[0], gr[1], gr[2]) || 1; const s = (minOff - d) / l; pos[k * 3] += gr[0] * s; pos[k * 3 + 1] += gr[1] * s; pos[k * 3 + 2] += gr[2] * s; }
     }
   }
+  // cloth spans hollows instead of following the skin into them (see spanHollows)
+  if (g.span > 0) spanHollows(pos, tris, wOf, nb, nw, rep, V, m, names, M, g.span * H / 1.75, g.leg != null);
   // skin weights from the body where each point ended up: smoothing slides points along the body, and points
   // that kept the weights of where they started swung out when the arms came down (sleeves puffed up like
   // balloons over the shoulders)
@@ -182,6 +197,91 @@ function lift(name, garment, m, names, M, cover, g, layer) {
     o.idx.push(B, A, A2, B, A2, B2);
   }
   return o.result(name, garment, g.fabric);
+}
+
+/**
+ * Cloth spans hollows instead of following the skin into them: straight across the cleavage and down from the
+ * bust, over the breastbone, the small of the back and the cleft of the seat (a shirt pulled into every hollow
+ * reads as painted on). The front and the back of the torso are each a height map: each row is pulled tight
+ * like a string (its upper hull), then the cloth hangs from what is above it, falling back toward the body no
+ * faster than a set slope (tops only). Points only ever move outward, at most span, and not by the armpits (where
+ * it would web them), on the arms or the legs, nor (for trousers) near the crotch.
+ */
+function spanHollows(pos, tris, wOf, nb, nw, rep, V, m, names, M, span, lower) {
+  const H = M.H, torso = names.indexOf('torso'); const cs = 0.005 * H / 1.75;
+  const y0 = (M.crotchY || M.hipY - 0.055 * H) - 0.04 * H, y1 = M.neckBase[1] + 0.03 * H, ny = Math.ceil((y1 - y0) / cs) + 1;
+  // how much a point faces along an axis, from its normal's horizontal direction only: the underside of the
+  // bust faces down, and leaving it out made a ledge under it
+  const facing = (v, a) => { const x = V.nrm[v * 3], z = V.nrm[v * 3 + 2]; const l = Math.hypot(x, z); return l > 0.15 ? V.nrm[v * 3 + a] / l : 0; };
+  const pts = []; let zLo = Infinity, zHi = -Infinity;
+  for (let k = 0; k < nw; k++) {
+    const v = rep[k]; if (m.part[V.src[v]] !== torso) continue;
+    const y = pos[k * 3 + 1]; if (y < y0 || y > y1) continue;
+    let w = 1; if (lower) w *= smoothstep(M.crotchY + 0.02 * H, M.crotchY + 0.06 * H, y);
+    if (w > 0) { pts.push(k, w); zLo = Math.min(zLo, pos[k * 3 + 2]); zHi = Math.max(zHi, pos[k * 3 + 2]); }
+  }
+  if (!pts.length) return;
+  const hwMax = Math.max(M.chestHW, M.hipHW) * 1.25;
+  // height maps: the front and back (heights along z, across x) and, for tops, the left and right sides below
+  // the armpits (heights along x, across z), where the cloth hangs straight down from the bust and ribs
+  const maps = [[2, 0, 1, -hwMax, hwMax, y1], [2, 0, -1, -hwMax, hwMax, y1]];
+  if (!lower) { const top = M.chestY + 0.03 * H; maps.push([0, 2, 1, zLo - cs, zHi + cs, top], [0, 2, -1, zLo - cs, zHi + cs, top]); }
+  const zMid = (zLo + zHi) / 2, hwAt = (y) => lerp(M.hipHW, M.chestHW, smoothstep(M.hipY, M.chestY, y));
+  for (const [hA, uA, side, u0, u1, yTop] of maps) {
+    const nu = Math.ceil((u1 - u0) / cs) + 1; const F = new Float32Array(nu * ny).fill(NaN);
+    // only points on this face of the torso (the inner side of a breast faces sideways too)
+    const onFace = (k) => (hA === 2 ? side * (pos[k * 3 + 2] - zMid) > 0 : side * pos[k * 3] > 0.55 * hwAt(pos[k * 3 + 1]));
+    const fadeY = (y) => (yTop >= y1 ? 1 : 1 - smoothstep(yTop - 0.02 * H, yTop, y));
+    for (let i = 0; i < pts.length; i += 2) {
+      const k = pts[i]; const v = rep[k]; if (side * facing(v, hA) < 0.25 || fadeY(pos[k * 3 + 1]) <= 0 || !onFace(k)) continue;
+      const iu = Math.round((pos[k * 3 + uA] - u0) / cs), iy = Math.round((pos[k * 3 + 1] - y0) / cs); if (iu < 0 || iu >= nu || iy < 0 || iy >= ny) continue;
+      const z = side * pos[k * 3 + hA], c = iy * nu + iu; if (!(F[c] >= z)) F[c] = z;
+    }
+    // each row pulled tight like a string: its upper hull (gaps between filled cells are bridged by it too)
+    const G = new Float32Array(nu * ny).fill(NaN); const hx = new Float64Array(Math.max(nu, ny)), hz = new Float64Array(Math.max(nu, ny));
+    for (let iy = 0; iy < ny; iy++) {
+      let n = 0;
+      for (let iu = 0; iu < nu; iu++) {
+        const z = F[iy * nu + iu]; if (z !== z) continue;
+        while (n >= 2 && (hx[n - 1] - hx[n - 2]) * (z - hz[n - 2]) - (hz[n - 1] - hz[n - 2]) * (iu - hx[n - 2]) >= 0) n--;
+        hx[n] = iu; hz[n] = z; n++;
+      }
+      if (n === 1) G[iy * nu + hx[0]] = hz[0];
+      for (let j = 0; j + 1 < n; j++) for (let iu = hx[j]; iu <= hx[j + 1]; iu++) G[iy * nu + iu] = hz[j] + (hz[j + 1] - hz[j]) * (iu - hx[j]) / (hx[j + 1] - hx[j]);
+    }
+    // tops are pulled tight from top to bottom as well (from the collarbones over the bust to the belly, from
+    // the shoulder blades over the small of the back), then hang from what is above them where they fall away
+    if (!lower) {
+      for (let iu = 0; iu < nu; iu++) {
+        let n = 0;
+        for (let iy = 0; iy < ny; iy++) {
+          const z = G[iy * nu + iu]; if (z !== z) continue;
+          while (n >= 2 && (hx[n - 1] - hx[n - 2]) * (z - hz[n - 2]) - (hz[n - 1] - hz[n - 2]) * (iy - hx[n - 2]) >= 0) n--;
+          hx[n] = iy; hz[n] = z; n++;
+        }
+        for (let j = 0; j + 1 < n; j++) for (let iy = hx[j] + 1; iy < hx[j + 1]; iy++) { const c = iy * nu + iu; if (G[c] === G[c]) G[c] = Math.max(G[c], hz[j] + (hz[j + 1] - hz[j]) * (iy - hx[j]) / (hx[j + 1] - hx[j])); }
+      }
+      const slope = (side > 0 ? 0.32 : 0.45) * cs;
+      for (let iu = 0; iu < nu; iu++) { let prev = NaN; for (let iy = ny - 1; iy >= 0; iy--) { const c = iy * nu + iu; let z = G[c]; if (z !== z) { prev = NaN; continue; } if (prev - slope > z) z = prev - slope; G[c] = z; prev = z; } }
+    }
+    for (let i = 0; i < pts.length; i += 2) {
+      const k = pts[i], w0 = pts[i + 1]; const v = rep[k]; const f = side * facing(v, hA); if (f < 0.25 || !onFace(k)) continue;
+      const iu = Math.round((pos[k * 3 + uA] - u0) / cs), iy = Math.round((pos[k * 3 + 1] - y0) / cs); if (iu < 0 || iu >= nu || iy < 0 || iy >= ny) continue;
+      const g = G[iy * nu + iu]; if (g !== g) continue;
+      const w = w0 * smoothstep(0.25, 0.6, f) * fadeY(pos[k * 3 + 1]);
+      pos[k * 3 + hA] += side * Math.min(span, Math.max(0, g - side * pos[k * 3 + hA])) * w;
+    }
+  }
+  // soften where the cloth leaves the body
+  const tmp = new Float64Array(nw * 3);
+  for (let it = 0; it < 3; it++) {
+    tmp.set(pos);
+    for (let i = 0; i < pts.length; i += 2) {
+      const k = pts[i]; let sx = 0, sy = 0, sz = 0, c = 0; for (const j of nb[k]) { sx += pos[j * 3]; sy += pos[j * 3 + 1]; sz += pos[j * 3 + 2]; c++; }
+      if (!c) continue; tmp[k * 3] = pos[k * 3] + (sx / c - pos[k * 3]) * 0.4; tmp[k * 3 + 1] = pos[k * 3 + 1] + (sy / c - pos[k * 3 + 1]) * 0.4; tmp[k * 3 + 2] = pos[k * 3 + 2] + (sz / c - pos[k * 3 + 2]) * 0.4;
+    }
+    pos.set(tmp);
+  }
 }
 
 /**
