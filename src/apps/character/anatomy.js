@@ -24,7 +24,7 @@ const TORSO_F = [
 // Arm: [place (0 shoulder joint, 1 elbow, 2 wrist), outer, inner, front, back] for a man, with the hand hanging
 // thumb forward (so the wrist is wider front to back than side to side).
 const ARM_M = [
-  [-0.12, 0.026, 0.024, 0.028, 0.028], [0.1, 0.031, 0.027, 0.030, 0.030], [0.35, 0.029, 0.025, 0.031, 0.030], [0.55, 0.0255, 0.0255, 0.033, 0.031],
+  [-0.12, 0.025, 0.024, 0.028, 0.028], [0.1, 0.0285, 0.027, 0.030, 0.030], [0.35, 0.0272, 0.025, 0.031, 0.030], [0.55, 0.0255, 0.0255, 0.033, 0.031],
   [0.8, 0.023, 0.024, 0.027, 0.026], [1.0, 0.0225, 0.025, 0.024, 0.023], [1.2, 0.026, 0.025, 0.026, 0.023], [1.45, 0.022, 0.021, 0.023, 0.020],
   [1.7, 0.017, 0.016, 0.020, 0.017], [1.97, 0.0135, 0.0135, 0.0175, 0.0175], [2.08, 0.012, 0.012, 0.018, 0.018]];
 // Leg: [height of a standard adult (knee 0.285, ankle 0.048), outer, inner, front, back, center offset forward] for a man.
@@ -146,7 +146,7 @@ export function torsoShapes(c) {
     ell([0, q.y + W(0.001), zf + W(0.0015)], [W(0.0028), W(0.0042), W(0.0055)], null, { part: P0, bone: spineB, op: 'sub', k: W(0.006) }); }
   // collarbones (show on lean people)
   const clav = (1 - smoothstep(0.2, 0.6, fat)) * (0.6 + 0.4 * sx);
-  const acro = (L) => R.at('upperArm' + L, [0, W(0.012), 0]);
+  const acro = c.acro;
   if (clav > 0.05) for (const [s, L] of [[1, 'L'], [-1, 'R']]) {
     const q = at(0.808), a = [s * W(0.014), q.y, front(q, W(0.014))], b = add(acro(L), [-s * W(0.022), -W(0.004), W(0.01)]);
     const d = sub(b, a), len = Math.hypot(...d), ax = axesFrom(norm(cross(d, [0, 1, 0])), d);
@@ -177,7 +177,7 @@ export function armShapes(c, s, L, ap) {
   prims.push({ t: 'loft', o, axes, secs, cap0: W(0.016), cap1: W(0.012), part: ap, bone: up, k: 0, sigma: W(0.022) });
   // the shoulder cap (deltoid): fuller than the arm all round the top and most on the outside, so the shoulder's
   // outline rounds out past the bony point at its top and comes back in a third of the way down the arm
-  prims.push({ t: 'bump', c: R.at('upperArm' + L, [s * W(0.03), -W(0.03), W(0.003)]), r: [W(0.032), W(0.062), W(0.046)], axes: A, h: W(0.0065) * musK(0.85, 1.5) * lerp(1, 0.75, fem) * fatK(0.95, 1.1), part: ap, bone: up });
+  prims.push({ t: 'bump', c: R.at('upperArm' + L, [s * W(0.028), -W(0.02), W(0.003)]), r: [W(0.032), W(0.062), W(0.046)], axes: A, h: W(0.0042) * musK(0.85, 1.6) * lerp(1, 0.75, fem) * fatK(0.95, 1.1), part: ap, bone: up });
   // the point of the elbow behind: a low, soft rise, not a knob
   prims.push({ t: 'bump', c: R.at('lowerArm' + L, [0, W(0.006), -W(0.02)]), r: [W(0.012), W(0.018), W(0.012)], axes: R.axes('lowerArm' + L), h: W(0.0022), part: ap, bone: lo });
 }

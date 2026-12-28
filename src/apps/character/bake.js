@@ -44,6 +44,7 @@ uniform vec3 uSkin; uniform float uRed, uFreckles, uMoles, uWrinkles, uAgeSpots,
 uniform vec3 uLip; uniform float uLipAuto; uniform vec3 uLipstickC; uniform float uLipstick;
 uniform vec3 uShadowC; uniform float uShadow, uLiner;
 uniform vec3 uHairC, uBrowC, uBeardC; uniform float uScalp, uScalpDens, uBeardStyle, uBeardDens, uBrowThick, uBrowArch;
+uniform vec3 uPart; // the hair's part: x from the head's middle, where it starts (z from the middle), 1 if there is one
 uniform float uH, uh, uEyeRad, uMouthW, uHeadR, uHairFront, uRecede, uLidR;
 uniform vec3 uO, uEyeL, uEyeR, uMouth, uNose, uChin, uBrowL, uBrowR, uCheekL, uCheekR, uHeadC, uEarL, uEarR, uJawL, uJawR, uNeckB;
 uniform float uHeadY, uShoulderY, uChestY, uHipY;
@@ -108,7 +109,7 @@ float lt(float x, float e, float w) { return 1.0 - smoothstep(e - w, e + w, x); 
 float gt(float x, float e, float w) { return smoothstep(e - w, e + w, x); } // x above e, with a soft edge
 void main() {
   vec3 P = vP; vec3 N = normalize(vN); float h = uh;
-  vec3 col = uSkin; float hgt = 0.0; float rough = clamp(0.56 - uShine * 0.3, 0.18, 0.8);
+  vec3 col = uSkin; float hgt = 0.0; float rough = clamp(0.62 - uShine * 0.36, 0.18, 0.85);
   vec3 q = (P - uO) / h; // head units from between the eyes
   float onHead = step(uNeckB.y - 0.02 * uH, P.y);
   // natural variation and undertone
@@ -119,7 +120,7 @@ void main() {
   red += 0.3 * blob(P, uChin, 0.06 * h) + 0.35 * blob(P, uMouth, 0.07 * h);
   float arm = vCA.x, leg = vCA.y;
   red += 0.45 * smoothstep(1.85, 2.1, arm) + 0.25 * step(0.01, arm) * blob(vec3(arm, 0.0, 0.0), vec3(1.0, 0.0, 0.0), 0.12) + 0.3 * step(0.01, leg) * blob(vec3(leg, 0.0, 0.0), vec3(1.0, 0.0, 0.0), 0.1);
-  col = mix(col, col * vec3(1.06, 0.8, 0.78), clamp(uRed * red * 0.85, 0.0, 0.8));
+  col = mix(col, col * vec3(1.06, 0.8, 0.78), clamp(uRed * red * 1.15, 0.0, 0.8));
   // the face's colour zones: a slightly golden forehead, a cooler mouth and jaw (in men the beard under the
   // skin shows even when clean-shaven, more with dark hair) and thin, darker skin round the eyes
   if (onHead > 0.5) {
@@ -194,9 +195,17 @@ void main() {
     vec3 dh = P - uHeadC; float az = degrees(atan(dh.x, dh.z)); float el = degrees(asin(clamp(dh.y / max(length(dh), 1e-5), -1.0, 1.0)));
     float edge = smoothstep(-1.0, 5.0, el - hairlineAt(az)) * step(length(dh), uHeadR * 1.8);
     float dots = 0.75 + 0.25 * step(0.5, vnoise(P * 2600.0));
-    float k = edge * uScalp * uScalpDens * dots;
-    col = mix(col, uHairC * 0.85, clamp(k, 0.0, 1.0));
-    rough = mix(rough, 0.7, edge * uScalp * 0.5);
+    // (a buzz cut is only this paint, so it shows the skin between the hairs; under longer hair the scalp is
+    // nearly hidden)
+    float k = uScalp > 0.95 ? edge * (0.8 + 0.15 * uScalpDens) : edge * uScalp * uScalpDens * dots;
+    // under a full head of hair the scalp is in the hair's shadow, so gaps between strands read as darker hair
+    col = mix(col, uHairC * (uScalp > 0.95 ? 0.42 : 0.85), clamp(k, 0.0, 1.0));
+    rough = mix(rough, uScalp > 0.95 ? 0.9 : 0.7, edge * uScalp * (uScalp > 0.95 ? 1.0 : 0.5));
+    // the part: a thin line of scalp, a little paler than the skin's own color where it meets the hair
+    if (uPart.z > 0.5 && dh.y > 0.0) {
+      float pl = (1.0 - smoothstep(0.0007, 0.0017, abs(dh.x - uPart.x))) * smoothstep(uPart.y - 0.004, uPart.y + 0.004, dh.z) * edge;
+      col = mix(col, uSkin * 0.92, pl * 0.9); rough = mix(rough, 0.6, pl);
+    }
   }
   // facial hair: stubble, or a shadow under a beard
   if (uBeardStyle > 0.5 && onHead > 0.5) {
@@ -208,10 +217,10 @@ void main() {
     float chin = lt(q.y, mY - 0.032, 0.008) * gt(q.y, cY - 0.08, 0.02) * lt(ax, 0.11, 0.015) * gt(q.z, -0.08, 0.03);
     // the cheek line runs from the sideburn down toward the corner of the mouth
     float cheekLine = mix(mY + 0.03, -0.07, smoothstep(0.06, 0.26, ax));
-    float jaw = lt(q.y, cheekLine, 0.02) * gt(q.z, eZ + 0.03, 0.015) * gt(q.y, jY - 0.1, 0.02);
+    float jaw = lt(q.y, cheekLine, 0.04) * gt(q.z, eZ + 0.035, 0.035) * gt(q.y, jY - 0.1, 0.035);
     // under the jaw it stops along a curve from below the ear to the top of the throat
     float neckLine = mix(cY - 0.12, jY - 0.04, smoothstep(0.0, 0.2, ax));
-    float neck = lt(q.y, jY + 0.01, 0.02) * gt(q.y, neckLine, 0.025) * gt(q.z, eZ + 0.05, 0.02);
+    float neck = lt(q.y, jY + 0.01, 0.035) * gt(q.y, neckLine, 0.045) * gt(q.z, eZ + 0.05, 0.035);
     float strap = lt(abs(q.y - mix(jY - 0.02, cY - 0.03, 1.0 - min(1.0, ax / 0.22))), 0.03, 0.008) * gt(q.z, eZ + 0.03, 0.015);
     int st = int(uBeardStyle + 0.5); float zone = 0.0;
     if (st == 1) zone = max(max(must, chin), max(jaw, neck * 0.7));
@@ -221,9 +230,12 @@ void main() {
     else if (st == 5) zone = max(max(must, chin), max(jaw, neck));
     else if (st == 6) zone = max(strap, chin * lt(q.y, cY + 0.01, 0.01));
     zone *= 1.0 - lips;
+    // hair thins out unevenly at the edges and grows in patches, so no edge reads as a painted line
+    zone = clamp(zone * (0.72 + 0.56 * vnoise(P * 160.0)), 0.0, 1.0); zone *= zone * (3.0 - 2.0 * zone);
     float stub = step(0.55 - 0.4 * uBeardDens, vnoise(P * 3200.0));
-    // stubble is a shadow of short hairs with the skin showing through; under a beard it is fuller
-    float k = zone * (st == 1 ? 0.3 * stub + 0.14 : 0.45 + 0.25 * stub) * uBeardDens;
+    // stubble is a shadow of short hairs with the skin showing through (mostly the hairs' dots, little tint);
+    // under a beard it is fuller
+    float k = zone * (st == 1 ? 0.36 * stub + 0.07 : 0.45 + 0.25 * stub) * uBeardDens;
     col = mix(col, uBeardC * 0.6, clamp(k, 0.0, 0.8));
   }
   // eyebrows (painted under the hairs)
@@ -232,10 +244,12 @@ void main() {
       float sg = s == 0 ? 1.0 : -1.0; vec3 E = s == 0 ? uEyeL : uEyeR; vec3 B = s == 0 ? uBrowL : uBrowR;
       float t = (sg * (P.x - E.x) / h + 0.045) / 0.105;
       float yc = B.y + (sin(clamp(t, 0.0, 1.0) * 3.14159) * (0.012 + 0.01 * uBrowArch) - 0.012 * clamp(t, 0.0, 1.0) - 0.004) * h;
-      float th = 0.0085 * h * (0.5 + uBrowThick) * (1.0 - 0.55 * clamp(t, 0.0, 1.0));
+      // a brow is a band about 6-8 mm tall at its inner end, narrowing along the tail
+      float th = 0.0125 * h * (0.5 + uBrowThick) * (1.0 - 0.6 * clamp(t, 0.0, 1.0));
       float inside = (1.0 - smoothstep(th * 0.6, th, abs(P.y - yc))) * smoothstep(-0.08, 0.05, t) * (1.0 - smoothstep(0.92, 1.05, t)) * step(E.z - 0.02 * h, P.z);
       float strokes = 0.55 + 0.45 * vnoise(vec3((P.x - E.x) * 900.0 * sg + (P.y - yc) * 300.0, (P.y - yc) * 2500.0, float(s)));
-      col = mix(col, uBrowC * 0.8, clamp(inside * strokes * (0.6 + 0.4 * uBrowThick), 0.0, 0.95));
+      // brow hairs are sparse: the skin shows between them, so the band is a tint, not solid paint
+      col = mix(col, uBrowC * 0.85, clamp(inside * strokes * (0.3 + 0.35 * uBrowThick), 0.0, 0.7));
     }
   }
   // makeup
@@ -252,12 +266,13 @@ void main() {
     col = mix(col, col * vec3(1.15, 0.72, 0.72), clamp(bl * uBlush * 0.55, 0.0, 0.6));
   }
   // lips, nails and tusks, inside the mouth and nose, shoes and horns
-  vec3 lipAuto = uSkin * vec3(0.92, 0.6, 0.6) * mix(0.95, 0.75, smoothstep(0.1, 0.5, dot(uSkin, vec3(0.33))));
+  // lips are darker and redder than the skin round them (blood shows through their thin skin)
+  vec3 lipAuto = uSkin * vec3(0.86, 0.5, 0.52) * mix(0.9, 0.68, smoothstep(0.1, 0.5, dot(uSkin, vec3(0.33))));
   vec3 lip = mix(uLip, lipAuto, uLipAuto);
   lip = mix(lip, uLipstickC, uLipstick);
   lip *= 0.95 + 0.1 * fbm(P * 300.0);
   float lipLines = pow(abs(sin(P.x / h * 260.0 + vnoise(P * 200.0) * 3.0)), 6.0);
-  col = mix(col, lip, vS.x); hgt -= vS.x * lipLines * 0.00006; rough = mix(rough, mix(0.38, 0.22, uLipstick), vS.x);
+  col = mix(col, lip, vS.x); hgt -= vS.x * lipLines * 0.00006; rough = mix(rough, mix(0.46, 0.24, uLipstick), vS.x);
   float nearMouth = blob(P, uMouth, 0.12 * h);
   vec3 nail = mix(uSkin, vec3(0.86, 0.66, 0.62), 0.55) * (0.95 + 0.1 * vnoise(P * 800.0));
   col = mix(col, mix(nail, uTusk, step(0.3, nearMouth)), vS.y); rough = mix(rough, 0.28, vS.y);
@@ -452,7 +467,7 @@ function skinUniforms() {
   ['uMode', 'uRed', 'uFreckles', 'uMoles', 'uWrinkles', 'uAgeSpots', 'uShine', 'uPores', 'uBlush', 'uAge', 'uFem', 'uLipAuto', 'uLipstick', 'uShadow', 'uLiner', 'uScalp', 'uScalpDens', 'uBeardStyle', 'uBeardDens', 'uBrowThick', 'uBrowArch',
     'uH', 'uh', 'uEyeRad', 'uMouthW', 'uHeadR', 'uHairFront', 'uRecede', 'uLidR', 'uHeadY', 'uShoulderY', 'uChestY', 'uHipY', 'uShoeKind'].forEach((k) => f(k));
   ['uSkin', 'uLip', 'uLipstickC', 'uShadowC', 'uHairC', 'uBrowC', 'uBeardC', 'uShoe', 'uHorn', 'uTusk'].forEach(c);
-  ['uO', 'uEyeL', 'uEyeR', 'uMouth', 'uNose', 'uChin', 'uBrowL', 'uBrowR', 'uCheekL', 'uCheekR', 'uHeadC', 'uEarL', 'uEarR', 'uJawL', 'uJawR', 'uNeckB'].forEach(v);
+  ['uPart', 'uO', 'uEyeL', 'uEyeR', 'uMouth', 'uNose', 'uChin', 'uBrowL', 'uBrowR', 'uCheekL', 'uCheekR', 'uHeadC', 'uEarL', 'uEarR', 'uJawL', 'uJawR', 'uNeckB'].forEach(v);
   u.uScarCount = { value: 0 };
   u.uScarP = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3()) }; u.uScarN = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3(0, 0, 1)) };
   u.uScarT = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3(1, 0, 0)) }; u.uScarA = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector4()) }; u.uScarK = { value: new Array(MAX_SCARS).fill(0) };
@@ -462,6 +477,9 @@ function clothUniforms() {
   return { uMode: { value: 0 }, uPattern: { value: 0 }, uFabric: { value: 0 }, uGarment: { value: 0 }, uH: { value: 1.75 }, uHipY: { value: 0.9 }, uWaistY: { value: 1 }, uChestY: { value: 1.3 }, uC1: { value: new THREE.Color() }, uC2: { value: new THREE.Color() }, uNeckB: { value: new THREE.Vector3() } };
 }
 
+// hairstyles with a part, and where it starts (behind it the hair falls straight back): the same lines as the
+// hair builder's (a share of the head's radius for long styles, metres for the short side part)
+const PART_FROM = { side: 0.005, bob: 0.15, shoulder: 0.15, long: 0.15, locs: 0.15 };
 const BEARD_IDS = { none: 0, stubble: 1, mustache: 2, goatee: 3, short: 4, full: 5, chinstrap: 6 };
 const SHOE_IDS = { sneakers: 0, boots: 1, dress: 2, barefoot: 0 };
 /** Uniform values for painting a human's skin from its settings, face marks and scars. */
@@ -472,8 +490,9 @@ export function skinSettings(p, M, scarList = []) {
     uAge: p.age, uFem: M.fem, uLip: lin(p.lipColor || '#9a4a4a'), uLipAuto: p.lipColor ? 0 : 1, uLipstickC: lin(p.lipstickColor), uLipstick: p.lipstick / 100,
     uShadowC: lin(p.eyeshadowColor), uShadow: p.eyeshadow / 100, uLiner: p.eyeliner / 100,
     uHairC: hairC, uBrowC: lin(p.browColor || p.hairColor), uBeardC: lin(p.beardColor || p.hairColor),
-    uScalp: p.hairStyle === 'bald' ? 0 : p.hairStyle === 'buzz' ? 0.92 : 0.8, uScalpDens: (p.hairDensity ?? 80) / 100, uBeardStyle: BEARD_IDS[p.beard] || 0, uBeardDens: (p.beardDensity ?? 75) / 100,
+    uScalp: p.hairStyle === 'bald' ? 0 : p.hairStyle === 'buzz' ? 0.92 : 0.98, uScalpDens: (p.hairDensity ?? 80) / 100, uBeardStyle: BEARD_IDS[p.beard] || 0, uBeardDens: (p.beardDensity ?? 75) / 100,
     uBrowThick: p.browThick / 100, uBrowArch: p.browArch / 100,
+    uPart: PART_FROM[p.hairStyle] != null ? new THREE.Vector3(-((p.hairPart ?? -40) / 100) * 0.1 * M.h, PART_FROM[p.hairStyle] * (PART_FROM[p.hairStyle] > 0.01 ? M.headRadius : M.h / 0.23), 1) : new THREE.Vector3(),
     uH: M.H, uh: M.h, uEyeRad: M.eyeRadius, uMouthW: M.mouthW, uHeadR: M.headRadius, uLidR: M.lidR, uRecede: (p.hairlineHeight || 0) / 100,
     uHairFront: Math.atan2(M.O[1] + M.hairline * M.h - M.headCenter[1], M.O[2] + 0.04 * M.h - M.headCenter[2]) * 180 / Math.PI,
     uO: v3(M.O), uEyeL: v3(M.eyeL), uEyeR: v3(M.eyeR), uMouth: v3(M.mouth), uNose: v3(M.noseTip), uChin: v3(M.chin), uBrowL: v3(M.browL), uBrowR: v3(M.browR), uCheekL: v3(M.cheekL), uCheekR: v3(M.cheekR),

@@ -6,6 +6,7 @@
 //  5. A texture layout (UVs): the surface is cut into flat patches packed into one square picture.
 // No DOM and no three.js: it runs in a worker (mesh-worker.js) and in tests.
 import { compile, makeEvaluator, coneT, primDist, loftBones, T_CONE, T_LOFT } from './sdf.js';
+import { lerp, smoothstep } from './rigmath.js';
 
 /* ---------- Dual contouring tables (corner and child index = x*4 + y*2 + z) ---------- */
 const EDGEV = [[0, 4], [1, 5], [2, 6], [3, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 1], [2, 3], [4, 5], [6, 7]];
@@ -207,6 +208,7 @@ export function buildMesh(scene, opts = {}) {
 
   /* ---- skin weights, material slots, parts and body coordinates ---- */
   const info = vertexInfo(scene, C, ev, pos, nv);
+  shoulderWeights(scene, info, pos, nv);
   smoothWeights(info, nbr, nv, scene.bones.length, quality === 0 ? 1 : 3);
   const { skinIndex, skinWeight } = topFour(info, nv);
   const coords = bodyCoords(scene, pos, info.part, nv);
@@ -350,6 +352,45 @@ function smoothWeights(info, nbr, nv, nb, iters) {
     const t = a; a = b; b = t;
   }
   info.bw = a;
+}
+
+/**
+ * The shoulder: skin over the top of the joint goes mostly with the collarbone and chest, and the side of the
+ * shoulder (the deltoid) mostly with the arm. With the shares the shapes give (about half and half all round),
+ * lowering the arms from the build pose swung the top of the shoulder out by a couple of centimetres: the
+ * shoulders came out too wide and clothes puffed up over them.
+ */
+function shoulderWeights(scene, info, pos, nv) {
+  const bones = scene.bones; const nb = info.nb, bw = info.bw; const bi = (n) => bones.findIndex((b) => b.name === n);
+  for (const L of ['L', 'R']) {
+    const up = bi('upperArm' + L), lo = bi('lowerArm' + L), sh = bi('shoulder' + L), ch = bi('chest');
+    if (up < 0 || lo < 0 || sh < 0 || ch < 0) continue;
+    const J = bones[up].pos, E = bones[lo].pos; const u = [E[0] - J[0], E[1] - J[1], E[2] - J[2]]; const ul = Math.hypot(u[0], u[1], u[2]) || 1;
+    u[0] /= ul; u[1] /= ul; u[2] /= ul;
+    // "up" across the arm: world up with the arm's own direction taken out
+    const n = [-u[0] * u[1], 1 - u[1] * u[1], -u[2] * u[1]]; const nl = Math.hypot(n[0], n[1], n[2]) || 1; n[0] /= nl; n[1] /= nl; n[2] /= nl;
+    const R0 = 0.39 * ul, R1 = 0.68 * ul; const side = Math.sign(J[0]) || 1;
+    for (let i = 0; i < nv; i++) {
+      const dx = pos[i * 3] - J[0], dy = pos[i * 3 + 1] - J[1], dz = pos[i * 3 + 2] - J[2];
+      if (pos[i * 3] * side < 0) continue;
+      const r = Math.hypot(dx, dy, dz); if (r > R1 || r < 1e-6) continue;
+      const off = i * nb; let tot = 0; for (let k = 0; k < nb; k++) tot += bw[off + k]; if (!(tot > 0)) continue;
+      const arm = bw[off + up] + bw[off + lo];
+      if (arm < 0.02 * tot) continue; // the torso's own skin (below the armpit, the chest) stays as it is
+      const ang = Math.acos(Math.max(-1, Math.min(1, (dx * u[0] + dy * u[1] + dz * u[2]) / r))) * 180 / Math.PI;
+      const above = smoothstep(-0.15, 0.45, (dx * n[0] + dy * n[1] + dz * n[2]) / r);
+      const f = (1 - smoothstep(R0, R1, r)) * above;
+      if (f < 0.01) continue;
+      const target = lerp(0.88, 0.25, smoothstep(40, 105, ang)) * tot;
+      const nArm = lerp(arm, target, f);
+      const rest = tot - arm, nRest = tot - nArm;
+      if (rest > 1e-6) { const k = nRest / rest; for (let q = 0; q < nb; q++) if (q !== up && q !== lo) bw[off + q] *= k; }
+      else { bw[off + sh] = nRest * 0.6; bw[off + ch] = nRest * 0.4; }
+      // weight taken off the arm goes mostly to the collarbone, so a shrug still lifts the top of the shoulder
+      if (nArm < arm) { const moved = (arm - nArm) * 0.6; const cut = Math.min(moved, bw[off + ch] * 0.5); bw[off + ch] -= cut; bw[off + sh] += cut; }
+      const s2 = arm > 0 ? nArm / arm : 0; bw[off + up] *= s2; bw[off + lo] *= s2;
+    }
+  }
 }
 
 /** The four strongest bones per point, summing to one. */

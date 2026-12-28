@@ -136,6 +136,10 @@ function lift(name, garment, m, names, M, cover, g, layer) {
       if (d < minOff) { const gr = [0, 0, 0]; ev.grad(x, y, z, 0.002, gr); const l = Math.hypot(gr[0], gr[1], gr[2]) || 1; const s = (minOff - d) / l; pos[k * 3] += gr[0] * s; pos[k * 3 + 1] += gr[1] * s; pos[k * 3 + 2] += gr[2] * s; }
     }
   }
+  // skin weights from the body where each point ended up: smoothing slides points along the body, and points
+  // that kept the weights of where they started swung out when the arms came down (sleeves puffed up like
+  // balloons over the shoulders)
+  const wts = weightsAt(m, pos, nw, 0.0125 * H / 1.75);
   for (let t = 0; t < tris.length; t += 3) {
     const a = wOf[tris[t]] * 3, b = wOf[tris[t + 1]] * 3, c = wOf[tris[t + 2]] * 3;
     const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2], vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
@@ -166,7 +170,8 @@ function lift(name, garment, m, names, M, cover, g, layer) {
     let nx = nrm[k * 3], ny = nrm[k * 3 + 1], nz = nrm[k * 3 + 2];
     if (strip) { const m = stripN.get(k); if (m) { const l = Math.hypot(m[0], m[1], m[2]) || 1; nx = m[0] / l * 0.85 + nx * 0.15; ny = m[1] / l * 0.85 + ny * 0.15; nz = m[2] / l * 0.85 + nz * 0.15; const l2 = Math.hypot(nx, ny, nz) || 1; nx /= l2; ny /= l2; nz /= l2; } }
     o.nrm.push(nx, ny, nz); o.uv.push(V.uv[v * 2], V.uv[v * 2 + 1]);
-    for (let j = 0; j < 4; j++) { o.si.push(V.si[v * 4 + j]); o.sw.push(V.sw[v * 4 + j]); }
+    if (wts.ok[k]) for (let j = 0; j < 4; j++) { o.si.push(wts.si[k * 4 + j]); o.sw.push(wts.sw[k * 4 + j]); }
+    else for (let j = 0; j < 4; j++) { o.si.push(V.si[v * 4 + j]); o.sw.push(V.sw[v * 4 + j]); }
     map.set(key, r); if (strip) { const main = map.get(v); if (main !== undefined) (o.aoFrom ||= new Map()).set(r, main); }
     return r;
   };
@@ -177,6 +182,40 @@ function lift(name, garment, m, names, M, cover, g, layer) {
     o.idx.push(B, A, A2, B, A2, B2);
   }
   return o.result(name, garment, g.fabric);
+}
+
+/**
+ * Skin weights for points near the body: a blend of the body's own weights at its points nearest to each one
+ * (the nearest counts most, others within a centimetre or so less), keeping the four strongest bones.
+ */
+function weightsAt(m, pos, n, cell) {
+  const P = m.position, SI = m.skinIndex, SW = m.skinWeight; const nb = P.length / 3;
+  const grid = new Map(); const key = (x, y, z) => (x * 73856093) ^ (y * 19349663) ^ (z * 83492791);
+  for (let i = 0; i < nb; i++) {
+    const k = key(Math.floor(P[i * 3] / cell), Math.floor(P[i * 3 + 1] / cell), Math.floor(P[i * 3 + 2] / cell));
+    let a = grid.get(k); if (!a) grid.set(k, (a = [])); a.push(i);
+  }
+  const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), ok = new Uint8Array(n);
+  const acc = new Map(); const near = []; const fall = cell * 0.8;
+  for (let v = 0; v < n; v++) {
+    const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2]; const cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
+    let dmin = Infinity; near.length = 0;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+      const L = grid.get(key(cx + a, cy + b, cz + c)); if (!L) continue;
+      for (const i of L) { const d = Math.hypot(P[i * 3] - x, P[i * 3 + 1] - y, P[i * 3 + 2] - z); if (d < 2 * cell) { near.push(i, d); if (d < dmin) dmin = d; } }
+    }
+    if (!near.length) continue;
+    acc.clear();
+    for (let j = 0; j < near.length; j += 2) {
+      const i = near[j], e = (near[j + 1] - dmin) / fall; if (e > 1.5) continue; const g = Math.exp(-e * e * 2.5);
+      for (let q = 0; q < 4; q++) { const w = SW[i * 4 + q]; if (w > 0) acc.set(SI[i * 4 + q], (acc.get(SI[i * 4 + q]) || 0) + w * g); }
+    }
+    const top = [...acc.entries()].sort((p, q) => q[1] - p[1]).slice(0, 4); const sum = top.reduce((t, e) => t + e[1], 0);
+    if (!(sum > 0)) continue;
+    for (let q = 0; q < 4; q++) { si[v * 4 + q] = top[q] ? top[q][0] : 0; sw[v * 4 + q] = top[q] ? top[q][1] / sum : 0; }
+    ok[v] = 1;
+  }
+  return { si, sw, ok };
 }
 
 /* ---------- skirts: a tube hanging from the waist ---------- */

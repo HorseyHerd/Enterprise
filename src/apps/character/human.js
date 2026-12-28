@@ -56,7 +56,12 @@ export function buildHuman(p) {
   // widths (meters)
   const shW = H * lerp(0.108, 0.118, sx) * lerp(1, 0.97, child) * S('shoulders') * musK(0.97, 1.08);
   const hipJ = H * lerp(0.053, 0.048, sx) * S('hips') ** 0.5 * lerp(1, 0.92, child);
-  const upperArm = H * table([[2, 0.165], [8, 0.178], [18, 0.186]], age) * armMul, forearm = H * table([[2, 0.13], [8, 0.14], [18, 0.146]], age) * armMul;
+  // The shoulder joint is the middle of the ball at the top of the upper arm bone, about a tenth of the upper arm
+  // below the top of the shoulder (the bony point there is at about 0.818 of the height, and the elbow 0.186 below
+  // it). Set at the top of the shoulder, the arm's own thickness lifted the shoulder line about 4 cm too high:
+  // a padded, coat-hanger look that showed most with the arms down.
+  const armTop = H * table([[2, 0.165], [8, 0.178], [18, 0.186]], age) * armMul, ghDrop = 0.1 * armTop, upperArm = armTop - ghDrop;
+  const forearm = H * table([[2, 0.13], [8, 0.14], [18, 0.146]], age) * armMul;
   const handL = H * table([[2, 0.1], [18, 0.108]], age) * S('handSize') * armMul ** 0.5;
 
   /* ---------- skeleton (rest: standing, arms down; bind: arms out) ---------- */
@@ -74,7 +79,7 @@ export function buildHuman(p) {
   R.add('eyeR', 'head', add(eyeLocal, [-eyeSp, eyeUp, 0]));
   for (const [s, L] of [[1, 'L'], [-1, 'R']]) {
     R.add('shoulder' + L, 'chest', [s * 0.018 * H, shoulderY - 0.006 * H - chestY, 0.024 * H], [0, 0, 0]);
-    R.add('upperArm' + L, 'shoulder' + L, [s * (shW - 0.03 * H), 0.002 * H, -0.03 * H], [0, 0, s * armOut]);
+    R.add('upperArm' + L, 'shoulder' + L, [s * (shW - 0.03 * H), 0.002 * H - ghDrop, -0.03 * H], [0, 0, s * armOut]);
     R.add('lowerArm' + L, 'upperArm' + L, [0, -upperArm, 0]);
     R.add('hand' + L, 'lowerArm' + L, [0, -forearm, 0], [0, s * 0, 0]);
     // fingers: the hand points down (-y), the palm faces the body, the thumb is in front (+z)
@@ -118,11 +123,13 @@ export function buildHuman(p) {
   const P0 = partIx.torso;
   const hips = R.pos('hips'), spine = R.pos('spine'), chest = R.pos('chest'), neckB = R.pos('neck');
   // the torso: measured cross-sections from the crotch to the shoulders, with the chest, back and seat on it
-  const ctx = { p, H, W, R, B, sx, fem, fat, mus, child, old, puberty, fatK, musK, S, Q, hipY, kneeY, ankleY, shoulderY, P0, prims, ell, cone, sph, upperArm, forearm };
+  // the bony point at the top of the shoulder (it stays where it is when the joint below it is set lower)
+  const acro = (L) => add(R.at('upperArm' + L, [0, W(0.012), 0]), sub(R.at('shoulder' + L, [0, ghDrop, 0]), R.pos('shoulder' + L)));
+  const ctx = { p, H, W, R, B, sx, fem, fat, mus, child, old, puberty, fatK, musK, S, Q, hipY, kneeY, ankleY, shoulderY, P0, prims, ell, cone, sph, upperArm, forearm, acro };
   const trunk = torsoShapes(ctx);
   const { chestHW, chestHD, waistHW, waistHD, hipHW, hipHD } = trunk;
   // the slope of the neck into the shoulders (trapezius)
-  const acroL = R.at('upperArmL', [0, W(0.012), 0]), acroR = R.at('upperArmR', [0, W(0.012), 0]);
+  const acroL = acro('L'), acroR = acro('R');
   const trapK = musK(0.9, 1.25) * fatK(0.95, 1.15);
   // (it starts low on the neck: set high, the neck looks short and the shoulders hunched)
   cone(add(neckB, [0, W(0.006), -W(0.014)]), add(acroL, [-W(0.03), -W(0.006), -W(0.012)]), W(0.026) * trapK, W(0.015), { part: P0, bone: B('chest'), bone2: B('shoulderL'), k: W(0.02) });

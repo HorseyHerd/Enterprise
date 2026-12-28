@@ -22,7 +22,9 @@ export function createViewer(host, opts = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
   renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 1.0; // AgX keeps skin tones true where others turn them orange
-  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // filtered over a few texels: shadows from a large studio light have soft edges (a hair's shadow on the cheek
+  // is a soft fall-off, not a hard stripe)
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.domElement.className = 'char-canvas'; host.appendChild(renderer.domElement);
   const scene = new THREE.Scene();
   const pmrem = new THREE.PMREMGenerator(renderer); const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture; scene.environment = env;
@@ -32,7 +34,7 @@ export function createViewer(host, opts = {}) {
   const baker = new Baker(renderer);
 
   // lights
-  const key = new THREE.DirectionalLight(0xffffff, 2); key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+  const key = new THREE.DirectionalLight(0xffffff, 2); key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02; key.shadow.radius = 4;
   Object.assign(key.shadow.camera, { left: -1.4, right: 1.4, top: 2.4, bottom: -0.3, near: 0.5, far: 12 });
   const fill = new THREE.DirectionalLight(0xffffff, 0.6); const rim = new THREE.DirectionalLight(0xffffff, 1.2); const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x3a3026, 0.4);
   scene.add(key, key.target, fill, rim, hemi);
@@ -198,7 +200,7 @@ export function createViewer(host, opts = {}) {
 
   /* ---------- lights and framing ---------- */
   function setLighting(name) {
-    S.light = name; const L = { studio: [2.0, 0.55, 1.3, 0.35, 0.45, 0xfff4ea, 0xd6e4ff], outdoor: [2.6, 0.25, 0.6, 0.8, 0.9, 0xfff0dc, 0xbcd4ff], soft: [1.1, 0.9, 0.5, 0.6, 1.0, 0xffffff, 0xffffff], dramatic: [2.8, 0.06, 2.0, 0.08, 0.25, 0xffe2c4, 0x7aa2ff], night: [0.5, 0.15, 1.6, 0.15, 0.25, 0x9fb6ff, 0x6f8cff] }[name] || [2, 0.55, 1.3, 0.35, 0.7, 0xffffff, 0xffffff];
+    S.light = name; const L = { studio: [2.25, 0.4, 1.3, 0.28, 0.36, 0xfff4ea, 0xd6e4ff], outdoor: [2.6, 0.25, 0.6, 0.8, 0.9, 0xfff0dc, 0xbcd4ff], soft: [1.1, 0.9, 0.5, 0.6, 1.0, 0xffffff, 0xffffff], dramatic: [2.8, 0.06, 2.0, 0.08, 0.25, 0xffe2c4, 0x7aa2ff], night: [0.5, 0.15, 1.6, 0.15, 0.25, 0x9fb6ff, 0x6f8cff] }[name] || [2, 0.55, 1.3, 0.35, 0.7, 0xffffff, 0xffffff];
     key.intensity = L[0]; fill.intensity = L[1]; rim.intensity = L[2]; hemi.intensity = L[3]; scene.environmentIntensity = L[4]; key.color.setHex(L[5]); rim.color.setHex(L[6]);
     const H = S.H || 1.75;
     if (name === 'dramatic') key.position.set(2.6, 2.2 * H, 0.6); else if (name === 'outdoor') key.position.set(1.6, 3.4 * H, 2.2); else key.position.set(1.8, 2.2 * H, 2.6);

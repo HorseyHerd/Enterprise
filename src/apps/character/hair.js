@@ -93,6 +93,11 @@ function growScalp(p, st, marks, ev, out, rand, scale) {
   const offBase = 0.0015 + st.lift; const volOff = st.flat ? 0.0015 : 0.0025 + vol * (st.afro ? 0.05 : 0.008);
   const gathers = gatherPoints(st, marks, ev);
   const face = faceZone(marks, ev); const earZ = (marks.earL[2] + marks.earR[2]) / 2;
+  // long hair from a part falls beside the forehead (see guardForehead)
+  if (st.comb === 'down') face.fh = { x: Hc[0] + partX, y: O[1] + (marks.hairline + recede * 0.08) * h, w: 0.012 * h / 0.23 };
+  // where the part runs (from the front hairline back): strands that start next to it start right at it
+  const partFrom = st.comb === 'down' ? Hc[2] + 0.15 * marks.headRadius : st.comb === 'side' ? Hc[2] + 0.005 * h / 0.23 : null;
+  const partSnap = 0.0055 * h / 0.23, partGap = 0.0011 * h / 0.23;
   const chinY = marks.chin[1], browY = (marks.browL[1] + marks.browR[1]) / 2;
   const golden = Math.PI * (3 - Math.sqrt(5));
   // directions spread evenly over the upper part of a sphere round the middle of the head; keep those where
@@ -112,8 +117,13 @@ function growScalp(p, st, marks, ev, out, rand, scale) {
   const take = Math.min(n, cand.length);
   for (let k = 0; k < take; k++) {
     const [d, az, el, elMin] = cand[Math.floor((k + 0.5) * cand.length / take)];
-    const root = toSurface(ev, add(Hc, mul(d, marks.headRadius * 1.25)));
+    let root = toSurface(ev, add(Hc, mul(d, marks.headRadius * 1.25)));
     if (!isFinite(root[0]) || len(sub(root, Hc)) > marks.headRadius * 1.9) continue;
+    // a part is a thin straight line of scalp, not a zigzag of gaps between strands
+    if (partFrom != null && root[2] > partFrom && root[1] > Hc[1] && Math.abs(root[0] - Hc[0] - partX) < partSnap) {
+      const s = Math.sign(root[0] - Hc[0] - partX) || 1;
+      const R2 = toSurface(ev, [Hc[0] + partX + s * partGap, root[1], root[2]]); if (isFinite(R2[0])) root = R2;
+    }
     const nrm = gradAt(ev, root);
     // how far from the edge of the hair: strands at the hairline are shorter and finer
     const edge = clamp((el - elMin) / 14, 0, 1);
@@ -156,7 +166,7 @@ function growFree(c) {
     if (!up && !st.quiffFront && Q[1] > lowY && !inFront(c.face, Q)) { const d = ev.dist(Q[0], Q[1], Q[2]); const lim = offMax * lerp(1, 1.3, t); if (d > lim) { const g = gradAt(ev, Q); Q = sub(Q, mul(g, (d - lim) * 0.8)); } }
     if (!up) {
       // hair parts round the face and hangs beside it; on the shoulders it slides off to the front or the back
-      const F2 = guardFace(c.face, Q, c.sideX); if (F2 !== Q) Q = keepOut(ev, F2, c.off);
+      const F2 = guardForehead(c.face, guardFace(c.face, Q, c.sideX), c.sideX); if (F2 !== Q) Q = keepOut(ev, F2, c.off);
       if (Q[1] < lowY) {
         const d = ev.dist(Q[0], Q[1], Q[2]);
         if (d < c.off * 3) {
@@ -241,6 +251,16 @@ function guardFace(z, Q, side) {
   const hw = faceHalfWidth(z, Q[1]); const dx = Q[0] - z.x0;
   if (Math.abs(dx) >= hw && Math.sign(dx) === side) return Q;
   return [z.x0 + side * hw, Q[1], Q[2]];
+}
+/**
+ * Long hair from a part frames the forehead in an arch, from the part down to the temples, and falls beside it:
+ * single strands lying across bare skin read as cracks. (Bangs are grown on their own.)
+ */
+function guardForehead(z, Q, side) {
+  const f = z && z.fh; if (!f || Q[2] < z.z0 || Q[1] <= z.top || Q[1] >= f.y) return Q;
+  const t = (Q[1] - z.top) / (f.y - z.top); const hw = Math.max(f.w, z.ws[0] * Math.sqrt(1 - t)); const cx = lerp(z.x0, f.x, t);
+  const dx = Q[0] - cx; if (Math.abs(dx) >= hw && Math.sign(dx) === side) return Q;
+  return [cx + side * hw, Q[1], Q[2]];
 }
 /** Keep a point at least `off` outside the body. */
 function keepOut(ev, Q, off) {
@@ -409,14 +429,14 @@ function growBeard(p, marks, ev, out, rand, scale) {
 /* ---------- eyebrows: short hairs over the painted brow ---------- */
 function growBrows(p, marks, ev, out, rand, scale) {
   // many fine hairs lying close along the skin (the painted brow underneath gives the shape)
-  const h = marks.h; const thick = (p.browThick ?? 50) / 100; const n = Math.round(130 * scale * (0.5 + thick));
+  const h = marks.h; const thick = (p.browThick ?? 50) / 100; const n = Math.round(190 * scale * (0.5 + thick));
   for (const s of [1, -1]) {
     const B = s > 0 ? marks.browL : marks.browR; const E = s > 0 ? marks.eyeL : marks.eyeR;
     for (let i = 0; i < n; i++) {
       // more hairs toward the inner end, where a brow is fullest; it thins out along the tail
       const t = Math.pow(rand(), 1.25); const arch = (p.browArch || 0) / 100; const spread = (0.5 + thick) * (1.15 - 0.75 * t);
       // along the brow: from the inner end (near the nose) out and slightly down at the end
-      const x = E[0] + s * (-0.045 + 0.105 * t) * h; const yy = B[1] + (Math.sin(t * Math.PI) * (0.012 + 0.01 * arch) - 0.012 * t - 0.004 + (rand() - 0.5) * 0.016 * spread) * h;
+      const x = E[0] + s * (-0.045 + 0.105 * t) * h; const yy = B[1] + (Math.sin(t * Math.PI) * (0.012 + 0.01 * arch) - 0.012 * t - 0.004 + (rand() - 0.5) * 0.024 * spread) * h;
       const P = toSurface(ev, [x, yy, B[2] + 0.04 * h]);
       if (!isFinite(P[0])) continue;
       const nrm = gradAt(ev, P);
@@ -439,17 +459,19 @@ function growLashes(p, marks, out) {
       const up = lower ? [Math.sin(tz) * Math.cos(th), -Math.cos(tz) * Math.cos(th), -Math.sin(th)] : [-Math.sin(tz) * Math.cos(th), Math.cos(tz) * Math.cos(th), -Math.sin(th)];
       const X = [Math.cos(tz), Math.sin(tz), 0]; let F = norm(cross(X, up)); if (F[2] < 0) F = mul(F, -1);
       const rx = marks.lidR * 1.17 + 0.006 * h, rz = marks.lidR + 0.006 * h;
-      // a fringe of fine lashes: long and full above, short and sparse below
-      const n = lower ? 16 : 40; const L = (lower ? 0.022 : 0.055) * h * (0.4 + 0.9 * k);
+      // a fringe of fine lashes: long and full above, short, fine and sparse below; they grow in small clumps,
+      // and the upper ones point forward more than up, so from the front they read as a dark fringe on the lid's
+      // edge, not as single ticks across the lid
+      const n = lower ? 22 : 64; const L = (lower ? 0.017 : 0.048) * h * (0.4 + 0.9 * k);
       let seed = (s > 0 ? 7 : 11) + (lower ? 3 : 0); const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
       for (let i = 0; i < n; i++) {
-        const t = (i + 0.2 + 0.6 * rnd()) / n; const psi = lerp(lower ? 0.2 : 0.1, lower ? 0.82 : 0.9, t) * Math.PI;
+        const clump = Math.floor(i / 3) * 3 + 1.5; const t = (lerp(i, clump, 0.45) + 0.2 + 0.6 * rnd()) / n; const psi = lerp(lower ? 0.2 : 0.1, lower ? 0.82 : 0.9, t) * Math.PI;
         const E = add(c, add(mul(X, Math.cos(psi) * rx), mul(F, Math.sin(psi) * rz)));
         const outward = norm(sub(E, c)); const upish = mul(up, -1);
         const len0 = L * (0.5 + 0.5 * Math.sin(t * Math.PI)) * (s > 0 ? (t > 0.5 ? 1.12 : 0.88) : (t < 0.5 ? 1.12 : 0.88)) * (0.8 + 0.4 * rnd());
-        const pts = [E]; let D = norm(add(mul(outward, lower ? 0.55 : 0.8), mul(upish, lower ? 0.85 : 0.6)));
-        for (let j = 1; j <= 4; j++) { D = norm(add(D, mul(upish, lower ? 0.12 : 0.35))); pts.push(add(pts[j - 1], mul(D, len0 / 4))); }
-        out.strand(pts, (lower ? 0.0009 : 0.0016) * h, 0.5, null, { taper: 0.6, kind: 3, nrm: F });
+        const pts = [E]; let D = norm(add(add(mul(outward, lower ? 0.6 : 0.55), mul(F, lower ? 0.35 : 0.75)), mul(upish, lower ? 0.6 : 0.42)));
+        for (let j = 1; j <= 4; j++) { D = norm(add(D, mul(upish, lower ? 0.08 : 0.28))); pts.push(add(pts[j - 1], mul(D, len0 / 4))); }
+        out.strand(pts, (lower ? 0.0006 : 0.0013) * h, 0.5, null, { taper: 0.7, kind: 3, nrm: F });
       }
     }
   }

@@ -150,7 +150,9 @@ export function eyeGeometries(r, limbus = 31) {
  * Needs the strand direction as a 'hairDir' attribute.
  */
 export function hairShading(mat) {
-  const u = { uHairSpec: { value: new THREE.Vector3(0.16, 0.1, 1) } }; // surface band, colored band, overall
+  // surface band, colored band, overall: the bands are narrow but bright, so overall they stay low (stronger, dark
+  // hair turns silver under studio lights)
+  const u = { uHairSpec: { value: new THREE.Vector3(0.16, 0.1, 0.12) } };
   mat.userData.hair = u;
   const direct = patch(C.lights_physical_pars_fragment, [
     ['void RE_Direct_Physical(', `uniform vec3 uHairSpec; varying vec3 vHairT; varying float vHairRnd; varying float vHairShine;
