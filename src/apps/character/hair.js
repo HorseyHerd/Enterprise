@@ -462,7 +462,7 @@ function growLashes(p, marks, out) {
       // a fringe of fine lashes: long and full above, short, fine and sparse below; they grow in small clumps,
       // and the upper ones point forward more than up, so from the front they read as a dark fringe on the lid's
       // edge, not as single ticks across the lid
-      const n = lower ? 22 : 64; const L = (lower ? 0.017 : 0.048) * h * (0.4 + 0.9 * k);
+      const n = lower ? 17 : 64; const L = (lower ? 0.017 : 0.048) * h * (0.4 + 0.9 * k);
       let seed = (s > 0 ? 7 : 11) + (lower ? 3 : 0); const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
       for (let i = 0; i < n; i++) {
         const clump = Math.floor(i / 3) * 3 + 1.5; const t = (lerp(i, clump, 0.45) + 0.2 + 0.6 * rnd()) / n; const psi = lerp(lower ? 0.2 : 0.1, lower ? 0.82 : 0.9, t) * Math.PI;
@@ -471,7 +471,7 @@ function growLashes(p, marks, out) {
         const len0 = L * (0.5 + 0.5 * Math.sin(t * Math.PI)) * (s > 0 ? (t > 0.5 ? 1.12 : 0.88) : (t < 0.5 ? 1.12 : 0.88)) * (0.8 + 0.4 * rnd());
         const pts = [E]; let D = norm(add(add(mul(outward, lower ? 0.6 : 0.55), mul(F, lower ? 0.35 : 0.75)), mul(upish, lower ? 0.6 : 0.42)));
         for (let j = 1; j <= 4; j++) { D = norm(add(D, mul(upish, lower ? 0.08 : 0.28))); pts.push(add(pts[j - 1], mul(D, len0 / 4))); }
-        out.strand(pts, (lower ? 0.0006 : 0.0013) * h, 0.5, null, { taper: 0.7, kind: 3, nrm: F });
+        out.strand(pts, (lower ? 0.00045 : 0.0013) * h, 0.5, null, { taper: 0.7, kind: 3, nrm: F });
       }
     }
   }

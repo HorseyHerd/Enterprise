@@ -267,7 +267,13 @@ void main() {
   }
   // lips, nails and tusks, inside the mouth and nose, shoes and horns
   // lips are darker and redder than the skin round them (blood shows through their thin skin)
-  vec3 lipAuto = uSkin * vec3(0.86, 0.5, 0.52) * mix(0.9, 0.68, smoothstep(0.1, 0.5, dot(uSkin, vec3(0.33))));
+  // (rose rather than a darker orange: on light skin the red of the blood shows; darker skin keeps more of its brown)
+  float lipT = smoothstep(0.03, 0.3, dot(uSkin, vec3(0.33)));
+  vec3 lipAuto = uSkin * mix(vec3(0.85, 0.7, 0.7), vec3(0.66, 0.36, 0.36), lipT);
+  lipAuto.b = max(lipAuto.b, lipAuto.g * mix(0.9, 1.0, lipT));
+  // a little darker where the lips meet, and a fine paler rim just outside their edge
+  lipAuto *= 1.0 - 0.22 * smoothstep(0.0, 0.35, vS.z);
+  col *= 1.0 + 0.045 * smoothstep(0.02, 0.15, vS.x) * (1.0 - smoothstep(0.3, 0.6, vS.x));
   vec3 lip = mix(uLip, lipAuto, uLipAuto);
   lip = mix(lip, uLipstickC, uLipstick);
   lip *= 0.95 + 0.1 * fbm(P * 300.0);

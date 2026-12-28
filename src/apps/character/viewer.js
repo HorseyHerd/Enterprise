@@ -398,7 +398,8 @@ export function drawEye(canvas, glowCanvas, color = '#5a3a22', pupil = 42, glowA
   const n1 = (t, per, salt = 0) => { const i = Math.floor(t), f = t - i, s = f * f * (3 - 2 * f); const a = hash((((i % per) + per) % per) + salt * 7919), b = hash(((((i + 1) % per) + per) % per) + salt * 7919); return a + (b - a) * s; };
   const n2 = (u, v, per, salt = 0) => { const j = Math.floor(v), f = v - j, s = f * f * (3 - 2 * f); const a = n1(u, per, salt + j * 31), b = n1(u, per, salt + (j + 1) * 31); return a + (b - a) * s; };
   const img = x.createImageData(W, H); const d = img.data;
-  const scl0 = [0.9, 0.875, 0.85], scl1 = [0.84, 0.74, 0.7], back = [0.6, 0.38, 0.36];
+  // (an off-white: a paper-white eye reads as painted, and it is what the lids shade that keeps it from glowing)
+  const scl0 = [0.85, 0.82, 0.785], scl1 = [0.8, 0.69, 0.65], back = [0.6, 0.38, 0.36];
   for (let py = 0; py < H; py++) {
     const y = py + 0.5, theta = (y / H) * 180;
     for (let px = 0; px < W; px++) {
