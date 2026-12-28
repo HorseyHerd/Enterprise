@@ -146,6 +146,12 @@ export function describeAnimal(text, base = ANIMAL_DEFAULTS, { edit = false } = 
   take(/ (?:straight|long|pointed) horns /, () => { p.horns = 'straight'; say('straight horns'); });
   take(/ (?:with )?horns? | horned /, () => { if (p.horns === 'none') p.horns = 'horns'; say('horns'); });
   take(/ (?:no horns?|hornless|polled) /, () => { p.horns = 'none'; say('no horns'); });
+  // "a black mane", "dark mane and tail", "flaxen mane": the mane's own color (before the plain mane rule takes the word)
+  take(new RegExp(` (${alt(Object.keys(FUR_HEX).sort((a, b) => b.length - a.length))}|flaxen|blond) (?:mane and tail|tail and mane|mane) `), (m) => {
+    const w = m[1]; p.maneColor = w === 'flaxen' || w === 'blond' ? '#e0c890' : FUR_HEX[w];
+    if (p.mane === 'none') p.mane = /lion|cat|tiger/.test(s) ? 'lion' : 'horse';
+    say(`a ${w} mane`);
+  });
   take(/ (?:big |long |thick |flowing )?mane(?:d)? /, (m) => { if (p.mane === 'none') p.mane = /lion|cat|tiger/.test(s) ? 'lion' : 'horse'; if (/big|long|thick|flowing/.test(m[0])) num('maneLength', 85); say('a mane'); });
   take(/ (?:no mane|maneless) /, () => { p.mane = 'none'; say('no mane'); });
   take(/ (?:open mouth|mouth open|panting|snarling|growling|yawning|roaring) /, () => { num('mouthOpen', 70); say('an open mouth'); });
@@ -166,6 +172,8 @@ export function describeAnimal(text, base = ANIMAL_DEFAULTS, { edit = false } = 
     if (colors[2]) { p.furColor3 = FUR_HEX[colors[2]]; if (!understood.some((u) => u.endsWith(' pattern'))) p.pattern = 'calico'; }
     // pattern-only words leave the main color; a single color on a patterned preset becomes its main color
     say(`${colors.join(' and ')} coat`);
+    // a new coat color takes the mane with it unless the mane's color was named (a bay keeps its black mane)
+    if (!understood.some((u) => u.endsWith(' mane') && u !== 'a mane')) p.maneColor = colors[0] === 'bay' ? '#17110f' : '';
   }
   if (p.pattern === 'spots' && colors.length === 1 && FUR_HEX[colors[0]] === FUR_HEX.white) p.furColor2 = p.furColor2 === FUR_HEX.white ? FUR_HEX.black : p.furColor2;
 

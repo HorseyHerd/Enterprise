@@ -5,7 +5,7 @@
 //  4. Skin weights (which bones move each point), material slots and body coordinates per point.
 //  5. A texture layout (UVs): the surface is cut into flat patches packed into one square picture.
 // No DOM and no three.js: it runs in a worker (mesh-worker.js) and in tests.
-import { compile, makeEvaluator, coneT, primDist, loftBones, T_CONE, T_LOFT } from './sdf.js';
+import { compile, makeEvaluator, coneT, primDist, loftBones, bumpK, T_CONE, T_LOFT } from './sdf.js';
 import { lerp, smoothstep } from './rigmath.js';
 
 /* ---------- Dual contouring tables (corner and child index = x*4 + y*2 + z) ---------- */
@@ -315,7 +315,9 @@ function vertexInfo(scene, C, ev, pos, nv) {
     partW.fill(0); let tot = 0, skin = 0; add.fill(0); carve.fill(0);
     for (let j = 0; j < L.length; j++) {
       const o = L[j], d = ds[j], tag = P[o + 5];
-      if (P[o + 1] === 2) continue; // bumps only move the surface
+      // bumps only move the surface; one with a material slot (a crease, like a closed mouth's line) also paints it,
+      // most strongly along its middle
+      if (P[o + 1] === 2) { if (tag >= 0) carve[tag] = Math.max(carve[tag], smoothstep(0.0, 0.7, bumpK(P, o, x, y, z))); continue; }
       if (P[o + 1] === 1) { if (tag >= 0) carve[tag] = Math.max(carve[tag], Math.exp(-Math.abs(d) / 0.0012)); continue; }
       const excess = Math.max(0, d - floor); // how far beyond the nearest shape's surface this one's lies
       const w = Math.exp(-excess / P[o + 29]) * P[o + 30];

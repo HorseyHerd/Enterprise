@@ -197,11 +197,10 @@ export function describeToParams(text, base = HUMAN_DEFAULTS, { edit = false } =
     [/ (?:afro|fro) /, 'afro'], [/ (?:locs|dreadlocks|dreads|locks of dread) /, 'locs'], [/ (?:pigtails|two ponytails|bunches|twin tails) /, 'pigtails'], [/ (?:ponytail|pony tail) /, 'ponytail'],
     [/ (?:bun|top ?knot|chignon|updo) /, 'bun'], [/ (?:braid|braids|braided|plait|plaits|plaited|cornrows)(?!(?: [a-z]+)? (?:beard|mustache)) /, 'braid'], [/ (?:bob|bob cut|bobbed) /, 'bob'], [/ (?:side part(?:ed)?|parted|combed) /, 'side'],
     [/ (?:shoulder length|medium length|mid length) /, 'shoulder'], [/ (?:curly top) /, 'curlytop']];
-  let styleSet = false;
+  let styleSet = false, lengthSet = false;
   for (const [re, id] of STYLE) take(re, () => { if (styleSet && id !== 'bald') return false; p.hairStyle = id; styleSet = true; understood.push(`${id === 'side' ? 'side part' : id} hair`); if (id === 'shoulder') p.hairLength = Math.max(p.hairLength, 45); });
   const hairNoun = '(?:hair|haired|locks|mane|tresses|hairstyle|hairdo)';
   take(new RegExp(` (?:very |extremely |really )?long(?: [a-z]+){0,2}? ${hairNoun} `), (m) => { const vl = /very|extremely|really/.test(m[0]); if (!styleSet || !['ponytail', 'braid', 'pigtails', 'locs', 'bun'].includes(p.hairStyle)) p.hairStyle = p.hairStyle === 'locs' ? 'locs' : 'long'; p.hairLength = vl ? 95 : 75; styleSet = true; lengthSet = true; understood.push(vl ? 'very long hair' : 'long hair'); });
-  let lengthSet = false;
   take(new RegExp(` (?:very |extremely )?short(?: [a-z]+){0,2}? ${hairNoun} `), (m) => { if (!styleSet && (['long', 'shoulder', 'ponytail', 'braid', 'pigtails', 'bun'].includes(p.hairStyle) || (p.sex < 45 && p.hairStyle === 'side'))) p.hairStyle = p.sex < 45 ? 'bob' : 'crop'; p.hairLength = /very|extremely/.test(m[0]) ? 5 : 15; lengthSet = true; understood.push('short hair'); });
   take(/ (?:longer) (?:hair)? /, () => { p.hairLength = clampN(p.hairLength + 20, 0, 100); if (['bald', 'buzz', 'crop'].includes(p.hairStyle)) p.hairStyle = 'shoulder'; understood.push('longer hair'); });
   take(/ shorter hair /, () => { p.hairLength = clampN(p.hairLength - 20, 0, 100); understood.push('shorter hair'); });

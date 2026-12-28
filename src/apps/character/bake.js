@@ -367,15 +367,16 @@ void main() {
 // way real coats do: stripes run round it, spots shrink on the legs and face, bellies are lighter. The second
 // pass also writes, in its alpha, how much fur grows there (scars are bare), which the layered fur reads.
 const FUR_VERT = /* glsl */`
-attribute vec4 slots; attribute vec3 coordsA; attribute vec3 coordsB; attribute float ao; attribute float region;
-varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO; varying float vR;
-void main() { vP = position; vN = normal; vS = slots; vCA = coordsA; vCB = coordsB; vAO = ao; vR = region; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); gl_PointSize = 2.0; }
+attribute vec4 slots; attribute vec3 coordsA; attribute vec3 coordsB; attribute float ao; attribute float region; attribute float mane;
+varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO; varying float vR; varying float vMane;
+void main() { vP = position; vN = normal; vS = slots; vCA = coordsA; vCB = coordsB; vAO = ao; vR = region; vMane = mane; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); gl_PointSize = 2.0; }
 `;
 const FUR_FRAG = /* glsl */`
 precision highp float;
-varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO; varying float vR;
+varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO; varying float vR; varying float vMane;
 uniform float uMode;
-uniform vec3 uC1, uC2, uC3, uBelly, uNoseC, uSkin, uHornC;
+uniform vec3 uC1, uC2, uC3, uBelly, uNoseC, uSkin, uHornC, uManeC;
+uniform float uManeK;
 uniform float uPattern, uScale, uAmount, uSoft, uSeed;
 uniform float uCounter, uSocks, uBlaze, uChestW, uTailTip, uMask, uEarTips, uLegDark, uGray, uShine, uMouthOpen;
 uniform float uHs, uh, uEyeRad;
@@ -418,7 +419,7 @@ void main() {
     float b = mix(-0.75, 0.55, A) + (fbm(Xs * 3.0) - 0.5) * 0.35;
     pm = 1.0 - smoothstep(b - sw - 0.04, b + sw + 0.04, side);
     if (isLeg) { float t = mix(3.8, 1.3, A); pm = max(pm, smoothstep(t - 0.2, t + 0.2, legT)); }
-    if (isHead) pm = max(pm, (1.0 - smoothstep(0.55, 0.9, distance(P, uNoseP) / max(1e-4, distance(uNoseP, uO) + 0.25 * uh))) * (1.0 - smoothstep(0.35, 0.6, side)));
+    if (isHead) pm = max(pm, (1.0 - smoothstep(mix(0.3, 0.6, A), mix(0.62, 0.95, A), distance(P, uNoseP) / max(1e-4, distance(uNoseP, uO) + 0.25 * uh))) * (1.0 - smoothstep(0.35, 0.6, side)));
     if (isEar) pm = 0.0;
   } else if (pat == 2) { // tuxedo: white chest, belly, paws and chin on a dark coat
     float b = mix(-0.75, 0.05, A) + (fbm(Xs * 3.0) - 0.5) * 0.3;
@@ -492,7 +493,7 @@ void main() {
     if (isEar) pm *= 0.5;
   } else if (pat == 10) { // giraffe: patches parted by pale lines
     vec3 q = warp3(X * ((isLeg || isHead) ? 5.8 : 3.2) / uScale + vec3(uSeed * 13.0), 0.7);
-    vec3 c = cell2(q); float lw = mix(0.34, 0.06, A);
+    vec3 c = cell2(q); float lw = mix(0.12, 0.02, A); // on a surface through 3D cells, 0.065 leaves about a quarter as pale lines
     pm = smoothstep(lw - 0.02 - sw * 0.2, lw + 0.02 + sw * 0.2, c.y - c.x + (vnoise(q * 9.0) - 0.5) * 0.05);
     if (isLeg) pm *= 1.0 - smoothstep(2.2, 3.4, legT); else pm *= 1.0 - 0.8 * smoothstep(-0.4, -0.85, side);
   } else if (pat == 11) { // points: a darker face, ears, legs and tail
@@ -557,6 +558,12 @@ void main() {
     float d = distance(P, uChestP) / (uHs * mix(0.1, 0.42, uChestW));
     col = mix(col, white, (1.0 - smoothstep(0.7, 1.0, d + (vnoise(X * 12.0) - 0.5) * 0.3)) * smoothstep(0.35, -0.15, side));
   }
+  // a mane in its own color (a lion's darker, a horse's black or flaxen), streaky like long hair, the colors
+  // blending where it thins out
+  if (uManeK > 0.0 && vMane > 0.0) {
+    float streak = 0.82 + 0.3 * vnoise(X * vec3(40.0, 9.0, 40.0)) + 0.12 * vnoise(X * 160.0);
+    col = mix(col, uManeC * streak, smoothstep(0.0, 0.75, vMane + (vnoise(X * 18.0) - 0.5) * 0.3) * uManeK);
+  }
   if (uTailTip > 0.0 && isTail) { float t = mix(7.9, 5.2, uTailTip); col = mix(col, white, smoothstep(t - 0.2, t + 0.2, tl)); }
   if (uGray > 0.0) {
     float g = (isHead ? (1.0 - smoothstep(0.2, 0.75, segDist(P, uNoseP, uO) / uh)) * uGray : 0.0) + uGray * 0.35 * smoothstep(0.55, 0.75, vnoise(P * 900.0));
@@ -582,13 +589,13 @@ void main() {
   ker = mix(ker, mix(lipC, vec3(0.86, 0.82, 0.72), open), nearMouth * step(float(rg), 2.5)); // teeth
   col = mix(col, ker, vS.y); rough = mix(rough, mix(0.42, 0.3, nearMouth), vS.y);
   float nearNose = 1.0 - smoothstep(0.15, 0.3, distance(P, uNoseP) / uh);
-  col = mix(col, lipC, smoothstep(0.1, 0.42, vS.z) * (1.0 - vS.x) * 0.85); // the lip edge
+  col = mix(col, lipC, smoothstep(0.02, 0.3, vS.z) * (1.0 - vS.x) * 0.92); // the lips (pigmented, like the nose)
   vec3 gum = mix(vec3(0.07, 0.02, 0.02), uSkin * vec3(0.55, 0.25, 0.25), 0.5);
   vec3 inner = mix(lipC * 0.5, gum, open * (1.0 - nearNose));
   vec3 tongue = vec3(0.72, 0.36, 0.38) * (0.92 + 0.12 * vnoise(P * 2000.0));
   inner = mix(inner, tongue, uMouthOpen * step(P.y, uMouth.y + 0.01 * uh) * (1.0 - nearNose) * nearMouth);
   // wet inside an open mouth; a closed mouth's line is in shadow and reflects little
-  float inW = smoothstep(0.3, 0.75, vS.z); col = mix(col, inner, inW); rough = mix(rough, mix(0.7, 0.3, open), inW);
+  float inW = smoothstep(0.3, 0.75, vS.z); col = mix(col, inner, inW); rough = mix(rough, mix(1.0, 0.3, open), max(inW, smoothstep(0.1, 0.4, vS.z) * (1.0 - open)));
   scars(P, col, hgt, rough);
   col *= mix(1.0, vAO, 0.35);
   if (uMode < 0.5) gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
@@ -697,7 +704,7 @@ export class Baker {
   /** Paint an animal's coat. g: the body geometry (with slots, coords and region); u: settings from furSettings(). */
   fur(g, u, size = 2048) {
     this.furMat ||= new THREE.ShaderMaterial({ uniforms: { ...skinUniforms(), ...furUniforms() }, vertexShader: FUR_VERT, fragmentShader: FUR_FRAG, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
-    if (!g.getAttribute('region')) g.setAttribute('region', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count), 1));
+    for (const a of ['region', 'mane']) if (!g.getAttribute(a)) g.setAttribute(a, new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count), 1));
     const U = this.furMat.uniforms; for (const [k, v] of Object.entries(u)) { if (!U[k]) continue; if (U[k].value?.copy && (v?.isColor || v?.isVector3)) U[k].value.copy(v); else U[k].value = v; }
     return this.run(g, this.furMat, this.target('skin', size), 0.6);
   }
@@ -730,8 +737,8 @@ function skinUniforms() {
 }
 function furUniforms() {
   const u = {}; const f = (k, v = 0) => (u[k] = { value: v }); const c = (k) => (u[k] = { value: new THREE.Color() }); const v = (k) => (u[k] = { value: new THREE.Vector3() });
-  ['uPattern', 'uScale', 'uAmount', 'uSoft', 'uSeed', 'uCounter', 'uSocks', 'uBlaze', 'uChestW', 'uTailTip', 'uMask', 'uEarTips', 'uLegDark', 'uGray', 'uMouthOpen', 'uHs'].forEach((k) => f(k));
-  ['uC1', 'uC2', 'uC3', 'uBelly', 'uNoseC', 'uHornC'].forEach(c);
+  ['uPattern', 'uScale', 'uAmount', 'uSoft', 'uSeed', 'uCounter', 'uSocks', 'uBlaze', 'uChestW', 'uTailTip', 'uMask', 'uEarTips', 'uLegDark', 'uGray', 'uMouthOpen', 'uHs', 'uManeK'].forEach((k) => f(k));
+  ['uC1', 'uC2', 'uC3', 'uBelly', 'uNoseC', 'uHornC', 'uManeC'].forEach(c);
   ['uNoseP', 'uChestP'].forEach(v);
   return u;
 }
@@ -782,6 +789,7 @@ export function furSettings(p, M, scarList = []) {
     { ...M, fem: 0, mouthW: 0, headRadius: M.h * 0.5, lidR: M.eyeRadius, hairline: 0, chin: M.mouth, browL: M.eyeL, browR: M.eyeR, cheekL: M.eyeL, cheekR: M.eyeR, jawL: M.mouth, jawR: M.mouth, headJoint: M.headJoint || M.O, shoulderY: M.withersY || M.H, chestY: M.chestY || 0, hipY: M.hipY || 0, waistY: 0 }, scarList);
   Object.assign(u, {
     uC1: c1, uC2: lin(p.furColor2), uC3: lin(p.furColor3), uBelly: belly, uNoseC: lin(p.noseColor), uHornC: lin(p.hornColor || '#5a4a3a'), uSkin: lin(p.skinColor || '#c9a592'),
+    uManeC: p.maneColor ? lin(p.maneColor) : c1, uManeK: p.maneColor ? 1 : 0,
     uPattern: Math.max(0, FUR_IDS.indexOf(p.pattern)), uScale: Math.max(0.3, k('patternScale', 100)), uAmount: k('patternAmount', 50), uSoft: k('patternSoft', 30), uSeed: k('patternSeed', 0),
     uCounter: k('countershade', 40), uSocks: k('socks'), uBlaze: k('blaze'), uChestW: k('chestPatch'), uTailTip: k('tailTip'), uMask: k('mask'), uEarTips: k('earTips'), uLegDark: k('legDark'), uGray: k('gray'),
     uShine: k('furShine', 35), uMouthOpen: k('mouthOpen'), uHs: M.Hs || M.H, uh: M.h, uEyeRad: M.eyeRadius,

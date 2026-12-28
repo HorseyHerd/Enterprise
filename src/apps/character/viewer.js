@@ -147,7 +147,7 @@ export function createViewer(host, opts = {}) {
     S.fur = f; const g = S.body?.geometry; if (!g || !f?.len) return;
     // reuse the buffers when only the fur changed (same body), so nothing is left behind on the graphics card
     const put = (name, arr, size) => { const a = g.getAttribute(name); if (a && a.array.length === arr.length && a.array.constructor === arr.constructor) { a.array.set(arr); a.needsUpdate = true; } else g.setAttribute(name, new THREE.BufferAttribute(arr, size)); };
-    put('furLen', f.len, 1); put('furDir', f.dir, 3); put('region', f.region, 1);
+    put('furLen', f.len, 1); put('furDir', f.dir, 3); put('region', f.region, 1); if (f.mane) put('mane', f.mane, 1);
     buildShells();
   }
   function removeShells() { for (const m of S.shells) { m.parent?.remove(m); m.material.dispose(); } S.shells = []; }
@@ -320,18 +320,35 @@ export function createViewer(host, opts = {}) {
     if (S.kind !== 'animal' || !M.extent) return S.H || 1.75;
     const e = M.extent; return Math.max(S.H, (e[5] - e[4]) * 0.9, (e[1] - e[0]));
   }
+  // How far back the camera must stand, looking along -dir at target, for every corner of the box to fit in the
+  // view (both ways, so a long animal seen from the side fits as well as a tall person seen from the front).
+  function fitDistance(box, target, dir, margin = 1.1) {
+    const tanV = Math.tan((camera.fov * D2R) / 2), tanH = tanV * Math.max(0.2, camera.aspect || 1);
+    const fwd = dir.clone().negate(), right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0));
+    if (right.lengthSq() < 1e-8) right.set(1, 0, 0); right.normalize();
+    const up = new THREE.Vector3().crossVectors(right, fwd).normalize(), p = new THREE.Vector3();
+    let need = 0;
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+      p.set(x, y, z).sub(target); const depth = p.dot(fwd);
+      need = Math.max(need, (Math.abs(p.dot(right)) * margin) / tanH - depth, (Math.abs(p.dot(up)) * margin) / tanV - depth);
+    }
+    return Math.max(need, 0.3);
+  }
   function frame(what = 'body', instant = false) {
     const M = S.marks; if (!M) return;
-    let target, dist;
-    const bb = S.body ? new THREE.Box3().setFromObject(S.body, true) : null;
-    if (what === 'face' && S.kind === 'animal' && M.headCenter) { target = new THREE.Vector3(...M.headCenter); dist = M.h * 3.4; }
-    else if (what === 'face' && M.headCenter) { target = new THREE.Vector3(M.O[0], M.O[1] - 0.05 * M.h, M.O[2]); dist = M.h * 4.2; }
-    else { const size = bb ? bb.getSize(new THREE.Vector3()) : new THREE.Vector3(0.6, M.H, 0.4); const c = bb ? bb.getCenter(new THREE.Vector3()) : new THREE.Vector3(0, M.H / 2, 0); target = c; const fit = Math.max(size.y, size.x * 0.8, size.z * 0.6); dist = fit / (2 * Math.tan((camera.fov * D2R) / 2)) * 1.18; }
     const dir = camera.position.clone().sub(controls.target); if (dir.lengthSq() < 1e-6) dir.set(0.15, 0.08, 1);
     dir.normalize();
     // a new kind of character gets its own first view: people from the front, animals from the side
     if (S.framedKind !== S.kind) { S.framedKind = S.kind; dir.copy(S.kind === 'animal' ? new THREE.Vector3(1, 0.24, 0.62) : new THREE.Vector3(0.15, 0.08, 1)).normalize(); }
     if (what === 'face') dir.set(S.kind === 'animal' ? 0.6 : 0.25, S.kind === 'animal' ? 0.12 : 0.05, 1).normalize();
+    let target, dist;
+    if (what === 'face' && S.kind === 'animal' && M.headCenter) { target = new THREE.Vector3(...M.headCenter); dist = M.h * 3.4; }
+    else if (what === 'face' && M.headCenter) { target = new THREE.Vector3(M.O[0], M.O[1] - 0.05 * M.h, M.O[2]); dist = M.h * 4.2; }
+    else {
+      const bb = S.body ? new THREE.Box3().setFromObject(S.body, true) : null;
+      const box = bb && !bb.isEmpty() && bb.max.y - bb.min.y > 0.05 ? bb : new THREE.Box3(new THREE.Vector3(-0.3, 0, -0.2), new THREE.Vector3(0.3, M.H || 1.7, 0.2));
+      target = box.getCenter(new THREE.Vector3()); dist = fitDistance(box, target, dir);
+    }
     controls.target.copy(target); camera.position.copy(target.clone().add(dir.multiplyScalar(dist))); controls.update(); request();
   }
 

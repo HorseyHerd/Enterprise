@@ -181,7 +181,10 @@ export function buildAnimal(p) {
     for (let i = 1; i <= n; i++) {
       const t = (i - 0.5) / n;
       const th = (-38 + 62 * carriage + (tailType === 'horse' ? -30 : 0) - 26 * t * (1 - Math.max(0, carriage)) + curl * 300 * t) * D2R;
-      pt = add(pt, mul([0, Math.sin(th), -Math.cos(th)], TL / n));
+      // a long tail that would reach the ground swings back above it instead (as it does when the animal stands)
+      const step = TL / n, floor = 0.12; let dy = Math.sin(th) * step, dz = -Math.cos(th) * step;
+      if (pt[1] + dy < floor) { dy = Math.max(dy, (floor - pt[1]) * 0.6); dz = -Math.sqrt(Math.max(0, step * step - dy * dy)); }
+      pt = add(pt, [0, dy, dz]);
       if (curl > 0.3) pt = add(pt, [0.012 * curl * t * TL, 0, 0]); // a curled tail lies a little to one side
       tailPts.push(pt);
     }
@@ -273,10 +276,17 @@ export function buildAnimal(p) {
   // the mouth's line, from its corner (below the eye on dogs and cats, well forward on long faces) to the front
   const zc = lerp(lerp(0.95, 0.86, smoothstep(0.3, 0.9, ml)), 1 + 0.62 * ml, longFace);
   {
-    const yc = rowAt(lipRows, zc)[0], a = [0, yc - 0.004, zc], b = [0, yL1 - 0.006, zN + 0.02];
-    const d = sub(b, a), L2 = len(d) / 2;
-    // (a closed mouth's line is as fine as the cells round the mouth allow: thinner, and the mesh breaks it into dashes)
-    Hell(lerp3(a, b, 0.5), [rowAt(headRows, zc)[2] * 1.05, 0.013 + 0.006 * longFace + 0.07 * (mouthA / 32), L2 + 0.03], AX(d), { op: 'sub', k: 0.014, tag: 2, w: 0 });
+    const yc = rowAt(lipRows, zc)[0];
+    if (mouthA > 2) {
+      // open: the gap between the jaws, right across the mouth
+      const a = [0, yc - 0.004, zc], b = [0, yL1 - 0.006, zN + 0.02], d = sub(b, a), L2 = len(d) / 2;
+      Hell(lerp3(a, b, 0.5), [rowAt(headRows, zc)[2] * 1.05, 0.013 + 0.006 * longFace + 0.07 * (mouthA / 32), L2 + 0.03], AX(d), { op: 'sub', k: 0.014, tag: 2, w: 0 });
+    } else {
+      // closed: a soft crease where the lips meet that paints the dark line along its middle (a cut right through
+      // shows its far wall in the gap, and one as fine as the line itself breaks into dashes on the mesh)
+      const a = [0, yc - 0.004, zc], b = [0, yL1 - 0.006, zN + 0.03], d = sub(b, a), L2 = len(d) / 2;
+      bump(Fh(...lerp3(a, b, 0.5)), [HU(rowAt(headRows, zc)[2] * 3), HU(0.022 + 0.008 * longFace), HU(L2 + 0.05)], toW(AX(d)), HU(-(0.01 + 0.006 * longFace)), { ...oh, tag: 2 });
+    }
   }
   // the upper lips hang over the lower jaw at the sides (loose, droopy jowls on some dogs); whisker pads
   for (const s of [1, -1]) {
@@ -438,14 +448,20 @@ export function buildAnimal(p) {
       const cor = add(joint, V(0, -0.085, 0.045)); // the coronet, where the hoof starts
       cone(joint, cor, U(r * 1.0), U(r * 1.12), { part: lp, bone: tb, k: U(0.015) }); // the pastern
       const hw = r * 1.6;
+      // a hoof stands on a flat sole on the ground: its rounded end is kept just above it and cut flat below
+      const sole = (c, rEnd, cp) => {
+        const e = [c[0], Math.max(c[1], rEnd * 0.8), c[2]];
+        prims.push({ t: 'box', c: [e[0], -U(0.1), e[2]], h: [rEnd * 3, U(0.1), rEnd * 3], op: 'sub', part: cp, bone: tb, k: U(0.003), w: 0 });
+        return e;
+      };
       if (cloven) {
         for (const q of [1, -1]) {
           const cp = part(`claw${frontLeg ? 'F' : 'H'}${L}${q > 0 ? 'a' : 'b'}`, null, U(0.008)); parts[cp].parent = lp;
-          cone(add(cor, V(q * hw * 0.42, 0.012, 0)), add(cor, V(q * hw * 0.46, -0.06, 0.03)), U(hw * 0.5), U(hw * 0.62), { part: cp, bone: tb, k: U(0.006), tag: 1 });
+          cone(add(cor, V(q * hw * 0.42, 0.012, 0)), sole(add(cor, V(q * hw * 0.46, -0.06, 0.03)), U(hw * 0.62), cp), U(hw * 0.5), U(hw * 0.62), { part: cp, bone: tb, k: U(0.006), tag: 1 });
         }
       } else {
         const cp = part(`hoof${frontLeg ? 'F' : 'H'}${L}`, null, U(0.01)); parts[cp].parent = lp;
-        cone(add(cor, V(0, 0.012, -0.004)), add(cor, V(0, -0.058, 0.018)), U(hw * 0.84), U(hw * 1.02), { part: cp, bone: tb, k: U(0.008), tag: 1 });
+        cone(add(cor, V(0, 0.012, -0.004)), sole(add(cor, V(0, -0.058, 0.018)), U(hw * 1.02), cp), U(hw * 0.84), U(hw * 1.02), { part: cp, bone: tb, k: U(0.008), tag: 1 });
       }
       return;
     }
@@ -564,7 +580,7 @@ function chainDir(pts, x, y, z, out) {
  * with a little droop on the sides) and which kind of part it is on (REGIONS).
  */
 export function furField(mesh, scene, marks, p) {
-  const n = mesh.position.length / 3; const len = new Float32Array(n), dir = new Float32Array(n * 3), region = new Uint8Array(n);
+  const n = mesh.position.length / 3; const len = new Float32Array(n), dir = new Float32Array(n * 3), region = new Uint8Array(n), maneW = new Float32Array(n);
   const base = lerp(0.0018, 0.11, Math.pow(clamp((p.furLength ?? 25) / 100, 0, 1), 1.55)) * (0.7 + 0.6 * clamp((p.furFluff ?? 30) / 100, 0, 1));
   const L = Math.min(base, 0.4 * marks.Hs);
   const names = scene.parts.map((q) => q.name); const regs = names.map(regionOf);
@@ -598,7 +614,8 @@ export function furField(mesh, scene, marks, p) {
     else if (rg === 4) k = 0.12;
     else if (rg === 10) k = 0;
     else if (rg === 2) {
-      k = lerp(0.6, 0.22, smoothstep(1.7, 2.6, hd));
+      // face fur stays short however long the coat is (a sheep's face, a long-haired cat's or dog's)
+      k = lerp(0.6, 0.22, smoothstep(1.7, 2.6, hd)) * lerp(1, 0.3, smoothstep(0.35, 0.9, (p.furLength ?? 25) / 100));
       if (mane === 'lion') long = maneLen * 0.75 * smoothstep(1.55, 1.05, hd); // round the face, from behind the eyes
       else if (mane === 'horse') long = maneLen * 0.55 * smoothstep(0.7, 0.92, side) * smoothstep(1.35, 1.0, hd); // the forelock
     } else if (rg === 1) {
@@ -608,6 +625,8 @@ export function furField(mesh, scene, marks, p) {
       else if (mane === 'horse') long = maneLen * smoothstep(0.6, 0.86, side); // along the crest
     } else { k = lerp(0.85, 1.05, smoothstep(-0.6, 0.4, side)); if (mane === 'lion') long = maneLen * 0.7 * smoothstep(3.6, 4.2, along); }
     len[i] = Math.max(L * k, long) * bare;
+    // where the mane (or a horse's tail, or a lion's tail tuft) grows, for its own color: full well inside it
+    if (long > 0) maneW[i] = clamp((long / Math.max(1e-6, rg === 9 ? tailHair : maneLen)) * 1.6 - 0.15, 0, 1);
     // which way it lies
     const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2]; let droop = 0.35;
     const own = byPart.get(pi);
@@ -621,5 +640,5 @@ export function furField(mesh, scene, marks, p) {
     if (l < 1e-4) { dx = ny; dy = -nx; dz = 0; l = Math.hypot(dx, dy) || 1; }
     dir[i * 3] = dx / l; dir[i * 3 + 1] = dy / l; dir[i * 3 + 2] = dz / l;
   }
-  return { len, dir, region };
+  return { len, dir, region, mane: maneW };
 }
