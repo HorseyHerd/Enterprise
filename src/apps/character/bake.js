@@ -36,30 +36,8 @@ varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec
 void main() { vP = position; vN = normal; vS = slots; vCA = coordsA; vCB = coordsB; vAO = ao; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); gl_PointSize = 2.0; }
 `;
 
-const SKIN_FRAG = /* glsl */`
-precision highp float;
-varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO;
-uniform float uMode;
-uniform vec3 uSkin; uniform float uRed, uFreckles, uMoles, uWrinkles, uAgeSpots, uShine, uPores, uBlush, uAge, uFem;
-uniform vec3 uLip; uniform float uLipAuto; uniform vec3 uLipstickC; uniform float uLipstick;
-uniform vec3 uShadowC; uniform float uShadow, uLiner;
-uniform vec3 uHairC, uBrowC, uBeardC; uniform float uScalp, uScalpDens, uBeardStyle, uBeardDens, uBrowThick, uBrowArch;
-uniform vec3 uPart; // the hair's part: x from the head's middle, where it starts (z from the middle), 1 if there is one
-uniform float uH, uh, uEyeRad, uMouthW, uHeadR, uHairFront, uRecede, uLidR;
-uniform vec3 uO, uEyeL, uEyeR, uMouth, uNose, uChin, uBrowL, uBrowR, uCheekL, uCheekR, uHeadC, uEarL, uEarR, uJawL, uJawR, uNeckB;
-uniform float uHeadY, uShoulderY, uChestY, uHipY;
-uniform vec3 uShoe; uniform float uShoeKind; uniform vec3 uHorn; uniform vec3 uTusk;
-uniform int uScarCount; uniform vec3 uScarP[${MAX_SCARS}]; uniform vec3 uScarN[${MAX_SCARS}]; uniform vec3 uScarT[${MAX_SCARS}]; uniform vec4 uScarA[${MAX_SCARS}]; uniform float uScarK[${MAX_SCARS}];
-${NOISE}
-const float HL_AZ[11] = float[11](0.0, 30.0, 55.0, 70.0, 80.0, 90.0, 100.0, 115.0, 140.0, 165.0, 180.0);
-const float HL_EL[11] = float[11](30.0, 28.0, 18.0, -20.0, -25.0, -8.0, -10.0, -32.0, -50.0, -54.0, -54.0);
-float hairlineAt(float az) {
-  float a = min(180.0, abs(az)); float el = HL_EL[10];
-  for (int i = 1; i < 11; i++) { if (a <= HL_AZ[i]) { float t = (a - HL_AZ[i - 1]) / (HL_AZ[i] - HL_AZ[i - 1]); el = mix(HL_EL[i - 1], HL_EL[i], t); break; } }
-  float wFront = 1.0 - smoothstep(55.0, 75.0, a);
-  float z = (a - 45.0) / 18.0;
-  return el + (uHairFront - 30.0) * wFront + max(0.0, uRecede) * 14.0 * exp(-z * z);
-}
+// scars, shared by the skin and the fur painters (both declare the scar uniforms and uSkin)
+const SCAR_GLSL = /* glsl */`
 // a scar's shape at local (u along, v across): returns coverage and a stitch mark
 float cutShape(float u, float v, float L, float W, float seed) {
   float jag = (vnoise(vec3(u * 260.0, seed * 7.0, 0.5)) - 0.5) * W * 0.9;
@@ -67,6 +45,7 @@ float cutShape(float u, float v, float L, float W, float seed) {
   float s = length(vec2(max(abs(u) - L, 0.0), v - jag));
   return 1.0 - smoothstep(w * 0.35, w, s);
 }
+float scarCover = 0.0; // how much of this spot is scar (the fur painter leaves it bare)
 void scars(vec3 P, inout vec3 col, inout float hgt, inout float rough) {
   for (int i = 0; i < ${MAX_SCARS}; i++) {
     if (i >= uScarCount) break;
@@ -92,6 +71,7 @@ void scars(vec3 P, inout vec3 col, inout float hgt, inout float rough) {
       float r2 = length(vec2(u - L * 0.5, v)) / max(W * 1.2, 1e-4); m = max(m, (1.0 - smoothstep(0.5, 1.0, r2)) * step(0.3, L));
     }
     if (m <= 0.001 && stitch <= 0.001) continue;
+    scarCover = max(scarCover, m);
     float age = A.z;
     float lum = dot(uSkin, vec3(0.3, 0.55, 0.15));
     vec3 fresh = mix(vec3(0.55, 0.08, 0.1), vec3(0.42, 0.12, 0.16), fbm(P * 140.0 + seed));
@@ -105,6 +85,33 @@ void scars(vec3 P, inout vec3 col, inout float hgt, inout float rough) {
     rough -= m * mix(0.2, 0.1, age);
   }
 }
+`;
+
+const SKIN_FRAG = /* glsl */`
+precision highp float;
+varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO;
+uniform float uMode;
+uniform vec3 uSkin; uniform float uRed, uFreckles, uMoles, uWrinkles, uAgeSpots, uShine, uPores, uBlush, uAge, uFem;
+uniform vec3 uLip; uniform float uLipAuto; uniform vec3 uLipstickC; uniform float uLipstick;
+uniform vec3 uShadowC; uniform float uShadow, uLiner;
+uniform vec3 uHairC, uBrowC, uBeardC; uniform float uScalp, uScalpDens, uBeardStyle, uBeardDens, uBrowThick, uBrowArch;
+uniform vec3 uPart; // the hair's part: x from the head's middle, where it starts (z from the middle), 1 if there is one
+uniform float uH, uh, uEyeRad, uMouthW, uHeadR, uHairFront, uRecede, uLidR;
+uniform vec3 uO, uEyeL, uEyeR, uMouth, uNose, uChin, uBrowL, uBrowR, uCheekL, uCheekR, uHeadC, uEarL, uEarR, uJawL, uJawR, uNeckB;
+uniform float uHeadY, uShoulderY, uChestY, uHipY;
+uniform vec3 uShoe; uniform float uShoeKind; uniform vec3 uHorn; uniform vec3 uTusk;
+uniform int uScarCount; uniform vec3 uScarP[${MAX_SCARS}]; uniform vec3 uScarN[${MAX_SCARS}]; uniform vec3 uScarT[${MAX_SCARS}]; uniform vec4 uScarA[${MAX_SCARS}]; uniform float uScarK[${MAX_SCARS}];
+${NOISE}
+const float HL_AZ[11] = float[11](0.0, 30.0, 55.0, 70.0, 80.0, 90.0, 100.0, 115.0, 140.0, 165.0, 180.0);
+const float HL_EL[11] = float[11](30.0, 28.0, 18.0, -20.0, -25.0, -8.0, -10.0, -32.0, -50.0, -54.0, -54.0);
+float hairlineAt(float az) {
+  float a = min(180.0, abs(az)); float el = HL_EL[10];
+  for (int i = 1; i < 11; i++) { if (a <= HL_AZ[i]) { float t = (a - HL_AZ[i - 1]) / (HL_AZ[i] - HL_AZ[i - 1]); el = mix(HL_EL[i - 1], HL_EL[i], t); break; } }
+  float wFront = 1.0 - smoothstep(55.0, 75.0, a);
+  float z = (a - 45.0) / 18.0;
+  return el + (uHairFront - 30.0) * wFront + max(0.0, uRecede) * 14.0 * exp(-z * z);
+}
+${SCAR_GLSL}
 float lt(float x, float e, float w) { return 1.0 - smoothstep(e - w, e + w, x); } // x below e, with a soft edge
 float gt(float x, float e, float w) { return smoothstep(e - w, e + w, x); } // x above e, with a soft edge
 void main() {
@@ -355,6 +362,237 @@ void main() {
 }
 `;
 
+// Animals: the coat's colors laid out over the body from where each point sits on it (along the spine, up or
+// down the flank, down a leg, out along the tail or an ear, on the face), so every pattern follows the body the
+// way real coats do: stripes run round it, spots shrink on the legs and face, bellies are lighter. The second
+// pass also writes, in its alpha, how much fur grows there (scars are bare), which the layered fur reads.
+const FUR_VERT = /* glsl */`
+attribute vec4 slots; attribute vec3 coordsA; attribute vec3 coordsB; attribute float ao; attribute float region;
+varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO; varying float vR;
+void main() { vP = position; vN = normal; vS = slots; vCA = coordsA; vCB = coordsB; vAO = ao; vR = region; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); gl_PointSize = 2.0; }
+`;
+const FUR_FRAG = /* glsl */`
+precision highp float;
+varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO; varying float vR;
+uniform float uMode;
+uniform vec3 uC1, uC2, uC3, uBelly, uNoseC, uSkin, uHornC;
+uniform float uPattern, uScale, uAmount, uSoft, uSeed;
+uniform float uCounter, uSocks, uBlaze, uChestW, uTailTip, uMask, uEarTips, uLegDark, uGray, uShine, uMouthOpen;
+uniform float uHs, uh, uEyeRad;
+uniform vec3 uNoseP, uEyeL, uEyeR, uO, uHeadC, uMouth, uChestP;
+uniform int uScarCount; uniform vec3 uScarP[${MAX_SCARS}]; uniform vec3 uScarN[${MAX_SCARS}]; uniform vec3 uScarT[${MAX_SCARS}]; uniform vec4 uScarA[${MAX_SCARS}]; uniform float uScarK[${MAX_SCARS}];
+${NOISE}
+// the nearest and second-nearest of a scatter of points (distances) and the nearest one's own random number
+vec3 cell2(vec3 p) {
+  vec3 i = floor(p), f = fract(p); float d1 = 8.0, d2 = 8.0, id = 0.0;
+  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec3 g = vec3(float(x), float(y), float(z)); vec3 o = vec3(hash3(i + g), hash3(i + g + 31.7), hash3(i + g + 77.3));
+    vec3 r = g + o - f; float dd = dot(r, r);
+    if (dd < d1) { d2 = d1; d1 = dd; id = hash3(i + g + 5.1); } else if (dd < d2) d2 = dd;
+  }
+  return vec3(sqrt(d1), sqrt(d2), id);
+}
+${SCAR_GLSL}
+// 1 inside the stripes of a coordinate u (one stripe per unit, centred on whole numbers) that fill a share w of each period
+float band(float u, float w, float sw) { float f = abs(fract(u) - 0.5) * 2.0; return smoothstep(1.0 - w - sw, 1.0 - w + sw, f); }
+vec3 warp3(vec3 q, float k) { return q + k * (vec3(fbm(q), fbm(q + 5.2), fbm(q + 9.7)) - 0.5); }
+void main() {
+  vec3 P = vP; vec3 N = normalize(vN); int rg = int(vR + 0.5);
+  vec3 X = P / uHs; // shoulder heights
+  vec3 Xs = X / uScale + vec3(uSeed * 37.1, uSeed * 11.3, uSeed * 23.7);
+  float side = vCB.z, along = vCB.y, hd = vCB.x, legT = max(vCA.x, vCA.y), tl = vCA.z;
+  bool isLeg = rg >= 5 && rg <= 8, isHead = rg == 2 || rg == 4, isEar = rg == 3, isTail = rg == 9, isNeck = rg == 1, isBody = rg == 0;
+  float outer = sign(P.x) * N.x; // +1 on the outside of a leg, -1 on its inside
+  float sw = mix(0.012, 0.2, uSoft); // how soft the pattern's edges are
+  vec3 col = uC1;
+  // lighter underneath: the belly, the throat and under the jaw, the inside of the legs and the underside of the tail
+  float bellyM = smoothstep(0.08, -0.62, side + (fbm(Xs * 4.0) - 0.5) * 0.25);
+  if (isLeg) bellyM = (1.0 - smoothstep(-0.45, 0.35, outer)) * (1.0 - smoothstep(1.4, 2.9, legT)) * 0.85;
+  if (isTail) bellyM = smoothstep(0.1, -0.7, side) * 0.7;
+  if (isEar) bellyM = 0.0;
+  col = mix(col, uBelly, bellyM * uCounter);
+
+  // the pattern: pm is how much of the pattern color shows, pm3 the third color
+  float pm = 0.0, pm3 = 0.0; int pat = int(uPattern + 0.5); float A = uAmount;
+  if (pat == 1) { // two-tone: the pattern color underneath, on the lower face and down the legs
+    float b = mix(-0.75, 0.55, A) + (fbm(Xs * 3.0) - 0.5) * 0.35;
+    pm = 1.0 - smoothstep(b - sw - 0.04, b + sw + 0.04, side);
+    if (isLeg) { float t = mix(3.8, 1.3, A); pm = max(pm, smoothstep(t - 0.2, t + 0.2, legT)); }
+    if (isHead) pm = max(pm, (1.0 - smoothstep(0.55, 0.9, distance(P, uNoseP) / max(1e-4, distance(uNoseP, uO) + 0.25 * uh))) * (1.0 - smoothstep(0.35, 0.6, side)));
+    if (isEar) pm = 0.0;
+  } else if (pat == 2) { // tuxedo: white chest, belly, paws and chin on a dark coat
+    float b = mix(-0.75, 0.05, A) + (fbm(Xs * 3.0) - 0.5) * 0.3;
+    pm = 1.0 - smoothstep(b - sw, b + sw, side);
+    if (isBody || isNeck) pm = max(pm, (1.0 - smoothstep(0.12, 0.24, abs(X.x))) * smoothstep(uChestP.z - 0.4 * uHs, uChestP.z - 0.05 * uHs, P.z) * (1.0 - smoothstep(-0.2, 0.35, side)));
+    if (isLeg) { float t = mix(4.5, 2.6, A); pm = max(pm, smoothstep(t - 0.15, t + 0.15, legT + (vnoise(X * 30.0) - 0.5) * 0.2)); }
+    if (isHead) pm = max(pm, (1.0 - smoothstep(0.3, 0.55, distance(P, uMouth) / uh)) * (1.0 - smoothstep(-0.1, 0.25, side)));
+    if (isEar || isTail) pm = 0.0;
+  } else if (pat == 3) { // patches
+    vec3 q = warp3(Xs * 1.3, 1.2); float t = mix(0.72, 0.3, A);
+    pm = smoothstep(t - sw * 0.5, t + sw * 0.5, fbm(q));
+  } else if (pat == 4) { // calico: patches of two colors on white, white underneath
+    vec3 q = warp3(Xs * 1.8, 1.0); float t = mix(0.7, 0.34, A);
+    float m = smoothstep(t - sw * 0.5, t + sw * 0.5, fbm(q));
+    if (!isLeg) m *= 1.0 - 0.85 * smoothstep(-0.1, -0.6, side); else m *= 1.0 - smoothstep(1.8, 3.0, legT);
+    float which = smoothstep(0.44, 0.56, fbm(Xs * 2.4 + 11.0));
+    pm = m * (1.0 - which); pm3 = m * which;
+  } else if (pat == 5) { // tabby: narrow stripes round the body, a line down the spine, rings on the legs and tail, the M on the forehead
+    float wob = (fbm(Xs * 2.5) - 0.5) * 1.2;
+    float w = mix(0.18, 0.42, A) * (0.7 + 0.6 * fbm(Xs * 6.0)) * smoothstep(-0.8, -0.1, side);
+    pm = band(X.z * 7.0 / uScale + side * 0.9 + wob, w, sw * 0.6);
+    if (isBody || isTail) pm = max(pm, smoothstep(0.8, 0.94, side));
+    if (isNeck) pm = band(along * 4.0 / uScale + wob * 0.4, w * 0.8, sw * 0.6);
+    if (isLeg) pm = band(legT * 2.3 / uScale + wob * 0.3, mix(0.18, 0.4, A), sw * 0.6) * smoothstep(-0.5, 0.3, outer) * (1.0 - smoothstep(3.6, 4.4, legT));
+    if (isTail) pm = max(band(tl * 1.4 / uScale, mix(0.25, 0.45, A), sw * 0.6), smoothstep(7.0, 7.6, tl));
+    if (isHead) {
+      vec3 q = (P - uO) / uh;
+      float fore = smoothstep(0.04, 0.2, q.y) * (1.0 - smoothstep(0.25, 0.4, abs(q.x)));
+      pm = band(q.x * 9.0, 0.35, sw) * fore;
+      for (int k = 0; k < 2; k++) { vec3 E = k == 0 ? uEyeL : uEyeR; float s = sign(E.x - uO.x); vec3 a = E + vec3(s * 0.08, -0.02, -0.05) * uh, b2 = E + vec3(s * 0.34, -0.14, -0.42) * uh; pm = max(pm, 1.0 - smoothstep(0.022, 0.05, segDist(P, a, b2) / uh)); }
+      pm = max(pm, smoothstep(0.75, 0.9, side) * smoothstep(1.2, 1.6, hd) * 0.8);
+    }
+    if (isEar) pm = 0.0;
+  } else if (pat == 6) { // tiger: bold, broken, often forked stripes; stripes on the face, rings on the tail
+    float wob = (fbm(Xs * 1.5) - 0.5) * 1.6 + (vnoise(Xs * 7.0) - 0.5) * 0.3;
+    float taper = smoothstep(-0.7, -0.05, side);
+    float w = mix(0.14, 0.34, A) * (0.6 + 0.8 * fbm(Xs * 3.3 + 4.0)) * taper;
+    float u = X.z * 4.2 / uScale + side * 0.6 + wob;
+    pm = band(u, w, sw * 0.5) * smoothstep(0.22, 0.38, fbm(vec3(u * 2.0, side * 3.0, 1.7)));
+    if (isNeck) pm = band(along * 3.2 / uScale + wob * 0.5, w * 0.9, sw * 0.5);
+    if (isLeg) pm = band(legT * 2.6 / uScale + wob * 0.4, mix(0.12, 0.3, A), sw * 0.5) * (1.0 - 0.7 * smoothstep(1.5, 3.5, legT)) * smoothstep(-0.3, 0.4, outer);
+    if (isTail) pm = max(band(tl * 1.5 / uScale + 0.3, mix(0.25, 0.45, A), sw * 0.5) * smoothstep(0.5, 1.5, tl), smoothstep(7.2, 7.8, tl));
+    if (isHead) { vec3 q = (P - uO) / uh; pm = band(abs(q.x) * 4.5 + q.y * 2.5 + wob * 0.3, 0.24, sw * 0.5) * smoothstep(0.02, 0.22, q.y) * (1.0 - smoothstep(0.55, 0.8, abs(q.x))); pm = max(pm, band(q.y * 7.0 + abs(q.x) * 2.0, 0.22, sw) * smoothstep(0.25, 0.45, abs(q.x)) * (1.0 - smoothstep(-0.05, 0.2, q.y))); }
+    if (isEar) pm = 0.0;
+  } else if (pat == 7) { // zebra: wide even stripes, slanting over the rump, rings down the legs, a dark muzzle
+    float wob = (fbm(Xs * 1.8) - 0.5) * 0.5; float w = mix(0.3, 0.7, A);
+    float rump = smoothstep(1.7, 0.9, along);
+    pm = band(mix(X.z, X.z * 0.55 - X.y * 0.9, rump) * 5.5 / uScale + wob, w, sw * 0.4);
+    if (isNeck) pm = band(along * 5.0 / uScale + wob, w, sw * 0.4);
+    if (isLeg) pm = band(legT * 5.0 / uScale + wob * 0.3, w * 0.9, sw * 0.4);
+    if (isHead) pm = max(band(hd * 8.0 / uScale + abs(P.x) / uh * 1.5 + wob, w * 0.85, sw * 0.4) * (1.0 - smoothstep(2.4, 2.7, hd)), smoothstep(2.4, 2.75, hd));
+    if (isTail) pm = band(tl * 2.0, 0.5, sw);
+    if (isEar) pm = band(tl * 3.0, 0.4, sw);
+  } else if (pat == 8) { // rosettes: broken rings round a slightly darker middle; solid spots on the legs, head and belly
+    bool small = isLeg || isHead || isTail || isNeck || side < -0.45;
+    vec3 q = warp3(X * (small ? 9.5 : 5.5) / uScale + vec3(uSeed * 13.0), 0.6);
+    vec3 c = cell2(q); float r0 = mix(0.2, 0.3, A) * (0.8 + 0.4 * c.z), r1 = r0 + mix(0.1, 0.18, A);
+    float ring = smoothstep(r0 - sw * 0.3, r0 + 0.02, c.x) * (1.0 - smoothstep(r1 - 0.02, r1 + sw * 0.3, c.x)) * smoothstep(0.34, 0.5, vnoise(q * 3.3 + c.z * 17.0));
+    float mid = (1.0 - smoothstep(r0 - 0.05, r0, c.x)) * 0.28;
+    float spot = 1.0 - smoothstep(r0 * 0.75, r0 * 0.75 + 0.03 + sw * 0.2, c.x);
+    pm = small ? spot : max(ring, mid);
+    if (isTail) pm = max(pm, band(tl * 1.3, 0.35, sw) * smoothstep(5.0, 6.0, tl));
+    if (isEar) pm = 0.0;
+  } else if (pat == 9) { // spots
+    bool small = isLeg || isHead || isTail;
+    vec3 q = X * (small ? 8.0 : 5.0) / uScale + vec3(uSeed * 13.0); q += (vnoise(q * 2.5) - 0.5) * 0.25;
+    vec3 c = cell2(q); float r = mix(0.12, 0.38, A) * (0.7 + 0.6 * c.z);
+    pm = 1.0 - smoothstep(r - 0.02 - sw * 0.2, r + 0.02 + sw * 0.2, c.x + (vnoise(q * 8.0) - 0.5) * 0.06);
+    if (isEar) pm *= 0.5;
+  } else if (pat == 10) { // giraffe: patches parted by pale lines
+    vec3 q = warp3(X * ((isLeg || isHead) ? 5.8 : 3.2) / uScale + vec3(uSeed * 13.0), 0.7);
+    vec3 c = cell2(q); float lw = mix(0.34, 0.06, A);
+    pm = smoothstep(lw - 0.02 - sw * 0.2, lw + 0.02 + sw * 0.2, c.y - c.x + (vnoise(q * 9.0) - 0.5) * 0.05);
+    if (isLeg) pm *= 1.0 - smoothstep(2.2, 3.4, legT); else pm *= 1.0 - 0.8 * smoothstep(-0.4, -0.85, side);
+  } else if (pat == 11) { // points: a darker face, ears, legs and tail
+    float face = 1.0 - smoothstep(0.55, 1.2, distance(P, uNoseP) / max(1e-4, distance(uNoseP, uO) + 0.55 * uh));
+    pm = isHead ? face : isEar ? 1.0 : isLeg ? smoothstep(1.2, 3.4, legT) : isTail ? smoothstep(0.2, 2.6, tl) : smoothstep(0.2, 1.2, side) * 0.3 * A;
+    pm *= mix(0.7, 1.0, A);
+  } else if (pat == 12) { // saddle: a dark back
+    float b = mix(0.75, -0.25, A) + (fbm(Xs * 3.0) - 0.5) * 0.3;
+    pm = smoothstep(b - sw, b + sw, side) * smoothstep(0.6, 1.2, along) * (1.0 - smoothstep(3.3, 4.2, along));
+    if (isTail) pm = smoothstep(-0.2, 0.4, side) * (1.0 - 0.5 * smoothstep(5.5, 8.0, tl));
+    if (isNeck) pm = smoothstep(b + 0.2 - sw, b + 0.2 + sw, side) * 0.8;
+    if (isHead) pm = smoothstep(0.75, 0.95, side) * 0.5;
+    if (isEar) pm = 0.6;
+    if (isLeg) pm = 0.0;
+  } else if (pat == 13) { // sable: dark-tipped hairs over the back, fading down the sides
+    float streak = vnoise(vec3(X.x * 60.0, X.y * 60.0, X.z * 15.0)) * 0.6 + vnoise(X * 140.0) * 0.4;
+    pm = smoothstep(-0.3, 0.9, side) * mix(0.4, 1.0, A) * (0.55 + 0.6 * streak);
+    if (isLeg) pm *= 0.35 * (1.0 - smoothstep(1.5, 3.0, legT));
+    if (isHead) pm = smoothstep(0.3, 0.95, side) * 0.7 * (0.55 + 0.6 * streak);
+    if (isEar) pm = 0.7;
+    if (isTail) pm = smoothstep(-0.3, 0.6, side) * (0.6 + 0.5 * streak) + smoothstep(7.0, 7.8, tl);
+  } else if (pat == 14) { // merle: torn dark blotches and flecks on a paler coat
+    vec3 q = warp3(Xs * 2.6, 0.8); float t = mix(0.66, 0.5, A);
+    pm = max(smoothstep(t - sw * 0.3, t + sw * 0.3, fbm(q)), 0.9 * smoothstep(0.72, 0.76, vnoise(Xs * 11.0)));
+  } else if (pat == 15) { // brindle: fine, streaky dark stripes
+    float wob = (fbm(Xs * 2.0) - 0.5) * 2.2 + (vnoise(Xs * 9.0) - 0.5) * 0.6;
+    pm = band(X.z * 9.0 / uScale + side * 1.1 + wob, mix(0.15, 0.45, A) * (0.6 + 0.8 * vnoise(Xs * 5.0)), sw * 0.6) * smoothstep(-0.8, -0.2, side);
+    if (isLeg) pm = band(legT * 3.5 / uScale + wob * 0.5, mix(0.15, 0.4, A), sw) * 0.8;
+    if (isHead) pm *= 0.4;
+  } else if (pat == 16) { // dapples: pale rounds in a darker net on the flanks and rump; darker legs and head
+    vec3 q = X * 7.0 / uScale + vec3(uSeed * 13.0); q += (vnoise(q * 1.5) - 0.5) * 0.4;
+    vec3 c = cell2(q); float r = mix(0.25, 0.42, A) * (0.8 + 0.4 * c.z);
+    pm = smoothstep(r - 0.06 - sw * 0.3, r + 0.06 + sw * 0.3, c.x);
+    float where = smoothstep(-0.6, 0.2, side) * (isLeg ? 1.0 - smoothstep(1.5, 2.5, legT) : 1.0);
+    pm = mix(1.0, pm, where * 0.85);
+    if (isHead) pm = mix(pm, 1.0, 0.6);
+  } else if (pat == 17) { // ticked: banded hairs, a fine salt-and-pepper
+    float sp = vnoise(X * 260.0 / uScale) * 0.65 + vnoise(X * 520.0 / uScale) * 0.35;
+    pm = smoothstep(0.5, 0.62, sp) * mix(0.4, 1.0, A) + smoothstep(0.85, 0.97, side) * 0.5 * A;
+    if (isLeg) pm *= 0.6;
+  }
+  col = mix(col, uC2, clamp(pm, 0.0, 1.0));
+  col = mix(col, uC3, clamp(pm3, 0.0, 1.0));
+
+  // markings
+  vec3 dark = uC1 * 0.12 + vec3(0.014, 0.012, 0.011);
+  vec3 white = mix(uC3, vec3(0.92, 0.91, 0.89), 0.55);
+  if (uLegDark > 0.0 && isLeg) { float t = mix(4.6, 1.5, uLegDark); col = mix(col, dark, smoothstep(t - 0.3, t + 0.3, legT + (vnoise(X * 20.0) - 0.5) * 0.3)); }
+  if (uMask > 0.0 && isHead) {
+    float r = mix(0.12, 0.4, uMask);
+    float m = 1.0 - smoothstep(r - 0.06, r + 0.08, segDist(P, uNoseP, uO) / uh + (vnoise(X * 30.0) - 0.5) * 0.05);
+    for (int k = 0; k < 2; k++) { vec3 E = k == 0 ? uEyeL : uEyeR; m = max(m, (1.0 - smoothstep(0.0, 0.14, (distance(P, E) - uEyeRad * 1.3) / uh)) * uMask); }
+    col = mix(col, uC2 * 0.5 + dark * 0.5, m);
+  }
+  if (uEarTips > 0.0 && isEar) { float t = mix(0.95, 0.25, uEarTips); col = mix(col, dark, smoothstep(t - 0.08, t + 0.08, tl)); }
+  if (uSocks > 0.0 && isLeg) { float t = mix(4.7, 2.0, uSocks); col = mix(col, white, smoothstep(t - 0.12, t + 0.12, legT + (vnoise(X * 25.0) - 0.5) * 0.25)); }
+  if (uBlaze > 0.0 && isHead) {
+    float bw = mix(0.04, 0.3, uBlaze) * (1.0 + 0.8 * smoothstep(2.0, 2.8, hd));
+    col = mix(col, white, smoothstep(1.3, 1.6, hd) * step(-0.25, side) * (1.0 - smoothstep(bw - 0.02, bw + 0.03, abs(P.x) / uh)));
+  }
+  if (uChestW > 0.0 && (isBody || isNeck)) {
+    float d = distance(P, uChestP) / (uHs * mix(0.1, 0.42, uChestW));
+    col = mix(col, white, (1.0 - smoothstep(0.7, 1.0, d + (vnoise(X * 12.0) - 0.5) * 0.3)) * smoothstep(0.35, -0.15, side));
+  }
+  if (uTailTip > 0.0 && isTail) { float t = mix(7.9, 5.2, uTailTip); col = mix(col, white, smoothstep(t - 0.2, t + 0.2, tl)); }
+  if (uGray > 0.0) {
+    float g = (isHead ? (1.0 - smoothstep(0.2, 0.75, segDist(P, uNoseP, uO) / uh)) * uGray : 0.0) + uGray * 0.35 * smoothstep(0.55, 0.75, vnoise(P * 900.0));
+    col = mix(col, vec3(0.72, 0.71, 0.69), clamp(g, 0.0, 0.85));
+  }
+  // hair by hair: streaks along the way the coat lies, and a gentle unevenness
+  float streak = vnoise(isLeg ? vec3(P.x * 1400.0, P.y * 260.0, P.z * 1400.0) : vec3(P.x * 1300.0, P.y * 1300.0, P.z * 260.0));
+  col *= (0.92 + 0.16 * streak) * (0.95 + 0.1 * fbm(X * 9.0));
+
+  // bare parts: inside the ears, the nose and pads, claws, hooves and horns, inside the mouth and nostrils
+  float hgt = 0.0, rough = mix(0.86, 0.42, uShine);
+  col = mix(col, mix(uSkin * vec3(1.05, 0.88, 0.86), col, 0.18), vS.w * 0.9); rough = mix(rough, 0.55, vS.w);
+  vec3 cn = cell2(P / max(1e-4, uh * 0.014)); float pebble = smoothstep(0.0, 0.45, cn.y - cn.x);
+  col = mix(col, uNoseC * (0.78 + 0.32 * pebble), vS.x); hgt += vS.x * pebble * uh * 0.0025; rough = mix(rough, mix(0.5, 0.26, pebble), vS.x);
+  vec3 ker = uHornC * (0.82 + 0.3 * fbm(P / max(1e-4, uh) * 30.0));
+  float nearMouth = 1.0 - smoothstep(0.3, 0.6, distance(P, uMouth) / uh);
+  if (rg == 10) { float ring = pow(abs(sin(length(P - uHeadC) / max(1e-4, uh) * 70.0)), 4.0); ker *= 0.9 + 0.18 * ring; hgt += vS.y * ring * 0.0004; }
+  else ker *= 0.9 + 0.2 * vnoise(vec3(P.x * 900.0, P.y * 60.0, P.z * 900.0));
+  // the lips and the inside of a closed mouth are dark (pigmented like the nose); teeth, gums and the tongue
+  // only show as the mouth opens
+  float open = smoothstep(0.02, 0.25, uMouthOpen);
+  vec3 lipC = uNoseC * 0.6 + vec3(0.012, 0.009, 0.008);
+  ker = mix(ker, mix(lipC, vec3(0.86, 0.82, 0.72), open), nearMouth * step(float(rg), 2.5)); // teeth
+  col = mix(col, ker, vS.y); rough = mix(rough, mix(0.42, 0.3, nearMouth), vS.y);
+  float nearNose = 1.0 - smoothstep(0.15, 0.3, distance(P, uNoseP) / uh);
+  col = mix(col, lipC, smoothstep(0.0, 0.35, vS.z) * (1.0 - vS.x)); // the lip edge
+  vec3 gum = mix(vec3(0.07, 0.02, 0.02), uSkin * vec3(0.55, 0.25, 0.25), 0.5);
+  vec3 inner = mix(lipC * 0.5, gum, open * (1.0 - nearNose));
+  vec3 tongue = vec3(0.72, 0.36, 0.38) * (0.92 + 0.12 * vnoise(P * 2000.0));
+  inner = mix(inner, tongue, uMouthOpen * step(P.y, uMouth.y + 0.01 * uh) * (1.0 - nearNose) * nearMouth);
+  float inW = smoothstep(0.3, 0.75, vS.z); col = mix(col, inner, inW); rough = mix(rough, 0.3, inW);
+  scars(P, col, hgt, rough);
+  col *= mix(1.0, vAO, 0.35);
+  if (uMode < 0.5) gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
+  else gl_FragColor = vec4(vAO, clamp(rough, 0.05, 1.0), clamp(0.5 + hgt * 200.0, 0.0, 1.0), 0.51 + 0.49 * clamp(1.0 - scarCover * 0.95, 0.0, 1.0));
+}
+`;
+
 const DILATE_FRAG = /* glsl */`
 precision highp float;
 uniform sampler2D uSrc; uniform vec2 uTexel; varying vec2 vUv;
@@ -411,6 +649,7 @@ export class Baker {
     this.nquad.frustumCulled = false; this.normalScene = new THREE.Scene(); this.normalScene.add(this.nquad);
     this.skinMat = new THREE.ShaderMaterial({ uniforms: skinUniforms(), vertexShader: VERT, fragmentShader: SKIN_FRAG, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
     this.clothMat = new THREE.ShaderMaterial({ uniforms: clothUniforms(), vertexShader: VERT, fragmentShader: CLOTH_FRAG, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
+    this.furMat = null; // made the first time an animal is painted
     this.targets = new Map(); this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.skinMat); this.mesh.frustumCulled = false; this.mesh.renderOrder = 1; this.scene.add(this.mesh);
     // every point also paints its own texel first, so even a sliver the triangles miss gets color to spread from
     this.points = new THREE.Points(this.mesh.geometry, this.skinMat); this.points.frustumCulled = false; this.points.renderOrder = 0; this.scene.add(this.points);
@@ -452,6 +691,13 @@ export class Baker {
     const U = this.skinMat.uniforms; for (const [k, v] of Object.entries(u)) { if (!U[k]) continue; if (U[k].value?.copy && v?.isColor === undefined && Array.isArray(v)) U[k].value.set(...v); else if (U[k].value?.copy && (v?.isColor || v?.isVector3)) U[k].value.copy(v); else U[k].value = v; }
     return this.run(g, this.skinMat, this.target('skin', size), 0.7);
   }
+  /** Paint an animal's coat. g: the body geometry (with slots, coords and region); u: settings from furSettings(). */
+  fur(g, u, size = 2048) {
+    this.furMat ||= new THREE.ShaderMaterial({ uniforms: { ...skinUniforms(), ...furUniforms() }, vertexShader: FUR_VERT, fragmentShader: FUR_FRAG, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
+    if (!g.getAttribute('region')) g.setAttribute('region', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count), 1));
+    const U = this.furMat.uniforms; for (const [k, v] of Object.entries(u)) { if (!U[k]) continue; if (U[k].value?.copy && (v?.isColor || v?.isVector3)) U[k].value.copy(v); else U[k].value = v; }
+    return this.run(g, this.furMat, this.target('skin', size), 0.6);
+  }
   /** Paint one garment. name: which texture pair to use. */
   cloth(name, g, u, size = 1024) {
     const U = this.clothMat.uniforms; for (const [k, v] of Object.entries(u)) { if (!U[k]) continue; if (U[k].value?.copy && (v?.isColor || v?.isVector3)) U[k].value.copy(v); else U[k].value = v; }
@@ -465,7 +711,7 @@ export class Baker {
     for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
     ctx.putImageData(img, 0, 0); return c;
   }
-  dispose() { for (const t of this.targets.values()) { t.color.dispose(); t.data.dispose(); t.tmp.dispose(); t.tmpLin.dispose(); t.normal.dispose(); } this.targets.clear(); this.skinMat.dispose(); this.clothMat.dispose(); this.quad.material.dispose(); this.nquad.material.dispose(); this.quad.geometry.dispose(); }
+  dispose() { for (const t of this.targets.values()) { t.color.dispose(); t.data.dispose(); t.tmp.dispose(); t.tmpLin.dispose(); t.normal.dispose(); } this.targets.clear(); this.skinMat.dispose(); this.clothMat.dispose(); this.furMat?.dispose(); this.quad.material.dispose(); this.nquad.material.dispose(); this.quad.geometry.dispose(); }
 }
 
 function skinUniforms() {
@@ -477,6 +723,13 @@ function skinUniforms() {
   u.uScarCount = { value: 0 };
   u.uScarP = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3()) }; u.uScarN = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3(0, 0, 1)) };
   u.uScarT = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3(1, 0, 0)) }; u.uScarA = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector4()) }; u.uScarK = { value: new Array(MAX_SCARS).fill(0) };
+  return u;
+}
+function furUniforms() {
+  const u = {}; const f = (k, v = 0) => (u[k] = { value: v }); const c = (k) => (u[k] = { value: new THREE.Color() }); const v = (k) => (u[k] = { value: new THREE.Vector3() });
+  ['uPattern', 'uScale', 'uAmount', 'uSoft', 'uSeed', 'uCounter', 'uSocks', 'uBlaze', 'uChestW', 'uTailTip', 'uMask', 'uEarTips', 'uLegDark', 'uGray', 'uMouthOpen', 'uHs'].forEach((k) => f(k));
+  ['uC1', 'uC2', 'uC3', 'uBelly', 'uNoseC', 'uHornC'].forEach(c);
+  ['uNoseP', 'uChestP'].forEach(v);
   return u;
 }
 function clothUniforms() {
@@ -515,6 +768,25 @@ export function skinSettings(p, M, scarList = []) {
   return u;
 }
 
+const FUR_IDS = ['solid', 'bicolor', 'tuxedo', 'patches', 'calico', 'tabby', 'tiger', 'zebra', 'rosettes', 'spots', 'giraffe', 'points', 'saddle', 'sable', 'merle', 'brindle', 'dapple', 'ticked'];
+/** Uniform values for painting an animal's coat from its settings, its marks and its scars. */
+export function furSettings(p, M, scarList = []) {
+  const k = (key, d = 0) => (p[key] ?? d) / 100;
+  const c1 = lin(p.furColor);
+  // an automatic belly: the main color, paler and a little warmer (most coats lighten underneath)
+  const belly = p.bellyColor ? lin(p.bellyColor) : c1.clone().lerp(lin('#efe6d6'), 0.55);
+  const u = skinSettings({ skinColor: p.skinColor || '#c9a592', redness: 0, freckles: 0, moles: 0, wrinkles: 0, ageSpots: 0, skinShine: 0, skinDetail: 0, blush: 0, age: 30, lipstick: 0, eyeshadow: 0, eyeliner: 0, hairColor: '#000000', browThick: 0, browArch: 0, hairStyle: 'bald', beard: 'none', shoes: 'barefoot' },
+    { ...M, fem: 0, mouthW: 0, headRadius: M.h * 0.5, lidR: M.eyeRadius, hairline: 0, chin: M.mouth, browL: M.eyeL, browR: M.eyeR, cheekL: M.eyeL, cheekR: M.eyeR, jawL: M.mouth, jawR: M.mouth, headJoint: M.headJoint || M.O, shoulderY: M.withersY || M.H, chestY: M.chestY || 0, hipY: M.hipY || 0, waistY: 0 }, scarList);
+  Object.assign(u, {
+    uC1: c1, uC2: lin(p.furColor2), uC3: lin(p.furColor3), uBelly: belly, uNoseC: lin(p.noseColor), uHornC: lin(p.hornColor || '#5a4a3a'), uSkin: lin(p.skinColor || '#c9a592'),
+    uPattern: Math.max(0, FUR_IDS.indexOf(p.pattern)), uScale: Math.max(0.3, k('patternScale', 100)), uAmount: k('patternAmount', 50), uSoft: k('patternSoft', 30), uSeed: k('patternSeed', 0),
+    uCounter: k('countershade', 40), uSocks: k('socks'), uBlaze: k('blaze'), uChestW: k('chestPatch'), uTailTip: k('tailTip'), uMask: k('mask'), uEarTips: k('earTips'), uLegDark: k('legDark'), uGray: k('gray'),
+    uShine: k('furShine', 35), uMouthOpen: k('mouthOpen'), uHs: M.Hs || M.H, uh: M.h, uEyeRad: M.eyeRadius,
+    uNoseP: v3(M.noseTip), uO: v3(M.O), uEyeL: v3(M.eyeL), uEyeR: v3(M.eyeR), uHeadC: v3(M.headCenter), uMouth: v3(M.mouth),
+    uChestP: new THREE.Vector3(0, (M.chestY || 0) * 0.55 + (M.withersY || M.H) * 0.45, M.zFront || 0),
+  });
+  return u;
+}
 const PATTERN_IDS = { solid: 0, stripes: 1, checks: 2, dots: 3, camo: 4 };
 const GARMENT_IDS = { tshirt: 0, longsleeve: 1, tank: 2, sweater: 3, hoodie: 4, shirt: 5, dress: 6, pants: 7, jeans: 8, shorts: 9, leggings: 10, skirt: 11 };
 /** Uniform values for painting a garment. */

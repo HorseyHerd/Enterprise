@@ -1,19 +1,53 @@
 // Enterprise Character: the 3D view. It shows the body (with its painted skin), eyes, hair and clothes on one
-// skeleton, lights them, poses them (still poses, idle, walking and running) and finds the spot on the body
-// under the pointer (for placing scars).
+// skeleton (or an animal's coat as layered fur), lights them, poses them (still poses, idle, walking and
+// running) and finds the spot on the body under the pointer (for placing scars).
 import * as THREE from 'three';
 import { OrbitControls, RoomEnvironment } from 'three/addons';
-import { Baker, skinSettings, clothSettings } from './bake.js';
-import { skinShading, eyeShading, corneaMaterial, eyeGeometries, hairShading } from './shading.js';
+import { Baker, skinSettings, clothSettings, furSettings, metresPerUV } from './bake.js';
+import { poseAnimal, animalCycle, animalMoves, ANIMAL_POSES } from './animal-motion.js';
+import { skinShading, setScatter, eyeShading, corneaMaterial, eyeGeometries, hairShading } from './shading.js';
 import { presetPose, gaitPose, idlePose, IDLE_PERIOD, POSES } from '../three/character.js';
 
 const D2R = Math.PI / 180;
+// The view's tone curve: AgX (which keeps skin from turning orange and bright parts from clipping) with a
+// slightly richer look, as photographs have; plain AgX washes colors out (a golden coat turned cream).
+// Only this viewer asks three.js for its "custom" tone curve, so the other apps are untouched.
+const TONE_OK = (() => {
+  const C = THREE.ShaderChunk, a = 'vec3 CustomToneMapping( vec3 color ) { return color; }';
+  if (C.tonemapping_pars_fragment.includes('charRichAgX')) return true;
+  if (!C.tonemapping_pars_fragment.includes(a) || !C.tonemapping_pars_fragment.includes('vec3 AgXToneMapping')) return false;
+  C.tonemapping_pars_fragment = C.tonemapping_pars_fragment.replace(a, `vec3 charRichAgX( vec3 color ) {
+	const mat3 inset = mat3( vec3( 0.856627153315983, 0.137318972929847, 0.11189821299995 ), vec3( 0.0951212405381588, 0.761241990602591, 0.0767994186031903 ), vec3( 0.0482516061458583, 0.101439036467562, 0.811302368396859 ) );
+	const mat3 outset = mat3( vec3( 1.1271005818144368, - 0.1413297634984383, - 0.14132976349843826 ), vec3( - 0.11060664309660323, 1.157823702216272, - 0.11060664309660294 ), vec3( - 0.016493938717834573, - 0.016493938717834257, 1.2519364065950405 ) );
+	const float minEv = - 12.47393; const float maxEv = 4.026069;
+	color *= toneMappingExposure;
+	color = LINEAR_SRGB_TO_LINEAR_REC2020 * color;
+	color = inset * color;
+	color = max( color, 1e-10 ); color = log2( color );
+	color = clamp( ( color - minEv ) / ( maxEv - minEv ), 0.0, 1.0 );
+	color = agxDefaultContrastApprox( color );
+	// the look: a touch more contrast and color
+	float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+	color = pow( max( color, vec3( 0.0 ) ), vec3( 1.1 ) );
+	luma = pow( max( luma, 0.0 ), 1.1 );
+	color = luma + 1.3 * ( color - luma );
+	color = outset * color;
+	color = pow( max( vec3( 0.0 ), color ), vec3( 2.2 ) );
+	color = LINEAR_REC2020_TO_LINEAR_SRGB * color;
+	return clamp( color, 0.0, 1.0 );
+}
+vec3 CustomToneMapping( vec3 color ) { return charRichAgX( color ); }`);
+  return true;
+})();
 const DRIVEN = ['hips', 'spine', 'chest', 'neck', 'head', 'upperArmL', 'lowerArmL', 'handL', 'upperArmR', 'lowerArmR', 'handR', 'upperLegL', 'lowerLegL', 'footL', 'upperLegR', 'lowerLegR', 'footR'];
 const STOOP = new Set(['spine', 'chest', 'neck', 'head']);
 const IDENTITY = new THREE.Matrix4();
 /** How long one loop of each motion lasts, in seconds. */
 export const CYCLES = { idle: IDLE_PERIOD, walk: 1.1, run: 0.7 };
 
+export { ANIMAL_POSES };
+/** How long one loop of each of an animal's motions lasts (bigger animals step more slowly). */
+export const animalCycles = (marks) => ({ idle: animalCycle('idle', marks), walk: animalCycle('walk', marks), trot: animalCycle('trot', marks), run: animalCycle('run', marks) });
 export const LIGHTS = [['studio', 'Studio'], ['outdoor', 'Outdoors'], ['soft', 'Soft'], ['dramatic', 'Dramatic'], ['night', 'Night']];
 export const VIEW_POSES = [['bind', 'Shaping pose'], ['stand', 'Stand'], ['idle', 'Breathing'], ['walk', 'Walk'], ['run', 'Run'], ['tpose', 'T-pose'],
   ...['wave', 'cheer', 'hips', 'hero', 'crossed', 'think', 'phone', 'salute', 'point', 'fight', 'crouch', 'sit', 'kneel', 'jump', 'bow', 'dance'].filter((k) => POSES[k]).map((k) => [k, POSES[k].label])];
@@ -21,7 +55,7 @@ export const VIEW_POSES = [['bind', 'Shaping pose'], ['stand', 'Stand'], ['idle'
 export function createViewer(host, opts = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-  renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 1.0; // AgX keeps skin tones true where others turn them orange
+  renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = TONE_OK ? THREE.CustomToneMapping : THREE.AgXToneMapping; renderer.toneMappingExposure = 1.0; // AgX keeps skin tones true where others turn them orange
   // filtered over a few texels: shadows from a large studio light have soft edges (a hair's shadow on the cheek
   // is a soft fall-off, not a hard stripe)
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -42,14 +76,15 @@ export function createViewer(host, opts = {}) {
   const disc = new THREE.Mesh(new THREE.CircleGeometry(1.1, 64), new THREE.MeshBasicMaterial({ map: radialTexture(), transparent: true, depthWrite: false })); disc.rotation.x = -Math.PI / 2; disc.position.y = 0.0005; scene.add(disc);
 
   const root = new THREE.Group(); root.name = 'Character'; scene.add(root);
-  const S = { skeleton: null, bones: [], byName: new Map(), body: null, eyes: [], corneas: [], hair: null, clothes: [], marks: null, H: 1.75, pose: 'bind', poseData: null, anim: null, t0: performance.now(), turntable: false, light: 'studio', params: null, scars: [], quality: 1, kind: 'human' };
+  const S = { skeleton: null, bones: [], byName: new Map(), body: null, eyes: [], corneas: [], hair: null, clothes: [], marks: null, H: 1.75, pose: 'bind', poseData: null, anim: null, t0: performance.now(), turntable: false, light: 'studio', params: null, scars: [], quality: 1, kind: 'human', fur: null, shells: [], furU: null };
   const mats = { skin: skinShading(new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.15, sheenRoughness: 0.55, ior: 1.4, specularIntensity: 0.75 })), hair: hairMaterial(), eye: null, cornea: corneaMaterial() };
   let dirty = true, raf = 0, disposed = false;
 
   /* ---------- building ---------- */
   function clearChar() {
+    removeShells();
     for (const o of [S.body, S.hair, ...S.clothes, ...S.eyes, ...S.corneas]) if (o) { o.parent?.remove(o); o.geometry.dispose(); if (o.userData.ownMat) o.material.dispose(); }
-    S.body = null; S.hair = null; S.clothes = []; S.eyes = []; S.corneas = [];
+    S.body = null; S.hair = null; S.clothes = []; S.eyes = []; S.corneas = []; S.fur = null;
     if (S.bones[0]) root.remove(S.bones[0]);
     S.bones = []; S.byName.clear(); S.skeleton = null;
   }
@@ -57,6 +92,7 @@ export function createViewer(host, opts = {}) {
   function setBody(msg) {
     clearChar();
     S.marks = msg.marks; S.H = msg.marks.H; S.kind = msg.marks.kind || 'human';
+    { const k = Math.max(0.3, span() / 1.75); disc.scale.setScalar(k); ground.scale.setScalar(Math.max(1, k)); setLighting(S.light); }
     const bones = msg.bones.map((b) => { const o = new THREE.Bone(); o.name = b.name; o.position.fromArray(b.offset); o.quaternion.setFromEuler(new THREE.Euler(b.bind[0] * D2R, b.bind[1] * D2R, b.bind[2] * D2R)); o.userData.bind = b.bind.slice(); o.userData.rest = o.position.clone(); return o; });
     msg.bones.forEach((b, i) => { if (b.parent >= 0) bones[b.parent].add(bones[i]); });
     root.add(bones[0]); root.updateMatrixWorld(true);
@@ -65,7 +101,7 @@ export function createViewer(host, opts = {}) {
     const g = bodyGeometry(msg.mesh);
     const body = new THREE.SkinnedMesh(g, mats.skin); body.name = 'Body'; body.castShadow = true; body.receiveShadow = true; body.frustumCulled = false;
     root.add(body); body.bind(S.skeleton, IDENTITY); S.body = body;
-    if (S.kind === 'human') addEyes();
+    if (S.kind === 'human') addEyes(); else if (S.kind === 'animal') { addAnimalEyes(); if (msg.fur) setFur(msg.fur); }
     if (msg.hair) setHair(msg.hair);
     if (msg.clothes) setClothes(msg.clothes);
     applyPose(); request();
@@ -83,6 +119,63 @@ export function createViewer(host, opts = {}) {
       eye.quaternion.copy(bone.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(root.getWorldQuaternion(new THREE.Quaternion())));
       bone.add(eye); S.eyes.push(eye);
     }
+  }
+  /** An animal's eyes: big irises (little white shows), round, slit or bar pupils, facing out to the sides or forward. */
+  function addAnimalEyes() {
+    const M = S.marks; mats.aeye ||= eyeMaterial();
+    for (const side of ['L', 'R']) {
+      const bone = S.byName.get('eye' + side); if (!bone || !M['eye' + side]) continue;
+      const { ball, shell } = eyeGeometries(M.eyeRadius * 0.985, M.limbus || 48);
+      const eye = new THREE.Mesh(ball, mats.aeye); eye.name = 'Eye' + side; eye.castShadow = false; eye.receiveShadow = true;
+      const cornea = new THREE.Mesh(shell, mats.cornea); cornea.name = 'Cornea' + side; cornea.castShadow = false; cornea.renderOrder = 2; eye.add(cornea); S.corneas.push(cornea);
+      bone.updateMatrixWorld(true); eye.position.copy(bone.worldToLocal(new THREE.Vector3(...M['eye' + side])));
+      // its front (+z) along the eye's direction, its top (+y) up the head, in the bone's frame
+      const f = new THREE.Vector3(...(M['eyeDir' + side] || [0, 0, 1])).normalize(), u = new THREE.Vector3(...(M['eyeUp' + side] || [0, 1, 0]));
+      const x = new THREE.Vector3().crossVectors(u, f).normalize(); u.crossVectors(f, x).normalize();
+      const qW = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, u, f));
+      const qRoot = root.getWorldQuaternion(new THREE.Quaternion());
+      eye.quaternion.copy(bone.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(qRoot).multiply(qW));
+      bone.add(eye); S.eyes.push(eye);
+    }
+  }
+  /* ---------- layered fur ---------- */
+  // The coat is drawn as stacked copies of the body ("shells"), each pushed a little further out along the skin and
+  // bent the way the fur lies. On each shell only the cross-sections of the hairs are drawn: thick at the root,
+  // thin near the tip, and each hair a different length, so together they make soft, deep fur that moves with
+  // the skeleton. Bare parts (the nose, pads, claws, scars) have no fur.
+  function setFur(f) {
+    S.fur = f; const g = S.body?.geometry; if (!g || !f?.len) return;
+    // reuse the buffers when only the fur changed (same body), so nothing is left behind on the graphics card
+    const put = (name, arr, size) => { const a = g.getAttribute(name); if (a && a.array.length === arr.length && a.array.constructor === arr.constructor) { a.array.set(arr); a.needsUpdate = true; } else g.setAttribute(name, new THREE.BufferAttribute(arr, size)); };
+    put('furLen', f.len, 1); put('furDir', f.dir, 3); put('region', f.region, 1);
+    buildShells();
+  }
+  function removeShells() { for (const m of S.shells) { m.parent?.remove(m); m.material.dispose(); } S.shells = []; }
+  function buildShells() {
+    removeShells();
+    if (!S.body || S.kind !== 'animal' || !S.fur || !S.skeleton) return;
+    let max = 0; for (const v of S.fur.len) if (v > max) max = v;
+    if (max < 0.0009) { request(); return; } // a coat this short is in the paint (a horse's, a pig's)
+    S.furU ||= { uFurData: { value: null }, uDensity: { value: 600 }, uStrandW: { value: 0.42 }, uCurl: { value: 0 }, uMess: { value: 0.2 }, uLie: { value: 0.8 }, uGravity: { value: 0.3 }, uFurTex: { value: null } };
+    S.furU.uDensity.value = metresPerUV(S.body.geometry) / furSpacing(S.params, max);
+    const n = S.quality === 0 ? 10 : S.quality === 2 ? 34 : 22;
+    for (let i = 0; i < n; i++) {
+      const m = new THREE.SkinnedMesh(S.body.geometry, furShellMaterial((i + 0.5) / n, S.furU, mats.skin.map));
+      m.name = 'Fur' + (i + 1); m.castShadow = false; m.receiveShadow = true; m.frustumCulled = false; m.renderOrder = 1 + i;
+      root.add(m); m.bind(S.skeleton, IDENTITY); S.shells.push(m);
+    }
+    if (S.params) setFurLook(S.params);
+    request();
+  }
+  function setFurLook(p) {
+    if (!S.furU) return; const k = (key, d = 0) => (p[key] ?? d) / 100;
+    S.furU.uCurl.value = k('furCurl'); S.furU.uMess.value = k('furMess', 20); S.furU.uLie.value = 1.05 - 0.7 * k('furFluff', 30); S.furU.uGravity.value = 0.18 + 0.3 * k('furFluff', 30);
+    S.furU.uStrandW.value = 0.36 + 0.12 * k('furDensity', 60);
+    let max = 0; if (S.fur) for (const v of S.fur.len) if (v > max) max = v;
+    if (S.body && max > 0) S.furU.uDensity.value = metresPerUV(S.body.geometry) / furSpacing(p, max);
+    for (const m of S.shells) { if (mats.skin.map) m.material.map = mats.skin.map; m.material.roughness = 0.9 - 0.4 * k('furShine', 35); m.material.needsUpdate = true; }
+    S.furU.uFurData.value = mats.skin.roughnessMap; S.furU.uFurTex.value = mats.skin.map;
+    request();
   }
   function setHair(hd) {
     if (S.hair) { S.hair.parent?.remove(S.hair); S.hair.geometry.dispose(); S.hair = null; }
@@ -121,6 +214,13 @@ export function createViewer(host, opts = {}) {
   function texSize() { return S.quality === 0 ? 1024 : (renderer.capabilities.maxTextureSize >= 4096 && !opts.small ? 2048 : 1024); }
   function paintSkin(p, scars = S.scars) {
     S.params = p; S.scars = scars;
+    if (S.body && S.kind === 'animal') {
+      const t = baker.fur(S.body.geometry, furSettings(p, S.marks, scars), texSize());
+      mats.skin.map = t.color.texture; mats.skin.roughnessMap = t.data.texture; mats.skin.normalMap = t.normal.texture; mats.skin.aoMap = t.data.texture;
+      mats.skin.sheenColor.set(p.furColor || '#8b6a47').multiplyScalar(0.7); mats.skin.needsUpdate = true;
+      setScatter(mats.skin, [0.12, 0.08, 0.06], 0.7); // fur scatters light far less than bare skin
+      setFurLook(p); request(); return;
+    }
     if (!S.body || S.kind !== 'human') return;
     const t = baker.skin(S.body.geometry, skinSettings(p, S.marks, scars), texSize());
     mats.skin.map = t.color.texture; mats.skin.roughnessMap = t.data.texture; mats.skin.normalMap = t.normal.texture; mats.skin.aoMap = t.data.texture;
@@ -156,6 +256,11 @@ export function createViewer(host, opts = {}) {
     col.needsUpdate = true; mats.hair.sheenColor.copy(base).lerp(new THREE.Color(1, 1, 1), 0.35); request();
   }
   function setEyes(p) {
+    if (S.kind === 'animal') {
+      mats.aeye ||= eyeMaterial();
+      drawEye(mats.aeye.userData.canvas, mats.aeye.userData.glowCanvas, p.eyeColor || '#7a4a1c', p.pupil === 'round' ? 34 : 50, 0, { limbus: S.marks?.limbus || 48, shape: p.pupil || 'round' });
+      mats.aeye.map.needsUpdate = true; mats.aeye.emissiveMap.needsUpdate = true; mats.aeye.emissiveIntensity = 0; request(); return;
+    }
     mats.eye ||= eyeMaterial();
     drawEye(mats.eye.userData.canvas, mats.eye.userData.glowCanvas, p.eyeColor, p.pupil, p.eyeGlow);
     mats.eye.map.needsUpdate = true; mats.eye.emissiveMap.needsUpdate = true; mats.eye.emissiveIntensity = (p.eyeGlow || 0) / 100 * 3; request();
@@ -190,32 +295,42 @@ export function createViewer(host, opts = {}) {
   function applyPose(t = 0) {
     if (!S.bones.length) return;
     const name = S.pose;
-    if (S.kind !== 'human') { opts.animalPose?.(S, name, t); return; }
+    if (S.kind === 'animal') { poseAnimal(S.bones, name, t, S.marks); return; }
     if (name === 'idle' || name === 'walk' || name === 'run' || name === 'bind') setBonePose(poseAt(name, t));
     else { if (!S.poseData || S.poseData.name !== name) S.poseData = { name, pose: safePose(name) }; setBonePose(S.poseData.pose); }
   }
   function safePose(name) { try { return presetPose(figure(), name); } catch { return null; } }
   function setPose(name) { S.pose = name; S.poseData = null; S.t0 = performance.now(); applyPose(0); loop(); request(); }
-  const animated = () => S.turntable || S.pose === 'idle' || S.pose === 'walk' || S.pose === 'run' || (S.kind !== 'human' && S.pose !== 'bind' && S.pose !== 'stand');
+  const animated = () => S.turntable || (S.kind === 'animal' ? animalMoves(S.pose) : S.pose === 'idle' || S.pose === 'walk' || S.pose === 'run');
 
   /* ---------- lights and framing ---------- */
   function setLighting(name) {
     S.light = name; const L = { studio: [2.25, 0.4, 1.3, 0.28, 0.36, 0xfff4ea, 0xd6e4ff], outdoor: [2.6, 0.25, 0.6, 0.8, 0.9, 0xfff0dc, 0xbcd4ff], soft: [1.1, 0.9, 0.5, 0.6, 1.0, 0xffffff, 0xffffff], dramatic: [2.8, 0.06, 2.0, 0.08, 0.25, 0xffe2c4, 0x7aa2ff], night: [0.5, 0.15, 1.6, 0.15, 0.25, 0x9fb6ff, 0x6f8cff] }[name] || [2, 0.55, 1.3, 0.35, 0.7, 0xffffff, 0xffffff];
     key.intensity = L[0]; fill.intensity = L[1]; rim.intensity = L[2]; hemi.intensity = L[3]; scene.environmentIntensity = L[4]; key.color.setHex(L[5]); rim.color.setHex(L[6]);
-    const H = S.H || 1.75;
+    const H = span();
     if (name === 'dramatic') key.position.set(2.6, 2.2 * H, 0.6); else if (name === 'outdoor') key.position.set(1.6, 3.4 * H, 2.2); else key.position.set(1.8, 2.2 * H, 2.6);
     fill.position.set(-2.4, 1.2 * H, 1.6); rim.position.set(-0.8, 1.6 * H, -2.8); key.target.position.set(0, H * 0.5, 0);
     Object.assign(key.shadow.camera, { left: -H * 0.9, right: H * 0.9, top: H * 1.3, bottom: -0.2 * H }); key.shadow.camera.updateProjectionMatrix();
     request();
   }
+  /** How big the character is: its height, or for a long animal its length. */
+  function span() {
+    const M = S.marks; if (!M) return S.H || 1.75;
+    if (S.kind !== 'animal' || !M.extent) return S.H || 1.75;
+    const e = M.extent; return Math.max(S.H, (e[5] - e[4]) * 0.9, (e[1] - e[0]));
+  }
   function frame(what = 'body', instant = false) {
     const M = S.marks; if (!M) return;
     let target, dist;
     const bb = S.body ? new THREE.Box3().setFromObject(S.body, true) : null;
-    if (what === 'face' && M.headCenter) { target = new THREE.Vector3(M.O[0], M.O[1] - 0.05 * M.h, M.O[2]); dist = M.h * 4.2; }
+    if (what === 'face' && S.kind === 'animal' && M.headCenter) { target = new THREE.Vector3(...M.headCenter); dist = M.h * 3.4; }
+    else if (what === 'face' && M.headCenter) { target = new THREE.Vector3(M.O[0], M.O[1] - 0.05 * M.h, M.O[2]); dist = M.h * 4.2; }
     else { const size = bb ? bb.getSize(new THREE.Vector3()) : new THREE.Vector3(0.6, M.H, 0.4); const c = bb ? bb.getCenter(new THREE.Vector3()) : new THREE.Vector3(0, M.H / 2, 0); target = c; const fit = Math.max(size.y, size.x * 0.8, size.z * 0.6); dist = fit / (2 * Math.tan((camera.fov * D2R) / 2)) * 1.18; }
     const dir = camera.position.clone().sub(controls.target); if (dir.lengthSq() < 1e-6) dir.set(0.15, 0.08, 1);
-    dir.normalize(); if (what === 'face') dir.set(0.25, 0.05, 1).normalize();
+    dir.normalize();
+    // a new kind of character gets its own first view: people from the front, animals from the side
+    if (S.framedKind !== S.kind) { S.framedKind = S.kind; dir.copy(S.kind === 'animal' ? new THREE.Vector3(1, 0.24, 0.62) : new THREE.Vector3(0.15, 0.08, 1)).normalize(); }
+    if (what === 'face') dir.set(S.kind === 'animal' ? 0.6 : 0.25, S.kind === 'animal' ? 0.12 : 0.05, 1).normalize();
     controls.target.copy(target); camera.position.copy(target.clone().add(dir.multiplyScalar(dist))); controls.update(); request();
   }
 
@@ -308,14 +423,99 @@ export function createViewer(host, opts = {}) {
     renderer, scene, camera, controls, root, baker, state: S, mats,
     setBody, setHair, setClothes, paintSkin, paintClothes, colorHair, setEyes, setPose, setLighting, frame, pick, surfaceAt, thumbnail, snapshot, request, dispose,
     setQuality(q) { S.quality = q; },
+    get poses() { return S.kind === 'animal' ? ANIMAL_POSES : VIEW_POSES; },
     /** Puts other bones (made like this character's, with userData.bind and userData.rest) into a pose at time t. */
-    poseInto(bones, name, t = 0) { setBonePose(poseAt(name, t), bones); },
+    poseInto(bones, name, t = 0) { if (S.kind === 'animal') poseAnimal(bones, name, t, S.marks); else setBonePose(poseAt(name, t), bones); },
+    /** The looping motions a model of this character gets, with the length of each loop in seconds. */
+    motionCycles() { return S.kind === 'animal' ? animalCycles(S.marks) : { ...CYCLES }; },
+    setFur,
     setTurntable(on) { S.turntable = !!on; if (!on) root.rotation.y = 0; loop(); request(); },
     get hasBody() { return !!S.body; },
   };
 }
 
 /* ---------- helpers ---------- */
+/** How far apart the drawn tufts stand (metres): fine for short, dense coats, wider for long, thin ones. */
+function furSpacing(p, maxLen) {
+  const dens = clamp(((p?.furDensity ?? 60) / 100), 0, 1);
+  return clamp(0.0009 + 0.09 * maxLen, 0.001, 0.006) * (1.35 - 0.6 * dens);
+}
+/**
+ * One shell of the layered fur at height h (0..1 of each tuft's length). U: uniforms shared by every shell.
+ * Close up each tuft is drawn: thick at the root, thin at the tip, each a different length, leaning the way
+ * the coat lies. Further away, where a tuft would be smaller than a pixel, it fades into the average cover of
+ * many (dense near the skin, thinning toward the tips), so the coat looks soft instead of grainy.
+ */
+let BLANK = null;
+function furShellMaterial(h, U, map) {
+  if (!map) { BLANK ||= Object.assign(new THREE.DataTexture(new Uint8Array([180, 160, 140, 255]), 1, 1), { needsUpdate: true }); map = BLANK; }
+  const m = new THREE.MeshStandardMaterial({ map, roughness: 0.8, metalness: 0, alphaToCoverage: true });
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, U, { uShellH: { value: h } });
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute float furLen; attribute vec3 furDir;
+uniform float uShellH, uLie, uGravity, uCurl;
+varying float vFurLen; varying vec3 vFurDirV;`)
+      .replace('#include <skinning_vertex>', `#include <skinning_vertex>
+	{
+		vec3 fd = furDir;
+		#ifdef USE_SKINNING
+			fd = ( skinMatrix * vec4( fd, 0.0 ) ).xyz;
+		#endif
+		vec3 nrm = normalize( objectNormal );
+		float hh = uShellH;
+		// up out of the skin, then over the way the coat lies, sagging a little under its own weight
+		vec3 off = nrm * hh + fd * ( uLie * hh * hh ) + vec3( 0.0, -1.0, 0.0 ) * ( uGravity * hh * hh );
+		transformed += off * furLen;
+		vFurLen = furLen; vFurDirV = ( modelViewMatrix * vec4( fd, 0.0 ) ).xyz;
+	}`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform float uShellH, uDensity, uStrandW, uCurl, uMess; uniform sampler2D uFurData;
+varying float vFurLen; varying vec3 vFurDirV;
+float furHash( vec2 p ) { p = fract( p * vec2( 0.1031, 0.1137 ) ); p += dot( p, p.yx + 19.19 ); return fract( ( p.x + p.y ) * p.x ); }`)
+      .replace('#include <alphatest_fragment>', `{
+		if ( vFurLen < 1e-5 ) discard;
+		// the nearest tuft: each texture cell holds one, set off-centre at random; tufts lean, curl and differ in length
+		vec2 g = vMapUv * uDensity; vec2 ci = floor( g ), f = fract( g );
+		float best = 9.0, rnd = 0.0;
+		for ( int y = -1; y <= 1; y ++ ) for ( int x = -1; x <= 1; x ++ ) {
+			vec2 o = vec2( float( x ), float( y ) ), id = ci + o;
+			float r1 = furHash( id ), r2 = furHash( id + 17.31 ), r3 = furHash( id + 5.77 );
+			vec2 c = o + vec2( r1, r2 ) * 0.8 + 0.1;
+			c += ( vec2( furHash( id + 3.1 ), furHash( id + 9.3 ) ) - 0.5 ) * uMess * 1.4 * uShellH;
+			float a = 6.2832 * ( r3 + uShellH * ( 1.0 + 2.0 * uCurl ) );
+			c += vec2( cos( a ), sin( a ) ) * uCurl * 0.45 * uShellH;
+			vec2 d = c - f; float dd = dot( d, d );
+			if ( dd < best ) { best = dd; rnd = r3; }
+		}
+		float dens = clamp( ( texture2D( uFurData, vMapUv ).a - 0.51 ) / 0.49, 0.0, 1.0 );
+		float h = uShellH;
+		// close up: this tuft's cross-section at this height
+		float lenK = mix( 0.55, 1.0, rnd ) * dens;
+		float hr = h / max( lenK, 1e-3 );
+		float rad = uStrandW * ( 1.0 - 0.8 * clamp( hr, 0.0, 1.0 ) );
+		float dist = sqrt( best ); float aa = max( fwidth( dist ), 1e-4 );
+		float near = hr > 1.0 ? 0.0 : 1.0 - smoothstep( rad - aa, rad + aa, dist );
+		// far away: the share of the area covered here, on average, by tufts still this tall
+		float tall = clamp( ( dens - h ) / max( 0.45 * dens, 1e-3 ), 0.0, 1.0 );
+		float rAvg = uStrandW * ( 1.0 - 0.8 * clamp( h / max( 0.78 * dens, 1e-3 ), 0.0, 1.0 ) );
+		float avgCover = clamp( 3.1416 * rAvg * rAvg * tall * 2.2, 0.0, 1.0 );
+		float far = smoothstep( 0.3, 0.9, length( fwidth( g ) ) );
+		diffuseColor.a = mix( near, avgCover, far );
+		if ( diffuseColor.a < 0.02 ) discard;
+		// deeper in the coat less light gets in; each tuft a little lighter or darker than its neighbours
+		float tuftTone = mix( 0.9 + 0.2 * fract( rnd * 7.13 ), 1.0, far );
+		diffuseColor.rgb *= mix( 0.62, 1.0, pow( clamp( h, 0.0, 1.0 ), 0.6 ) ) * tuftTone;
+	}
+	#include <alphatest_fragment>`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+	{ float fl = length( vFurDirV ); if ( fl > 1e-4 ) normal = normalize( mix( normal, vFurDirV / fl, 0.35 * uShellH ) ); }`);
+  };
+  m.customProgramCacheKey = () => 'char-fur-2';
+  return m;
+}
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fract = (x) => x - Math.floor(x);
 const r4 = (v) => Math.round(v * 10000) / 10000;
@@ -387,9 +587,18 @@ function eyeMaterial() {
  * fibres running out from the pupil, a ring of a different shade round the pupil, small dark crypts and a
  * dark rim; the white has fine blood vessels where it shows between the lids (left and right).
  */
-export function drawEye(canvas, glowCanvas, color = '#5a3a22', pupil = 42, glowAmt = 0) {
+export function drawEye(canvas, glowCanvas, color = '#5a3a22', pupil = 42, glowAmt = 0, opts = {}) {
   const W = canvas.width, H = canvas.height; const x = canvas.getContext('2d');
-  const irisY = H * (31 / 180), pupY = irisY * clamp(pupil / 100, 0.15, 0.85);
+  const limbus = opts.limbus || 31, shape = opts.shape || 'round';
+  const irisY = H * (limbus / 180), pk = clamp(pupil / 100, 0.15, 0.85);
+  // the pupil's edge in each column: a circle, or a tall slit (cats, foxes) or a wide bar (horses, goats, sheep)
+  const pupYs = new Float32Array(W);
+  for (let px = 0; px < W; px++) {
+    if (shape === 'round') { pupYs[px] = irisY * pk; continue; }
+    const phi = ((px + 0.5) / W) * Math.PI * 2, a = shape === 'slit' ? 0.06 + 0.22 * pk : 0.5 + 0.5 * pk, b = shape === 'slit' ? 0.86 : 0.14 + 0.2 * pk;
+    pupYs[px] = irisY * (a * b) / Math.hypot(b * Math.cos(phi), a * Math.sin(phi));
+  }
+  let pupY = irisY * pk;
   const base = hexRgb(color).map((v) => v / 255); const lum = base[0] * 0.3 + base[1] * 0.55 + base[2] * 0.15;
   // the ring round the pupil: amber in light eyes (as in hazel and many green or blue eyes), deeper in brown ones
   const amber = [0.62, 0.42, 0.16].map((v) => v * clamp(lum * 1.6 + 0.25, 0.35, 1.1));
@@ -403,7 +612,7 @@ export function drawEye(canvas, glowCanvas, color = '#5a3a22', pupil = 42, glowA
   for (let py = 0; py < H; py++) {
     const y = py + 0.5, theta = (y / H) * 180;
     for (let px = 0; px < W; px++) {
-      const u = (px + 0.5) / W; let r, g, b;
+      const u = (px + 0.5) / W; let r, g, b; pupY = pupYs[px];
       if (y < irisY + 1.5) {
         const t = clamp((y - pupY) / (irisY - pupY), 0, 1);
         const tc = 0.3 + 0.07 * (n1(u * 14, 14, 3) - 0.5); // the collarette, a wavy ring a third of the way out
@@ -421,8 +630,8 @@ export function drawEye(canvas, glowCanvas, color = '#5a3a22', pupil = 42, glowA
         if (y > irisY - 1.5) { const e = clamp((y - (irisY - 1.5)) / 3, 0, 1) * 0.5; r = r * (1 - e) + 0.55 * e; g = g * (1 - e) + 0.52 * e; b = b * (1 - e) + 0.52 * e; } // a soft limbus
       } else {
         // the white: a soft grey-blue just past the iris, warmer and pinker toward the corners and the back
-        const a = clamp((theta - 33) / 50, 0, 1), c = clamp((theta - 85) / 30, 0, 1);
-        const limb = Math.exp(-(((theta - 31) / 3.5) ** 2));
+        const a = clamp((theta - limbus - 2) / 50, 0, 1), c = clamp((theta - Math.max(85, limbus + 25)) / 30, 0, 1);
+        const limb = Math.exp(-(((theta - limbus) / 3.5) ** 2));
         const mott = 0.97 + 0.06 * n2(u * 60, theta / 6, 60, 11);
         r = (scl0[0] * (1 - a) + scl1[0] * a) * (1 - c) + back[0] * c; g = (scl0[1] * (1 - a) + scl1[1] * a) * (1 - c) + back[1] * c; b = (scl0[2] * (1 - a) + scl1[2] * a) * (1 - c) + back[2] * c;
         r = (r * (1 - 0.25 * limb)) * mott; g = (g * (1 - 0.22 * limb)) * mott; b = (b * (1 - 0.16 * limb)) * mott;
@@ -451,7 +660,7 @@ export function drawEye(canvas, glowCanvas, color = '#5a3a22', pupil = 42, glowA
   }
   if (glowCanvas) {
     const light = hexRgb(color).map((v) => Math.min(255, v * 1.55 + 25));
-    const g = glowCanvas.getContext('2d'); const gh = glowCanvas.height, gi = gh * (31 / 180), gp = gi * clamp(pupil / 100, 0.15, 0.85);
+    const g = glowCanvas.getContext('2d'); const gh = glowCanvas.height, gi = gh * (limbus / 180), gp = gi * pk;
     g.fillStyle = '#000'; g.fillRect(0, 0, glowCanvas.width, gh); if (glowAmt > 0) { g.fillStyle = `rgb(${light.map(Math.round)})`; g.fillRect(0, gp, glowCanvas.width, gi - gp); }
   }
 }
