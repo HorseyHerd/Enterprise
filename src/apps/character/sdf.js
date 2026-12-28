@@ -1,10 +1,12 @@
 // Enterprise Character: shapes made of smooth primitives (signed distance fields). A body is a list of
-// round cones, ellipsoids and rounded boxes, each tied to a body part, a bone and a material slot.
+// round cones, ellipsoids, rounded boxes and lofts (measured cross-sections swept along a torso or a limb),
+// each tied to a body part, a bone and a material slot.
 // Parts form a tree (torso → arm → hand → finger): a part melts into its parent, but sister parts
 // (two fingers, two legs) never melt into each other, so fingers stay apart and legs don't web.
 // Pure math with no DOM and no three.js, so the mesher can run it in a worker.
 
-export const T_CONE = 0, T_ELL = 1, T_BOX = 2, T_SPH = 3, T_WEDGE = 4;
+export const T_CONE = 0, T_ELL = 1, T_BOX = 2, T_SPH = 3, T_WEDGE = 4, T_LOFT = 5, T_BUMP = 6;
+const SEC = 16; // floats per loft cross-section (kept after the primitives)
 const S = 32; // floats per primitive
 // Layout of one primitive:
 //  0 type  1 op (0 add, 1 subtract)  2 k (blend)  3 part  4 bone  5 tag (material slot, -1 skin)  6 bone2  7 stage
@@ -15,6 +17,13 @@ const S = 32; // floats per primitive
 //  16..24 local axes u, v, w (ellipsoid, box)  |  cone: 16..18 b-a, 19 l2, 20 rr, 21 a2, 22 il2
 //  25..27 bounding sphere center   28 bounding radius (with blend)   29 skin weight width (sigma)
 //  30 detail weight (how much this shape counts for bones)   31 spare
+//  bump (raises or dents the surface of its part smoothly, like a muscle or a fat pad under the skin, with no
+//  edge where it ends): 1 op 2, 8..10 center, 11..13 radii, 14 height (negative dents), 16..24 axes
+//  loft: 8..10 origin, 11 where its cross-sections start in the array, 12 how many, 13 / 14 lengths of the
+//  rounded ends (0 flat), 16..24 axes u, v (the sweep direction), w. A cross-section is
+//  [s, cu, cw, ru, rn, rw, rb, bone1, bone2, mix, and the slopes of cu, cw, ru, rn, rw, rb]: its place along v,
+//  its center's offset along u and w, and its four radii (toward +u, -u, +w, -w, each a quarter ellipse, so
+//  the outline stays smooth and can be fuller on one side), with the bones it belongs to.
 
 const BIG = 1e9;
 const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
@@ -37,13 +46,16 @@ export function frame(w, uHint = [1, 0, 0]) {
  */
 export function compile(scene) {
   const prims = scene.prims.slice().map((p, i) => ({ ...p, _i: i }));
-  // Order: by stage, then adds before subtracts within a stage; keep the builder's order otherwise.
-  prims.sort((a, b) => (a.stage || 0) - (b.stage || 0) || (a.op === 'sub') - (b.op === 'sub') || a._i - b._i);
-  const n = prims.length; const P = new Float32Array(n * S);
+  // Order: by stage, then adds, bumps and subtracts within a stage; keep the builder's order otherwise.
+  const rank = (q) => (q.t === 'bump' ? 1 : q.op === 'sub' ? 2 : 0);
+  prims.sort((a, b) => (a.stage || 0) - (b.stage || 0) || rank(a) - rank(b) || a._i - b._i);
+  const n = prims.length;
+  let extra = 0; for (const p of prims) if (p.t === 'loft') extra += p.secs.length * SEC;
+  const P = new Float32Array(n * S + extra); let next = n * S;
   const lo = [BIG, BIG, BIG], hi = [-BIG, -BIG, -BIG];
   for (let i = 0; i < n; i++) {
     const p = prims[i], o = i * S;
-    P[o + 1] = p.op === 'sub' ? 1 : 0; P[o + 2] = Math.max(0, p.k || 0); P[o + 3] = p.part || 0; P[o + 4] = p.bone ?? 0; P[o + 5] = p.tag ?? -1;
+    P[o + 1] = p.t === 'bump' ? 2 : p.op === 'sub' ? 1 : 0; P[o + 2] = p.t === 'bump' ? 0 : Math.max(0, p.k || 0); P[o + 3] = p.part || 0; P[o + 4] = p.bone ?? 0; P[o + 5] = p.tag ?? -1;
     P[o + 6] = p.bone2 ?? -1; P[o + 7] = p.stage || 0; P[o + 30] = p.w ?? 1; P[o + 31] = 0;
     let bc, br;
     if (p.t === 'cone') {
@@ -64,6 +76,18 @@ export function compile(scene) {
     } else if (p.t === 'wedge') {
       P[o] = T_WEDGE; P.set(p.c, o + 8); P.set(norm3(p.up), o + 11); P.set(norm3(p.down), o + 16);
       bc = p.c; br = p.reach || 0.05;
+    } else if (p.t === 'bump') {
+      P[o] = T_BUMP; const ax = p.axes || frame([0, 0, 1], [1, 0, 0]);
+      P.set(p.c, o + 8); P.set(p.r.map((v) => Math.max(1e-5, v)), o + 11); P[o + 14] = p.h || 0; P[o + 31] = Math.max(...p.r);
+      P.set(ax.u, o + 16); P.set(ax.v, o + 19); P.set(ax.w, o + 22);
+      bc = p.c; br = Math.max(...p.r);
+      if ((p.h || 0) > 0) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p.c[k] - br); hi[k] = Math.max(hi[k], p.c[k] + br); }
+    } else if (p.t === 'loft') {
+      P[o] = T_LOFT; const ax = p.axes; P.set(p.o, o + 8); P[o + 11] = next; P[o + 12] = p.secs.length; P[o + 13] = p.cap0 || 0; P[o + 14] = p.cap1 || 0;
+      P.set(ax.u, o + 16); P.set(ax.v, o + 19); P.set(ax.w, o + 22);
+      const L = packLoft(P, next, p.secs); next += p.secs.length * SEC;
+      bc = [0, 1, 2].map((k) => p.o[k] + ax.u[k] * L.c[0] + ax.v[k] * L.c[1] + ax.w[k] * L.c[2]);
+      br = L.r + Math.max(p.cap0 || 0, p.cap1 || 0);
     } else { // sphere
       P[o] = T_SPH; P.set(p.c, o + 8); P[o + 14] = Math.max(1e-5, p.r); bc = p.c; br = p.r;
     }
@@ -93,6 +117,8 @@ function chainK(parts, i) {
 
 /** A shape's center and half extents along x, y and z (a box around it). */
 function extentOf(p, br) {
+  if (p.t === 'loft') { const ax = p.axes, s0 = p.secs[0].s - (p.cap0 || 0), s1 = p.secs[p.secs.length - 1].s + (p.cap1 || 0); const r = Math.max(...p.secs.map((q) => Math.max(q.ru, q.rn, q.rw, q.rb) + Math.hypot(q.cu || 0, q.cw || 0)));
+    const a = [0, 1, 2].map((k) => p.o[k] + ax.v[k] * s0), b = [0, 1, 2].map((k) => p.o[k] + ax.v[k] * s1); return { c: [0, 1, 2].map((k) => (a[k] + b[k]) / 2), e: [0, 1, 2].map((k) => Math.abs(a[k] - b[k]) / 2 + r) }; }
   if (p.t === 'cone') { const r = Math.max(p.r1, p.r2 ?? p.r1); return { c: [0, 1, 2].map((k) => (p.a[k] + p.b[k]) / 2), e: [0, 1, 2].map((k) => Math.abs(p.a[k] - p.b[k]) / 2 + r) }; }
   if ((p.t === 'ell' || p.t === 'box') && p.axes) {
     const r = p.t === 'ell' ? p.r : p.h; const sh = p.shell || 0; const ax = [p.axes.u, p.axes.v, p.axes.w];
@@ -117,6 +143,8 @@ export function primDist(P, o, x, y, z) {
     return (Math.sqrt(x2 * a2 * il2) + yy * rr) * il2 - P[o + 14];
   }
   if (t === T_SPH) { const dx = x - P[o + 8], dy = y - P[o + 9], dz = z - P[o + 10]; return Math.sqrt(dx * dx + dy * dy + dz * dz) - P[o + 14]; }
+  if (t === T_LOFT) return loftDist(P, o, x, y, z);
+  if (t === T_BUMP) { const dx = x - P[o + 8], dy = y - P[o + 9], dz = z - P[o + 10]; return Math.sqrt(dx * dx + dy * dy + dz * dz) - P[o + 31]; }
   if (t === T_WEDGE) {
     const dx = x - P[o + 8], dy = y - P[o + 9], dz = z - P[o + 10];
     const a = dx * P[o + 11] + dy * P[o + 12] + dz * P[o + 13], b = dx * P[o + 16] + dy * P[o + 17] + dz * P[o + 18];
@@ -139,6 +167,123 @@ export function primDist(P, o, x, y, z) {
   const qx = Math.abs(lx) - P[o + 11] + r, qy = Math.abs(ly) - P[o + 12] + r, qz = Math.abs(lz) - P[o + 13] + r;
   const mx = Math.max(qx, 0), my = Math.max(qy, 0), mz = Math.max(qz, 0);
   return Math.sqrt(mx * mx + my * my + mz * mz) + Math.min(Math.max(qx, qy, qz), 0) - r;
+}
+
+/**
+ * Store a loft's cross-sections at P[at] with the slopes of their measurements, for a smooth sweep
+ * (monotone cubic: no bulge or dip between two sections that the sections themselves don't have).
+ * Returns the bounding sphere in the loft's own axes.
+ */
+function packLoft(P, at, secs) {
+  const n = secs.length, keys = ['cu', 'cw', 'ru', 'rn', 'rw', 'rb'];
+  for (let i = 0; i < n; i++) {
+    const q = secs[i], o = at + i * SEC;
+    P[o] = q.s; P[o + 1] = q.cu || 0; P[o + 2] = q.cw || 0; P[o + 3] = Math.max(1e-4, q.ru); P[o + 4] = Math.max(1e-4, q.rn); P[o + 5] = Math.max(1e-4, q.rw); P[o + 6] = Math.max(1e-4, q.rb);
+    P[o + 7] = q.b1 ?? 0; P[o + 8] = q.b2 ?? q.b1 ?? 0; P[o + 9] = q.mix || 0;
+  }
+  for (let k = 0; k < 6; k++) {
+    const val = (i) => P[at + i * SEC + 1 + k], sAt = (i) => P[at + i * SEC];
+    const sec = []; for (let i = 0; i < n - 1; i++) sec.push((val(i + 1) - val(i)) / Math.max(1e-6, sAt(i + 1) - sAt(i)));
+    for (let i = 0; i < n; i++) {
+      let m;
+      if (n < 2) m = 0;
+      else if (i === 0) m = sec[0] * 0.5; else if (i === n - 1) m = sec[n - 2] * 0.5;
+      else if (sec[i - 1] * sec[i] <= 0) m = 0; // a peak or a dip: flat there
+      else { const h0 = sAt(i) - sAt(i - 1), h1 = sAt(i + 1) - sAt(i); m = (sec[i - 1] * h1 + sec[i] * h0) / (h0 + h1); const lim = 3 * Math.min(Math.abs(sec[i - 1]), Math.abs(sec[i])); if (Math.abs(m) > lim) m = Math.sign(m) * lim; }
+      P[at + i * SEC + 10 + k] = m;
+    }
+  }
+  const s0 = secs[0].s, s1 = secs[n - 1].s; const c = [0, (s0 + s1) / 2, 0]; let r = 0;
+  for (const q of secs) { const rad = Math.max(q.ru, q.rn, q.rw, q.rb) * 1.15; r = Math.max(r, Math.hypot(q.cu || 0, q.s - c[1], q.cw || 0) + rad); }
+  return { c, r };
+}
+
+const LV = new Float64Array(13); // scratch: interpolated cu, cw, ru, rn, rw, rb, their slopes, and where it ends
+/** The measurements of a loft at s along its axis (clamped to its ends); slopes are 0 past the ends. */
+function loftAt(P, at, n, s) {
+  const s0 = P[at], s1 = P[at + (n - 1) * SEC];
+  let i = 0;
+  // Past the ends the outline stops changing; its rate of change at the end carries on into the distance
+  // estimate's scale (fading out over the cap, see loftDist), so the estimate has no jump there.
+  if (s <= s0 || n < 2) { for (let k = 0; k < 6; k++) { LV[k] = P[at + 1 + k]; LV[6 + k] = n < 2 ? 0 : P[at + 10 + k]; } LV[12] = 0; return LV; }
+  if (s >= s1) { const o = at + (n - 1) * SEC; for (let k = 0; k < 6; k++) { LV[k] = P[o + 1 + k]; LV[6 + k] = P[o + 10 + k]; } LV[12] = n - 1; return LV; }
+  let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (P[at + m * SEC] <= s) lo = m; else hi = m; } i = lo;
+  const a = at + i * SEC, b = a + SEC, h = P[b] - P[a], t = (s - P[a]) / h, t2 = t * t, t3 = t2 * t;
+  const h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+  // The rates of change eased between the sections' (not the curve's exact slope, whose own rate jumps at
+  // each section): they only scale the distance estimate, and eased they keep it smooth across sections.
+  const ez = t2 * (3 - 2 * t);
+  for (let k = 0; k < 6; k++) {
+    const p0 = P[a + 1 + k], p1 = P[b + 1 + k], m0 = P[a + 10 + k], m1 = P[b + 10 + k];
+    LV[k] = h00 * p0 + h10 * h * m0 + h01 * p1 + h11 * h * m1; LV[6 + k] = m0 + (m1 - m0) * ez;
+  }
+  LV[12] = i + t; return LV;
+}
+
+/** Distance to a loft: the cross-section's outline as an implicit curve, corrected for how fast it changes along the axis. */
+function loftDist(P, o, x, y, z) {
+  const dx = x - P[o + 8], dy = y - P[o + 9], dz = z - P[o + 10];
+  const lu = dx * P[o + 16] + dy * P[o + 17] + dz * P[o + 18], ls = dx * P[o + 19] + dy * P[o + 20] + dz * P[o + 21], lw = dx * P[o + 22] + dy * P[o + 23] + dz * P[o + 24];
+  const at = P[o + 11], n = P[o + 12]; const L = loftAt(P, at, n, ls);
+  const s0 = P[at], s1 = P[at + (n - 1) * SEC];
+  let e = 0, cap = 0, sg = 0;
+  if (ls < s0) { e = s0 - ls; cap = P[o + 13]; sg = -1; } else if (ls > s1) { e = ls - s1; cap = P[o + 14]; sg = 1; }
+  if (e > 0 && cap > 0) {
+    // Past a rounded end the outline carries on the way it was going and eases off over the cap, so the
+    // surface leaves the end without a crease (radii never shrink below a third of the end's).
+    const r = Math.min(e, cap), q = r / cap, f = 1 - q * q, g = sg * r * (1 - (q * q) / 3);
+    for (let k = 0; k < 6; k++) { const v = L[k] + L[6 + k] * g; L[k] = k < 2 ? v : Math.max(v, L[k] / 3); L[6 + k] *= f; }
+  } else if (e > 0) for (let k = 6; k < 12; k++) L[k] = 0;
+  const du = lu - L[0], dw = lw - L[1];
+  const A = du >= 0 ? L[2] : L[3], Ap = du >= 0 ? L[8] : L[9], B = dw >= 0 ? L[4] : L[5], Bp = dw >= 0 ? L[10] : L[11];
+  const ax = du / A, az = dw / B;
+  // the end closes over the cap (cubed, so the distance's slope has no kink where the cap starts)
+  const ae = cap > 0 ? e / cap : 0, ae3 = ae * ae * ae;
+  const k0 = Math.sqrt(ax * ax + az * az + ae3);
+  let d;
+  if (k0 < 1e-9) d = -Math.min(A, B);
+  else {
+    const gu = ax / (A * k0), gw = az / (B * k0);
+    let gs = (ax * (-L[6] / A - ax * Ap / A) + az * (-L[7] / B - az * Bp / B)) / k0;
+    if (cap > 0) gs += (sg * 1.5 * ae * ae) / (cap * k0);
+    d = (k0 - 1) / Math.sqrt(gu * gu + gs * gs + gw * gw);
+  }
+  // The estimate can run a little long where the outline changes fast: outside, it is shortened by up to
+  // 15%, easing in from the surface so the distance stays smooth there (surface directions come from it).
+  if (d > 0) d -= 0.15 * d * d / (d + 0.004);
+  if (e > 0 && cap <= 0) d = d > 0 ? Math.sqrt(d * d + e * e) : Math.max(d, e);
+  // Far away the distance to the bounding sphere is the better (still safe) answer; the two are joined
+  // smoothly, never above either's maximum.
+  const bx = x - P[o + 25], by = y - P[o + 26], bz = z - P[o + 27], ds = Math.sqrt(bx * bx + by * by + bz * bz) - (P[o + 28] - P[o + 2]);
+  return maxBelow(d, ds, 0.01);
+}
+
+/** max(a, b) with the corner rounded off from below over a width c: smooth, and never above max(a, b). */
+function maxBelow(a, b, c) {
+  const x = Math.abs(a - b); if (x >= c) return a > b ? a : b;
+  const t = x / c; return (a + b) * 0.5 + x * t * (2 - t) * 0.5;
+}
+
+/** The bones of a loft where a point falls along it: [bone, weight, bone, weight, bone, weight, bone, weight]. */
+export function loftBones(P, o, x, y, z, out) {
+  const dx = x - P[o + 8], dy = y - P[o + 9], dz = z - P[o + 10];
+  const ls = dx * P[o + 19] + dy * P[o + 20] + dz * P[o + 21];
+  const at = P[o + 11], n = P[o + 12]; const f = loftAt(P, at, n, ls)[12];
+  const i = Math.min(n - 1, Math.floor(f)), t0 = f - i, t = t0 * t0 * (3 - 2 * t0);
+  const a = at + i * SEC, b = at + Math.min(n - 1, i + 1) * SEC;
+  out[0] = P[a + 7]; out[1] = (1 - P[a + 9]) * (1 - t); out[2] = P[a + 8]; out[3] = P[a + 9] * (1 - t);
+  out[4] = P[b + 7]; out[5] = (1 - P[b + 9]) * t; out[6] = P[b + 8]; out[7] = P[b + 9] * t;
+  return out;
+}
+
+/** How far a smooth blend of two distances (over k) reaches out past the nearer one. */
+function blendBulge(a, b, k) { const h = Math.max(k - Math.abs(a - b), 0) / k; return h * h * k * 0.25; }
+
+/** How much of a bump's height applies at a point: 1 at its center, falling smoothly to 0 at its edge. */
+export function bumpK(P, o, x, y, z) {
+  const dx = x - P[o + 8], dy = y - P[o + 9], dz = z - P[o + 10];
+  const a = (dx * P[o + 16] + dy * P[o + 17] + dz * P[o + 18]) / P[o + 11], b = (dx * P[o + 19] + dy * P[o + 20] + dz * P[o + 21]) / P[o + 12], c = (dx * P[o + 22] + dy * P[o + 23] + dz * P[o + 24]) / P[o + 13];
+  const q = a * a + b * b + c * c; if (q >= 1) return 0; const f = 1 - q; return f * f;
 }
 
 /** Where along a cone (0 at a, 1 at b) a point falls. */
@@ -192,21 +337,23 @@ export function makeEvaluator(C, { cell = 0.03 } = {}) {
     if (i < 0 || j < 0 || k < 0 || i >= G.dims[0] || j >= G.dims[1] || k >= G.dims[2]) return null;
     const c = i + G.dims[0] * (j + G.dims[1] * k); return [G.start[c], G.start[c + 1]];
   };
+  /** One shape added to (or cut from, or bumping) the running distance of its part. */
+  function acc(cur, o, x, y, z) {
+    const op = P[o + 1];
+    if (op === 2) return cur < BIG ? cur - P[o + 14] * bumpK(P, o, x, y, z) : cur;
+    const d = primDist(P, o, x, y, z), k = P[o + 2];
+    if (op === 0) { if (k > 0) { const h = Math.max(k - Math.abs(cur - d), 0) / k; return Math.min(cur, d) - h * h * k * 0.25; } return d < cur ? d : cur; }
+    if (cur >= BIG) return cur;
+    const nd = -d; if (k > 0) { const h = Math.max(k - Math.abs(cur - nd), 0) / k; return Math.max(cur, nd) + h * h * k * 0.25; } return nd > cur ? nd : cur;
+  }
   function evalRange(L, s, e, x, y, z) {
     partD.fill(BIG);
-    for (let j = s; j < e; j++) {
-      const o = L[j]; const d = primDist(P, o, x, y, z); const part = P[o + 3], k = P[o + 2], cur = partD[part];
-      if (P[o + 1] === 0) {
-        if (k > 0) { const h = Math.max(k - Math.abs(cur - d), 0) / k; partD[part] = Math.min(cur, d) - h * h * k * 0.25; } else if (d < cur) partD[part] = d;
-      } else if (cur < BIG) {
-        const nd = -d; if (k > 0) { const h = Math.max(k - Math.abs(cur - nd), 0) / k; partD[part] = Math.max(cur, nd) + h * h * k * 0.25; } else if (nd > cur) partD[part] = nd;
-      }
-    }
+    for (let j = s; j < e; j++) { const o = L[j], part = P[o + 3]; partD[part] = acc(partD[part], o, x, y, z); }
     for (let i = 0; i < nParts; i++) comb[i] = partD[i];
     for (let c = nParts - 1; c >= 1; c--) {
       const dc = comb[c]; if (dc >= BIG) continue;
-      const p = parents[c], dp = partD[p]; let v;
-      if (dp >= BIG) v = dc; else { const k = partK[c]; const h = Math.max(k - Math.abs(dp - dc), 0) / k; v = Math.min(dp, dc) - h * h * k * 0.25; }
+      const p = parents[c], dp = partD[p];
+      const v = dp >= BIG ? dc : Math.min(dp, dc) - blendBulge(dp, dc, partK[c]);
       if (v < comb[p]) comb[p] = v;
     }
     return comb[0];

@@ -5,7 +5,7 @@
 //  4. Skin weights (which bones move each point), material slots and body coordinates per point.
 //  5. A texture layout (UVs): the surface is cut into flat patches packed into one square picture.
 // No DOM and no three.js: it runs in a worker (mesh-worker.js) and in tests.
-import { compile, makeEvaluator, coneT, primDist, T_CONE } from './sdf.js';
+import { compile, makeEvaluator, coneT, primDist, loftBones, T_CONE, T_LOFT } from './sdf.js';
 
 /* ---------- Dual contouring tables (corner and child index = x*4 + y*2 + z) ---------- */
 const EDGEV = [[0, 4], [1, 5], [2, 6], [3, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 1], [2, 3], [4, 5], [6, 7]];
@@ -302,7 +302,7 @@ function vertexInfo(scene, C, ev, pos, nv) {
   const nb = scene.bones.length; const P = C.P;
   const bw = new Float32Array(nv * nb); const slots = new Float32Array(nv * 4); const part = new Uint8Array(nv);
   const partW = new Float64Array(C.nParts); let ds = new Float64Array(64);
-  const add = [0, 0, 0, 0], carve = [0, 0, 0, 0];
+  const add = [0, 0, 0, 0], carve = [0, 0, 0, 0], lb = new Float64Array(8);
   for (let i = 0; i < nv; i++) {
     const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
     const L = ev.near(x, y, z); if (L.length > ds.length) ds = new Float64Array(L.length * 2);
@@ -313,12 +313,14 @@ function vertexInfo(scene, C, ev, pos, nv) {
     partW.fill(0); let tot = 0, skin = 0; add.fill(0); carve.fill(0);
     for (let j = 0; j < L.length; j++) {
       const o = L[j], d = ds[j], tag = P[o + 5];
+      if (P[o + 1] === 2) continue; // bumps only move the surface
       if (P[o + 1] === 1) { if (tag >= 0) carve[tag] = Math.max(carve[tag], Math.exp(-Math.abs(d) / 0.0012)); continue; }
       const excess = Math.max(0, d - floor); // how far beyond the nearest shape's surface this one's lies
       const w = Math.exp(-excess / P[o + 29]) * P[o + 30];
       if (w > 1e-4) {
         const b1 = P[o + 4], b2 = P[o + 6];
-        if (b2 >= 0 && P[o] === T_CONE) { const t = smooth01(coneT(P, o, x, y, z)); bw[i * nb + b1] += w * (1 - t); bw[i * nb + b2] += w * t; } else bw[i * nb + b1] += w;
+        if (P[o] === T_LOFT) { loftBones(P, o, x, y, z, lb); for (let q = 0; q < 8; q += 2) if (lb[q + 1] > 0) bw[i * nb + lb[q]] += w * lb[q + 1]; }
+        else if (b2 >= 0 && P[o] === T_CONE) { const t = smooth01(coneT(P, o, x, y, z)); bw[i * nb + b1] += w * (1 - t); bw[i * nb + b2] += w * t; } else bw[i * nb + b1] += w;
         tot += w; partW[P[o + 3]] += w;
       }
       const ws = Math.exp(-excess / 0.0009);

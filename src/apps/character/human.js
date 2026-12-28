@@ -5,6 +5,7 @@
 // The body is shaped arms out (an A pose) so arms and legs never melt into the body; the skeleton's rest
 // (all angles zero) is standing with arms down, the same as the poses and walk cycles of Enterprise 3D.
 import { Rig, add, sub, mul, lerp3, norm, cross, dot, len, lerp, clamp, smoothstep, table, axesFrom, rotEuler, mulV } from './rigmath.js';
+import { torsoShapes, armShapes, legShapes, footShapes } from './anatomy.js';
 
 const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'];
 export const HUMAN_SLOTS = ['lips', 'nail', 'inner', 'shoe']; // material slots 0..3 for the bake
@@ -77,7 +78,7 @@ export function buildHuman(p) {
     R.add('lowerArm' + L, 'upperArm' + L, [0, -upperArm, 0]);
     R.add('hand' + L, 'lowerArm' + L, [0, -forearm, 0], [0, s * 0, 0]);
     // fingers: the hand points down (-y), the palm faces the body, the thumb is in front (+z)
-    const fl = handL; const spread = 4.5;
+    const fl = handL; const spread = 4;
     const fing = [
       // name, base offset (x: back of hand +, y: down -, z: front +), lengths (3 parts), radius, spread
       ['thumb', [-0.1 * fl, -0.2 * fl, 0.17 * fl], [0.22, 0.18, 0.15], 0.093, 0],
@@ -99,7 +100,7 @@ export function buildHuman(p) {
     R.add('upperLeg' + L, 'hips', [s * hipJ, -0.012 * H, 0.004 * H], [0, 0, s * legOut]);
     R.add('lowerLeg' + L, 'upperLeg' + L, [0, -(hipY - 0.012 * H - kneeY), 0.003 * H]);
     R.add('foot' + L, 'lowerLeg' + L, [0, -(kneeY - ankleY), -0.008 * H], [0, 0, -s * legOut]);
-    R.add('toes' + L, 'foot' + L, [0, -ankleY + 0.012 * H, 0.098 * H * S('footSize')]);
+    R.add('toes' + L, 'foot' + L, [0, -ankleY + 0.012 * H, 0.08 * H * S('footSize')]);
   }
   R.solve();
 
@@ -116,60 +117,16 @@ export function buildHuman(p) {
   part('torso', null, 0.01);
   const P0 = partIx.torso;
   const hips = R.pos('hips'), spine = R.pos('spine'), chest = R.pos('chest'), neckB = R.pos('neck');
-  const chestA = R.axes('chest'), spineA = R.axes('spine'), hipA = R.axes('hips');
-  // body measurements (half widths and half depths, meters)
-  const chestHW = W(lerp(0.083, 0.092, sx)) * S('chest') ** 0.7 * fatK(0.92, 1.3) * musK(0.97, 1.1) * lerp(1, 1.04, child);
-  const chestHD = W(lerp(0.06, 0.066, sx)) * S('chest') ** 0.5 * fatK(0.9, 1.35) * musK(0.97, 1.08) * lerp(1, 1.06, child);
-  const waistHW = W(lerp(0.072, 0.082, sx)) * S('waist') * fatK(0.86, 1.6) * musK(1.02, 0.97) * lerp(1, 1.1, child);
-  const waistHD = W(lerp(0.053, 0.056, sx)) * S('waist') ** 0.7 * fatK(0.85, 1.75) * lerp(1, 1.08, child);
-  const hipHW = W(lerp(0.102, 0.088, sx)) * S('hips') * fatK(0.9, 1.35) * lerp(1, 0.92, child);
-  const hipHD = W(lerp(0.066, 0.062, sx)) * S('hips') ** 0.6 * fatK(0.9, 1.4);
-  const k0 = W(0.025);
-  // pelvis, belly, ribcage, upper chest
-  ell(add(hips, [0, W(0.006), -W(0.002)]), [hipHW * 0.92, W(0.075), hipHD], hipA, { part: P0, bone: B('hips'), k: k0 });
-  ell(add(spine, [0, W(-0.004), W(0.002)]), [waistHW, W(0.085), waistHD], spineA, { part: P0, bone: B('spine'), k: k0 });
-  ell(R.at('chest', [0, W(0.022), -W(0.006)]), [chestHW, W(0.115), chestHD], chestA, { part: P0, bone: B('chest'), k: k0 });
-  // shoulder girdle: a soft bar from shoulder to shoulder, and the slope of the neck (trapezius)
+  // the torso: measured cross-sections from the crotch to the shoulders, with the chest, back and seat on it
+  const ctx = { p, H, W, R, B, sx, fem, fat, mus, child, old, puberty, fatK, musK, S, Q, hipY, kneeY, ankleY, shoulderY, P0, prims, ell, cone, sph, upperArm, forearm };
+  const trunk = torsoShapes(ctx);
+  const { chestHW, chestHD, waistHW, waistHD, hipHW, hipHD } = trunk;
+  // the slope of the neck into the shoulders (trapezius)
   const acroL = R.at('upperArmL', [0, W(0.012), 0]), acroR = R.at('upperArmR', [0, W(0.012), 0]);
-  cone(R.at('chest', [0, shoulderY - chestY - W(0.004), -W(0.02)]), add(acroL, [-W(0.01), -W(0.012), 0]), W(0.042) * musK(0.95, 1.1), W(0.03), { part: P0, bone: B('chest'), bone2: B('shoulderL'), k: W(0.02) });
-  cone(R.at('chest', [0, shoulderY - chestY - W(0.004), -W(0.02)]), add(acroR, [W(0.01), -W(0.012), 0]), W(0.042) * musK(0.95, 1.1), W(0.03), { part: P0, bone: B('chest'), bone2: B('shoulderR'), k: W(0.02) });
   const trapK = musK(0.9, 1.25) * fatK(0.95, 1.15);
   // (it starts low on the neck: set high, the neck looks short and the shoulders hunched)
   cone(add(neckB, [0, W(0.006), -W(0.014)]), add(acroL, [-W(0.03), -W(0.006), -W(0.012)]), W(0.026) * trapK, W(0.015), { part: P0, bone: B('chest'), bone2: B('shoulderL'), k: W(0.02) });
   cone(add(neckB, [0, W(0.006), -W(0.014)]), add(acroR, [W(0.03), -W(0.006), -W(0.012)]), W(0.026) * trapK, W(0.015), { part: P0, bone: B('chest'), bone2: B('shoulderR'), k: W(0.02) });
-  // upper back and shoulder blades
-  for (const s of [1, -1]) ell(R.at('chest', [s * W(0.05), W(0.045), -chestHD * 0.55]), [W(0.055), W(0.075), W(0.035)], chestA, { part: P0, bone: B('chest'), k: W(0.02) });
-  // chest muscles and chest shape
-  const pecK = musK(0.3, 1.7) * lerp(1, 0.6, fem) * (1 - child * 0.6);
-  for (const s of [1, -1]) { // chest muscles: broad, flat plates whose lower edge rises toward the armpit
-    const pa = axesFrom(rotate2(chestA.w, chestA.v, s * 0.32), rotate2(chestA.u, chestA.w, s * 0.22));
-    const pd = (W(0.005) + W(0.006) * pecK) * (1 - child * 0.8);
-    ell(R.at('chest', [s * W(0.05), W(0.026), chestHD * 0.82 - pd * 0.8]), [W(0.058), W(0.042), pd], pa, { part: P0, bone: B('chest'), k: W(0.022) });
-  }
-  const bust = clamp(p.bust / 100, 0, 1) * smoothstep(0.4, 0.8, fem) * puberty * (0.7 + 0.6 * fat);
-  if (bust > 0.02) {
-    const br = W(0.03 + 0.026 * bust), bz = chestHD * 0.62;
-    for (const s of [1, -1]) {
-      const c = R.at('chest', [s * W(0.047), -W(0.004) - W(0.012) * bust, bz + br * 0.35]);
-      const bw = rotate2(rotate2(chestA.w, chestA.v, s * 0.3), chestA.u, 0.12); // facing a little outward and down
-      ell(c, [br * 1.05, br * 0.92, br * (0.62 + 0.25 * bust)], axesFrom(bw, chestA.u), { part: P0, bone: B('chest'), k: W(0.022) });
-    }
-  }
-  // belly and sides (weight), waist muscles
-  const belly = smoothstep(0.3, 1, fat) * lerp(1.2, 0.85, fem);
-  if (belly > 0.05) ell(R.at('spine', [0, -W(0.01), waistHD * (0.2 + 0.25 * belly)]), [waistHW * 0.86, W(0.07) * (0.8 + 0.4 * belly), W(0.03) + W(0.04) * belly], spineA, { part: P0, bone: B('spine'), k: W(0.03) });
-  const sides = smoothstep(0.35, 1, fat);
-  if (sides > 0.01) for (const s of [1, -1]) ell(R.at('hips', [s * hipHW * 0.6, W(0.05), -W(0.005)]), [W(0.04) * (0.6 + sides), W(0.04), W(0.045)], hipA, { part: P0, bone: B('hips'), bone2: B('spine'), k: W(0.025) });
-  const lat = musK(0.4, 1.4) * (0.5 + 0.5 * sx);
-  for (const s of [1, -1]) ell(R.at('chest', [s * chestHW * 0.72, -W(0.04), -chestHD * 0.15]), [W(0.028) * lat, W(0.08), W(0.05)], chestA, { part: P0, bone: B('chest'), k: W(0.02) });
-  // buttocks
-  const glute = fatK(0.85, 1.3) * musK(0.92, 1.12) * lerp(0.96, 1.08, fem);
-  for (const s of [1, -1]) ell(R.at('hips', [s * W(0.046), -W(0.03), -hipHD * 0.48]), [W(0.056) * glute, W(0.062) * glute, W(0.047) * glute], hipA, { part: P0, bone: B('hips'), k: W(0.02) });
-  // lower belly / groin fill so the hips read as one smooth shape (no anatomy)
-  ell(R.at('hips', [0, -W(0.045), hipHD * 0.25]), [hipHW * 0.6, W(0.04), hipHD * 0.55], hipA, { part: P0, bone: B('hips'), k: W(0.025) });
-  // collarbones (show on lean people)
-  const clav = (1 - smoothstep(0.2, 0.6, fat)) * (0.6 + 0.4 * sx);
-  if (clav > 0.05) for (const s of [1, -1]) cone(R.at('chest', [s * W(0.012), shoulderY - chestY - W(0.006), chestHD * 0.6 + W(0.018)]), add(s > 0 ? acroL : acroR, [-s * W(0.02), -W(0.006), W(0.012)]), W(0.0065), W(0.0055), { part: P0, bone: B('chest'), bone2: B('shoulder' + (s > 0 ? 'L' : 'R')), k: W(0.012) * (2 - clav) });
 
   /* ---- neck and head ---- */
   const neckW = W(lerp(0.031, 0.037, sx)) * S('neckWidth') * fatK(0.95, 1.25) * musK(0.97, 1.12) * lerp(1, 0.94, child);
@@ -183,59 +140,43 @@ export function buildHuman(p) {
   const head = buildHead({ p, h, H, R, sx, fem, age, puberty, old, child, fat, cone, ell, sph, box, prims, part, partIx, B, S, Q });
 
   /* ---- arms and hands ---- */
-  const armFat = fatK(0.88, 1.45), armMus = musK(0.9, 1.3);
   for (const [s, L] of [[1, 'L'], [-1, 'R']]) {
     const ap = part('arm' + L, 'torso', W(0.018));
-    const sj = R.pos('upperArm' + L), el = R.pos('lowerArm' + L), wr = R.pos('hand' + L), A = R.axes('upperArm' + L), F = R.axes('lowerArm' + L);
-    const rU = W(0.03) * armFat * lerp(1, 0.9, fem) * lerp(1, 1.08, child), rE = W(0.022) * lerp(armFat, 1, 0.5), rW = W(0.0175) * lerp(1, 0.9, fem);
-    // shoulder muscle
-    ell(R.at('upperArm' + L, [-s * W(0.004), -W(0.022), 0]), [W(0.037) * armMus * lerp(armFat, 1, 0.4), W(0.05), W(0.04) * armMus], A, { part: ap, bone: B('upperArm' + L), k: W(0.012) });
-    cone(sj, el, rU, rE, { part: ap, bone: B('upperArm' + L), k: W(0.012) });
-    ell(R.at('upperArm' + L, [0, -upperArm * 0.52, W(0.012)]), [W(0.022) * armMus, upperArm * 0.28, W(0.02) * armMus * lerp(1, 1.2, mus)], A, { part: ap, bone: B('upperArm' + L), k: W(0.012) }); // biceps
-    ell(R.at('upperArm' + L, [0, -upperArm * 0.45, -W(0.012)]), [W(0.024) * armMus, upperArm * 0.3, W(0.02) * armMus * lerp(armFat, 1, 0.3)], A, { part: ap, bone: B('upperArm' + L), k: W(0.012) }); // triceps
-    sph(el, rE * 1.02, { part: ap, bone: B('lowerArm' + L), k: W(0.012) });
-    ell(R.at('lowerArm' + L, [0, -forearm * 0.24, W(0.002)]), [W(0.023) * lerp(armMus, 1, 0.3) * lerp(armFat, 1, 0.5), forearm * 0.3, W(0.02) * lerp(armFat, 1, 0.5)], F, { part: ap, bone: B('lowerArm' + L), k: W(0.012) });
-    cone(el, wr, rE * 0.95, rW, { part: ap, bone: B('lowerArm' + L), k: W(0.01) });
-    ell(R.at('lowerArm' + L, [0, -forearm * 0.95, 0]), [rW * 0.72, W(0.014), rW * 1.15], F, { part: ap, bone: B('lowerArm' + L), bone2: B('hand' + L), k: W(0.01) });
+    const wr = R.pos('hand' + L);
+    armShapes(ctx, s, L, ap);
     // hand: palm, the heel of the thumb, fingers
     const hp = part('hand' + L, 'arm' + L, W(0.012));
     const HA = R.axes('hand' + L), fl = handL, hthick = fl * 0.13 * lerp(1, 1.1, fat);
     box(R.at('hand' + L, [s * fl * 0.0, -fl * 0.25, -fl * 0.01]), [hthick * 0.5, fl * 0.19, fl * 0.2], HA, fl * 0.06, { part: hp, bone: B('hand' + L), k: fl * 0.05 });
     ell(R.at('hand' + L, [-s * fl * 0.06, -fl * 0.22, fl * 0.12]), [fl * 0.07, fl * 0.14, fl * 0.07], HA, { part: hp, bone: B('hand' + L), k: fl * 0.06 });
     ell(R.at('hand' + L, [-s * fl * 0.04, -fl * 0.3, -fl * 0.13]), [fl * 0.055, fl * 0.12, fl * 0.06], HA, { part: hp, bone: B('hand' + L), k: fl * 0.05 });
-    for (const [fname, , lens, rad] of [['thumb', 0, [0.22, 0.18, 0.15], 0.093], ['index', 0, [0.24, 0.15, 0.115], 0.08], ['middle', 0, [0.26, 0.17, 0.12], 0.082], ['ring', 0, [0.24, 0.16, 0.115], 0.077], ['pinky', 0, [0.19, 0.12, 0.105], 0.068]]) {
+    // finger widths as a share of the hand's length (an adult's index finger is about 1.8 cm across)
+    for (const [fname, , lens, rad] of [['thumb', 0, [0.22, 0.18, 0.15], 0.104], ['index', 0, [0.24, 0.15, 0.115], 0.09], ['middle', 0, [0.26, 0.17, 0.12], 0.092], ['ring', 0, [0.24, 0.16, 0.115], 0.086], ['pinky', 0, [0.19, 0.12, 0.105], 0.075]]) {
       const fp = part(fname + L, 'hand' + L, fl * (fname === 'thumb' ? 0.07 : 0.05));
       const r0 = fl * rad * 0.5 * lerp(1, 1.12, fat) * lerp(1, 0.92, fem);
       const j1 = R.pos(fname + '1' + L), j2 = R.pos(fname + '2' + L), j3 = R.pos(fname + '3' + L), tip = R.at(fname + '3' + L, [0, -lens[2] * fl + r0 * 0.75, 0]);
       const isT = fname === 'thumb';
       if (isT) ell(lerp3(j1, j2, 0.45), [r0 * 1.55, len(sub(j2, j1)) * 0.6, r0 * 1.35], R.axes(fname + '1' + L), { part: fp, bone: B(fname + '1' + L), k: fl * 0.05 });
       else cone(R.at('hand' + L, [0, -fl * 0.36, (j1[2] - wr[2]) * 0 + dot(sub(j1, wr), HA.w)]), j1, r0 * 1.15, r0 * 1.1, { part: fp, bone: B('hand' + L), k: fl * 0.04, w: 0.5 });
-      cone(j1, j2, r0 * 1.1, r0 * 0.98, { part: fp, bone: B(fname + '1' + L), k: fl * 0.02 });
-      cone(j2, j3, r0 * 0.98, r0 * 0.9, { part: fp, bone: B(fname + '2' + L), k: fl * 0.02 });
-      cone(j3, tip, r0 * 0.88, r0 * 0.78, { part: fp, bone: B(fname + '3' + L), k: fl * 0.02 });
-      // knuckle bumps and the nail
-      sph(j2, r0 * 0.92, { part: fp, bone: B(fname + '2' + L), k: fl * 0.03 });
+      // The segments meet with the same width at each joint and join without blending: blended, two tubes that
+      // run together swell into a ring there, and the finger looks like a string of beads.
+      cone(j1, j2, r0 * 1.06, r0 * 0.96, { part: fp, bone: B(fname + '1' + L), k: 0 });
+      cone(j2, j3, r0 * 0.96, r0 * 0.88, { part: fp, bone: B(fname + '2' + L), k: 0 });
+      cone(j3, tip, r0 * 0.88, r0 * 0.76, { part: fp, bone: B(fname + '3' + L), k: 0 });
+      // the middle joint a touch fuller on the back of the finger, and the nail
+      prims.push({ t: 'bump', c: add(j2, mul(R.axes(fname + '2' + L).u, s * r0 * 0.7)), r: [r0 * 0.7, r0 * 0.9, r0 * 0.8], axes: R.axes(fname + '2' + L), h: r0 * 0.06, part: fp, bone: B(fname + '2' + L) });
       const FA = R.axes(fname + '3' + L), nailN = isT ? norm(add(mul(FA.u, s), mul(FA.w, 0.35))) : mul(FA.u, s); // back of the finger
-      ell(add(R.at(fname + '3' + L, [0, -lens[2] * fl * 0.62, 0]), mul(nailN, r0 * 0.62)), [r0 * 0.72, lens[2] * fl * 0.34, r0 * 0.3], axesFrom(nailN, FA.v), { part: fp, bone: B(fname + '3' + L), k: fl * 0.008, tag: 1, w: 0.2 });
+      ell(add(R.at(fname + '3' + L, [0, -lens[2] * fl * 0.6, 0]), mul(nailN, r0 * 0.52)), [r0 * 0.7, lens[2] * fl * 0.34, r0 * 0.3], axesFrom(nailN, FA.v), { part: fp, bone: B(fname + '3' + L), k: fl * 0.006, tag: 1, w: 0.2 });
     }
   }
 
   /* ---- legs and feet ---- */
-  const legFat = fatK(0.88, 1.4), legMus = musK(0.92, 1.22);
+  const legFat = fatK(0.88, 1.4);
   const shoes = p.shoes && p.shoes !== 'barefoot';
   for (const [s, L] of [[1, 'L'], [-1, 'R']]) {
-    const lp = part('leg' + L, 'torso', W(0.025));
-    const hpj = R.pos('upperLeg' + L), kn = R.pos('lowerLeg' + L), an = R.pos('foot' + L), T = R.axes('upperLeg' + L), K = R.axes('lowerLeg' + L);
-    const thighR = W(0.058) * legFat * lerp(1, 1.06, fem) * legMus ** 0.5, kneeR = W(0.033) * lerp(legFat, 1, 0.6), calfR = W(0.031) * lerp(legFat, 1, 0.4) * legMus ** 0.6, ankleRr = W(0.02);
-    cone(add(hpj, [s * W(0.004), W(0.01), 0]), kn, thighR, kneeR, { part: lp, bone: B('upperLeg' + L), k: W(0.015) });
-    ell(R.at('upperLeg' + L, [0, -(hipY - kneeY) * 0.45, W(0.022)]), [W(0.042) * legMus, (hipY - kneeY) * 0.33, W(0.03) * legMus], T, { part: lp, bone: B('upperLeg' + L), k: W(0.015) }); // front of thigh
-    ell(R.at('upperLeg' + L, [-s * W(0.022), -(hipY - kneeY) * 0.3, -W(0.004)]), [W(0.03) * legFat, (hipY - kneeY) * 0.3, W(0.034) * legFat], T, { part: lp, bone: B('upperLeg' + L), k: W(0.015) }); // inner thigh
-    ell(R.at('upperLeg' + L, [s * W(0.014), -(hipY - kneeY) * 0.25, -W(0.01)]), [W(0.038) * lerp(legFat, 1, 0.3), (hipY - kneeY) * 0.3, W(0.04) * legFat ** 0.6], T, { part: lp, bone: B('upperLeg' + L), k: W(0.015) }); // outer thigh
-    sph(kn, kneeR * 0.94, { part: lp, bone: B('lowerLeg' + L), k: W(0.016) });
-    ell(add(kn, mul(K.w, kneeR * 0.82)), [W(0.019), W(0.022), W(0.012)], K, { part: lp, bone: B('lowerLeg' + L), k: W(0.012) }); // kneecap
-    ell(R.at('lowerLeg' + L, [s * W(0.002), -(kneeY - ankleY) * 0.3, -W(0.014)]), [calfR * 1.08, (kneeY - ankleY) * 0.26, calfR], K, { part: lp, bone: B('lowerLeg' + L), k: W(0.014) }); // calf
-    cone(kn, an, kneeR * 0.9, ankleRr, { part: lp, bone: B('lowerLeg' + L), k: W(0.012) });
-    for (const ss of [1, -1]) sph(add(an, [ss * W(0.012), W(0.002), -W(0.002)]), W(0.009), { part: lp, bone: B('foot' + L), k: W(0.01), w: 0.4 });
+    const lp = part('leg' + L, 'torso', W(0.018));
+    const an = R.pos('foot' + L);
+    legShapes(ctx, s, L, lp);
     const fp = part('foot' + L, 'leg' + L, W(0.014));
     const fs = S('footSize'), FL = W(0.152) * fs, toesP = R.pos('toes' + L);
     if (shoes) {
@@ -248,9 +189,7 @@ export function buildHuman(p) {
       if (boot) cone([an[0], sole + W(0.03), an[2]], add(an, [0, W(0.11), -W(0.006)]), W(0.044) * fs ** 0.3, W(0.04) * lerp(legFat, 1, 0.4), { part: fp, bone: B('foot' + L), bone2: B('lowerLeg' + L), k: W(0.02), tag: 3 });
       else cone([an[0], sole + W(0.034), an[2] - W(0.01)], add(an, [0, W(0.012), 0]), W(0.038), W(0.026), { part: fp, bone: B('foot' + L), k: W(0.02), tag: 3 });
     } else {
-      sph([an[0], W(0.026), an[2] - W(0.026)], W(0.026), { part: fp, bone: B('foot' + L), k: W(0.02) }); // heel
-      ell([an[0] + s * W(0.004), W(0.024), an[2] + FL * 0.28], [W(0.031) * fs, W(0.021), FL * 0.43], null, { part: fp, bone: B('foot' + L), k: W(0.03) });
-      cone(add(an, [0, -W(0.006), 0]), [an[0], W(0.03), an[2] + FL * 0.15], W(0.022), W(0.024), { part: fp, bone: B('foot' + L), k: W(0.02) });
+      footShapes(ctx, s, L, fp, fs);
       // toes (one shape per toe, big toe on the inside)
       for (let t = 0; t < 5; t++) {
         const tx = an[0] + s * (-W(0.022) + t * W(0.0115)) * fs, tz = toesP[2] - t * W(0.0055) * fs - (t === 0 ? 0 : W(0.004)), tr = W(t === 0 ? 0.0105 : 0.0068 - t * 0.0006) * fs;
@@ -266,7 +205,7 @@ export function buildHuman(p) {
   extras({ p, h, H, R, cone, ell, sph, part, partIx, B, head });
 
   /* ---------- detail regions, body chains, marks ---------- */
-  // Detail: the body's cells are about 1/178 of the height (1 cm for an adult); the head and hands 2 times
+  // Detail: the body's cells are about 1/178 of the height (1 cm for an adult); the head 2 times, the hands 4 times
   // finer, the mouth, nose and ears 4 times, the eyes 8 times.
   const cell = H / 178;
   const regions = [
@@ -276,7 +215,8 @@ export function buildHuman(p) {
     { c: head.earL, r: 0.17 * h, size: cell / 4 }, { c: head.earR, r: 0.17 * h, size: cell / 4 },
   ];
   for (const L of ['L', 'R']) {
-    regions.push({ c: R.at('hand' + L, [0, -handL * 0.5, 0]), r: handL * 0.75, size: cell / 2 });
+    // the hands 4 times finer: the fingers lie close together, and coarser cells run the gaps between them shut
+    regions.push({ c: R.at('hand' + L, [0, -handL * 0.5, 0]), r: handL * 0.62, size: cell / 4 });
     if (!shoes) regions.push({ c: add(R.pos('foot' + L), [0, -W(0.02), W(0.05)]), r: W(0.1), size: cell / 2 });
   }
   const chainArm = (L) => ({ ch: 0, parts: ['arm' + L, 'hand' + L, ...FINGERS.map((f) => f + L)].map((n) => partIx[n]), pts: [R.pos('upperArm' + L), R.pos('lowerArm' + L), R.pos('hand' + L), R.at('middle3' + L, [0, -handL * 0.12, 0])] });
