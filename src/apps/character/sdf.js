@@ -63,7 +63,7 @@ export function compile(scene) {
       let bax = b[0] - a[0], bay = b[1] - a[1], baz = b[2] - a[2]; let L = len3(bax, bay, baz);
       if (L < 1e-6) { b[1] += 1e-5; bay = 1e-5; L = 1e-5; }
       if (Math.abs(r1 - r2) > L * 0.98) { const m = (r1 + r2) / 2, h = L * 0.49; if (r1 > r2) { r1 = m + h; r2 = m - h; } else { r1 = m - h; r2 = m + h; } r1 = Math.max(1e-5, r1); r2 = Math.max(1e-5, r2); }
-      P.set(a, o + 8); P.set(b, o + 11); P[o + 14] = r1; P[o + 15] = r2;
+      P.set(a, o + 8); P.set(b, o + 11); P[o + 14] = r1; P[o + 15] = r2; P[o + 23] = p.chain || 0;
       const l2 = bax * bax + bay * bay + baz * baz, rr = r1 - r2;
       P[o + 16] = bax; P[o + 17] = bay; P[o + 18] = baz; P[o + 19] = l2; P[o + 20] = rr; P[o + 21] = l2 - rr * rr; P[o + 22] = 1 / l2;
       bc = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]; br = L / 2 + Math.max(r1, r2);
@@ -346,9 +346,26 @@ export function makeEvaluator(C, { cell = 0.03 } = {}) {
     if (cur >= BIG) return cur;
     const nd = -d; if (k > 0) { const h = Math.max(k - Math.abs(cur - nd), 0) / k; return Math.max(cur, nd) + h * h * k * 0.25; } return nd > cur ? nd : cur;
   }
+  // A chain is a run of cones that make one bent tube (`chain` is the same number on each): they are joined with a
+  // plain union, which is already smooth where they meet end to end, and the tube as a whole is then blended into its
+  // part. (Blending each piece in on its own leaves a ring at every joint.)
+  function joinChain(dc, o) {
+    const part = P[o + 3], cur = partD[part], k = P[o + 2];
+    if (k > 0) { const hh = Math.max(k - Math.abs(cur - dc), 0) / k; partD[part] = Math.min(cur, dc) - hh * hh * k * 0.25; } else if (dc < cur) partD[part] = dc;
+  }
   function evalRange(L, s, e, x, y, z) {
     partD.fill(BIG);
-    for (let j = s; j < e; j++) { const o = L[j], part = P[o + 3]; partD[part] = acc(partD[part], o, x, y, z); }
+    let chD = BIG, chO = -1;
+    for (let j = s; j < e; j++) {
+      const o = L[j];
+      if (P[o] === T_CONE && P[o + 23] > 0 && P[o + 1] === 0) {
+        if (chO >= 0 && P[chO + 23] !== P[o + 23]) { joinChain(chD, chO); chD = BIG; }
+        const d = primDist(P, o, x, y, z); if (d < chD) chD = d; chO = o; continue;
+      }
+      if (chO >= 0) { joinChain(chD, chO); chD = BIG; chO = -1; }
+      const part = P[o + 3]; partD[part] = acc(partD[part], o, x, y, z);
+    }
+    if (chO >= 0) joinChain(chD, chO);
     for (let i = 0; i < nParts; i++) comb[i] = partD[i];
     for (let c = nParts - 1; c >= 1; c--) {
       const dc = comb[c]; if (dc >= BIG) continue;

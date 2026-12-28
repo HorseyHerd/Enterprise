@@ -132,12 +132,12 @@ export function buildHuman(p) {
   const neckW = W(lerp(0.031, 0.037, sx)) * S('neckWidth') * fatK(0.95, 1.25) * musK(0.97, 1.12) * lerp(1, 0.94, child);
   part('neck', 'torso', W(0.02));
   const hj = R.pos('head');
-  cone(add(neckB, [0, -W(0.01), W(0.004)]), add(hj, [0, -W(0.004), -W(0.016)]), neckW * 1.16, neckW * 0.84, { part: partIx.neck, bone: B('neck'), bone2: B('head'), k: W(0.015) });
+  cone(add(neckB, [0, -W(0.01), W(0.002)]), add(hj, [0, -W(0.004), -W(0.006)]), neckW * 1.14, neckW * 0.86, { part: partIx.neck, bone: B('neck'), bone2: B('head'), k: W(0.015) });
   // the muscles from behind the ears to the top of the breastbone
   for (const s of [1, -1]) cone(R.at('head', [s * 0.2 * h, -0.05 * h, -0.07 * h]), R.at('chest', [s * W(0.012), shoulderY - chestY - W(0.005), chestHD * 0.6]), W(0.008) * musK(0.85, 1.2) * (1 - 0.4 * child), W(0.0075) * (1 - 0.4 * child), { part: partIx.neck, bone: B('neck'), k: W(0.016), w: 0.6 });
   if (sx > 0.55 && puberty > 0.5) ell(add(lerp3(neckB, hj, 0.42), [0, 0, neckW * 0.82]), [W(0.009), W(0.012), W(0.008)], null, { part: partIx.neck, bone: B('neck'), k: W(0.012) });
 
-  const head = buildHead({ p, h, H, R, sx, fem, age, puberty, old, child, fat, cone, ell, sph, box, prims, part, partIx, B, S, Q });
+  const head = buildHead({ p, h, H, R, sx, fem, age, puberty, old, child, fat, cone, ell, sph, box, prims, part, partIx, B, S, Q, chains: 0 });
 
   /* ---- arms and hands ---- */
   for (const [s, L] of [[1, 'L'], [-1, 'R']]) {
@@ -206,13 +206,13 @@ export function buildHuman(p) {
 
   /* ---------- detail regions, body chains, marks ---------- */
   // Detail: the body's cells are about 1/178 of the height (1 cm for an adult); the head 2 times, the hands 4 times
-  // finer, the mouth, nose and ears 4 times, the eyes 8 times.
+  // finer, the mouth, nose and ears 8 times, the eyes 16 times (the lids are thin).
   const cell = H / 178;
   const regions = [
     { c: R.at('head', [0, 0.25 * h, 0.05 * h]), r: 0.75 * h, size: cell / 2 },
-    { c: head.eyeL, r: 0.095 * h, size: cell / 8 }, { c: head.eyeR, r: 0.095 * h, size: cell / 8 },
+    { c: head.eyeL, r: 0.068 * h, size: cell / 16 }, { c: head.eyeR, r: 0.068 * h, size: cell / 16 },
     { c: head.mouth, r: 0.14 * h, size: cell / 8 }, { c: head.noseTip, r: 0.12 * h, size: cell / 8 },
-    { c: head.earL, r: 0.17 * h, size: cell / 4 }, { c: head.earR, r: 0.17 * h, size: cell / 4 },
+    { c: head.earL, r: 0.16 * h, size: cell / 8 }, { c: head.earR, r: 0.16 * h, size: cell / 8 },
   ];
   for (const L of ['L', 'R']) {
     // the hands 4 times finer: the fingers lie close together, and coarser cells run the gaps between them shut
@@ -270,7 +270,9 @@ function buildHead(ctx) {
   const g = (sx - 0.5) * 2 * puberty, fm = Math.max(0, g), ff = Math.max(0, -g);
   const base = (t) => t[0] * fm + t[1] * ff + t[2] * child;
   const S = (k) => S0(k) * (FACE_S[k] ? 1 + base(FACE_S[k]) : 1), Q = (k) => Q0(k) + (FACE_Q[k] ? base(FACE_Q[k]) : 0);
-  const hp = part('head', 'neck', 0.06 * h);
+  // (a tighter blend into the neck keeps the line of the jaw: a wide one fills the corner under it, and the neck
+  // then runs straight up into the face)
+  const hp = part('head', 'neck', 0.038 * h);
   // a child's face sits lower under a bigger skull
   const O = R.at('head', [0, (0.22 - 0.05 * child) * h, 0.32 * h]);
   const F = (x, y, z) => [O[0] + x * h, O[1] + y * h, O[2] + z * h];
@@ -287,30 +289,40 @@ function buildHead(ctx) {
   // cranium (its front is the forehead), a fuller upper forehead, the back of the head
   const fh = Q('forehead'), fs = Q('foreheadSlope');
   const kid = 1 + 0.06 * child;
-  Hell(F(0, 0.12 + 0.05 * child + fh * 0.02, -0.33), [0.335 * cw * kid, (0.4 + fh * 0.02) * kid, 0.44 * kid], A(-8), o({ k: 0.05 * h }));
+  Hell(F(0, 0.12 + 0.05 * child + fh * 0.02, -0.337), [0.335 * cw * kid, (0.4 + fh * 0.02) * kid, 0.425 * kid], A(-8), o({ k: 0.05 * h }));
   Hell(F(0, 0.26 + fh * 0.03, -0.13 - fs * 0.05), [0.25 * cw, 0.18, 0.2], A(-12), o({ k: 0.07 * h }));
   Hell(F(0, 0.02, -0.52), [0.27 * cw, 0.3, 0.22], A(), o({ k: 0.06 * h }));
   // face: the main mass under the eyes, the upper jaw under the nose
-  Hell(F(0, -0.17 * fl, -0.08), [0.235 * fw, 0.22 * fl, 0.165], A(), o({ k: 0.07 * h }));
-  Hell(F(0, -0.27 * fl, -0.03), [0.15 * fw, 0.1 * fl, 0.125 + 0.008 * babyFace], A(8), o({ k: 0.06 * h }));
-  // jaw: from below the ears to the chin
-  const jy = -0.33 * fl - 0.02 * Q('jawHeight'), gw = 0.18 * jw * lerp(0.95, 1.07, masc) * lerp(1, 1.1, fatF - 0.85);
+  Hell(F(0, -0.17 * fl, -0.08), [0.245 * fw, 0.22 * fl, 0.165], A(), o({ k: 0.07 * h }));
+  Hell(F(0, -0.27 * fl, 0.0), [0.15 * fw, 0.1 * fl, 0.125 + 0.008 * babyFace], A(8), o({ k: 0.06 * h }));
+  // jaw: its angle sits under the ear, a little in front of it; its lower edge runs forward and down to the chin.
+  // The floor under the mouth fills the curve between the two sides, so from the side the underside of the jaw runs
+  // back from the chin to the throat in one line, and from below the jaw is a U, not a chin hanging on its own.
+  const jy = -0.375 * fl - 0.025 * Q('jawHeight');
+  const gw = 0.185 * jw * lerp(0.97, 1.06, masc) * lerp(1, 1.12, fatF - 0.85);
   const chinL = Q('chinLength'), chinF = Q('chinForward'), chinW = S('chinWidth');
-  const chinY = -0.445 * fl - chinL * 0.035, chinZ = 0.025 + chinF * 0.04;
-  const gon = (s) => F(s * gw, jy, -0.15 - 0.02 * jaw), chinSide = (s) => F(s * 0.06 * chinW * lerp(1, 1.2, masc), chinY - 0.005, chinZ - 0.01);
+  const chinY = -0.455 * fl - chinL * 0.035, chinZ = 0.07 + chinF * 0.04 - 0.012 * babyFace;
+  const gz = -0.245 - 0.015 * jaw;
+  const gon = (s) => F(s * gw, jy, gz);
+  const chinSide = (s) => F(s * 0.075 * chinW * lerp(1, 1.15, masc), chinY - 0.012, chinZ - 0.022);
   for (const s of [1, -1]) {
-    Hcone(F(s * 0.2 * cw * lerp(1, 0.96, babyFace), -0.12, -0.25), gon(s), 0.05, 0.045 + 0.008 * jaw, o({ k: 0.06 * h }));
-    Hcone(gon(s), chinSide(s), 0.045 + 0.01 * jaw, 0.042, o({ bone: hb, bone2: jb, k: 0.06 * h * (1 - 0.25 * jaw) }));
+    // the back edge of the jaw, from under the cheekbone's arch in front of the ear down to the angle
+    Hcone(F(s * 0.225 * cw * lerp(1, 0.96, babyFace), -0.13, -0.265), gon(s), 0.044, 0.04 + 0.006 * jaw, o({ k: 0.06 * h }));
+    // the lower edge of the jaw
+    Hcone(gon(s), chinSide(s), 0.04 + 0.008 * jaw, 0.036, o({ bone: hb, bone2: jb, k: 0.05 * h * (1 - 0.25 * jaw) }));
   }
-  Hell(F(0, chinY, chinZ), [0.085 * chinW * lerp(1, 1.15, masc), 0.062, 0.052], A(-10), o({ bone: jb, k: 0.05 * h }));
-  // soft tissue under the jaw, so the jaw runs into the neck instead of ending in a ledge (less of it on a lean man)
-  // (it sits well back from the chin: the angle between the chin and the throat is what makes a face look lean)
+  // the mouth's broad rounded front, over the teeth from under the nose down to the chin (the lips sit on it),
+  // so the mouth, the chin and the cheeks run into each other instead of standing out as separate blocks
+  Hell(F(0, -0.335 * fl, 0.0), [0.2 * lerp(fw, jw, 0.3), 0.18 * fl, 0.106], A(-4), o({ bone: jb, k: 0.05 * h }));
+  // the chin: a soft pad on the front of the jaw
+  Hell(F(0, chinY, chinZ), [0.085 * chinW * lerp(1, 1.12, masc), 0.052, 0.045], A(-12), o({ bone: jb, k: 0.05 * h }));
+  // the floor under the mouth: fuller with weight and in children, tight to the jaw on a lean man
   const under = clamp(0.6 - 0.3 * masc + 0.8 * (fatF - 1) + 0.25 * child, 0.15, 1.4);
-  Hell(F(0, jy - 0.06 - 0.03 * under, -0.16 + 0.04 * under), [0.14 * jw * (0.6 + 0.4 * under), 0.055 * (0.6 + 0.4 * under), 0.11], A(-22), o({ bone: jb, k: (0.03 + 0.025 * under) * h }));
+  Hell(F(0, chinY - 0.03 - 0.012 * under, lerp(chinZ, gz, 0.58)), [lerp(0.075 * chinW, gw, 0.62), 0.036 + 0.016 * under, (chinZ - gz) * 0.58], A(-18), o({ bone: jb, k: (0.04 + 0.02 * under) * h }));
   // cheekbones, cheeks (fullness), the brow ridge, the temples
   const cbH = Q('cheekboneHeight') * 0.03, cbP = S('cheekbones');
   for (const s of [1, -1]) {
-    Hell(F(s * 0.205 * fw, -0.1 + cbH, -0.06), [0.064 * cbP, 0.034, 0.048 * cbP], A(0, s * 30, s * -15), o({ k: 0.055 * h }));
+    prims_push(ctx, { t: 'bump', c: F(s * 0.2 * fw, -0.1 + cbH, 0.0), r: [0.09 * h, 0.06 * h, 0.08 * h], axes: A(0, s * 35, s * -15), h: 0.008 * h * cbP, part: hp, bone: hb });
     // children's cheeks are fuller but blend in smoothly, not as separate balls
     const ck = S('cheeks') * fatF * lerp(1, 1.08, babyFace);
     Hell(F(s * 0.125 * fw, -0.2 * fl, -0.02 + 0.015 * (ck - 1)), [0.088 * ck, 0.095 * fl, 0.085 * ck], A(0, s * 20), o({ k: (0.06 + 0.02 * babyFace) * h }));
@@ -318,10 +330,10 @@ function buildHead(ctx) {
     Hell(F(s * 0.12, 0.072, 0.018 + 0.012 * masc + Q('browRidge') * 0.02), [0.1, 0.035 + 0.006 * masc, 0.05], A(0, s * 14, s * -6), o({ k: 0.05 * h })); // brow ridge
     Hell(F(s * 0.33 * cw, 0.08, -0.1), [0.05, 0.08, 0.09], A(), o({ op: 'sub', k: 0.08 * h, w: 0 })); // temple
     // the side of the face: the cheekbone's arch back to the ear and the jaw muscle under it
-    Hcone(F(s * 0.225 * fw, -0.085 + cbH, -0.07), F(s * 0.255 * cw, -0.075, -0.24), 0.024 * cbP, 0.02, o({ k: 0.05 * h }));
+    Hcone(F(s * 0.242 * fw, -0.085 + cbH, -0.07), F(s * 0.276 * cw, -0.075, -0.24), 0.022 * cbP, 0.02, o({ k: 0.075 * h }));
   }
   // the sides of the face below the cheekbones (jaw muscles), one broad shape so the side stays smooth
-  Hell(F(0, -0.19 * fl, -0.17), [0.255 * lerp(fw, jw, 0.5) * lerp(1, 1.06, fatF - 0.85), 0.21 * fl, 0.24], A(), o({ k: 0.07 * h }));
+  Hell(F(0, -0.175 * fl, -0.17), [0.272 * lerp(fw, jw, 0.5) * lerp(1, 1.06, fatF - 0.85), 0.215 * fl, 0.24], A(), o({ k: 0.07 * h }));
   // ---- eyes: sockets carved in the head; lids are their own parts so the carving leaves them whole
   const eyeR = 0.053 * clamp(S('eyeSize'), 0.6, 1.6) * lerp(1, 1.12, child); // eyeballs barely grow, so children's look bigger
   // the eyes sit a little behind the bridge of the nose and under the brow
@@ -336,36 +348,46 @@ function buildHead(ctx) {
   const fold = clamp(p.lidFold / 100, 0, 1);
   for (const s of [1, -1]) {
     const c = eyeC(s);
-    ell(c, [eyeR * 1.09 * 1.16 * h, eyeR * 1.09 * h, eyeR * 1.09 * h], A(0, 0, s * tilt * 0.5), o({ op: 'sub', k: 0.012 * h, tag: 2, w: 0 }));
-    const bag = 0.45 + 0.6 * old; // the fullness under the eye shows more with age
-    ell(add(c, [s * 0.004 * h, -0.075 * h, 0.014 * h]), [0.064 * h, 0.022 * h * bag, 0.024 * h * bag], A(0, 0, s * 8), o({ k: 0.036 * h })); // under the eye
-    const lp = part('lid' + (s > 0 ? 'L' : 'R'), 'head', 0.012 * h);
+    // the socket: just room for the eyeball, carved with a tight edge so the lids grow out of the skin around it
+    // (a soft-edged socket leaves a groove around the lids, and they look like rings set into the face)
+    ell(c, [eyeR * 1.06 * 1.14 * h, eyeR * 1.06 * h, eyeR * 1.06 * h], A(0, 0, s * tilt * 0.5), o({ op: 'sub', k: 0.005 * h, tag: 2, w: 0 }));
+    // the inner corner: the side of the nose and the cheek stop short of the eye there, so the eye opens across its
+    // whole width (otherwise the nose side covers the inner part of the eyeball and the eyes look turned in)
+    prims_push(ctx, { t: 'bump', c: add(c, [-s * 0.05 * h, 0, 0.055 * h]), r: [0.04 * h, 0.034 * h, 0.05 * h], axes: A(0, s * -20, 0), h: -0.03 * h, part: hp, bone: hb });
+    // the soft fullness under the eye, more with age (a swelling of the skin, so it leaves no crease)
+    const bag = 0.35 + 0.8 * old;
+    prims_push(ctx, { t: 'bump', c: add(c, [s * 0.006 * h, -0.068 * h, 0.03 * h]), r: [0.075 * h, 0.04 * h, 0.05 * h], axes: A(0, 0, s * 8), h: 0.005 * h * bag, part: hp, bone: hb });
+    const lp = part('lid' + (s > 0 ? 'L' : 'R'), 'head', 0.016 * h);
     const rm = (eyeR + 0.009) * h;
-    ell(add(c, [0, 0, 0.002 * h]), [rm * 1.17, rm * 1.02, rm], A(0, 0, s * tilt * 0.5), { part: lp, bone: hb, k: 0.004 * h, shell: 0.0058 * h });
+    ell(add(c, [0, 0, 0.002 * h]), [rm * 1.17, rm * 1.02, rm], A(0, 0, s * tilt * 0.5), { part: lp, bone: hb, k: 0.004 * h, shell: 0.007 * h });
     // the opening: two planes through a line across the eye
     const tz = (s * tilt * Math.PI) / 180;
     const up = [-Math.sin(tz) * Math.cos(thU), Math.cos(tz) * Math.cos(thU), -Math.sin(thU)];
     const dn = [Math.sin(tz) * Math.cos(thL), -Math.cos(tz) * Math.cos(thL), -Math.sin(thL)];
-    prims_push(ctx, { t: 'wedge', c: add(c, [0, 0, -0.004 * h]), up, down: dn, reach: rm * 1.6, part: lp, bone: hb, op: 'sub', k: 0.0045 * h, w: 0 });
-    // upper lid fold: fuller lids cover the crease
-    if (fold > 0.05) ell(add(c, [s * 0.004 * h, rm * 0.62 + 0.004 * h, rm * 0.55]), [rm * 0.95, rm * 0.28 * fold, rm * 0.34], A(-20, 0, s * tilt * 0.6), { part: lp, bone: hb, k: 0.012 * h });
-    // brow
-    ell(add(c, [s * 0.01 * h, (0.088 + Q('browHeight') * 0.025 + Q('browsUp') * 0.02 - Q('browsDown') * 0.012) * h, 0.063 * h]), [0.075 * h, 0.022 * h, 0.03 * h], A(0, s * 12, s * (-6 - Q('browsDown') * 10 + Q('browsUp') * 4)), o({ k: 0.03 * h }));
+    prims_push(ctx, { t: 'wedge', c: add(c, [0, 0, -0.004 * h]), up, down: dn, reach: rm * 1.6, part: lp, bone: hb, op: 'sub', k: 0.006 * h, w: 0 });
+    // upper lid fold: fuller lids cover the crease (a soft swelling over the top of the lid)
+    if (fold > 0.05) prims_push(ctx, { t: 'bump', c: add(c, [s * 0.004 * h, rm * 0.7, rm * 0.62]), r: [rm * 1.05, rm * 0.42, rm * 0.5], axes: A(-20, 0, s * tilt * 0.6), h: 0.004 * h * fold, part: lp, bone: hb });
+    // brow: the soft fullness under the eyebrow, most toward the outer end
+    const browY = (0.088 + Q('browHeight') * 0.025 + Q('browsUp') * 0.02 - Q('browsDown') * 0.012) * h;
+    prims_push(ctx, { t: 'bump', c: add(c, [s * 0.014 * h, browY, 0.052 * h]), r: [0.085 * h, 0.04 * h, 0.05 * h], axes: A(0, s * 12, s * (-6 - Q('browsDown') * 10 + Q('browsUp') * 4)), h: (0.007 + 0.004 * masc) * h, part: hp, bone: hb });
   }
   // ---- nose
   const nl = S('noseLength'), nw = S('noseWidth'), nbH = Q('noseBridge'), nbW = S('noseBridgeWidth'), tip = S('noseTip'), tipA = Q('noseTipAngle'), proj = Q('noseProjection');
-  const nTip = F(0, -0.165 * nl + tipA * 0.018, 0.148 + proj * 0.025 + 0.006 * masc - 0.012 * babyFace);
-  Hcone(F(0, 0.03, 0.072 + nbH * 0.012), add(nTip, [0, 0.03 * h, -0.016 * h]), 0.03 * nbW, 0.032 * lerp(nbW, 1, 0.5), o({ k: 0.03 * h }));
+  const nTip = F(0, -0.158 * nl + tipA * 0.018, 0.163 + proj * 0.025 + 0.006 * masc - 0.014 * babyFace);
+  Hcone(F(0, 0.012, 0.05 + nbH * 0.012), add(nTip, [0, 0.03 * h, -0.016 * h]), 0.026 * nbW, 0.032 * lerp(nbW, 1, 0.5), o({ k: 0.03 * h }));
   if (p.noseHump > 3) Hell(F(0, -0.06 * nl, 0.115 + nbH * 0.01), [0.026 * nbW, 0.04, 0.022 + 0.01 * (p.noseHump / 100)], A(-20), o({ k: 0.02 * h }));
-  Hell(nTip, [0.034 * tip * lerp(1, 1.1, nw - 1 + 1), 0.031 * tip, 0.035 * tip], A(-15 + tipA * 20), o({ k: 0.022 * h }));
-  for (const s of [1, -1]) ell(add(nTip, [s * 0.046 * nw * h, -0.028 * h - tipA * 0.008 * h, -0.05 * h]), [0.03 * nw ** 0.8 * h, 0.026 * h, 0.036 * h], A(0, s * 20, s * -10), o({ k: 0.024 * h })); // nostril wings
-  cone(add(nTip, [0, -0.02 * h, -0.004 * h]), F(0, -0.216 * nl, 0.106), 0.013 * h, 0.012 * h, o({ k: 0.012 * h })); // between the nostrils
+  // the tip, and the nostril wings running into it and into the cheeks (blended wide, so the bottom of the nose
+  // reads as one form, not a ball with a ball on each side)
+  Hell(nTip, [0.031 * tip * lerp(1, 1.1, nw - 1 + 1), 0.03 * tip, 0.033 * tip], A(-15 + tipA * 20), o({ k: 0.028 * h }));
+  // nostril wings: long and flat, running from where they meet the cheek forward and in to the tip
+  for (const s of [1, -1]) ell(add(nTip, [s * 0.041 * nw * h, -0.031 * h - tipA * 0.008 * h, -0.058 * h]), [0.02 * nw ** 0.8 * h, 0.021 * h, 0.04 * h], A(4, s * -30, s * -8), o({ k: 0.024 * h }));
+  cone(add(nTip, [0, -0.024 * h, -0.01 * h]), F(0, -0.205 * nl, 0.118), 0.011 * h, 0.012 * h, o({ k: 0.016 * h })); // between the nostrils
   // nostrils open downward, so from the front only a little of them shows
-  for (const s of [1, -1]) ell(add(nTip, [s * 0.025 * nw * h, -0.041 * h - tipA * 0.006 * h, -0.046 * h]), [0.011 * nw * h * (0.85 + Q('nostrils') * 0.3), 0.007 * h, 0.019 * h], A(22, s * 22, 0), o({ op: 'sub', k: 0.006 * h, tag: 2, w: 0 }));
+  for (const s of [1, -1]) ell(add(nTip, [s * 0.022 * nw * h, -0.041 * h - tipA * 0.006 * h, -0.05 * h]), [0.0095 * nw * h * (0.85 + Q('nostrils') * 0.3), 0.0055 * h, 0.017 * h], A(30, s * 18, 0), o({ op: 'sub', k: 0.005 * h, tag: 2, w: 0 }));
   // ---- mouth: lips in three pieces each, so a smile can lift the corners
   const mw = S('mouthWidth'), ul = S('lipUpper'), ll = S('lipLower'), my = -0.3 * fl + Q('mouthHeight') * 0.03, smile = Q('smile'), mOpen = clamp(p.mouthOpen / 100, 0, 1);
   const cup = S('cupidsBow'), cornerUp = Q('mouthCorners') * 0.012 + smile * 0.028;
-  const mz = 0.085 + 0.008 * babyFace - 0.004 * old;
+  const mz = 0.112 + 0.006 * babyFace - 0.006 * old;
   const lipK = 0.012 * h;
   Hell(F(0, my + 0.03 * ul, mz + 0.012), [0.03 * cup, 0.015 * ul, 0.02], A(-12), o({ k: lipK, tag: 0 }));
   for (const s of [1, -1]) {
@@ -376,9 +398,11 @@ function buildHead(ctx) {
   Hell(F(0, ly, mz + 0.004 - mOpen * 0.01), [0.05 * mw, 0.019 * ll, 0.022], A(8), o({ bone: jb, k: lipK, tag: 0 }));
   for (const s of [1, -1]) Hell(F(s * 0.058 * mw, ly + 0.008 + cornerUp * 0.4, mz - 0.008 - smile * 0.004), [0.036 * mw, 0.013 * ll, 0.018], A(6, s * 18, s * (8 + cornerUp * 220)), o({ bone: jb, k: lipK, tag: 0 }));
   // the line between the lips (and the inside of the mouth when open)
-  for (const s of [1, -1]) Hell(F(s * 0.052 * mw, my + cornerUp * 0.35 - mOpen * 0.022, mz - 0.03), [0.062 * mw, 0.0055 + mOpen * 0.028, 0.07], A(0, s * 10, s * cornerUp * 230), o({ op: 'sub', k: 0.006 * h, tag: 2, w: 0 }));
-  for (const s of [1, -1]) Hcone(F(s * 0.013, -0.222 * nl, 0.108), F(s * 0.016, my + 0.04 * ul, mz + 0.016), 0.0065, 0.006, o({ k: 0.012 * h })); // ridges above the lip
-  Hsph(F(0, (-0.222 * nl + my + 0.04) / 2, 0.122), 0.007, o({ op: 'sub', k: 0.012 * h, w: 0 }));
+  for (const s of [1, -1]) Hell(F(s * 0.052 * mw, my + cornerUp * 0.35 - mOpen * 0.022, mz - 0.03), [0.062 * mw, 0.0038 + mOpen * 0.03, 0.07], A(0, s * 10, s * cornerUp * 230), o({ op: 'sub', k: 0.005 * h, tag: 2, w: 0 }));
+  // the groove from the nose to the lip and the soft ridges beside it
+  const phTop = F(0, -0.214 * nl, 0.124), phBot = F(0, my + 0.04 * ul, mz + 0.02), phAx = axesFrom([0, 0, 1], norm(sub(phTop, phBot))), phL = len(sub(phTop, phBot));
+  for (const s of [1, -1]) prims_push(ctx, { t: 'bump', c: add(lerp3(phTop, phBot, 0.5), [s * 0.016 * h, 0, 0]), r: [0.009 * h, phL * 0.62, 0.018 * h], axes: phAx, h: 0.0022 * h, part: hp, bone: hb });
+  prims_push(ctx, { t: 'bump', c: lerp3(phTop, phBot, 0.5), r: [0.008 * h, phL * 0.55, 0.018 * h], axes: phAx, h: -0.002 * h, part: hp, bone: hb });
   for (const s of [1, -1]) Hsph(F(s * 0.108 * mw, my + cornerUp * 0.8, mz - 0.03), 0.01 + 0.006 * Math.abs(smile), o({ op: 'sub', k: 0.016 * h, w: 0 })); // mouth corners
   if (smile > 0.15) for (const s of [1, -1]) Hell(F(s * 0.14 * fw, -0.16, 0.06), [0.05, 0.035 * smile, 0.03 * smile], A(0, s * 25), o({ k: 0.05 * h })); // cheeks lift in a smile
   // ---- ears
@@ -394,15 +418,33 @@ function buildHead(ctx) {
     const E = (a, b, c) => add(ec, add(add(mul(u, a * h * es), mul(v, b * h * es)), mul(w, c * h * es)));
     const EA = { u, v, w };
     const eo = (extra) => ({ part: ep, bone: hb, ...extra });
-    ell(E(-0.01, 0.0, 0.01), [0.068, 0.125, 0.018].map((x) => x * h * es), EA, eo({ k: 0.012 * h }));
-    // the rim around the top and back
-    const rim = [[0.045, 0.1], [0.0, 0.135], [-0.05, 0.11], [-0.072, 0.04], [-0.064, -0.04], [-0.038, -0.095]];
-    for (let i = 0; i + 1 < rim.length; i++) cone(E(rim[i][0], rim[i][1], 0.022), E(rim[i + 1][0], rim[i + 1][1], 0.022), 0.017 * h * es, 0.017 * h * es, eo({ k: 0.008 * h }));
-    cone(E(0.045, 0.1, 0.022), E(0.05, 0.0, 0.01), 0.014 * h * es, 0.012 * h * es, eo({ k: 0.01 * h }));
-    ell(E(-0.012, -0.028, 0.036), [0.04, 0.052, 0.03].map((x) => x * h * es), EA, eo({ op: 'sub', k: 0.012 * h, w: 0 })); // the bowl
-    ell(E(-0.02, 0.05, 0.03), [0.035, 0.04, 0.012].map((x) => x * h * es), EA, eo({ op: 'sub', k: 0.01 * h, w: 0 }));
-    ell(E(-0.004, -0.112, 0.008), [0.04 * eLobe, 0.038 * eLobe, 0.017].map((x) => x * h * es), EA, eo({ k: 0.012 * h })); // lobe
-    ell(E(0.058, -0.03, 0.016), [0.018, 0.024, 0.014].map((x) => x * h * es), EA, eo({ k: 0.008 * h })); // the flap in front
+    // a smooth tube along a curve through ear-space points [u, v, w, radius] (sampled from a Catmull-Rom curve)
+    const tube = (pts, steps, extra) => {
+      const at = (i) => pts[Math.max(0, Math.min(pts.length - 1, i))];
+      let prev = pts[0]; const chain = ++ctx.chains;
+      for (let i = 0; i + 1 < pts.length; i++) for (let j = 1; j <= steps; j++) {
+        const t = j / steps, p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+        const q = [0, 1, 2, 3].map((k) => 0.5 * (2 * p1[k] + (p2[k] - p0[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t * t + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t * t * t));
+        cone(E(prev[0], prev[1], prev[2]), E(q[0], q[1], q[2]), prev[3] * h * es, q[3] * h * es, eo({ ...extra, chain }));
+        prev = q;
+      }
+    };
+    // the rolled rim: it rises out of the bowl in front, runs over the top and down the back to the lobe
+    tube([[0.012, 0.012, 0.01, 0.008], [0.036, 0.05, 0.013, 0.011], [0.04, 0.092, 0.015, 0.012], [0.02, 0.124, 0.016, 0.0135], [-0.01, 0.134, 0.016, 0.014],
+      [-0.042, 0.118, 0.016, 0.014], [-0.064, 0.082, 0.016, 0.014], [-0.073, 0.035, 0.016, 0.0135], [-0.07, -0.015, 0.015, 0.0125], [-0.058, -0.06, 0.013, 0.011], [-0.04, -0.09, 0.01, 0.009], [-0.026, -0.104, 0.007, 0.006]], 3, { k: 0 });
+    // the ear's thin body (after the rim, so it blends into the whole rim at once)
+    ell(E(-0.012, 0.005, 0.004), [0.064, 0.122, 0.012].map((x) => x * h * es), EA, eo({ k: 0.006 * h }));
+    // the inner ridge that runs inside the rim and forks at the top
+    tube([[-0.03, -0.068, 0.012, 0.009], [-0.045, -0.035, 0.014, 0.01], [-0.047, 0.01, 0.015, 0.01], [-0.036, 0.055, 0.015, 0.009], [-0.012, 0.09, 0.014, 0.008], [0.012, 0.108, 0.012, 0.007]], 2, { k: 0.008 * h });
+    tube([[-0.036, 0.055, 0.015, 0.008], [-0.008, 0.062, 0.014, 0.008], [0.022, 0.056, 0.012, 0.007]], 2, { k: 0.008 * h });
+    // the bowl in front of the ridge leading into the ear, the hollow above it, and the small one between the forks
+    ell(E(-0.006, -0.026, 0.03), [0.034, 0.042, 0.03].map((x) => x * h * es), EA, eo({ op: 'sub', k: 0.01 * h, w: 0 }));
+    ell(E(-0.012, 0.026, 0.026), [0.028, 0.02, 0.016].map((x) => x * h * es), EA, eo({ op: 'sub', k: 0.008 * h, w: 0 }));
+    ell(E(0.004, 0.084, 0.024), [0.018, 0.013, 0.01].map((x) => x * h * es), EA, eo({ op: 'sub', k: 0.006 * h, w: 0 }));
+    // the lobe, the flap in front of the opening and the small bump behind it
+    ell(E(-0.014, -0.11, 0.004), [0.034 * eLobe, 0.034 * eLobe, 0.01].map((x) => x * h * es), EA, eo({ k: 0.016 * h }));
+    ell(E(0.036, -0.028, 0.012), [0.011, 0.017, 0.009].map((x) => x * h * es), EA, eo({ k: 0.012 * h }));
+    ell(E(-0.028, -0.07, 0.016), [0.014, 0.011, 0.008].map((x) => x * h * es), EA, eo({ k: 0.01 * h }));
     if (ePt > 0.03) cone(E(-0.03, 0.12, 0.018), E(-0.05 - 0.07 * ePt, 0.13 + 0.2 * ePt, 0.0), 0.02 * h * es, 0.004 * h * es, eo({ k: 0.02 * h }));
     ears['ear' + L] = E(0, 0, 0); ears['earN' + L] = w;
   }
