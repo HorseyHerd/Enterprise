@@ -2766,7 +2766,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-==== MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation ====
+==== MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation, with its models by Google LLC (Apache-2.0): the EfficientDet-Lite0 and EfficientDet-Lite2 object detectors and the interactive segmenter v2 ("Magic Touch"), put in vendor/models by tools/fetch-models.mjs ====
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

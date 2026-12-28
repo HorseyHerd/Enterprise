@@ -4,11 +4,11 @@ import { settings } from '../core/settings.js';
 import { ai } from '../ai/ai.js';
 import { selectObject } from './segment.js';
 import { resizeMask, feather } from './core.js';
-import { SmartImage, fullMask, unionMasks, SMART_DOWNLOAD_MB } from './smartselect.js';
+import { SmartImage, fullMask, unionMasks } from './smartselect.js';
 import { toast } from '../core/ui.js';
 
 export const AI_SELECT_ENGINES = [
-  { id: 'smart', name: 'Enterprise Smart Select', desc: `People, animals and objects, on this computer (${SMART_DOWNLOAD_MB} MB, first use)`, icon: 'sparkles' },
+  { id: 'smart', name: 'Enterprise Smart Select', desc: 'People, animals and objects, on this computer (comes with Enterprise)', icon: 'sparkles' },
   { id: 'subject', name: 'Enterprise Subject', desc: 'Instant, runs on this computer', icon: 'scan-face' },
   { id: 'precise', name: 'Enterprise Precise', desc: 'Cleaner edges, a little slower', icon: 'focus' },
   { id: 'sam', name: 'Segment Anything', desc: 'Neural model on this computer (14 MB, first use)', icon: 'brain' },

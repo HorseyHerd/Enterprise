@@ -51,6 +51,9 @@ jobs:
       - name: Install
         run: npm ci
 
+      - name: Bundle the AI models
+        run: node tools/fetch-models.mjs
+
       - name: Check
         run: npm run check
 
@@ -107,6 +110,9 @@ jobs:
           v="${RELEASE_VERSION#v}"
           if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then echo "::error::The version must look like 1.2.0 (got '$RELEASE_VERSION')"; exit 1; fi
           npm pkg set version="$v"
+
+      - name: Bundle the AI models
+        run: node tools/fetch-models.mjs
 
       - name: Gather the app's files
         run: node tools/build-web.mjs

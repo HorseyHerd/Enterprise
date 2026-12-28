@@ -6,3 +6,4 @@ dist/
 Thumbs.db
 tools/.*-entry.mjs
 www/
+vendor/models/

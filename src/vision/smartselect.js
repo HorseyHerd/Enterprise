@@ -6,7 +6,9 @@
 // (MediaPipe "magic touch" v2) traces each one. When two people or animals touch or overlap, each is traced again
 // with a hint of which one is which, so selecting one doesn't take the other. Hovering shows what you'd select;
 // clicking selects it. Clicking anything else (sky, a wall, a shirt) traces that instead.
-// Models download once (about 46 MB) from Google's model storage and stay cached.
+// The models (about 46 MB) come with the installers, in vendor/models (tools/fetch-models.mjs puts them there and
+// checks them). When Enterprise runs from source without them, they download once from Google's model storage
+// and stay cached.
 import { resizeMask, guidedFilterColor, feather } from './core.js';
 import { maskOutline, maskBounds } from './outline.js';
 
@@ -15,6 +17,8 @@ const MODELS = {
   det2: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite',
   seg: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task',
 };
+const BUNDLED = new URL('../../vendor/models/', import.meta.url).href;
+const bundledUrl = (url) => BUNDLED + url.slice(url.lastIndexOf('/') + 1);
 export const SMART_DOWNLOAD_MB = 46;
 const CACHE = 'enterprise-models-v1';
 const BASE = new URL('../../vendor/mediapipe', import.meta.url).href;
@@ -33,7 +37,12 @@ const SYNONYMS = {
 };
 
 /* ------------------------------ Model download (once) ------------------------------ */
+async function bundledModel(url) {
+  try { const res = await fetch(bundledUrl(url)); if (res.ok) { const buf = await res.arrayBuffer(); if (buf.byteLength > 1e5) return buf; } } catch { /* not in this copy of Enterprise */ }
+  return null;
+}
 async function fetchModel(url, onBytes) {
+  const own = await bundledModel(url); if (own) return own;
   let cache = null;
   try { cache = await caches.open(CACHE); const hit = await cache.match(url); if (hit) return await hit.arrayBuffer(); } catch { cache = null; }
   let res;
@@ -63,12 +72,12 @@ class Engine {
 
 const pool = { engines: [], queue: [], seq: 0, starting: null, delegate: null, warmMs: null, buffers: null };
 
-/** Start Smart Select (downloads the models the first time). Resolves with {delegate: 'GPU'|'CPU'}. */
+/** Start Smart Select (its models come with the app; from source they download the first time). Resolves with {delegate: 'GPU'|'CPU'}. */
 export function smartReady({ onProgress } = {}) {
   if (!pool.starting) {
     pool.starting = (async () => {
       if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') throw new Error('Smart Select needs a newer system browser engine. Right-click AI Select to choose another AI.');
-      // Progress is only reported while downloading (the first time); cached models load silently.
+      // Progress is only reported while downloading (from source, the first time); bundled and cached models load silently.
       const got = {}, total = {};
       const report = () => {
         const ks = Object.keys(got); const g = ks.reduce((a, k) => a + got[k], 0), t = ks.reduce((a, k) => a + Math.max(total[k], got[k]), 0);

@@ -234,7 +234,7 @@ const lic = [
   ...FONTS.filter((f) => f.pkg).map((f) => [`${f.family} font (${JSON.parse(fs.readFileSync(nm(f.pkg + '/package.json'), 'utf8')).license})`, f.pkg + '/LICENSE']),
   ['node-llama-cpp (MIT) - runs local AI models with llama.cpp (MIT)', 'node-llama-cpp/LICENSE'],
   ['Electron (MIT)', 'electron/LICENSE'],
-  ['MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation', '@mediapipe/tasks-vision/LICENSE'],
+  ['MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation, with its models by Google LLC (Apache-2.0): the EfficientDet-Lite0 and EfficientDet-Lite2 object detectors and the interactive segmenter v2 ("Magic Touch"), put in vendor/models by tools/fetch-models.mjs', '@mediapipe/tasks-vision/LICENSE'],
   ['Mediabunny (MPL-2.0) - video file reading and writing for Video export. Source: https://github.com/Vanilagy/mediabunny', 'mediabunny/LICENSE'],
   ['PDF.js (Apache-2.0) - shows PDF pages, text and forms in Enterprise PDF. Source: https://github.com/mozilla/pdf.js', 'pdfjs-dist/LICENSE'],
   ['PDF.js character maps (Adobe, BSD-3-Clause)', 'pdfjs-dist/cmaps/LICENSE'],
