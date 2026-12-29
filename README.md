@@ -158,7 +158,8 @@ npm run test:learn    # Learn: every question type, the makers, sample courses, 
 npm run test:music    # Music: every instrument plays, keys and spelling, rhythm, tabs and fingering charts, and printing parts
 npm run test:print    # the desktop app's PDF printing, in Electron (on Linux without a display: xvfb-run -a npm run test:print)
 npm run test:mobile   # every app on a phone, a phone held sideways and a tablet
-npm run test:imagegen # Enterprise Image AI: the model list and the engine service (add -- --run to make pictures)
+npm run test:imagegen # Enterprise Image AI: the model list, model downloads and the engine service (add -- --run to make pictures)
+npm run test:imagegen:electron # the model downloader inside Electron (add -- --real to download a real model file)
 ```
 
 To make pictures on the computer from source, build Enterprise Image AI's engine once (needs git, CMake and a C++ compiler; the installers already include it):
@@ -233,7 +234,7 @@ Your work stays on the device. Use **Export project file** in the project menu t
 - Only the app itself can use the microphone; games get pointer lock and fullscreen only.
 - API keys are stored in the app's local storage on this computer, not encrypted. Use your operating system's account security, and revoke a key at its provider if a computer is lost.
 - On Windows and Linux, Electron downloads a spell-check dictionary the first time you type.
-- Enterprise Image AI runs as a separate program (sd-server) that listens only on `127.0.0.1` and answers only requests that carry a key made for that run. It starts when you make a picture and stops after a few idle minutes. Its models are downloaded only from Hugging Face, at fixed versions checked against SHA-256.
+- Enterprise Image AI runs as a separate program (sd-server) that listens only on `127.0.0.1` and answers only requests that carry a key made for that run. It starts when you make a picture and stops after a few idle minutes. Its models are downloaded only from Hugging Face, at fixed versions checked against SHA-256, without cookies and through the system's proxy settings.
 - Update checks read the public list of releases from api.github.com with a fixed User-Agent: nothing about you or your computer is sent. Updates are downloaded only from Enterprise's release page, checked against GitHub's SHA-256 checksum, and installed only when you click.
 
 ## Project layout

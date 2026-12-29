@@ -242,7 +242,7 @@ function startLanRelay(port = 7777) {
 const lanRelayInfo = () => lanRelay ? { running: true, port: lanRelay.port, urls: lanAddresses().map((a) => `ws://${a}:${lanRelay.port}/ws`) } : { running: false };
 
 /* ============================== Main server ============================== */
-export async function startServer({ port = 0, token = crypto.randomBytes(24).toString('hex'), injectToken = false, relayOnly = false, host = '127.0.0.1', modelsDir, toolchainsDir, buildsDir, imageEngineDir, imageModelsDir, imageDataDir, log = console.log } = {}) {
+export async function startServer({ port = 0, token = crypto.randomBytes(24).toString('hex'), injectToken = false, relayOnly = false, host = '127.0.0.1', modelsDir, toolchainsDir, buildsDir, imageEngineDir, imageModelsDir, imageDataDir, fetch: fetchImpl, log = console.log } = {}) {
   const builder = relayOnly ? null : createBuilder({ toolchainsDir, buildsDir, log, onChange: () => { toolsCache = null; } });
   let llm = null;
   const getLLM = async () => { if (!llm) { const mod = await import('./llm.js'); llm = mod.createLLM({ modelsDir: modelsDir || path.join(os.homedir(), '.enterprise', 'models'), log }); } return llm; };
@@ -260,7 +260,7 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
         // program for both kinds of Mac; Windows on Arm runs the x64 engine through Windows' x64 emulation.
         engineDir: [imageEngineDir, process.env.ENTERPRISE_IMAGE_ENGINE, sd(`${osName}-${process.arch}`), sd(`${osName}-universal`), osName === 'win' ? sd('win-x64') : null],
         bundledDir: imageModelsDir || path.join(ROOT, 'engines', 'image-models'),
-        modelsDir: path.join(imageDataDir || md, 'image'), workDir: path.join(imageDataDir || md, 'image-work'), log,
+        modelsDir: path.join(imageDataDir || md, 'image'), workDir: path.join(imageDataDir || md, 'image-work'), log, fetch: fetchImpl,
       });
     }
     return imagegen;

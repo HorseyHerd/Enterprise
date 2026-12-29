@@ -9,6 +9,8 @@ import net from 'node:net';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { IMAGE_MODELS, pickImageModel } from './image-models.js';
 
 const EXE = process.platform === 'win32' ? 'sd-server.exe' : 'sd-server';
@@ -26,10 +28,78 @@ export function parseDeviceList(text) {
   return { list, gpu: gpu ? gpu.desc || gpu.name : null };
 }
 
+const sizeOf = (p) => { try { return fs.statSync(p).size; } catch { return 0; } };
+
+/** Free bytes on the drive that holds dir, or null when the system can't say. */
+export function freeBytes(dir) {
+  try { const s = fs.statfsSync(dir); return s.bavail * s.bsize; } catch { return null; }
+}
+
+const plain = (message) => Object.assign(new Error(message), { plain: true });
+
+/**
+ * Downloads one pinned file ({url, bytes, sha256, name}) to dest. A partial download (dest + '.part') carries on
+ * where it stopped. The file is checked against its size and SHA-256 before it takes its name; one that fails is
+ * deleted. Errors come back in plain words (the technical reason in brackets), except a cancel.
+ */
+export async function fetchPinnedFile(f, dest, opts = {}) {
+  try { return await fetchPinned(f, dest, opts); } catch (e) {
+    if (e?.plain || opts.signal?.aborted) throw e;
+    const why = e?.cause?.code || e?.code || e?.message || String(e);
+    if (e?.code === 'ENOSPC') throw plain('The disk is full. Free up some space and try again: the download carries on from where it stopped.');
+    if (e?.syscall && e?.path) throw plain(`Enterprise couldn't save ${f.name} (${why}). Check that the drive isn't full or read-only, then try again.`);
+    throw plain(`The download stopped because the connection to Hugging Face failed (${why}). Check the internet connection and try again: it carries on from where it stopped.`);
+  }
+}
+
+async function fetchPinned(f, dest, { onBytes = () => { }, signal, fetch = globalThis.fetch }) {
+  const part = dest + '.part';
+  let have = sizeOf(part);
+  if (have > f.bytes) have = 0;
+  const drop = async (r) => { try { await r.body?.cancel(); } catch { /* already closed */ } };
+  let r = null;
+  if (have < f.bytes) {
+    // No cookies, and not through the browser's cache: the files are large and only needed once.
+    r = await fetch(f.url, { headers: have ? { range: `bytes=${have}-` } : {}, signal, redirect: 'follow', credentials: 'omit', cache: 'no-store' });
+    if (r.status === 416) { await drop(r); await fsp.rm(part, { force: true }); throw plain(`${f.name} could not carry on downloading. Try again to start it over.`); }
+    if (!r.ok) { await drop(r); throw plain(`Download failed (HTTP ${r.status}). Check the internet connection and try again.`); }
+    // A server that can't carry on sends the whole file instead: start again from the beginning.
+    if (have && r.status !== 206) have = 0;
+    else if (have && !String(r.headers.get('content-range') || '').startsWith(`bytes ${have}-`)) {
+      await drop(r); await fsp.rm(part, { force: true }); throw plain(`${f.name} did not download correctly. Try again.`);
+    }
+  }
+  const hash = crypto.createHash('sha256');
+  if (have) for await (const c of fs.createReadStream(part, { end: have - 1 })) hash.update(c);
+  if (r) {
+    let n = have; onBytes(n);
+    const tooBig = plain('The download was larger than expected.');
+    const meter = new Transform({
+      transform(chunk, _enc, cb) {
+        n += chunk.length;
+        if (n > f.bytes) return cb(tooBig);
+        hash.update(chunk); onBytes(n); cb(null, chunk);
+      },
+    });
+    try {
+      await pipeline(Readable.fromWeb(r.body), meter, fs.createWriteStream(part, { flags: have ? 'a' : 'w' }), ...(signal ? [{ signal }] : []));
+    } catch (e) {
+      if (e === tooBig) await fsp.rm(part, { force: true });
+      throw e;
+    }
+  }
+  if (sizeOf(part) !== f.bytes || hash.digest('hex') !== f.sha256) {
+    await fsp.rm(part, { force: true });
+    throw plain(`${f.name} did not download correctly (it failed its check). Try again.`);
+  }
+  await fsp.rename(part, dest);
+}
+
 /**
  * engineDir: the folder with sd-server, or a list of folders to look in (the first one that has it is used).
+ * fetch: how model files are downloaded (the desktop app passes Electron's, which follows the system's proxy settings).
  */
-export function createImageGen({ engineDir, bundledDir, modelsDir, workDir, log = console.log }) {
+export function createImageGen({ engineDir, bundledDir, modelsDir, workDir, log = console.log, fetch: fetchImpl = globalThis.fetch }) {
   const engineDirs = (Array.isArray(engineDir) ? engineDir : [engineDir]).filter(Boolean);
   let proc = null;            // the running engine: { child, port, key, modelId, ready, exited, lines }
   let starting = null;
@@ -327,43 +397,26 @@ export function createImageGen({ engineDir, bundledDir, modelsDir, workDir, log 
     (async () => {
       try {
         const dir = path.join(modelsDir, id); await fsp.mkdir(dir, { recursive: true });
+        const left = m.files.reduce((sum, f) => {
+          const dest = path.join(dir, f.name);
+          return sizeOf(dest) === f.bytes ? sum : sum + f.bytes - Math.min(sizeOf(dest + '.part'), f.bytes);
+        }, 0);
+        const free = freeBytes(dir), spare = 256 * 1024 * 1024;
+        if (free !== null && free < left + spare) {
+          const gb = (b) => (b / 1e9).toFixed(1) + ' GB';
+          throw new Error(`There isn't enough free space on this drive: ${m.name} needs ${gb(left + spare)} and ${gb(free)} is free. Free up some space and try again.`);
+        }
         let base = 0;
         for (const f of m.files) {
           const dest = path.join(dir, f.name);
-          if (fs.existsSync(dest) && fs.statSync(dest).size === f.bytes) { base += f.bytes; d.received = base; continue; }
-          await fetchFile(f, dest, (n) => { d.received = base + n; }, d.ctrl.signal);
+          if (sizeOf(dest) === f.bytes) { base += f.bytes; d.received = base; continue; }
+          await fetchPinnedFile(f, dest, { onBytes: (n) => { d.received = base + n; }, signal: d.ctrl.signal, fetch: fetchImpl });
           base += f.bytes;
         }
         d.done = true; d.received = d.total; log('[image] downloaded', m.name);
       } catch (e) { d.error = d.ctrl.signal.aborted ? 'Cancelled' : e.message; log('[image] download failed', id, e.message); }
     })();
     return { ok: true };
-  }
-
-  /** Download one pinned file (resuming a partial one), checking its size and SHA-256 before it is used. */
-  async function fetchFile(f, dest, onBytes, signal) {
-    const part = dest + '.part';
-    let have = 0; try { have = fs.statSync(part).size; } catch { }
-    if (have > f.bytes) { await fsp.rm(part, { force: true }); have = 0; }
-    const hash = crypto.createHash('sha256');
-    if (have) { await new Promise((res, rej) => fs.createReadStream(part).on('data', (c) => hash.update(c)).on('end', res).on('error', rej)); }
-    if (have < f.bytes) {
-      const r = await fetch(f.url, { headers: have ? { range: `bytes=${have}-` } : {}, signal, redirect: 'follow' });
-      if (!r.ok) throw new Error(`Download failed (HTTP ${r.status}). Check the internet connection and try again.`);
-      if (have && r.status !== 206) { have = 0; hash.destroy?.(); return fetchFile(f, dest, onBytes, signal); }
-      const out = fs.createWriteStream(part, { flags: have ? 'a' : 'w' });
-      let n = have; onBytes(n);
-      try {
-        for await (const chunk of r.body) {
-          hash.update(chunk); n += chunk.length; onBytes(n);
-          if (!out.write(chunk)) await new Promise((res) => out.once('drain', res));
-          if (n > f.bytes) throw new Error('The download was larger than expected.');
-        }
-      } finally { await new Promise((res) => out.end(res)); }
-    }
-    const got = hash.digest('hex');
-    if (fs.statSync(part).size !== f.bytes || got !== f.sha256) { await fsp.rm(part, { force: true }); throw new Error(`${f.name} did not download correctly (it failed its check). Try again.`); }
-    await fsp.rename(part, dest);
   }
 
   async function cancelDownload(id) { downloads[id]?.ctrl.abort(); return { ok: true }; }

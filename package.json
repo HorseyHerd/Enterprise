@@ -45,7 +45,8 @@
     "dist:linux": "electron-builder --linux",
     "check": "node tools/check.mjs",
     "test:mobile": "node tools/test-mobile.mjs",
-    "test:imagegen": "node tools/test-imagegen.mjs"
+    "test:imagegen": "node tools/test-imagegen.mjs",
+    "test:imagegen:electron": "electron tools/test-imagegen-electron.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "*",

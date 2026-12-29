@@ -55,7 +55,9 @@ async function startService() {
   const res = app.isPackaged ? process.resourcesPath : null;
   const opts = { modelsDir: path.join(app.getPath('userData'), 'models'), toolchainsDir: path.join(bigDataDir(), 'toolchains'), buildsDir: path.join(bigDataDir(), 'builds'),
     imageEngineDir: res ? path.join(res, 'image-engine') : undefined, imageModelsDir: res ? path.join(res, 'image-models') : undefined,
-    imageDataDir: bigDataDir(), log: (...a) => console.log(...a) };
+    imageDataDir: bigDataDir(), log: (...a) => console.log(...a),
+    // Model downloads go through Chromium's network stack, which follows the system's proxy and certificate settings.
+    fetch: (url, init) => net.fetch(url, init) };
   for (const port of STABLE_PORTS) {
     try { return await startServer({ ...opts, port }); } catch (e) { if (e?.code !== 'EADDRINUSE' && e?.code !== 'EACCES') throw e; }
   }

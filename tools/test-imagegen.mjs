@@ -6,13 +6,15 @@
 //                                          also makes small pictures with the engine (engines/sd/<platform>, or
 //                                          ENTERPRISE_IMAGE_ENGINE) and each model found in DIR/<id>/: a picture
 //                                          from words, Stop, a fill inside a mask, and an edit for models that edit
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { IMAGE_MODELS, pickImageModel, modelBytes } from '../server/image-models.js';
-import { createImageGen, parseDeviceList } from '../server/imagegen.js';
+import { createImageGen, parseDeviceList, fetchPinnedFile, freeBytes } from '../server/imagegen.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -67,6 +69,75 @@ section('Graphics card detection');
   ok(gpu('CPU\tIntel(R) Xeon(R) Processor @ 2.80GHz\n') === null, 'only the processor');
   ok(gpu('') === null && parseDeviceList('').list.length === 0, 'nothing printed');
   ok(gpu('ggml_vulkan: 1 device found\nVulkan0\tAMD Radeon RX 6600\nCPU\tAMD Ryzen 5\n') === 'AMD Radeon RX 6600', 'log lines without a tab are skipped');
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+section('Model downloads');
+{
+  // A local server stands in for Hugging Face. Each path behaves differently.
+  const body = Buffer.alloc(3_000_000); for (let i = 0; i < body.length; i++) body[i] = (i * 2654435761) >>> 24;
+  const sha256 = crypto.createHash('sha256').update(body).digest('hex');
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const mode = req.url.slice(1); seen.push({ mode, range: req.headers.range || null });
+    const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
+    if (mode === 'missing') { res.writeHead(404); return res.end(); }
+    if (mode === 'reset') return req.socket.destroy();
+    if (mode === 'ok' && m) {
+      const from = +m[1]; res.writeHead(206, { 'content-length': body.length - from, 'content-range': `bytes ${from}-${body.length - 1}/${body.length}` });
+      return res.end(body.subarray(from));
+    }
+    if (mode === 'wrong') { const bad = Buffer.from(body); bad[123456] ^= 1; res.writeHead(200, { 'content-length': bad.length }); return res.end(bad); }
+    if (mode === 'big') { res.writeHead(200, { 'content-length': body.length + 5000 }); return res.end(Buffer.concat([body, Buffer.alloc(5000)])); }
+    if (mode === 'drop') { res.writeHead(200, { 'content-length': body.length }); res.write(body.subarray(0, 1_000_000)); return setTimeout(() => res.destroy(), 50); }
+    if (mode === 'slow') {
+      res.writeHead(200, { 'content-length': body.length }); let at = 0;
+      const tick = () => { if (res.destroyed || at >= body.length) return res.end(); res.write(body.subarray(at, at += 65536)); setTimeout(tick, 20); };
+      return tick();
+    }
+    res.writeHead(200, { 'content-length': body.length }); res.end(body);   // 'ok' without a range, and 'norange' always
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ent-img-dl-'));
+  const file = (mode) => ({ name: 'model.bin', url: base + mode, bytes: body.length, sha256 });
+  const dest = path.join(dir, 'model.bin'), part = dest + '.part';
+  const same = () => { try { return fs.readFileSync(dest).equals(body); } catch { return false; } };
+  const fails = async (p, re) => { try { await p; return false; } catch (e) { return re.test(e.message); } };
+  const reset = () => { fs.rmSync(dest, { force: true }); fs.rmSync(part, { force: true }); seen.length = 0; };
+  // No test may hang: a download that loops would otherwise never end.
+  const within = (p, ms = 15000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), ms))]);
+
+  let last = 0; await within(fetchPinnedFile(file('ok'), dest, { onBytes: (n) => { last = n; } }));
+  ok(same() && !fs.existsSync(part) && last === body.length, 'a download is checked and takes its name');
+  reset(); fs.writeFileSync(part, body.subarray(0, 1_000_000));
+  await within(fetchPinnedFile(file('ok'), dest));
+  ok(same() && seen[0]?.range === 'bytes=1000000-', 'a partial download carries on where it stopped');
+  reset(); fs.writeFileSync(part, body.subarray(0, 1_000_000));
+  let r = 'ok'; try { await within(fetchPinnedFile(file('norange'), dest)); } catch (e) { r = e.message; }
+  ok(r === 'ok' && same() && seen.length === 1, `a server that can't carry on: starts over from the same answer (${r})`);
+  reset();
+  ok(await within(fails(fetchPinnedFile(file('wrong'), dest), /did not download correctly/)) && !fs.existsSync(dest) && !fs.existsSync(part), 'a file that fails its SHA-256 check is deleted');
+  reset();
+  ok(await within(fails(fetchPinnedFile(file('big'), dest), /larger than expected/)) && !fs.existsSync(part), 'a download larger than expected is stopped and deleted');
+  reset();
+  ok(await within(fails(fetchPinnedFile(file('missing'), dest), /HTTP 404/)), 'a missing file reports the HTTP status');
+  reset();
+  ok(await within(fails(fetchPinnedFile(file('reset'), dest), /^The download stopped because the connection to Hugging Face failed \(.+\)\. Check the internet/)), 'a failed connection is explained in plain words');
+  reset();
+  ok(await within(fails(fetchPinnedFile(file('drop'), dest), /connection to Hugging Face failed.*carries on from where it stopped/)) && fs.existsSync(part) && !fs.existsSync(dest), 'a dropped connection keeps the partial download');
+  const kept = fs.existsSync(part) ? fs.statSync(part).size : 0; seen.length = 0;
+  await within(fetchPinnedFile(file('ok'), dest));
+  ok(kept > 0 && same() && seen[0]?.range === `bytes=${kept}-`, `and the next try carries on from it (${kept} bytes)`);
+  reset();
+  const ctrl = new AbortController();
+  const p = fetchPinnedFile(file('slow'), dest, { signal: ctrl.signal, onBytes: (n) => { if (n > 200_000) ctrl.abort(); } });
+  ok(await within(fails(p, /abort/i)) && !fs.existsSync(dest), 'Cancel stops a download');
+  ok(await within(fails(fetchPinnedFile(file('ok'), path.join(dir, 'no-such-folder', 'model.bin')), /^Enterprise couldn't save model\.bin \(ENOENT\)/)), "a file that can't be saved is explained in plain words");
+  const free = freeBytes(dir);
+  ok(Number.isFinite(free) && free > 0, `free space is known (${(free / 1e9).toFixed(1)} GB here)`);
+  ok(freeBytes(path.join(dir, 'no-such-folder')) === null, 'free space of a missing folder is unknown, not an error');
+  server.close(); fs.rmSync(dir, { recursive: true, force: true });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
