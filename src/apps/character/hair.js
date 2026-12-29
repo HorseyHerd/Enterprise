@@ -140,7 +140,8 @@ function growScalp(p, st, marks, ev, out, rand, scale) {
     if (!pts || pts.length < 2) continue;
     if (curl > 0.02 && !st.afro) curlStrand(pts, curl, rand, h, Math.min(1, ctx.L / 0.08));
     if (st.locs) { out.strand(pts, width * 1.6, rnd, ev, { cross: true, taper: 0.8 }); }
-    else out.strand(pts, width * lerp(0.7, 1, edge) * (0.8 + 0.4 * rand()), rnd, ev, { taper: st.spikes ? 0.05 : 0.35 });
+    // long strands stay fuller to their ends (thin tips on long hair read as wet, stringy locks)
+    else { const lng = smoothstep(0.12, 0.4, ctx.L); out.strand(pts, width * lerp(0.7, 1, edge) * (0.8 + 0.4 * rand()) * lerp(1, 1.25, lng), rnd, ev, { taper: st.spikes ? 0.05 : lerp(0.35, 0.62, lng) }); }
   }
   if (st.gather) for (const g of gathers) if (g.tie) out.ring(g.tie, g.tieN, g.tieR, 0.008 * h / 0.23, -1);
 }
