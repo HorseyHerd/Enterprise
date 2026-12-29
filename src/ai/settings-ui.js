@@ -6,7 +6,7 @@ import { platform } from '../core/platform.js';
 import { settings } from '../core/settings.js';
 import { ai, modelLabel } from './ai.js';
 import { PROVIDERS, LOCAL_CATALOG, PURPOSES } from './providers.js';
-import { ML_MODELS } from './ml.js';
+import { ML_MODELS, mlBundled } from './ml.js';
 
 export function renderAISettings(root) {
   root.append(
@@ -21,9 +21,18 @@ export function renderAISettings(root) {
     h('h3', 'Which model does what'),
     defaultsSection(),
     h('h3', 'On-device vision and audio models'),
-    h('p.muted', `Downloaded automatically the first time you use them (internet needed once), then they run on ${platform.service ? 'this computer' : 'this device'}.`),
-    h('div.stack', Object.values(ML_MODELS).map((m) => h('div.info-row', h('span', m.name, h('span.dim', '  by ' + m.by + ' · ' + m.license)), h('span.muted', m.size)))),
+    onDeviceNote(),
+    h('div.stack', [{ name: 'Smart Select (object detectors and interactive segmenter)', by: 'Google MediaPipe', license: 'Apache-2.0', size: '46 MB' }, ...Object.values(ML_MODELS)]
+      .map((m) => h('div.info-row', h('span', m.name, h('span.dim', '  by ' + m.by + ' · ' + m.license)), h('span.muted', m.size)))),
   );
+}
+
+/** These models come with the installers; only a copy run from source without them downloads them once. */
+function onDeviceNote() {
+  const where = platform.service ? 'this computer' : 'this device';
+  const p = h('p.muted', `These come with Enterprise and run on ${where}: nothing to download, and they work offline.`);
+  mlBundled().then((ok) => { if (!ok) p.textContent = `This copy of Enterprise runs from source without the model files, so they download automatically the first time you use them (internet needed once), then run on ${where}. The installers include them.`; });
+  return p;
 }
 
 /* ---------- Local models ---------- */

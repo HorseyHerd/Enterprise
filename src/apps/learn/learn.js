@@ -332,7 +332,8 @@ export default async function create(ctx) {
   function speechOK() {
     if (ai.resolve?.('stt')) return Promise.resolve(true);
     if (localStorage.getItem('enterprise.learn.speech') === 'ok') return Promise.resolve(true);
-    return confirmDialog({ title: 'Check speaking on this computer?', message: 'Enterprise turns what you say into text with a speech model that runs on this computer, so your voice is not sent anywhere. The model is about 80 MB and is downloaded once.', okLabel: 'Download and listen' })
+    return import('../../ai/ml.js').then((m) => m.mlBundled()).catch(() => false)
+      .then((bundled) => confirmDialog({ title: 'Check speaking on this computer?', message: 'Enterprise turns what you say into text with a speech model that runs on this computer, so your voice is not sent anywhere.' + (bundled ? ' The model comes with Enterprise, so this works offline.' : ' The model is about 80 MB and is downloaded once.'), okLabel: bundled ? 'Listen' : 'Download and listen' }))
       .then((ok) => { if (ok) localStorage.setItem('enterprise.learn.speech', 'ok'); return ok; });
   }
   const listenFn = () => (navigator.mediaDevices?.getUserMedia && window.MediaRecorder ? (lang) => {

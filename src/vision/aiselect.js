@@ -11,8 +11,8 @@ export const AI_SELECT_ENGINES = [
   { id: 'smart', name: 'Enterprise Smart Select', desc: 'People, animals and objects, on this computer (comes with Enterprise)', icon: 'sparkles' },
   { id: 'subject', name: 'Enterprise Subject', desc: 'Instant, runs on this computer', icon: 'scan-face' },
   { id: 'precise', name: 'Enterprise Precise', desc: 'Cleaner edges, a little slower', icon: 'focus' },
-  { id: 'sam', name: 'Segment Anything', desc: 'Neural model on this computer (14 MB, first use)', icon: 'brain' },
-  { id: 'portrait', name: 'Portrait matting', desc: 'People and hair, on this computer (26 MB, first use)', icon: 'user' },
+  { id: 'sam', name: 'Segment Anything', desc: 'Neural model on this computer (comes with Enterprise)', icon: 'brain' },
+  { id: 'portrait', name: 'Portrait matting', desc: 'People and hair, on this computer (comes with Enterprise)', icon: 'user' },
 ];
 
 export const currentEngine = () => settings.get('aiSelect.engine', 'smart');

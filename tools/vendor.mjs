@@ -186,6 +186,11 @@ fs.mkdirSync(out('mediapipe/wasm'), { recursive: true });
 fs.writeFileSync(out('mediapipe/vision_bundle.mjs'), fs.readFileSync(nm('@mediapipe/tasks-vision/vision_bundle.mjs'), 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
 for (const f of ['vision_wasm_module_internal.js', 'vision_wasm_module_internal.wasm']) fs.copyFileSync(nm('@mediapipe/tasks-vision/wasm/' + f), out('mediapipe/wasm/' + f));
 
+// ---- Transformers.js (Apache-2.0) + ONNX Runtime Web (MIT): runs the on-device AI models of src/ai/ml.js ----
+// Segment Anything, portrait cut-out and Whisper captions. Taken from the npm package by tools/vendor-ai.mjs; the
+// models themselves come with the installers too (tools/fetch-models.mjs).
+await import('./vendor-ai.mjs');
+
 // ---- Mediabunny (MPL-2.0): reads and writes video files with the browser's own codecs (Video export) ----
 // Copied unmodified, as the MPL asks; its license notice stays at the top of the file.
 fs.writeFileSync(out('mediabunny.js'), fs.readFileSync(nm('mediabunny/dist/bundles/mediabunny.min.mjs'), 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
@@ -235,6 +240,11 @@ const lic = [
   ['node-llama-cpp (MIT) - runs local AI models with llama.cpp (MIT)', 'node-llama-cpp/LICENSE'],
   ['Electron (MIT)', 'electron/LICENSE'],
   ['MediaPipe Tasks Vision (Apache-2.0) - Smart Select detection and segmentation, with its models by Google LLC (Apache-2.0): the EfficientDet-Lite0 and EfficientDet-Lite2 object detectors and the interactive segmenter v2 ("Magic Touch"), put in vendor/models by tools/fetch-models.mjs', '@mediapipe/tasks-vision/LICENSE'],
+  ['Transformers.js (Apache-2.0) - runs the on-device AI models (Segment Anything, portrait cut-out, Whisper captions). Copyright Hugging Face. Source: https://github.com/huggingface/transformers.js', 'file:tools/licenses/transformers-js-LICENSE.txt'],
+  ['ONNX Runtime Web (MIT) - the engine Transformers.js runs models with, bundled in vendor/transformers. Source: https://github.com/microsoft/onnxruntime', 'file:tools/licenses/onnxruntime-LICENSE.txt'],
+  ['SlimSAM-77 (Apache-2.0) - the Segment Anything model behind AI Select\'s Segment Anything engine, by Zigeng Chen et al., pruned from Segment Anything by Meta AI (Apache-2.0); ONNX conversion by Xenova (Hugging Face). Sources: https://github.com/czg1225/SlimSAM, https://huggingface.co/Xenova/slimsam-77-uniform', 'text:Licensed under the Apache License, Version 2.0. The full license text is in the Transformers.js section of this file.'],
+  ['MODNet (Apache-2.0) - the portrait cut-out model behind AI Select\'s Portrait engine, by Zhanghan Ke et al.; ONNX conversion by Xenova (Hugging Face). Sources: https://github.com/ZHKKKe/MODNet, https://huggingface.co/Xenova/modnet', 'text:Licensed under the Apache License, Version 2.0. The full license text is in the Transformers.js section of this file.'],
+  ['Whisper base (MIT) - the speech-to-text model behind on-device captions, by OpenAI; ONNX conversion by the ONNX Community (Hugging Face). Sources: https://github.com/openai/whisper, https://huggingface.co/onnx-community/whisper-base', 'file:tools/licenses/whisper-LICENSE.txt'],
   ['Mediabunny (MPL-2.0) - video file reading and writing for Video export. Source: https://github.com/Vanilagy/mediabunny', 'mediabunny/LICENSE'],
   ['PDF.js (Apache-2.0) - shows PDF pages, text and forms in Enterprise PDF. Source: https://github.com/mozilla/pdf.js', 'pdfjs-dist/LICENSE'],
   ['PDF.js character maps (Adobe, BSD-3-Clause)', 'pdfjs-dist/cmaps/LICENSE'],

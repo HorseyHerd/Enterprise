@@ -156,6 +156,9 @@ jobs:
           if grep -q "application-debuggable" "$RUNNER_TEMP/badging.txt"; then echo "::error::The APK must not be debuggable"; exit 1; fi
           "$bt/apksigner" verify --print-certs "$apk" | head -3
           unzip -l "$apk" | grep -q "assets/public/index.html" || { echo "::error::The app's files are missing from the APK"; exit 1; }
+          for f in vendor/models/interactive_segmentation.task vendor/models/hf/bundled.json vendor/models/hf/onnx-community/whisper-base/onnx/decoder_model_merged_quantized.onnx vendor/transformers/ort-wasm-simd-threaded.jsep.wasm; do
+            unzip -l "$apk" | grep -q "assets/public/$f" || { echo "::error::$f (on-device AI) is missing from the APK"; exit 1; }
+          done
           unzip -l "$apk" | grep -q "assets/public/sw.js" && { echo "::error::sw.js (the offline copy for a web version) must not be in the Android app"; exit 1; } || true
           unzip -p "$apk" assets/capacitor.plugins.json
 

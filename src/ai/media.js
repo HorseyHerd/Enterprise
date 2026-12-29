@@ -72,7 +72,7 @@ async function invertMaskForStability(mask) {
 
 /**
  * transcribe({audio: Blob, engine, language}) -> {text, segments:[{start, end, text}]}
- * Engines: OpenAI Whisper, Groq Whisper, or on-device Whisper (downloads once).
+ * Engines: OpenAI Whisper, Groq Whisper, or on-device Whisper (comes with Enterprise).
  */
 export async function transcribe({ audio, engine, language, onProgress, signal }) {
   let eng = ai.resolve('stt', engine);

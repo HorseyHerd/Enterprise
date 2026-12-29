@@ -28,6 +28,10 @@ function loadShellPath() {
 // Let 3D, Video and games fall back to software graphics when the GPU or its driver cannot be used
 // (virtual machines, remote desktops, very old or blocklisted graphics chips). Enterprise only loads its own pages.
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+// Let the on-device AI that comes with Enterprise (Segment Anything, portrait cut-out, Whisper captions) use several
+// CPU threads, which need memory shared between them: about twice as fast on a 4-core computer, more with more cores.
+// Safe here because the window only ever loads Enterprise's own pages (everything else opens in the browser).
+app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 // Right after an update the previous version may still be closing: wait for it so the lock below goes to this one.
 finishUpdateHandoff();
 if (!app.requestSingleInstanceLock()) app.quit();

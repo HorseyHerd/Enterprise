@@ -35,6 +35,7 @@
     "test:film": "node tools/test-film.mjs",
     "test:photo": "node tools/test-photo.mjs",
     "test:character": "node tools/test-character.mjs",
+    "test:ml": "node tools/test-ml.mjs",
     "test:updates": "node tools/test-updates.mjs",
     "test:updates:electron": "electron tools/test-updates-electron.mjs",
     "test:print": "electron tools/test-print.mjs",

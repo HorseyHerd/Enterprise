@@ -1,46 +1,88 @@
-// Optional on-device neural models (downloaded once, then run on this computer via WebGPU/WASM):
-//  - Segment Anything (SlimSAM): click a point, get a precise object mask (used by AI Select)
-//  - MODNet: portrait background removal
-//  - Whisper: speech-to-text for captions
-//  - Depth Anything V2: depth maps (portrait blur, 3D photo)
-// Uses Transformers.js loaded on first use. Models are cached by the app after the first download.
-const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5';
+// On-device neural models, run on this computer with Transformers.js and ONNX Runtime (WebAssembly):
+//  - Segment Anything (SlimSAM): click a point, get a precise object mask (AI Select's Segment Anything engine)
+//  - MODNet: portrait cut-out with hair detail (AI Select's Portrait engine)
+//  - Whisper base: speech to text (on-device captions, Learn's speaking questions)
+// The runtime is in vendor/transformers and the models come with the installers and the Android app, in
+// vendor/models/hf (tools/fetch-models.mjs puts them there), so nothing is downloaded and they work offline.
+// Only when Enterprise runs from source without those files do the models download once from Hugging Face.
+const VENDOR = new URL('../../vendor/', import.meta.url).href;
+const RUNTIME = VENDOR + 'transformers/';
+const BUNDLED = VENDOR + 'models/hf/';
 let tfPromise = null;
+let bundledNow = false;
 const cache = new Map();
 
 export const ML_MODELS = {
-  sam: { name: 'Segment Anything (SlimSAM)', repo: 'Xenova/slimsam-77-uniform', size: '≈ 14 MB', license: 'Apache-2.0', by: 'Meta AI / Zigeng Chen' },
-  modnet: { name: 'MODNet portrait matting', repo: 'Xenova/modnet', size: '≈ 26 MB', license: 'Apache-2.0', by: 'ZHKKKe' },
-  whisper: { name: 'Whisper base (speech to text)', repo: 'onnx-community/whisper-base', size: '≈ 80 MB', license: 'MIT', by: 'OpenAI' },
-  depth: { name: 'Depth Anything V2 small', repo: 'onnx-community/depth-anything-v2-small', size: '≈ 27 MB', license: 'Apache-2.0', by: 'Depth Anything team' },
+  sam: { name: 'Segment Anything (SlimSAM)', repo: 'Xenova/slimsam-77-uniform', size: '40 MB', license: 'Apache-2.0', by: 'Meta AI / Zigeng Chen' },
+  modnet: { name: 'MODNet portrait cut-out', repo: 'Xenova/modnet', size: '26 MB', license: 'Apache-2.0', by: 'Zhanghan Ke' },
+  whisper: { name: 'Whisper base (speech to text)', repo: 'onnx-community/whisper-base', size: '80 MB', license: 'MIT', by: 'OpenAI' },
 };
 
+let bundledP = null;
+/** Resolves true when the models came with this copy of Enterprise (always, in the installers and the Android app). */
+export function mlBundled() {
+  if (!bundledP) {
+    bundledP = fetch(BUNDLED + 'bundled.json', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => !!j && Array.isArray(j.repos) && Object.values(ML_MODELS).every((m) => j.repos.includes(m.repo)))
+      .catch(() => false);
+  }
+  return bundledP;
+}
+
 async function tf() {
-  if (!tfPromise) tfPromise = import(/* @vite-ignore */ TRANSFORMERS_URL).then((m) => { m.env.allowLocalModels = false; m.env.useBrowserCache = true; return m; })
-    .catch((e) => { tfPromise = null; throw new Error('Could not load the on-device AI runtime. An internet connection is needed the first time. (' + e.message + ')'); });
+  if (!tfPromise) {
+    tfPromise = (async () => {
+      const [m, bundled] = await Promise.all([import(/* @vite-ignore */ RUNTIME + 'transformers.min.js'), mlBundled()]);
+      const env = m.env;
+      env.backends.onnx.wasm.wasmPaths = RUNTIME; // the WebAssembly engine comes with Enterprise too
+      // Several CPU threads where the page may share memory between them (the desktop app allows it), else one.
+      if (typeof SharedArrayBuffer !== 'undefined') env.backends.onnx.wasm.numThreads = Math.min(4, Math.ceil((navigator.hardwareConcurrency || 2) / 2));
+      env.allowLocalModels = bundled;
+      env.localModelPath = BUNDLED;
+      env.allowRemoteModels = !bundled; // an installed Enterprise never goes online for a model
+      env.useBrowserCache = !bundled; // bundled files are read where they are, not copied into a cache
+      bundledNow = bundled;
+      return m;
+    })().catch((e) => { tfPromise = null; throw new Error('Could not start the on-device AI (' + e.message + ').'); });
+  }
   return tfPromise;
 }
-const device = () => (navigator.gpu ? 'webgpu' : 'wasm');
+
+/** Loads a model once (shared by later calls); a failed load is forgotten so the next call tries again. */
+function once(key, name, load) {
+  if (!cache.has(key)) {
+    const p = load().catch((e) => {
+      cache.delete(key);
+      const msg = String(e?.message || e);
+      if (bundledNow) throw new Error(`The ${name} model could not be loaded from this copy of Enterprise (${msg}). Reinstalling Enterprise puts it back.`);
+      if (/fetch|network|Failed to load|HTTP|40\d|50\d/i.test(msg)) throw new Error(`The ${name} model downloads once (internet needed the first time) when Enterprise runs from source. (${msg})`);
+      throw e;
+    });
+    cache.set(key, p);
+  }
+  return cache.get(key);
+}
 
 function progressCb(onProgress) {
   const files = new Map();
   return (p) => {
-    if (p.status === 'progress' && p.total) { files.set(p.file, [p.loaded, p.total]); let a = 0, b = 0; for (const [l, t] of files.values()) { a += l; b += t; } onProgress?.(a / b, 'Downloading model… ' + Math.round((a / b) * 100) + '%'); }
+    if (p.status === 'progress' && p.total) {
+      files.set(p.file, [p.loaded, p.total]); let a = 0, b = 0; for (const [l, t] of files.values()) { a += l; b += t; }
+      onProgress?.(a / b, (bundledNow ? 'Loading the model… ' : 'Downloading the model… ') + Math.round((a / b) * 100) + '%');
+    }
     if (p.status === 'ready') onProgress?.(1, 'Model ready');
   };
 }
 
 /* ---------- Segment Anything ---------- */
 async function loadSAM(onProgress) {
-  if (cache.has('sam')) return cache.get('sam');
   const T = await tf();
-  const p = (async () => {
+  return once('sam', ML_MODELS.sam.name, async () => {
     const model = await T.SamModel.from_pretrained(ML_MODELS.sam.repo, { progress_callback: progressCb(onProgress), device: 'wasm', dtype: 'fp32' });
     const processor = await T.AutoProcessor.from_pretrained(ML_MODELS.sam.repo);
     return { T, model, processor, embedKey: null, embeds: null, inputs: null };
-  })();
-  cache.set('sam', p); p.catch(() => cache.delete('sam'));
-  return p;
+  });
 }
 
 /**
@@ -77,11 +119,10 @@ export async function samSegment(canvas, points, { onProgress, cacheKey } = {}) 
 /* ---------- Portrait matting ---------- */
 export async function modnetMatte(canvas, { onProgress } = {}) {
   const T = await tf();
-  if (!cache.has('modnet')) cache.set('modnet', (async () => ({
+  const { model, processor } = await once('modnet', ML_MODELS.modnet.name, async () => ({
     model: await T.AutoModel.from_pretrained(ML_MODELS.modnet.repo, { progress_callback: progressCb(onProgress), device: 'wasm', dtype: 'fp32' }),
     processor: await T.AutoProcessor.from_pretrained(ML_MODELS.modnet.repo),
-  }))());
-  const { model, processor } = await cache.get('modnet');
+  }));
   const image = await T.RawImage.read(canvas.toDataURL('image/png'));
   const { pixel_values } = await processor(image);
   const { output } = await model({ input: pixel_values });
@@ -91,23 +132,11 @@ export async function modnetMatte(canvas, { onProgress } = {}) {
   return { mask: res, width: canvas.width, height: canvas.height };
 }
 
-/* ---------- Depth ---------- */
-export async function depthMap(canvas, { onProgress } = {}) {
-  const T = await tf();
-  if (!cache.has('depth')) cache.set('depth', T.pipeline('depth-estimation', ML_MODELS.depth.repo, { progress_callback: progressCb(onProgress), device: device() }));
-  const pipe = await cache.get('depth');
-  const out = await pipe(canvas.toDataURL('image/png'));
-  const d = await out.depth.resize(canvas.width, canvas.height);
-  const res = new Float32Array(canvas.width * canvas.height);
-  for (let i = 0; i < res.length; i++) res[i] = d.data[i * d.channels] / 255;
-  return { depth: res, width: canvas.width, height: canvas.height };
-}
-
 /* ---------- Whisper ---------- */
 export async function transcribeLocal(audioBlob, { language, onProgress } = {}) {
   const T = await tf();
-  if (!cache.has('whisper')) cache.set('whisper', T.pipeline('automatic-speech-recognition', ML_MODELS.whisper.repo, { progress_callback: progressCb(onProgress), device: device(), dtype: navigator.gpu ? { encoder_model: 'fp32', decoder_model_merged: 'q4' } : 'q8' }));
-  const asr = await cache.get('whisper');
+  // 8-bit Whisper on the CPU: the same files on every computer and phone, and many times faster than real time.
+  const asr = await once('whisper', ML_MODELS.whisper.name, () => T.pipeline('automatic-speech-recognition', ML_MODELS.whisper.repo, { progress_callback: progressCb(onProgress), device: 'wasm', dtype: 'q8' }));
   onProgress?.(0.9, 'Listening…');
   const pcm = await decodeTo16kMono(audioBlob);
   const out = await asr(pcm, { return_timestamps: true, chunk_length_s: 30, stride_length_s: 5, language: language || null, task: 'transcribe' });
