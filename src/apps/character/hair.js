@@ -428,25 +428,32 @@ function growBeard(p, marks, ev, out, rand, scale) {
 
 /* ---------- eyebrows: short hairs over the painted brow ---------- */
 function growBrows(p, marks, ev, out, rand, scale) {
-  // many fine hairs lying close along the skin (the painted brow underneath gives the shape)
-  const h = marks.h; const thick = (p.browThick ?? 50) / 100; const n = Math.round(190 * scale * (0.5 + thick));
+  // many fine hairs lying close along the skin (the painted brow underneath gives the shape). A brow starts above
+  // the inner corner of the eye and ends past the outer one, about 4 cm long; it is fullest in its body, sparse
+  // at the inner end (whose hairs point up) and thins out along the tail, which points out and a little down
+  const h = marks.h; const thick = (p.browThick ?? 50) / 100; const n = Math.round(250 * scale * (0.5 + thick));
+  const arch = (p.browArch || 0) / 100;
   for (const s of [1, -1]) {
     const B = s > 0 ? marks.browL : marks.browR; const E = s > 0 ? marks.eyeL : marks.eyeR;
     for (let i = 0; i < n; i++) {
-      // more hairs toward the inner end, where a brow is fullest; it thins out along the tail
-      const t = Math.pow(rand(), 1.25); const arch = (p.browArch || 0) / 100; const spread = (0.5 + thick) * (1.15 - 0.75 * t);
-      // along the brow: from the inner end (near the nose) out and slightly down at the end
-      const x = E[0] + s * (-0.045 + 0.105 * t) * h; const yy = B[1] + (Math.sin(t * Math.PI) * (0.012 + 0.01 * arch) - 0.012 * t - 0.004 + (rand() - 0.5) * 0.024 * spread) * h;
+      const t = rand() < 0.35 ? rand() : (rand() + rand()) / 2; const spread = (0.5 + thick) * (1.15 - 0.75 * t);
+      const x = E[0] + s * (BROW_T0 + BROW_TL * t) * h;
+      const yy = B[1] + (browArchY(t, arch) + (rand() - 0.5) * 0.024 * spread) * h;
       const P = toSurface(ev, [x, yy, B[2] + 0.04 * h]);
       if (!isFinite(P[0])) continue;
       const nrm = gradAt(ev, P);
-      const dir = norm(add(mul(nrm, 0.06), [s * (0.4 + 0.6 * t), t < 0.2 ? 0.5 : 0.12, 0]));
-      const L = (0.0045 + 0.0035 * rand()) * h / 0.23; const pts = [add(P, mul(nrm, 0.0002))];
-      for (let k = 1; k <= 3; k++) pts.push(keepOut(ev, add(pts[k - 1], mul(norm(add(dir, [0, -0.12 * k, 0])), L / 3)), 0.00035));
-      out.strand(pts, 0.0004 * h / 0.23, rand(), ev, { taper: 0.45, kind: 2 });
+      const up = lerp(0.6, 0.1, smoothstep(0.04, 0.3, t)) - 0.22 * smoothstep(0.6, 1, t);
+      const dir = norm(add(mul(nrm, 0.06), [s * (0.35 + 0.65 * smoothstep(0, 0.3, t)), up, 0]));
+      const L = (0.0042 + 0.0032 * rand()) * (t < 0.15 ? 0.8 : 1) * h / 0.23; const pts = [add(P, mul(nrm, 0.0002))];
+      for (let k = 1; k <= 3; k++) pts.push(keepOut(ev, add(pts[k - 1], mul(norm(add(dir, [0, -0.1 * k, 0])), L / 3)), 0.00035));
+      out.strand(pts, 0.0003 * h / 0.23, rand(), ev, { taper: 0.5, kind: 2 });
     }
   }
 }
+/** Where a brow runs: from BROW_T0 to BROW_T0 + BROW_TL head heights out from the eye's centre (t from 0 to 1). */
+export const BROW_T0 = -0.065, BROW_TL = 0.175;
+/** The brow's height above its mark at t (head heights): rising to its arch two thirds of the way out, then down. */
+export function browArchY(t, arch) { const u = Math.min(1, Math.max(0, t)); return Math.sin(Math.PI * Math.pow(u, 1.5)) * (0.012 + 0.01 * arch) - 0.013 * u - 0.004; }
 
 /* ---------- eyelashes ---------- */
 function growLashes(p, marks, out) {

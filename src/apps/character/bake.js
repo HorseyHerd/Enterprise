@@ -97,9 +97,9 @@ uniform vec3 uShadowC; uniform float uShadow, uLiner;
 uniform vec3 uHairC, uBrowC, uBeardC; uniform float uScalp, uScalpDens, uBeardStyle, uBeardDens, uBrowThick, uBrowArch;
 uniform vec3 uPart; // the hair's part: x from the head's middle, where it starts (z from the middle), 1 if there is one
 uniform float uH, uh, uEyeRad, uMouthW, uHeadR, uHairFront, uRecede, uLidR;
-uniform vec3 uO, uEyeL, uEyeR, uMouth, uNose, uChin, uBrowL, uBrowR, uCheekL, uCheekR, uHeadC, uEarL, uEarR, uJawL, uJawR, uNeckB;
+uniform vec3 uO, uEyeL, uEyeR, uMouth, uNose, uChin, uBrowL, uBrowR, uCheekL, uCheekR, uHeadC, uEarL, uEarR, uJawL, uJawR, uNeckB; uniform vec3 uAnkL, uAnkR;
 uniform float uHeadY, uShoulderY, uChestY, uHipY;
-uniform vec3 uShoe; uniform float uShoeKind; uniform vec3 uHorn; uniform vec3 uTusk;
+uniform vec3 uShoe; uniform float uShoeKind; uniform vec3 uHorn; uniform vec3 uTusk; uniform float uSocks, uSockTop; uniform vec3 uSockC;
 uniform int uScarCount; uniform vec3 uScarP[${MAX_SCARS}]; uniform vec3 uScarN[${MAX_SCARS}]; uniform vec3 uScarT[${MAX_SCARS}]; uniform vec4 uScarA[${MAX_SCARS}]; uniform float uScarK[${MAX_SCARS}];
 ${NOISE}
 const float HL_AZ[11] = float[11](0.0, 30.0, 55.0, 70.0, 80.0, 90.0, 100.0, 115.0, 140.0, 165.0, 180.0);
@@ -239,24 +239,27 @@ void main() {
     zone *= 1.0 - lips;
     // hair thins out unevenly at the edges and grows in patches, so no edge reads as a painted line
     zone = clamp(zone * (0.72 + 0.56 * vnoise(P * 160.0)), 0.0, 1.0); zone *= zone * (3.0 - 2.0 * zone);
-    float stub = step(0.55 - 0.4 * uBeardDens, vnoise(P * 3200.0));
-    // stubble is a shadow of short hairs with the skin showing through (mostly the hairs' dots, little tint);
-    // under a beard it is fuller
-    float k = zone * (st == 1 ? 0.36 * stub + 0.07 : 0.45 + 0.25 * stub) * uBeardDens;
-    col = mix(col, uBeardC * 0.6, clamp(k, 0.0, 0.8));
+    // stubble reads as a soft shadow (dark hairs under the skin look blue-grey through it) with the cut hairs as
+    // sparse dark dots on it; most of the skin between them shows. (Dots over most of the zone left the gaps as
+    // pale specks.) Under a beard the shadow is fuller
+    float stub = smoothstep(0.74 - 0.12 * uBeardDens, 0.8 - 0.12 * uBeardDens, vnoise(P * 1500.0));
+    vec3 shade = mix(uBeardC * 0.6, vec3(0.1, 0.11, 0.13), 0.3 * (1.0 - smoothstep(0.1, 0.3, dot(uBeardC, vec3(0.33)))));
+    float k = zone * (st == 1 ? 0.2 + 0.3 * stub : 0.45 + 0.25 * stub) * uBeardDens;
+    col = mix(col, shade, clamp(k, 0.0, 0.8));
   }
   // eyebrows (painted under the hairs)
   if (uBrowThick > 0.02 && onHead > 0.5) {
     for (int s = 0; s < 2; s++) {
       float sg = s == 0 ? 1.0 : -1.0; vec3 E = s == 0 ? uEyeL : uEyeR; vec3 B = s == 0 ? uBrowL : uBrowR;
-      float t = (sg * (P.x - E.x) / h + 0.045) / 0.105;
-      float yc = B.y + (sin(clamp(t, 0.0, 1.0) * 3.14159) * (0.012 + 0.01 * uBrowArch) - 0.012 * clamp(t, 0.0, 1.0) - 0.004) * h;
+      // the same line as the brow hairs (hair.js: BROW_T0, BROW_TL, browArchY)
+      float t = (sg * (P.x - E.x) / h + 0.065) / 0.175; float tc = clamp(t, 0.0, 1.0);
+      float yc = B.y + (sin(3.14159 * pow(tc, 1.5)) * (0.012 + 0.01 * uBrowArch) - 0.013 * tc - 0.004) * h;
       // a brow is a band about 6-8 mm tall at its inner end, narrowing along the tail
       float th = 0.0125 * h * (0.5 + uBrowThick) * (1.0 - 0.6 * clamp(t, 0.0, 1.0));
       float inside = (1.0 - smoothstep(th * 0.6, th, abs(P.y - yc))) * smoothstep(-0.08, 0.05, t) * (1.0 - smoothstep(0.92, 1.05, t)) * step(E.z - 0.02 * h, P.z);
       float strokes = 0.55 + 0.45 * vnoise(vec3((P.x - E.x) * 900.0 * sg + (P.y - yc) * 300.0, (P.y - yc) * 2500.0, float(s)));
       // brow hairs are sparse: the skin shows between them, so the band is a tint, not solid paint
-      col = mix(col, uBrowC * 0.85, clamp(inside * strokes * (0.3 + 0.35 * uBrowThick), 0.0, 0.7));
+      col = mix(col, uBrowC * 0.85, clamp(inside * strokes * (0.3 + 0.35 * uBrowThick) * (0.55 + 0.45 * smoothstep(0.0, 0.25, t)), 0.0, 0.7));
     }
   }
   // makeup
@@ -293,20 +296,57 @@ void main() {
   vec3 inner = mix(vec3(0.07, 0.015, 0.02), vec3(0.6, 0.28, 0.27) * uSkin * 1.6, step(0.4, nearEye));
   inner = mix(inner, uSkin * vec3(0.3, 0.17, 0.15), smoothstep(0.2, 0.5, blob(P, uNose, 0.09 * h)) * (1.0 - step(0.4, nearEye))); // inside the nostrils: dark skin, not the mouth's red
   float inW = smoothstep(0.3, 0.75, vS.z); // kept to the opening itself, not the skin around it
-  col = mix(col, inner, inW); rough = mix(rough, 0.25, inW);
+  // the eye's inner corner is wet; the line between closed lips and the nostrils are shaded crevices: glossy there,
+  // they caught the sky and showed as a grey-blue slit
+  float wetIn = step(0.4, nearEye);
+  col = mix(col, inner, inW); rough = mix(rough, mix(0.7, 0.25, wetIn), inW);
+  float crevice = 1.0 - 0.75 * inW * (1.0 - wetIn);
   float soleTop = uShoeKind < 0.5 ? 0.018 * uH : uShoeKind < 1.5 ? 0.02 * uH : 0.012 * uH;
   vec3 sole = uShoeKind < 0.5 ? vec3(0.9) : uShoeKind < 1.5 ? vec3(0.06, 0.045, 0.035) : vec3(0.08, 0.05, 0.035);
-  vec3 shoe = mix(uShoe * (0.93 + 0.1 * vnoise(P * 300.0)), sole, step(P.y, soleTop));
+  // the shoe's details, measured from its ankle in heights of the person (across, outward +; forward; up)
+  vec3 shA = P.x > 0.0 ? uAnkL : uAnkR; float shS = P.x > 0.0 ? 1.0 : -1.0;
+  float shX = (P.x - shA.x) * shS / uH, shZ = (P.z - shA.z) / uH, shY = P.y / uH, shT = soleTop / uH;
+  vec3 upperC = uShoe * (0.93 + 0.1 * vnoise(P * 300.0)); float shoeRough = uShoeKind > 1.5 ? 0.35 : 0.62;
+  // stitched seams: just above the sole all the way round, and across the toe cap
+  float seam = (1.0 - smoothstep(0.0005, 0.001, abs(shY - shT - 0.0065))) + (1.0 - smoothstep(0.0005, 0.001, abs(shZ - 0.083 + 16.0 * shX * shX))) * step(shT, shY);
+  seam = clamp(seam, 0.0, 1.0) * step(P.y, 0.08 * uH);
+  if (uShoeKind < 0.5) {
+    // a sneaker's lace opening over the instep: a darker tongue under criss-crossed laces, eyelets along its edges
+    float lx = abs(shX + 0.0008);
+    float panel = (1.0 - smoothstep(0.0085, 0.0105, lx)) * smoothstep(-0.002, 0.004, shZ) * (1.0 - smoothstep(0.052, 0.058, shZ)) * smoothstep(0.45, 0.7, vN.y);
+    float u1 = fract((shZ + shX * 0.55) / 0.0072) - 0.5, u2 = fract((shZ - shX * 0.55) / 0.0072) - 0.5;
+    float lace = max(1.0 - smoothstep(0.14, 0.24, abs(u1)), 1.0 - smoothstep(0.14, 0.24, abs(u2))) * (1.0 - smoothstep(0.0075, 0.0088, lx)) * panel;
+    float eyelet = (1.0 - smoothstep(0.0008, 0.0012, length(vec2(lx - 0.0094, (fract(shZ / 0.0072) - 0.5) * 0.0072)))) * panel;
+    upperC = mix(upperC, upperC * 0.8, panel);
+    upperC = mix(upperC, mix(uShoe, vec3(0.92), 0.6), lace);
+    upperC = mix(upperC, upperC * 0.3, eyelet);
+    shoeRough = mix(shoeRough, 0.85, lace); hgt += lace * 0.00008 * vS.w;
+    // grey rubber under the white midsole, and a groove along the sole's side
+    sole = mix(sole, vec3(0.42, 0.42, 0.43), 1.0 - smoothstep(0.0022, 0.0028, shY));
+    sole *= 1.0 - 0.25 * (1.0 - smoothstep(0.0004, 0.0008, abs(shY - shT * 0.55)));
+  }
+  upperC *= 1.0 - 0.35 * seam; hgt -= seam * 0.00004 * vS.w;
+  shoeRough = mix(shoeRough, 0.55, step(shY, shT));
+  vec3 shoe = mix(upperC, sole, step(shY, shT));
+  // socks: ribbed knit up to a cuff a little above the ankle bones (the shoe is laid over them below)
+  if (uSocks > 0.5) {
+    float sock = 1.0 - smoothstep(uSockTop - 0.0008, uSockTop + 0.0008, P.y);
+    float around = atan(P.z - shA.z, (P.x - shA.x) * shS);
+    float rib = 0.5 + 0.5 * sin(around * 46.0); float cuff = smoothstep(uSockTop - 0.016 * uH, uSockTop - 0.014 * uH, P.y);
+    vec3 sockC = uSockC * (0.9 + 0.1 * rib) * (0.95 + 0.08 * vnoise(P * 900.0)) * (1.0 - 0.06 * cuff);
+    col = mix(col, sockC, sock); rough = mix(rough, 0.92, sock);
+    hgt += sock * (rib * 0.00006 + cuff * 0.00004) * (1.0 - vS.w);
+  }
   float horn = step(uNeckB.y, P.y);
   vec3 hornC = uHorn * (0.85 + 0.25 * pow(abs(sin(length(P - uHeadC) * 420.0)), 3.0)) * (0.9 + 0.2 * fbm(P * 90.0));
   col = mix(col, mix(shoe, hornC, horn), vS.w);
-  rough = mix(rough, mix(uShoeKind > 1.5 ? 0.35 : 0.62, 0.45, horn), vS.w);
+  rough = mix(rough, mix(shoeRough, 0.45, horn), vS.w);
   hgt += vS.w * horn * 0.0003 * pow(abs(sin(length(P - uHeadC) * 420.0)), 3.0);
   scars(P, col, hgt, rough);
   // deep creases catch less light of every kind, so the paint itself darkens a little there too
   col *= mix(1.0, vAO, 0.3);
   if (uMode < 0.5) gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
-  else gl_FragColor = vec4(vAO, clamp(rough, 0.05, 1.0), clamp(0.5 + hgt * 200.0, 0.0, 1.0), 1.0); // occlusion, roughness, height
+  else gl_FragColor = vec4(vAO * crevice, clamp(rough, 0.05, 1.0), clamp(0.5 + hgt * 200.0, 0.0, 1.0), 1.0); // occlusion, roughness, height
 }
 `;
 
@@ -315,7 +355,7 @@ void main() {
 const CLOTH_FRAG = /* glsl */`
 precision highp float;
 varying vec3 vP; varying vec3 vN; varying vec4 vS; varying vec3 vCA; varying vec3 vCB; varying float vAO;
-uniform float uMode, uPattern, uFabric, uGarment, uH, uHipY, uWaistY, uChestY; uniform vec3 uC1, uC2, uNeckB;
+uniform float uMode, uPattern, uFabric, uGarment, uH, uHipY, uWaistY, uChestY, uKneeY, uAnkY; uniform vec3 uC1, uC2, uNeckB;
 ${NOISE}
 void main() {
   vec3 P = vP; vec3 N = normalize(vN); vec3 col = uC1; float hgt = 0.0; float rough = 0.82;
@@ -332,10 +372,12 @@ void main() {
     float tw = sin((P.y * 1.0 + (P.x + P.z) * 0.6) * 2200.0); hgt += tw * 0.00003; rough = 0.82;
     float fade = smoothstep(0.45, 0.8, fbm(P * vec3(10.0, 3.0, 10.0))) * step(0.0, N.z);
     col = mix(col, col * 1.6 + 0.05, fade * 0.35); col *= 0.9 + 0.15 * vnoise(vec3(P.x * 900.0, P.y * 90.0, P.z * 900.0));
-    // seams down the sides of the legs and a waistband with stitching
-    float side = 1.0 - smoothstep(0.03, 0.09, abs(N.x * sign(P.x) - 0.98) + abs(N.z) * 0.3);
-    float seam = step(P.y, uHipY + 0.05 * uH) * (1.0 - smoothstep(0.0, 0.18, abs(N.z))) * step(0.5, abs(N.x));
-    col = mix(col, vec3(0.75, 0.48, 0.16), seam * step(0.6, fract(P.y * 160.0)) * 0.7);
+    // seams down the outsides of the legs: a fine ridge of folded cloth, a little darker, worn paler along its
+    // edges (a bright dashed band read as a racing stripe)
+    float legs = step(P.y, uHipY + 0.05 * uH) * step(0.5, abs(N.x));
+    float seamLine = 1.0 - smoothstep(0.01, 0.025, abs(N.z));
+    float wear = (1.0 - smoothstep(0.03, 0.07, abs(N.z))) * (1.0 - seamLine) * (0.5 + 0.5 * vnoise(P * vec3(300.0, 40.0, 300.0)));
+    col = mix(col, col * 0.78, seamLine * legs); col *= 1.0 + 0.12 * wear * legs; hgt += seamLine * legs * 0.0001;
     float band = smoothstep(uHipY + 0.06 * uH, uHipY + 0.064 * uH, P.y);
     col = mix(col, col * 0.85, band); col = mix(col, vec3(0.75, 0.48, 0.16), band * (1.0 - smoothstep(0.0, 0.0012, abs(P.y - uHipY - 0.068 * uH))) * step(0.5, fract(around * 300.0)));
     // back pockets
@@ -357,6 +399,26 @@ void main() {
   }
   // deep creases catch less light of every kind, so the paint itself darkens a little there too
   col *= mix(1.0, vAO, 0.3);
+  // folds: cloth never lies perfectly smooth (without them it read as plastic). A soft drape everywhere; on tops,
+  // folds falling from the armpits and bunching above the hem; on trousers, creases behind the knees and the
+  // cloth stacking above the hem
+  if (gar != 10) {
+    float fold = (fbm(P * vec3(9.0, 5.0, 9.0) + 7.0) - 0.5) * 0.002;
+    if (gar <= 6) {
+      float side = smoothstep(0.25, 0.85, abs(N.x));
+      float band = smoothstep(uHipY, uHipY + 0.06 * uH, P.y) * (1.0 - smoothstep(uChestY - 0.02 * uH, uChestY + 0.03 * uH, P.y));
+      float diag = sin((P.y * 0.8 + abs(P.x) * 0.6) * 150.0 + vnoise(P * 18.0) * 5.0);
+      fold += diag * 0.0013 * band * (0.3 + 0.7 * side) * smoothstep(0.3, 0.65, vnoise(P * 9.0 + 3.0));
+      float hemB = (1.0 - smoothstep(uHipY, uHipY + 0.07 * uH, P.y)) * step(uHipY - 0.06 * uH, P.y);
+      fold += sin(P.y * 260.0 + vnoise(P * 25.0) * 6.0) * 0.001 * hemB * smoothstep(0.25, 0.6, vnoise(P * 11.0 + 9.0));
+    } else if (gar <= 9) {
+      float knee = 1.0 - smoothstep(0.0, 0.05 * uH, abs(P.y - uKneeY));
+      fold += sin(P.y * 230.0 + vnoise(P * 30.0) * 5.0) * 0.0009 * knee * smoothstep(0.1, 0.6, -N.z);
+      float stack = 1.0 - smoothstep(uAnkY + 0.03 * uH, uAnkY + 0.1 * uH, P.y);
+      fold += sin(P.y * 200.0 + vnoise(P * 22.0) * 6.0) * 0.001 * stack;
+    }
+    hgt += fold; col *= 1.0 - 40.0 * max(0.0, -fold);
+  }
   if (uMode < 0.5) gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
   else gl_FragColor = vec4(vAO, clamp(rough, 0.05, 1.0), clamp(0.5 + hgt * 200.0, 0.0, 1.0), 1.0); // occlusion, roughness, height
 }
@@ -727,9 +789,9 @@ export class Baker {
 function skinUniforms() {
   const u = {}; const f = (k, v = 0) => (u[k] = { value: v }); const c = (k) => (u[k] = { value: new THREE.Color() }); const v = (k) => (u[k] = { value: new THREE.Vector3() });
   ['uMode', 'uRed', 'uFreckles', 'uMoles', 'uWrinkles', 'uAgeSpots', 'uShine', 'uPores', 'uBlush', 'uAge', 'uFem', 'uLipAuto', 'uLipstick', 'uShadow', 'uLiner', 'uScalp', 'uScalpDens', 'uBeardStyle', 'uBeardDens', 'uBrowThick', 'uBrowArch',
-    'uH', 'uh', 'uEyeRad', 'uMouthW', 'uHeadR', 'uHairFront', 'uRecede', 'uLidR', 'uHeadY', 'uShoulderY', 'uChestY', 'uHipY', 'uShoeKind'].forEach((k) => f(k));
-  ['uSkin', 'uLip', 'uLipstickC', 'uShadowC', 'uHairC', 'uBrowC', 'uBeardC', 'uShoe', 'uHorn', 'uTusk'].forEach(c);
-  ['uPart', 'uO', 'uEyeL', 'uEyeR', 'uMouth', 'uNose', 'uChin', 'uBrowL', 'uBrowR', 'uCheekL', 'uCheekR', 'uHeadC', 'uEarL', 'uEarR', 'uJawL', 'uJawR', 'uNeckB'].forEach(v);
+    'uH', 'uh', 'uEyeRad', 'uMouthW', 'uHeadR', 'uHairFront', 'uRecede', 'uLidR', 'uHeadY', 'uShoulderY', 'uChestY', 'uHipY', 'uShoeKind', 'uSocks', 'uSockTop'].forEach((k) => f(k));
+  ['uSkin', 'uLip', 'uLipstickC', 'uShadowC', 'uHairC', 'uBrowC', 'uBeardC', 'uShoe', 'uHorn', 'uTusk', 'uSockC'].forEach(c);
+  ['uPart', 'uO', 'uEyeL', 'uEyeR', 'uMouth', 'uNose', 'uChin', 'uBrowL', 'uBrowR', 'uCheekL', 'uCheekR', 'uHeadC', 'uEarL', 'uEarR', 'uJawL', 'uJawR', 'uNeckB', 'uAnkL', 'uAnkR'].forEach(v);
   u.uScarCount = { value: 0 };
   u.uScarP = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3()) }; u.uScarN = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3(0, 0, 1)) };
   u.uScarT = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector3(1, 0, 0)) }; u.uScarA = { value: Array.from({ length: MAX_SCARS }, () => new THREE.Vector4()) }; u.uScarK = { value: new Array(MAX_SCARS).fill(0) };
@@ -743,7 +805,7 @@ function furUniforms() {
   return u;
 }
 function clothUniforms() {
-  return { uMode: { value: 0 }, uPattern: { value: 0 }, uFabric: { value: 0 }, uGarment: { value: 0 }, uH: { value: 1.75 }, uHipY: { value: 0.9 }, uWaistY: { value: 1 }, uChestY: { value: 1.3 }, uC1: { value: new THREE.Color() }, uC2: { value: new THREE.Color() }, uNeckB: { value: new THREE.Vector3() } };
+  return { uMode: { value: 0 }, uPattern: { value: 0 }, uFabric: { value: 0 }, uGarment: { value: 0 }, uH: { value: 1.75 }, uHipY: { value: 0.9 }, uWaistY: { value: 1 }, uChestY: { value: 1.3 }, uKneeY: { value: 0.5 }, uAnkY: { value: 0.08 }, uC1: { value: new THREE.Color() }, uC2: { value: new THREE.Color() }, uNeckB: { value: new THREE.Vector3() } };
 }
 
 // hairstyles with a part, and where it starts (behind it the hair falls straight back): the same lines as the
@@ -751,6 +813,14 @@ function clothUniforms() {
 const PART_FROM = { side: 0.005, bob: 0.15, shoulder: 0.15, long: 0.15, locs: 0.15 };
 const BEARD_IDS = { none: 0, stubble: 1, mustache: 2, goatee: 3, short: 4, full: 5, chinstrap: 6 };
 const SHOE_IDS = { sneakers: 0, boots: 1, dress: 2, barefoot: 0 };
+const SOCK_COLORS = { white: '#e9e9e6', gray: '#8a8d91', black: '#161618' };
+/** Socks: on or off, their color and how high they come (a little above the ankle bones). */
+function sockSettings(p, M) {
+  let k = p.socks || 'auto';
+  if (k === 'auto') k = p.shoes === 'sneakers' ? 'white' : p.shoes === 'dress' ? 'black' : 'none';
+  const on = k !== 'none' && M.ankleY != null;
+  return { uSocks: on ? 1 : 0, uSockC: lin(k === 'color' ? p.shoeColor || '#f8fafc' : SOCK_COLORS[k] || '#e9e9e6'), uSockTop: on ? M.ankleY + 0.034 * M.H : -1 };
+}
 /** Uniform values for painting a human's skin from its settings, face marks and scars. */
 export function skinSettings(p, M, scarList = []) {
   const hairC = lin(p.hairColor); const grayK = (p.hairGray || 0) / 100; if (grayK > 0) hairC.lerp(lin('#b8b6b2'), grayK * 0.8);
@@ -766,8 +836,10 @@ export function skinSettings(p, M, scarList = []) {
     uHairFront: Math.atan2(M.O[1] + M.hairline * M.h - M.headCenter[1], M.O[2] + 0.04 * M.h - M.headCenter[2]) * 180 / Math.PI,
     uO: v3(M.O), uEyeL: v3(M.eyeL), uEyeR: v3(M.eyeR), uMouth: v3(M.mouth), uNose: v3(M.noseTip), uChin: v3(M.chin), uBrowL: v3(M.browL), uBrowR: v3(M.browR), uCheekL: v3(M.cheekL), uCheekR: v3(M.cheekR),
     uHeadC: v3(M.headCenter), uEarL: v3(M.earL), uEarR: v3(M.earR), uJawL: v3(M.jawL), uJawR: v3(M.jawR), uNeckB: v3(M.neckBase),
+    uAnkL: M.ankleL ? v3(M.ankleL) : new THREE.Vector3(0, -10, 0), uAnkR: M.ankleR ? v3(M.ankleR) : new THREE.Vector3(0, -10, 0),
     uHeadY: M.headJoint[1], uShoulderY: M.shoulderY, uChestY: M.chestY, uHipY: M.hipY,
     uShoe: lin(p.shoeColor), uShoeKind: SHOE_IDS[p.shoes] || 0, uHorn: lin(p.hornColor), uTusk: lin('#e8dfc4'),
+    ...sockSettings(p, M),
   };
   const list = scarList.slice(0, MAX_SCARS);
   u.uScarCount = list.length;
@@ -804,7 +876,7 @@ const GARMENT_IDS = { tshirt: 0, longsleeve: 1, tank: 2, sweater: 3, hoodie: 4, 
 export function clothSettings(p, M, piece) {
   const isTop = piece.name === 'top' || piece.name === 'dress';
   return {
-    uPattern: isTop ? PATTERN_IDS[p.topPattern] || 0 : 0, uFabric: piece.fabric, uGarment: GARMENT_IDS[piece.garment] ?? 0, uH: M.H, uHipY: M.hipY, uWaistY: M.waistY, uChestY: M.chestY,
+    uPattern: isTop ? PATTERN_IDS[p.topPattern] || 0 : 0, uFabric: piece.fabric, uGarment: GARMENT_IDS[piece.garment] ?? 0, uH: M.H, uHipY: M.hipY, uWaistY: M.waistY, uChestY: M.chestY, uKneeY: M.kneeY ?? M.hipY * 0.55, uAnkY: M.ankleY ?? 0.08 * M.H,
     uC1: lin(isTop ? p.topColor : p.bottomColor), uC2: lin(isTop ? p.topColor2 : p.bottomColor), uNeckB: v3(M.neckBase),
   };
 }

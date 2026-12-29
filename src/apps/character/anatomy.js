@@ -217,6 +217,43 @@ export function legShapes(c, s, L, lp) {
   sph(add(add(an, mul(axes.u, W(0.018))), [0, -W(0.002), -W(0.004)]), W(0.0085), { part: lp, bone: footB, k: W(0.01), w: 0.4 });
 }
 
+// Shoes: an upper and, a little wider, a sole, each a loft from the back of the heel to the toe. Rows: [t along the
+// foot from the back of the heel, outer half-width, inner half-width, height of the widest point, height above it,
+// depth below it], in heights of the person. A sneaker is about 10 cm wide at the ball with a low toe box, rising
+// over the laces and round the heel; its collar dips under the ankle bones, and its toe lifts off the ground a
+// little. A dress shoe is lower and narrower, with a longer, finer toe and a thin sole. (A box with a blob on it
+// read as a slipper on a plank.) sole: the height of the sole's top edge (where the bake paints the sole).
+const SHOES = {
+  sneakers: { back: 0.052, sole: 0.018, rim: 0.0026, cap: [0.012, 0.011], spring: 0.004, rows: [
+    [0.012, 0.0185, 0.018, 0.012, 0.038, 0.03], [0.04, 0.021, 0.02, 0.012, 0.028, 0.03], [0.073, 0.0255, 0.0245, 0.012, 0.039, 0.03],
+    [0.106, 0.0285, 0.028, 0.011, 0.026, 0.03], [0.135, 0.026, 0.0265, 0.011, 0.018, 0.03], [0.152, 0.0185, 0.0195, 0.015, 0.011, 0.011]] },
+  boots: { back: 0.054, sole: 0.02, rim: 0.003, cap: [0.012, 0.011], spring: 0.003, rows: [
+    [0.012, 0.019, 0.0185, 0.013, 0.04, 0.03], [0.04, 0.0215, 0.0205, 0.013, 0.036, 0.03], [0.073, 0.026, 0.025, 0.013, 0.038, 0.03],
+    [0.106, 0.029, 0.0285, 0.012, 0.027, 0.03], [0.135, 0.0265, 0.027, 0.012, 0.019, 0.03], [0.152, 0.019, 0.02, 0.015, 0.012, 0.012]] },
+  dress: { back: 0.05, sole: 0.012, rim: 0.0016, cap: [0.011, 0.012], spring: 0.003, rows: [
+    [0.012, 0.017, 0.0165, 0.01, 0.034, 0.03], [0.04, 0.0195, 0.019, 0.01, 0.025, 0.03], [0.073, 0.023, 0.0225, 0.01, 0.033, 0.03],
+    [0.106, 0.026, 0.0255, 0.009, 0.022, 0.03], [0.137, 0.022, 0.023, 0.009, 0.015, 0.03], [0.157, 0.0115, 0.0125, 0.011, 0.009, 0.008]] },
+};
+/** A shoe on one foot (s: 1 left, -1 right; fp: the foot's part; fs: the foot size slider; kind: a SHOES key). */
+export function shoeShapes(c, s, L, fp, fs, kind) {
+  const { W, R, B, prims } = c; const S = SHOES[kind] || SHOES.sneakers;
+  const an = R.pos('foot' + L), footB = B('foot' + L), toeB = B('toes' + L);
+  const o = [an[0], 0, an[2] - W(S.back - S.cap[0]) * fs], axes = { u: [s, 0, 0], v: [0, 0, 1], w: [0, 1, 0] };
+  const n = S.rows.length;
+  const bones = (t) => (t < 0.09 ? [footB, footB, 0] : t < 0.12 ? [footB, toeB, 0.3] : [footB, toeB, 0.7]);
+  // the upper (the last row is the toe, lifted off the ground by the toe spring)
+  const upper = S.rows.map(([t, ru, rn, cw, rw, rb], i) => { const b = bones(t); return { s: W(t) * fs, cu: 0, cw: W(cw), ru: W(ru) * fs, rn: W(rn) * fs, rw: W(rw), rb: W(i === n - 1 ? cw - S.spring : rb), b1: b[0], b2: b[1], mix: b[2] }; });
+  prims.push({ t: 'loft', o, axes, secs: upper, cap0: W(S.cap[0]) * fs, cap1: W(S.cap[1]) * fs, part: fp, bone: footB, k: 0, sigma: W(0.02), tag: 3 });
+  // the sole: the same outline a few millimetres wider, its side wall upright up to its top edge
+  const sole = S.rows.map(([t, ru, rn], i) => {
+    const b = bones(t); const toe = i === n - 1; const th = toe ? S.sole * 0.8 : S.sole; const bot = toe ? S.spring : 0;
+    return { s: W(t) * fs, cu: 0, cw: W(bot + th * 0.45), ru: W(ru) * fs + W(S.rim), rn: W(rn) * fs + W(S.rim), rw: W(th * 0.55), rb: W(toe ? th * 0.45 : 0.03), b1: b[0], b2: b[1], mix: b[2] };
+  });
+  prims.push({ t: 'loft', o, axes, secs: sole, cap0: W(S.cap[0]) * fs + W(S.rim), cap1: W(S.cap[1]) * fs + W(S.rim), part: fp, bone: footB, k: W(0.002), sigma: W(0.02), tag: 3 });
+  // flat underneath: everything below the ground is cut away (a slightly rounded edge)
+  prims.push({ t: 'box', c: [an[0], -W(0.05), an[2] + W(0.04) * fs], h: [W(0.06) * fs, W(0.05), W(0.14) * fs], axes: null, rr: 0, part: fp, bone: footB, op: 'sub', k: W(0.0015), w: 0 });
+}
+
 /** A bare foot, heel to the base of the toes (s: 1 left, -1 right; fp: the foot's part; fs: the foot size slider). */
 export function footShapes(c, s, L, fp, fs) {
   const { W, R, B, fatK, prims } = c;

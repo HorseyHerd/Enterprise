@@ -25,16 +25,20 @@ const LIGHTS_BEGIN = patch(C.lights_fragment_begin, [
   [RE_CALL, RE_CALL + ' charShadow = 1.0;', true],
 ]);
 
+// Deep creases (the line between closed lips, the nostrils) are too narrow for the shadow map to darken, so the
+// key light's shine reached into them and they showed as pale slits; the baked occlusion keeps it out
+const CAVITY = '#ifdef USE_AOMAP\n\tcharCavity = texture2D( aoMap, vAoMapUv ).r;\n#endif\n';
+
 const SKIN_DIRECT = patch(C.lights_physical_pars_fragment, [
   ['void RE_Direct_Physical(', `uniform vec3 uScatter; uniform float uDiffDetail;
-float charShadow = 1.0; vec3 charBaseN = vec3( 0.0, 0.0, 1.0 );
+float charShadow = 1.0; float charCavity = 1.0; vec3 charBaseN = vec3( 0.0, 0.0, 1.0 );
 void RE_Direct_Physical(`],
   ['vec3 irradiance = dotNL * directLight.color;', 'vec3 irradiance = dotNL * directLight.color * charShadow;'],
   // two layers of shine, as on real skin: a tight one from its oily film and a broad one from the layer under it
   ['reflectedLight.directSpecular += irradiance * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material );',
     `PhysicalMaterial lobeA = material; lobeA.roughness = clamp( material.roughness * 0.7, 0.0525, 1.0 );
 	PhysicalMaterial lobeB = material; lobeB.roughness = clamp( material.roughness * 1.35, 0.0525, 1.0 );
-	reflectedLight.directSpecular += irradiance * ( 0.5 * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, lobeA ) + 0.5 * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, lobeB ) );`],
+	reflectedLight.directSpecular += irradiance * smoothstep( 0.12, 0.5, charCavity ) * ( 0.5 * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, lobeA ) + 0.5 * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, lobeB ) );`],
   // light that enters skin spreads under it before it leaves, red furthest: the shading turns soft and warm at
   // the edge of the light, fine bumps show in the shine more than in the shading, and shadow edges glow a little
   ['reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );',
@@ -43,7 +47,7 @@ void RE_Direct_Physical(`],
 	vec3 wrapped = clamp( ( vec3( ndl ) + uScatter ) / ( 1.0 + uScatter ), 0.0, 1.0 );
 	float edge = 1.0 - smoothstep( -0.12, 0.22, ndl );
 	float sh = clamp( mix( charShadow, 1.0, edge * 0.85 ), 0.0, 1.0 );
-	vec3 shC = pow( vec3( sh ), vec3( 0.55, 1.0, 1.2 ) );
+	vec3 shC = pow( vec3( sh ), vec3( 0.72, 1.0, 1.1 ) );
 	reflectedLight.directDiffuse += wrapped * shC * directLight.color * BRDF_Lambert( material.diffuseColor );`],
 ]);
 
@@ -59,7 +63,7 @@ export function skinShading(mat, scatter = [0.42, 0.2, 0.13]) {
     Object.assign(sh.uniforms, u);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <lights_physical_pars_fragment>', SKIN_DIRECT)
-      .replace('#include <lights_fragment_begin>', LIGHTS_BEGIN)
+      .replace('#include <lights_fragment_begin>', CAVITY + LIGHTS_BEGIN)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n\tcharBaseN = nonPerturbedNormal;');
   };
   mat.customProgramCacheKey = () => 'char-skin-1';

@@ -28,6 +28,8 @@ export const BEARDS = [['none', 'None'], ['stubble', 'Stubble'], ['mustache', 'M
 export const TOPS = [['tshirt', 'T-shirt'], ['longsleeve', 'Long sleeves'], ['tank', 'Tank top'], ['sweater', 'Sweater'], ['hoodie', 'Hoodie'], ['shirt', 'Button shirt'], ['dress', 'Dress']];
 export const BOTTOMS = [['pants', 'Pants'], ['jeans', 'Jeans'], ['shorts', 'Shorts'], ['skirt', 'Skirt'], ['leggings', 'Leggings']];
 export const SHOES = [['sneakers', 'Sneakers'], ['boots', 'Boots'], ['dress', 'Dress shoes'], ['barefoot', 'Barefoot']];
+// socks: Auto picks what suits the shoes (white with sneakers, black with dress shoes, none with boots or bare feet)
+export const SOCKS = [['auto', 'Auto'], ['white', 'White'], ['gray', 'Gray'], ['black', 'Black'], ['color', 'Shoe color'], ['none', 'None']];
 export const PATTERNS = [['solid', 'Solid'], ['stripes', 'Stripes'], ['checks', 'Checks'], ['dots', 'Dots'], ['camo', 'Camouflage']];
 export const EXPRESSIONS = {
   neutral: { label: 'Neutral', smile: 0, browsUp: 0, browsDown: 0, squint: 0, mouthOpen: 0, eyeOpen: 0 },
@@ -101,7 +103,7 @@ export const HUMAN_TABS = [
   { id: 'clothes', label: 'Clothes', icon: 'shirt', sections: [
     { label: 'Top', params: [e('top', 'Top', TOPS, 'tshirt'), c('topColor', 'Color', '#2563eb', { swatches: FABRIC_COLORS }), e('topPattern', 'Pattern', PATTERNS, 'solid'), c('topColor2', 'Second color', '#f8fafc', { swatches: FABRIC_COLORS })] },
     { label: 'Bottom', params: [e('bottom', 'Bottom', BOTTOMS, 'jeans'), c('bottomColor', 'Color', '#1e3a5f', { swatches: FABRIC_COLORS }), n('skirtLength', 'Skirt length', 0, 100, 45)] },
-    { label: 'Shoes', params: [e('shoes', 'Shoes', SHOES, 'sneakers'), c('shoeColor', 'Color', '#f8fafc', { swatches: FABRIC_COLORS })] },
+    { label: 'Shoes', params: [e('shoes', 'Shoes', SHOES, 'sneakers'), c('shoeColor', 'Color', '#f8fafc', { swatches: FABRIC_COLORS }), e('socks', 'Socks', SOCKS, 'auto')] },
   ] },
   { id: 'extras', label: 'Extras', icon: 'sparkles', sections: [
     { label: 'Fantasy', params: [

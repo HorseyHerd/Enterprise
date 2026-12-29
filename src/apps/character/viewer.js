@@ -201,9 +201,9 @@ export function createViewer(host, opts = {}) {
       g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(piece.skinIndex, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(piece.skinWeight, 4));
       if (piece.ao) g.setAttribute('ao', new THREE.BufferAttribute(piece.ao, 1));
       g.setIndex(new THREE.BufferAttribute(piece.index, 1)); withTangents(g);
-      const mat = new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.35, sheenRoughness: 0.85, specularIntensity: 0.4, side: piece.ownUV ? THREE.DoubleSide : THREE.FrontSide });
+      const mat = new THREE.MeshPhysicalMaterial({ roughness: 1, sheen: 0.35, sheenRoughness: 0.85, specularIntensity: 0.4, side: piece.ownUV || piece.hang ? THREE.DoubleSide : THREE.FrontSide });
       const m = new THREE.SkinnedMesh(g, mat); m.name = { top: 'Top', bottom: 'Bottom', skirt: 'Skirt', dress: 'Dress skirt' }[piece.name] || piece.name; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
-      m.userData.piece = { name: piece.name, garment: piece.garment, fabric: piece.fabric, ownUV: piece.ownUV }; m.userData.ownMat = true;
+      m.userData.piece = { name: piece.name, garment: piece.garment, fabric: piece.fabric, ownUV: piece.ownUV, hang: !!piece.hang }; m.userData.ownMat = true;
       root.add(m); m.bind(S.skeleton, IDENTITY); S.clothes.push(m);
     }
     if (S.params) paintClothes(S.params);

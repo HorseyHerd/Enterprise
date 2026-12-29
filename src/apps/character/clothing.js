@@ -14,9 +14,9 @@ export const GARMENTS = {
   hoodie: { sleeve: 1.95, thick: 0.009, loose: 0.012, fabric: 3, neck: 'crew', hood: true, span: 0.1 },
   shirt: { sleeve: 1.93, thick: 0.004, loose: 0.007, fabric: 1, neck: 'collar', span: 0.09 },
   dress: { sleeve: 0.32, thick: 0.004, loose: 0.005, fabric: 1, neck: 'scoop', dress: true, span: 0.08 },
-  pants: { leg: 1.94, thick: 0.004, loose: 0.009, fabric: 1, span: 0.015 },
-  jeans: { leg: 1.94, thick: 0.004, loose: 0.006, fabric: 2, span: 0.012 },
-  shorts: { leg: 0.5, thick: 0.004, loose: 0.009, fabric: 1, span: 0.015 },
+  pants: { leg: 1.975, thick: 0.004, loose: 0.009, fabric: 1, span: 0.015, hang: 'thigh' },
+  jeans: { leg: 1.975, thick: 0.004, loose: 0.006, fabric: 2, span: 0.012, hang: 'knee' },
+  shorts: { leg: 0.5, thick: 0.004, loose: 0.009, fabric: 1, span: 0.015, hang: 'thigh' },
   leggings: { leg: 1.96, thick: 0.0015, loose: 0, fabric: 4 },
   skirt: { skirt: true, thick: 0.004, fabric: 1 },
 };
@@ -29,13 +29,14 @@ export function buildClothes(p, mesh, scene, marks) {
   const out = [];
   const names = scene.parts.map((x) => x.name);
   const top = GARMENTS[p.top], bottom = GARMENTS[p.bottom];
+  const under = new Map(); // how far out the trousers or shorts stand, for the top over them
   if (bottom) {
     if (bottom.skirt) { out.push(lift('bottom', p.bottom, mesh, names, marks, coverBottom(mesh, names, marks, { leg: -1 }), bottom, 0.0035)); out.push(skirtTube('skirt', p.bottom, mesh, scene, marks, p.skirtLength, bottom, marks.hipY + 0.07 * marks.H)); }
-    else out.push(lift('bottom', p.bottom, mesh, names, marks, coverBottom(mesh, names, marks, bottom), bottom, 0));
+    else out.push(lift('bottom', p.bottom, mesh, names, marks, coverBottom(mesh, names, marks, bottom), bottom, 0, null, under));
   }
   if (top) {
     const lay = bottom && !bottom.skirt ? 0.003 : 0.0015;
-    out.push(lift('top', p.top, mesh, names, marks, coverTop(mesh, names, marks, top), top, lay));
+    out.push(lift('top', p.top, mesh, names, marks, coverTop(mesh, names, marks, top), top, lay, under.size ? under : null));
     if (top.dress) out.push(skirtTube('dress', p.top, mesh, scene, marks, p.skirtLength, top, marks.waistY + 0.01 * marks.H));
   }
   return out.filter(Boolean);
@@ -77,7 +78,11 @@ function coverBottom(m, names, M, g) {
 }
 
 /* ---------- lifting the covered surface off the skin ---------- */
-function lift(name, garment, m, names, M, cover, g, layer) {
+/**
+ * under: for a top over trousers, how far out the trousers stand at each body point (by weld), so the top stays
+ * outside them; record: a map this garment fills with how far out it stands, for the garment worn over it.
+ */
+function lift(name, garment, m, names, M, cover, g, layer, under = null, record = null) {
   const ev = m.ev; const P = m.position, N = m.normal, UV = m.uv, SI = m.skinIndex, SW = m.skinWeight, Wd = m.weld, idx = m.index;
   // the garment's points: body points inside it, plus new points where its edge cuts the body's triangles
   const V = { pos: [], nrm: [], uv: [], si: [], sw: [], w: [], src: [] }; const outMap = new Map(), weldMap = new Map(), edgeMap = new Map();
@@ -151,10 +156,51 @@ function lift(name, garment, m, names, M, cover, g, layer) {
   }
   // cloth spans hollows instead of following the skin into them (see spanHollows)
   if (g.span > 0) spanHollows(pos, tris, wOf, nb, nw, rep, V, m, names, M, g.span * H / 1.75, g.leg != null);
+  // spanning the hollows moves points in the steps of its height map, which put small teeth back into the
+  // neckline and the waist hem: they are smoothed along themselves once more
+  if (g.span > 0) for (let e = 0; e < 20; e++) {
+    tmp.set(pos);
+    for (let k = 0; k < nw; k++) {
+      if (!onEdge[k]) continue;
+      let sx = 0, sy = 0, sz = 0, c = 0; for (const j of nb[k]) { if (!onEdge[j]) continue; sx += pos[j * 3]; sy += pos[j * 3 + 1]; sz += pos[j * 3 + 2]; c++; }
+      if (c !== 2) continue;
+      tmp[k * 3] += (sx / c - pos[k * 3]) * 0.5; tmp[k * 3 + 1] += (sy / c - pos[k * 3 + 1]) * 0.5; tmp[k * 3 + 2] += (sz / c - pos[k * 3 + 2]) * 0.5;
+    }
+    pos.set(tmp);
+  }
+  // trousers hang: below the knee (jeans) or from the top of the thigh (trousers, shorts) each leg is a tube that
+  // falls straight, as wide as the knee or the thigh, instead of following the calf and the shin in to the ankle
+  // (cloth that clung all the way down read as leggings). Hung points keep the weights of the leg they came from.
+  const hung = new Uint8Array(nw);
+  if (g.hang && M.kneeL && M.hipL && M.ankleL) hangLegs(pos, nw, M, g.hang === 'thigh', hung, ev, g.thick * 0.6 + layer);
+  // over trousers or shorts the top stays outside them: their waist can stand further out than the top's own
+  // lift (a loose pair of shorts showed through a tank top). It eases out over them rather than stepping
+  const need = new Float64Array(nw).fill(-1);
+  if (under) {
+    for (let k = 0; k < nw; k++) { const u = under.get(Wd[V.src[rep[k]]]); if (u !== undefined) need[k] = u + 0.0025; }
+    const push = new Float64Array(nw);
+    for (let k = 0; k < nw; k++) if (need[k] > 0) { const d = ev.dist(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); if (isFinite(d)) push[k] = Math.max(0, need[k] - d); }
+    const p2 = new Float64Array(nw);
+    for (let it = 0; it < 6; it++) {
+      p2.set(push);
+      for (let k = 0; k < nw; k++) { let mx = 0; for (const j of nb[k]) if (push[j] > mx) mx = push[j]; if (mx * 0.75 > p2[k]) p2[k] = mx * 0.75; }
+      push.set(p2);
+    }
+    for (let k = 0; k < nw; k++) {
+      if (push[k] <= 0) continue;
+      const x = pos[k * 3], y = pos[k * 3 + 1], z = pos[k * 3 + 2]; const gr = [0, 0, 0]; ev.grad(x, y, z, 0.002, gr);
+      const l = Math.hypot(gr[0], gr[1], gr[2]) || 1; pos[k * 3] += (gr[0] / l) * push[k]; pos[k * 3 + 1] += (gr[1] / l) * push[k]; pos[k * 3 + 2] += (gr[2] / l) * push[k];
+    }
+  }
+  if (record) for (let k = 0; k < nw; k++) {
+    const d = ev.dist(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); if (!isFinite(d)) continue;
+    const key = Wd[V.src[rep[k]]]; record.set(key, Math.max(record.get(key) || 0, d));
+  }
   // skin weights from the body where each point ended up: smoothing slides points along the body, and points
   // that kept the weights of where they started swung out when the arms came down (sleeves puffed up like
   // balloons over the shoulders)
   const wts = weightsAt(m, pos, nw, 0.0125 * H / 1.75);
+  for (let k = 0; k < nw; k++) if (hung[k]) wts.ok[k] = 0;
   for (let t = 0; t < tris.length; t += 3) {
     const a = wOf[tris[t]] * 3, b = wOf[tris[t + 1]] * 3, c = wOf[tris[t + 2]] * 3;
     const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2], vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
@@ -162,6 +208,19 @@ function lift(name, garment, m, names, M, cover, g, layer) {
     for (const q of [a, b, c]) { nrm[q] += nx; nrm[q + 1] += ny; nrm[q + 2] += nz; }
   }
   for (let k = 0; k < nw; k++) { const l = Math.hypot(nrm[k * 3], nrm[k * 3 + 1], nrm[k * 3 + 2]) || 1; nrm[k * 3] /= l; nrm[k * 3 + 1] /= l; nrm[k * 3 + 2] /= l; }
+  // along a hem or neckline the thin triangles of the cut tip the normals back and forth; the turned-in hem is
+  // pushed in along them, so they are evened out along the edge first (or the hem's inner edge is saw-toothed)
+  { const t2 = new Float64Array(nw * 3);
+    for (let it = 0; it < 10; it++) {
+      t2.set(nrm);
+      for (let k = 0; k < nw; k++) {
+        if (!onEdge[k]) continue;
+        let sx = nrm[k * 3], sy = nrm[k * 3 + 1], sz = nrm[k * 3 + 2];
+        for (const j of nb[k]) { if (!onEdge[j]) continue; sx += nrm[j * 3]; sy += nrm[j * 3 + 1]; sz += nrm[j * 3 + 2]; }
+        const l = Math.hypot(sx, sy, sz) || 1; t2[k * 3] = sx / l; t2[k * 3 + 1] = sy / l; t2[k * 3 + 2] = sz / l;
+      }
+      nrm.set(t2);
+    } }
   // the hem strip faces into the opening (at a neckline, toward the neck): its own normal, in the cloth's
   // plane and away from the cloth, so it is lit like the edge it is (with the outer normal the far side of
   // a neckline faced away from every light and showed as a black line)
@@ -180,7 +239,7 @@ function lift(name, garment, m, names, M, cover, g, layer) {
     const k = wOf[v]; r = o.n++;
     // the turned-in hem reaches right down to the skin, so no gap shows between cloth and body
     let s = 0;
-    if (inset) { const d = ev.dist(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); s = -Math.max(g.thick * 0.5, (isFinite(d) ? d : g.thick + layer) - 0.0006); }
+    if (inset) { const d = ev.dist(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); s = -Math.max(g.thick * 0.5, (isFinite(d) ? d : g.thick + layer) - 0.0006 - (need[k] > 0 ? need[k] - 0.0025 : 0)); if (hung[k]) s = Math.max(s, -0.009); }
     o.pos.push(pos[k * 3] + nrm[k * 3] * s, pos[k * 3 + 1] + nrm[k * 3 + 1] * s, pos[k * 3 + 2] + nrm[k * 3 + 2] * s);
     let nx = nrm[k * 3], ny = nrm[k * 3 + 1], nz = nrm[k * 3 + 2];
     if (strip) { const m = stripN.get(k); if (m) { const l = Math.hypot(m[0], m[1], m[2]) || 1; nx = m[0] / l * 0.85 + nx * 0.15; ny = m[1] / l * 0.85 + ny * 0.15; nz = m[2] / l * 0.85 + nz * 0.15; const l2 = Math.hypot(nx, ny, nz) || 1; nx /= l2; ny /= l2; nz /= l2; } }
@@ -196,7 +255,65 @@ function lift(name, garment, m, names, M, cover, g, layer) {
     const A = vert(a, false, true), B = vert(b, false, true), A2 = vert(a, true, true), B2 = vert(b, true, true);
     o.idx.push(B, A, A2, B, A2, B2);
   }
-  return o.result(name, garment, g.fabric);
+  const res = o.result(name, garment, g.fabric); if (g.hang) res.hang = true; return res;
+}
+
+/**
+ * Trouser legs hanging as tubes (see lift). Each point below the start (the knee, or the top of the thigh) is
+ * moved straight out from the leg's middle line (hip, knee and ankle joints) to at least the tube's radius at its
+ * height: the knee's (or the calf's, if wider) narrowing a little to the hem, or from the thigh's down to the
+ * knee's. Near the crotch the inner side is left alone (the legs' tubes would cross there). hung: marks the
+ * points moved; minOff: how far off the body (or the shoes) cloth must stay.
+ */
+function hangLegs(pos, nw, M, fromThigh, hung, ev, minOff) {
+  const H = M.H;
+  for (const [side, sg] of [['L', 1], ['R', -1]]) {
+    const hip = M['hip' + side], knee = M['knee' + side], ank = M['ankle' + side];
+    const axisAt = (y) => {
+      const [a, b] = y > knee[1] ? [hip, knee] : [knee, ank]; const t = clamp((y - a[1]) / (b[1] - a[1] || 1), -0.5, 1.5);
+      return [a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t];
+    };
+    const top = M.crotchY - 0.01 * H;
+    const rad = new Float64Array(nw).fill(-1);
+    let kS = 0, kN = 0, calf = 0, tS = 0, tN = 0;
+    for (let k = 0; k < nw; k++) {
+      const x = pos[k * 3], y = pos[k * 3 + 1], z = pos[k * 3 + 2];
+      if (x * sg <= 0 || y > top) continue;
+      const c = axisAt(y); const r = Math.hypot(x - c[0], z - c[1]); rad[k] = r;
+      if (Math.abs(y - M.kneeY) < 0.015 * H) { kS += r; kN++; }
+      if (y < M.kneeY - 0.03 * H && y > M.kneeY - 0.13 * H) calf = Math.max(calf, r);
+      if (y < M.crotchY - 0.02 * H && y > M.crotchY - 0.05 * H) { tS += r; tN++; }
+    }
+    if (!kN) continue;
+    const rKnee = kS / kN, rTop = tN ? tS / tN : rKnee * 1.3;
+    const rK = Math.max(rKnee, calf * 0.97, fromThigh ? rTop * 0.74 : 0);
+    const span = Math.max(1e-3, M.kneeY - M.ankleY);
+    for (let k = 0; k < nw; k++) {
+      if (rad[k] < 0) continue;
+      const x = pos[k * 3], y = pos[k * 3 + 1], z = pos[k * 3 + 2];
+      let T, w;
+      const below = clamp((M.kneeY - y) / span, 0, 1);
+      if (fromThigh) {
+        T = y > M.kneeY ? rK + (rTop * 0.98 - rK) * clamp((y - M.kneeY) / Math.max(1e-3, M.crotchY - M.kneeY), 0, 1) : rK * (1 - 0.06 * below);
+        w = 1 - smoothstep(M.crotchY - 0.06 * H, M.crotchY - 0.015 * H, y);
+      } else {
+        T = rK * (1 - 0.07 * below);
+        w = 1 - smoothstep(M.kneeY - 0.01 * H, M.kneeY + 0.05 * H, y);
+      }
+      if (w <= 0) continue;
+      const c = axisAt(y); const dx = x - c[0], dz = z - c[1]; const r = rad[k] || 1e-6;
+      const d = T - r; let push = 0.5 * (d + Math.sqrt(d * d + 0.004 * 0.004)) * w;
+      // toward the other leg, only away from the middle (the tubes would cross near the crotch)
+      if (dx * sg < 0) push *= clamp((Math.abs(x) - 0.008) / 0.035, 0, 1);
+      if (push < 0.0005) continue;
+      let nx = x + (dx / r) * push; const nz = z + (dz / r) * push;
+      if (nx * sg < 0.004) nx = 0.004 * sg;
+      pos[k * 3] = nx; pos[k * 3 + 2] = nz; hung[k] = 1;
+      // off the body and the shoes (a hem over a shoe's instep sits on it)
+      const dd = ev.dist(nx, y, nz);
+      if (isFinite(dd) && dd < minOff) { const gr = [0, 0, 0]; ev.grad(nx, y, nz, 0.002, gr); const l = Math.hypot(gr[0], gr[1], gr[2]) || 1; const s2 = (minOff - dd) / l; pos[k * 3] += gr[0] * s2; pos[k * 3 + 1] += gr[1] * s2; pos[k * 3 + 2] += gr[2] * s2; }
+    }
+  }
 }
 
 /**

@@ -84,7 +84,7 @@ export async function exportCharacterGLB(viewer, { name = 'Character', motions =
   // clothes
   for (const c of S.clothes) {
     const t = baker.targets.get('cloth:' + c.name); const piece = c.userData.piece || {};
-    const mat = new THREE.MeshStandardMaterial({ name: `${safe} ${c.name.toLowerCase()}`, roughness: 1, metalness: 0, side: piece.ownUV ? THREE.DoubleSide : THREE.FrontSide });
+    const mat = new THREE.MeshStandardMaterial({ name: `${safe} ${c.name.toLowerCase()}`, roughness: 1, metalness: 0, side: piece.ownUV || piece.hang ? THREE.DoubleSide : THREE.FrontSide });
     if (t) {
       const color = baker.canvasOf(t.color), data = baker.canvasOf(t.data);
       mat.map = canvasTexture(color, true, 'image/jpeg');
