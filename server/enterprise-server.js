@@ -242,10 +242,29 @@ function startLanRelay(port = 7777) {
 const lanRelayInfo = () => lanRelay ? { running: true, port: lanRelay.port, urls: lanAddresses().map((a) => `ws://${a}:${lanRelay.port}/ws`) } : { running: false };
 
 /* ============================== Main server ============================== */
-export async function startServer({ port = 0, token = crypto.randomBytes(24).toString('hex'), injectToken = false, relayOnly = false, host = '127.0.0.1', modelsDir, toolchainsDir, buildsDir, log = console.log } = {}) {
+export async function startServer({ port = 0, token = crypto.randomBytes(24).toString('hex'), injectToken = false, relayOnly = false, host = '127.0.0.1', modelsDir, toolchainsDir, buildsDir, imageEngineDir, imageModelsDir, imageDataDir, log = console.log } = {}) {
   const builder = relayOnly ? null : createBuilder({ toolchainsDir, buildsDir, log, onChange: () => { toolsCache = null; } });
   let llm = null;
   const getLLM = async () => { if (!llm) { const mod = await import('./llm.js'); llm = mod.createLLM({ modelsDir: modelsDir || path.join(os.homedir(), '.enterprise', 'models'), log }); } return llm; };
+  // Enterprise Image AI. The installers put the engine and the built-in model in the app's resources (the desktop
+  // app passes those folders); from source they are in engines/ (node tools/build-image-engine.mjs, fetch-models --image).
+  let imagegen = null;
+  const getImage = async () => {
+    if (!imagegen) {
+      const mod = await import('./imagegen.js');
+      const osName = { win32: 'win', darwin: 'mac' }[process.platform] || process.platform;
+      const md = modelsDir || path.join(os.homedir(), '.enterprise', 'models');
+      const sd = (id) => path.join(ROOT, 'engines', 'sd', id);
+      imagegen = mod.createImageGen({
+        // The installed app's own engine, else one built from source (tools/build-image-engine.mjs). macOS has one
+        // program for both kinds of Mac; Windows on Arm runs the x64 engine through Windows' x64 emulation.
+        engineDir: [imageEngineDir, process.env.ENTERPRISE_IMAGE_ENGINE, sd(`${osName}-${process.arch}`), sd(`${osName}-universal`), osName === 'win' ? sd('win-x64') : null],
+        bundledDir: imageModelsDir || path.join(ROOT, 'engines', 'image-models'),
+        modelsDir: path.join(imageDataDir || md, 'image'), workDir: path.join(imageDataDir || md, 'image-work'), log,
+      });
+    }
+    return imagegen;
+  };
   const previews = new Map();
   const classroom = relayOnly ? null : createClassroom({ log });
   let actualPort = port;
@@ -338,6 +357,14 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
           case '/api/llm/delete': return send(res, 200, await (await getLLM()).remove(body.id));
           case '/api/llm/import': return send(res, 200, await (await getLLM()).importFile(body.path));
           case '/api/llm/unload': return send(res, 200, await (await getLLM()).unload());
+          case '/api/image/status': return send(res, 200, await (await getImage()).statusFull());
+          case '/api/image/generate': return send(res, 200, await (await getImage()).generate(body || {}));
+          case '/api/image/job': return send(res, 200, await (await getImage()).job(body?.id, body || {}));
+          case '/api/image/cancel': return send(res, 200, await (await getImage()).cancel(body?.id));
+          case '/api/image/download': return send(res, 200, await (await getImage()).download(body || {}));
+          case '/api/image/download-cancel': return send(res, 200, await (await getImage()).cancelDownload(body?.id));
+          case '/api/image/delete': return send(res, 200, await (await getImage()).remove(body?.id));
+          case '/api/image/stop': return send(res, 200, (await (await getImage()).stop(), { ok: true }));
           case '/v1/models': return send(res, 200, await (await getLLM()).openaiModels());
           case '/v1/chat/completions': return (await getLLM()).chatCompletions(await readBody(req), res);
         }
@@ -374,6 +401,7 @@ export async function startServer({ port = 0, token = crypto.randomBytes(24).toS
     if (lanRelay) lanRelay.srv.close();
     classroom?.stop();
     if (llm) await llm.dispose().catch(() => { });
+    if (imagegen) await imagegen.dispose().catch(() => { });
     server.close();
   };
   return { port: actualPort, token, close, url: `http://127.0.0.1:${actualPort}/` };

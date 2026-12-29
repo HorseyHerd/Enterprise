@@ -28,17 +28,27 @@ env:
   RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version }}
 
 jobs:
+  # Enterprise Image AI's engine for each platform (cached between runs, see image-engine.yml).
+  engine:
+    uses: ./.github/workflows/image-engine.yml
+
   build:
+    # Runs even if an engine failed to build: those installers then can't make pictures on device (with a warning).
+    needs: engine
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             target: --win
+            engines: win-x64
           - os: macos-latest
             target: --mac
+            engines: mac-universal
           - os: ubuntu-latest
             target: --linux
+            engines: linux-x64 linux-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -53,6 +63,29 @@ jobs:
 
       - name: Bundle the AI models
         run: node tools/fetch-models.mjs
+
+      - name: Get the image engine
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: image-engine-*
+          path: engines/download
+
+      - name: Put the image engine in place
+        shell: bash
+        run: |
+          mkdir -p engines/sd
+          for id in ${{ matrix.engines }}; do
+            d="engines/download/image-engine-$id"
+            if [ -f "$d/sd-server" ] || [ -f "$d/sd-server.exe" ]; then
+              rm -rf "engines/sd/$id"; mv "$d" "engines/sd/$id"
+              chmod +x "engines/sd/$id/sd-server" 2>/dev/null || true   # artifacts don't keep file permissions
+              echo "Image engine $id: $(du -sh "engines/sd/$id" | cut -f1)"
+            else
+              echo "::warning title=Image engine::The image engine for $id did not build, so these installers can't make pictures on the computer (cloud image AI still works)."
+            fi
+          done
+          rm -rf engines/download
 
       - name: Check
         run: npm run check
@@ -170,7 +203,7 @@ jobs:
 
   release:
     # Only when a version was given, and only when every platform built.
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.mobile.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.version != '') }}
     needs: [build, mobile]
     runs-on: ubuntu-latest
     permissions:

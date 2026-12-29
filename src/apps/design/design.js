@@ -399,10 +399,11 @@ export default async function create(ctx) {
     edit('Photo frame', () => { f.list.splice(f.index, 1, fr); }); cv.select([fr.id]); toast('Now drop a photo on it, or choose one on the right.');
   }
   async function genImage() {
-    const prompt = await ask({ title: 'Create an image with AI', label: 'Describe the picture you want.', placeholder: 'a cozy coffee shop at sunrise, warm light, photo' }); if (!prompt?.trim()) return;
-    const pg = page(); const busy = toast('Creating your image…', { ms: 0 });
-    try { const [blob] = await ai.image({ prompt, size: pg.w > pg.h * 1.2 ? '1536x1024' : pg.h > pg.w * 1.2 ? '1024x1536' : '1024x1024' }); const rec = await project.assets.add(blob, { name: prompt.slice(0, 40) + '.png', type: 'image' }); await addPhoto(rec.id); panels.refresh('assets'); }
-    catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+    const pg = page();
+    const { imageDialog } = await import('../../ai/imagegen-ui.js');
+    const r = await imageDialog({ title: 'Create an image with AI', aspect: { w: pg.w, h: pg.h }, useLabel: 'Add to the page' }); if (!r) return;
+    try { const rec = await project.assets.add(r.chosen, { name: (r.prompt || 'AI image').slice(0, 40) + '.png', type: 'image' }); await addPhoto(rec.id); panels.refresh('assets'); }
+    catch (e) { toast(e.message, { kind: 'error' }); }
   }
 
   /* ---------------- Arranging ---------------- */

@@ -76,7 +76,7 @@ export default async function create(ctx) {
 
   /* ---------- AI helpers ---------- */
   function aiMenu() {
-    return [{ label: 'Build a scene from a description…', icon: 'wand-sparkles', onClick: aiScene }, { label: 'Make a texture with AI…', icon: 'image', disabled: !ai.hasAny('image'), hint: ai.hasAny('image') ? '' : 'needs an image model', onClick: aiTexture },
+    return [{ label: 'Build a scene from a description…', icon: 'wand-sparkles', onClick: aiScene }, { label: 'Make a texture with AI…', icon: 'image', disabled: !ai.canMakeImages(), hint: ai.canMakeImages() ? '' : 'needs an image model', onClick: aiTexture },
       { label: 'Describe a material for the selection…', icon: 'palette', disabled: !E.selected || E.selected.type !== 'mesh', onClick: () => E.select(E.selectedId) }, '-',
       { header: 'Smart generators (offline)' }, ...GENERATORS.map((g) => ({ label: g.name, icon: g.icon, onClick: () => E.addMenu().find((x) => x?.label === 'Generate')?.submenu.find((s) => s.label === g.name)?.onClick() }))];
   }
@@ -103,12 +103,12 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
   }
   const vec = (v, d) => (Array.isArray(v) && v.length === 3 && v.every((x) => Number.isFinite(+x)) ? v.map(Number) : d);
   async function aiTexture() {
-    const text = await ask({ title: 'Make a texture', label: 'Describe a seamless surface, e.g. “mossy cobblestone”, “old wooden planks”, “sci-fi metal panels”.', placeholder: 'mossy cobblestone', okLabel: 'Create' }); if (!text?.trim()) return;
-    const busy = toast('Creating the texture…', { ms: 0 });
-    try {
-      const out = await ai.image({ prompt: `Seamless tileable texture, top-down flat lighting, no shadows, ${text}`, size: '1024x1024' }); const blob = Array.isArray(out) ? out[0] : out;
-      const a = await project.assets.add(blob, { name: `${text.slice(0, 30)} texture.png`, type: 'image' }); busy(); await E.applyTexture(a.id);
-    } catch (e) { busy(); toast(e.message, { kind: 'error' }); }
+    const { imageDialog } = await import('../../ai/imagegen-ui.js');
+    const r = await imageDialog({ title: 'Make a texture', aspect: '1:1', lockAspect: true, style: 'none', styleHint: 'seamless tileable texture, top-down view, flat even lighting, no shadows, no perspective',
+      note: 'Describe a surface, e.g. “mossy cobblestone”, “old wooden planks” or “sci-fi metal panels”. It is made to repeat without seams.', useLabel: 'Use as texture' });
+    if (!r) return;
+    try { const a = await project.assets.add(r.chosen, { name: `${(r.prompt || 'AI').slice(0, 30)} texture.png`, type: 'image' }); await E.applyTexture(a.id); }
+    catch (e) { toast(e.message, { kind: 'error' }); }
   }
 
   const T = (name, title, description, properties, run, required = []) => ({ name, title, description, parameters: { type: 'object', properties, required }, run, mutates: true, summarize: (a) => a.size || a.description || '' });

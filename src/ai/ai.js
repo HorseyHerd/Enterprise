@@ -13,7 +13,7 @@ const adapters = {
   gemini: () => import('./adapters/gemini.js'),
 };
 
-const detected = { local: null, ollama: null, lmstudio: null }; // null = unknown, [] = none, [models] = found
+const detected = { local: null, localImage: null, ollama: null, lmstudio: null }; // null = unknown, [] = none, [models] = found
 // When a model says a request was too long, remember the size that worked so the next message fits the first time.
 // The key includes the context setting, so changing it in Settings starts fresh.
 const learnedBudget = new Map();
@@ -30,6 +30,7 @@ export const ai = {
   ready(pid) {
     const p = PROVIDERS[pid], c = ai.config(pid); if (!p) return false;
     if (pid === 'local') return !!(detected.local && detected.local.length);
+    if (pid === 'localimage') return !!(detected.localImage && detected.localImage.length);
     if (pid === 'ollama' || pid === 'lmstudio') return !!(detected[pid] && detected[pid].length) || !!c.enabled;
     if (pid === 'custom' || pid === 'a1111') return !!(c.baseUrl || p.baseUrl) && !!c.enabled;
     return !!c.key;
@@ -42,7 +43,7 @@ export const ai = {
     for (const [pid, p] of Object.entries(PROVIDERS)) {
       if (!p.caps.includes(need) || !ai.ready(pid)) continue;
       const c = ai.config(pid);
-      let models = pid === 'local' ? detected.local.map((m) => m.id) : (pid === 'ollama' || pid === 'lmstudio') && detected[pid]?.length ? detected[pid] : (c.models?.length ? c.models : p.models || []);
+      let models = pid === 'local' ? detected.local.map((m) => m.id) : pid === 'localimage' ? detected.localImage.map((m) => m.id) : (pid === 'ollama' || pid === 'lmstudio') && detected[pid]?.length ? detected[pid] : (c.models?.length ? c.models : p.models || []);
       if (c.model && !models.includes(c.model)) models = [c.model, ...models];
       if (!models.length && need === 'image') models = [{ openai: 'gpt-image-1', gemini: 'gemini-2.5-flash-image', stability: 'core', a1111: 'default' }[pid] || 'default'];
       if (need === 'image' && pid === 'openai') models = ['gpt-image-1'];
@@ -61,16 +62,21 @@ export const ai = {
     if (want && want !== 'auto') { const hit = list.find((e) => e.id === want); if (hit) return hit; }
     if (!list.length) return null;
     // Coding prefers your strongest cloud model if you added one; otherwise local first (private, unlimited).
+    // Pictures: the image AI on this computer first (private, unlimited), then your keys.
     const order = purpose === 'code' ? ['anthropic', 'openai', 'gemini', 'local', 'ollama', 'lmstudio', 'deepseek', 'mistral', 'openrouter', 'groq', 'xai', 'together', 'custom']
+      : purpose === 'image' ? ['localimage', 'a1111', 'openai', 'gemini', 'stability']
       : ['local', 'ollama', 'lmstudio', 'anthropic', 'openai', 'gemini', 'mistral', 'deepseek', 'groq', 'openrouter', 'xai', 'together', 'custom'];
     for (const pid of order) {
       const c = ai.config(pid); const cands = list.filter((e) => e.provider === pid); if (!cands.length) continue;
+      if (pid === 'localimage') return cands.find((e) => e.model === detected.localImageDefault) || cands[0];
       return cands.find((e) => e.model === c.model) || cands.find((e) => e.model === PROVIDERS[pid].defaultModel) || cands[0];
     }
     return list[0];
   },
 
   hasAny(purpose = 'chat') { return !!ai.resolve(purpose); },
+  /** Pictures can be made: an image AI is ready, or Enterprise Image AI (desktop app) can set itself up on first use. */
+  canMakeImages() { return ai.hasAny('image') || !!detected.localImageInfo?.available; },
 
   /**
    * Chat with optional tools (agent loop).
@@ -208,6 +214,7 @@ export const ai = {
 
 export function modelLabel(pid, m) {
   if (pid === 'local') { const d = detected.local?.find((x) => x.id === m); return d?.name || m; }
+  if (pid === 'localimage') { const d = detected.localImage?.find((x) => x.id === m); return d?.name || m; }
   const nice = { 'claude-opus-5-5': 'Claude Opus 5.5', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-haiku-5-5': 'Claude Haiku 5.5', 'claude-fable-5-2': 'Claude Fable 5.2' };
   return nice[m] || m;
 }
@@ -419,6 +426,11 @@ async function detectLocal({ asked = false } = {}) {
   const tasks = [];
   if (platform.service) tasks.push(platform.api('/api/llm/status').then((s) => { detected.local = (s.models || []).filter((m) => m.downloaded).map((m) => ({ id: m.id, name: m.name })); detected.localInfo = s; }).catch(() => { detected.local = []; }));
   else detected.local = [];
+  if (platform.service) tasks.push(import('./localimage.js').then((m) => m.localImageStatus({ fresh: true })).then((s) => {
+    detected.localImage = s.available ? (s.models || []).filter((m) => m.ready).map((m) => ({ id: m.id, name: m.name, edit: m.edit })) : [];
+    detected.localImageDefault = s.default; detected.localImageInfo = s;
+  }).catch(() => { detected.localImage = []; }));
+  else detected.localImage = [];
   const ollamaUrl = (ai.config('ollama').baseUrl || 'http://127.0.0.1:11434/v1').replace(/\/v1\/?$/, '') + '/api/tags';
   const lmUrl = (ai.config('lmstudio').baseUrl || 'http://127.0.0.1:1234/v1') + '/models';
   if (platform.service) {

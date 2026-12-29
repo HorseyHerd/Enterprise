@@ -29,6 +29,7 @@ import { smartLive, maskPolys, unionMasks, fullMask } from '../../vision/smartse
 import { maskTint, outlinePath } from '../../vision/outline.js';
 import { learn } from '../../core/learn.js';
 import { ai } from '../../ai/ai.js';
+import { createAIImageTools } from './ai-image.js';
 import { CSS } from './photo-css.js';
 
 const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'selbrush', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'pen', 'eyedropper', 'hand', 'zoom'];
@@ -606,7 +607,7 @@ export default async function create(ctx) {
       button({ label: 'Refine', icon: 'sliders-horizontal', size: 'sm', onClick: (e) => refineMenu(e.currentTarget) }),
       button({ label: 'Remove background', icon: 'eraser', size: 'sm', onClick: () => keepSelectionOnly() }),
       button({ label: 'New layer', icon: 'layers', size: 'sm', title: 'Copy selection to a new layer (Ctrl+J)', onClick: () => layerFromSelection() }),
-      ai.hasAny('image') ? button({ label: 'Generative fill', icon: 'sparkles', size: 'sm', onClick: () => generativeFill() }) : null,
+      ai.canMakeImages() ? button({ label: 'Generative fill', icon: 'sparkles', size: 'sm', onClick: () => generativeFill() }) : null,
       iconBtn('x', 'Deselect (Ctrl+D)', () => { doc.setSelection(null, 'Deselect'); renderOptions(); view.draw(); }, { size: 'sm' })].filter(Boolean);
   }
 
@@ -1659,22 +1660,7 @@ export default async function create(ctx) {
     const commit = doc.beginEdit(l, 'Red eye'); x.putImageData(res.img, res.c.x, res.c.y); commit(); view.draw();
   }
   async function contentAwareFill() { await withDoc(async () => { if (!doc.selection) { toast('Select the area to remove first (try AI Select).', { kind: 'warn' }); return; } const mc = selectionCanvas(doc); await healWith(mc); doc.setSelection(null, 'Deselect'); renderOptions(); }); }
-  async function generativeFill() {
-    await withDoc(async () => {
-      if (!doc.selection) { toast('Select an area first.', { kind: 'warn' }); return; }
-      const prompt = await ask({ title: 'Generative fill', label: 'Describe what should appear in the selected area (leave empty to fill with background).', placeholder: 'e.g. a small wooden boat', okLabel: 'Generate' });
-      if (prompt === null) return;
-      const p = progress({ title: 'Generating…', cancellable: true }); p.set(0.2, 'Sending to ' + (ai.resolve('image')?.label || 'image AI'));
-      try {
-        const s = Math.min(1, 1024 / Math.max(doc.w, doc.h)); const w = Math.round(doc.w * s), hh = Math.round(doc.h * s);
-        const flat = makeCanvas(w, hh); flat.getContext('2d').drawImage(doc.flatten(), 0, 0, w, hh);
-        const mk = makeCanvas(w, hh); const mx = mk.getContext('2d'); mx.drawImage(flat, 0, 0); mx.globalCompositeOperation = 'destination-out'; mx.drawImage(selectionCanvas(doc), 0, 0, w, hh);
-        const [blob] = await ai.image({ prompt: prompt || 'Fill naturally with the surrounding background', image: await canvasToBlob(flat), mask: await canvasToBlob(mk), size: `${w}x${hh}`, signal: p.signal });
-        const img = await loadImage(blob); const c = makeCanvas(doc.w, doc.h); const x = c.getContext('2d'); x.drawImage(img, 0, 0, doc.w, doc.h);
-        x.globalCompositeOperation = 'destination-in'; x.drawImage(selectionCanvas(doc), 0, 0); doc.addLayer({ name: 'Generated: ' + (prompt || 'fill').slice(0, 24), canvas: c }); view.draw();
-      } catch (e) { if (!p.cancelled) toast(e.message, { kind: 'error' }); } finally { p.close(); }
-    });
-  }
+  async function generativeFill() { return aiImg.generativeFill(); }
   async function describeImage() {
     await withDoc(async () => {
       if (!ai.hasAny('vision')) { toast('Add a vision-capable model (Claude, GPT, Gemini or an Ollama vision model) in Settings.', { kind: 'warn' }); return; }
@@ -2510,9 +2496,13 @@ export default async function create(ctx) {
     c.save(); c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,.55)'; c.beginPath(); c.arc(X, Y, 9, 0, Math.PI * 2); c.moveTo(X - 15, Y); c.lineTo(X + 15, Y); c.moveTo(X, Y - 15); c.lineTo(X, Y + 15); c.stroke();
     c.lineWidth = 1.5; c.strokeStyle = '#fff'; c.stroke(); c.restore();
   }
+  // Generate image, Generative fill, Restyle, Edit with words and Generative expand (ai-image.js).
+  const aiImg = createAIImageTools({ getDoc: () => doc, withDoc, view, openDoc, newDoc: (blob, name) => PhotoDoc.fromImage(blob, name), cropDocTo, renderPanel: () => renderPanel() });
   function aiPanel() {
     const act = (ic, label, desc, fn, local = true) => h('button.ai-action', { type: 'button', onclick: fn }, h('div.ai-action-icon', icon(ic, 18)), h('div', h('div.ai-action-title', label, local ? h('span.badge.ok', { style: 'margin-left:6px' }, 'on device') : null), h('div.small.muted', desc)));
-    const hasImg = ai.hasAny('image'), hasVis = ai.hasAny('vision');
+    const hasImg = ai.canMakeImages(), hasVis = ai.hasAny('vision');
+    const imgLocal = ai.resolve('image')?.provider === 'localimage';
+    const needImg = 'Needs an image AI: Enterprise Image AI comes with the desktop app; otherwise add an OpenAI, Gemini or Stability key.';
     panelBody.append(h('div.pad.stack',
       act('ai-select', 'AI Select', 'Point at any person, animal or object to see it in blue, then click. Right-click the tool to choose the AI.', () => setTool('aiselect')),
       act('eraser', 'Remove background', 'Cut out the main subject.', removeBackground),
@@ -2522,7 +2512,11 @@ export default async function create(ctx) {
       act('wand-sparkles', 'Auto enhance', 'Suggests light and color settings you can tweak.', () => { panel = 'adjust'; adjKind = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); }),
       act('bandage', 'Erase selected area', 'Content-aware fill from the surroundings.', contentAwareFill),
       act('maximize', 'Upscale 2×', 'Double the resolution with smart sharpening.', upscaleDoc),
-      act('sparkles', 'Generative fill', hasImg ? 'Describe what to add in the selection.' : 'Needs an image AI (OpenAI, Gemini, Stability or local Stable Diffusion).', generativeFill, false),
+      act('image-plus', 'Generate image', hasImg ? 'Describe a picture; it is added as a new layer (or a new image).' : needImg, aiImg.generateImage, imgLocal),
+      act('sparkles', 'Generative fill', hasImg ? 'Select an area, then describe what should appear there (or leave it empty to remove what is there).' : needImg, generativeFill, imgLocal),
+      act('expand', 'Generative expand', hasImg ? 'Make the canvas bigger and continue the picture into the new space.' : needImg, aiImg.generativeExpand, imgLocal),
+      act('palette', 'Restyle', hasImg ? 'Redraw the picture (or the selection) in a new look: painting, night, winter, film…' : needImg, aiImg.restyle, imgLocal),
+      act('message-square-text', 'Edit with words', hasImg ? 'Say what to change: "make the jacket red", "add snow". Needs FLUX.2 klein (free download) or an OpenAI/Gemini key.' : needImg, aiImg.editWithWords, imgLocal && aiImg.engineIsEdit()),
       act('scan-eye', 'Describe & suggest', hasVis ? 'Get alt text and edit ideas.' : 'Needs a vision-capable AI model.', describeImage, false)));
   }
   function historyPanel() {
@@ -2550,7 +2544,8 @@ export default async function create(ctx) {
   /* ---------- Empty state ---------- */
   empty.append(emptyState({ icon: 'image', title: 'Edit a photo', text: 'Open or drop an image to start. Use AI Select to pick out people and objects, try a Look, or retouch with Heal.', actions: [
     button({ label: 'Open image', icon: 'folder-open', variant: 'primary', onClick: openFile }), button({ label: 'New canvas', icon: 'file-plus', onClick: newDialog }),
-    button({ label: 'From media library', icon: 'images', onClick: (e) => dropdown(e.currentTarget, mediaItems()) })] }));
+    button({ label: 'From media library', icon: 'images', onClick: (e) => dropdown(e.currentTarget, mediaItems()) }),
+    button({ label: 'Generate image', icon: 'image-plus', onClick: () => (ai.canMakeImages() ? aiImg.generateImage() : toast('Image AI needs the Enterprise desktop app, or an OpenAI, Gemini or Stability key in Settings → AI models & keys.', { kind: 'warn', ms: 6000 })) })] }));
 
   renderTools(); renderOptions(); renderPanel();
   await loadState();
@@ -2638,12 +2633,13 @@ export default async function create(ctx) {
         { label: 'Stroke…', icon: 'square', hint: 'A line along the edge of the selection', disabled: !doc?.selection, onClick: strokeDialog }] },
       { label: 'Image', items: () => [{ label: 'Auto enhance', icon: 'wand-sparkles', onClick: () => { panel = 'adjust'; adjKind = 'adjust'; adjust = autoEnhance(doc.active.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h)); renderPanel(); updatePreview(); } }, { label: 'Auto tone', shortcut: 'Ctrl+Shift+L', hint: 'Each color stretched to the full range', onClick: () => autoTone('tone') }, { label: 'Auto contrast', shortcut: 'Ctrl+Alt+Shift+L', hint: 'Lights and darks, colors unchanged', onClick: () => autoTone('contrast') }, { label: 'Auto color', shortcut: 'Ctrl+Shift+B', hint: 'Full range and neutral grays', onClick: () => autoTone('color') }, '-',
         { label: 'Remove background', icon: 'eraser', onClick: removeBackground }, { label: 'Blur background', icon: 'focus', onClick: () => blurBackground() }, { label: 'Upscale 2×', icon: 'maximize', onClick: upscaleDoc }, '-',
-        { label: 'Adjustments', icon: 'sliders-horizontal', disabled: !doc, submenu: () => adjGroups((k) => ({ label: k.name, icon: k.icon, onClick: () => withDoc(() => { clearPreview(); panel = 'adjust'; adjKind = k.id; renderPanel(); }) })) }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Content-aware resize…', icon: 'scaling', hint: 'Change the shape, people keep theirs', onClick: contentAwareDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Crop to selection', icon: 'crop', disabled: !doc?.selection, onClick: cropToSelection }, { label: 'Trim…', icon: 'crop', hint: 'Cut away see-through or plain edges', onClick: trimDialog }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Rotate canvas…', icon: 'rotate-cw-square', onClick: () => rotateCanvasDialog() }, { label: 'Straighten', icon: 'ruler', onClick: () => withDoc(() => { T.cropMode = 'straighten'; setTool('crop'); }) }, { label: 'Perspective crop', icon: 'scan', onClick: () => withDoc(() => { T.cropMode = 'perspective'; setTool('crop'); }) }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }, '-', { label: 'Duplicate image', icon: 'copy', hint: 'A copy as a new image', onClick: duplicateDoc }] },
+        { label: 'Adjustments', icon: 'sliders-horizontal', disabled: !doc, submenu: () => adjGroups((k) => ({ label: k.name, icon: k.icon, onClick: () => withDoc(() => { clearPreview(); panel = 'adjust'; adjKind = k.id; renderPanel(); }) })) }, '-', { label: 'Resize image…', icon: 'scaling', onClick: resizeDialog }, { label: 'Content-aware resize…', icon: 'scaling', hint: 'Change the shape, people keep theirs', onClick: contentAwareDialog }, { label: 'Canvas size…', icon: 'crop', onClick: canvasSizeDialog }, { label: 'Generative expand…', icon: 'expand', hint: 'Bigger canvas, filled by AI', disabled: !doc || !ai.canMakeImages(), onClick: () => aiImg.generativeExpand() }, { label: 'Crop', icon: 'crop', onClick: () => setTool('crop') }, { label: 'Crop to selection', icon: 'crop', disabled: !doc?.selection, onClick: cropToSelection }, { label: 'Trim…', icon: 'crop', hint: 'Cut away see-through or plain edges', onClick: trimDialog }, { label: 'Rotate right', icon: 'rotate-cw', onClick: () => transformDoc('cw') }, { label: 'Rotate left', icon: 'rotate-ccw', onClick: () => transformDoc('ccw') }, { label: 'Rotate canvas…', icon: 'rotate-cw-square', onClick: () => rotateCanvasDialog() }, { label: 'Straighten', icon: 'ruler', onClick: () => withDoc(() => { T.cropMode = 'straighten'; setTool('crop'); }) }, { label: 'Perspective crop', icon: 'scan', onClick: () => withDoc(() => { T.cropMode = 'perspective'; setTool('crop'); }) }, { label: 'Flip horizontal', icon: 'flip-horizontal-2', onClick: () => transformDoc('fliph') }, { label: 'Flip vertical', icon: 'flip-vertical-2', onClick: () => transformDoc('flipv') }, '-', { label: 'Duplicate image', icon: 'copy', hint: 'A copy as a new image', onClick: duplicateDoc }] },
       { label: 'Layer', items: () => [{ label: 'New layer', icon: 'plus', shortcut: 'Ctrl+Shift+N', onClick: () => withDoc(() => doc.addLayer({})) },
         { label: 'New folder', icon: 'folder-plus', onClick: () => withDoc(() => doc.addLayer({ type: 'group' })) },
         { label: 'New fill layer', icon: 'paint-bucket', disabled: !doc, submenu: () => fillMenu() },
         { label: 'New adjustment layer', icon: 'contrast', disabled: !doc, submenu: () => adjMenu() },
-        { label: 'New filter layer', icon: 'droplet', disabled: !doc, hint: 'A filter you can change or remove later', submenu: () => filterLayerMenu() }, '-',
+        { label: 'New filter layer', icon: 'droplet', disabled: !doc, hint: 'A filter you can change or remove later', submenu: () => filterLayerMenu() },
+        { label: 'New layer from AI image…', icon: 'image-plus', disabled: !ai.canMakeImages(), hint: 'Generate image', onClick: () => aiImg.generateImage() }, '-',
         { label: 'Duplicate layer', icon: 'copy', onClick: () => withDoc(() => doc.duplicateLayer(doc.active.id)) },
         { label: 'Layer via copy', shortcut: 'Ctrl+J', hint: 'The selected pixels on a new layer', onClick: layerFromSelection },
         { label: 'Layer via cut', shortcut: 'Ctrl+Shift+J', hint: 'Move the selected pixels to a new layer', onClick: layerViaCut },

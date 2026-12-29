@@ -1,0 +1,101 @@
+# Builds Enterprise Image AI's engine (sd-server from stable-diffusion.cpp, MIT licence) for each desktop platform
+# with tools/build-image-engine.mjs. "Build apps" runs this first and puts each engine into its installers.
+#
+# A finished engine is kept in the Actions cache under a key made from the build script, which pins the
+# stable-diffusion.cpp commit, so it is built again only when the script changes. Run this workflow by hand
+# (Actions tab -> Image engine -> Run workflow) to check the engine builds without making installers.
+#
+# Windows on Arm uses the x64 engine (Windows runs it through its x64 emulation); ggml's processor variants don't
+# build for Arm Windows yet.
+name: Image engine
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  engine:
+    name: Image engine (${{ matrix.id }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: win-x64
+            os: windows-2022
+            backend: vulkan
+          - id: mac-universal
+            os: macos-latest
+            backend: metal
+          # Ubuntu 22.04, so the engine runs on Linux systems from 2022 on (glibc 2.35).
+          - id: linux-x64
+            os: ubuntu-22.04
+            backend: vulkan
+          - id: linux-arm64
+            os: ubuntu-22.04-arm
+            backend: cpu
+    runs-on: ${{ matrix.os }}
+    env:
+      VULKAN_VERSION: 1.4.328.1
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Look for a finished engine
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: engines/sd/${{ matrix.id }}
+          key: image-engine-${{ matrix.id }}-${{ matrix.backend }}-${{ hashFiles('tools/build-image-engine.mjs') }}
+
+      - name: Install the Vulkan SDK (Windows)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows' && matrix.backend == 'vulkan'
+        shell: pwsh
+        run: |
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\Bin"
+
+      - name: Install the Vulkan SDK (Linux)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux' && matrix.backend == 'vulkan'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/vulkansdk.tar.xz" "https://sdk.lunarg.com/sdk/download/$VULKAN_VERSION/linux/vulkansdk-linux-x86_64-$VULKAN_VERSION.tar.xz"
+          echo "241e75b56c91c0d210ed07a7c638ec05a3e5b0e4c66ba9f0ba0f102d823ad6bf  $RUNNER_TEMP/vulkansdk.tar.xz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/vulkan"
+          tar -xJf "$RUNNER_TEMP/vulkansdk.tar.xz" -C "$RUNNER_TEMP/vulkan" --no-same-owner
+          sdk="$RUNNER_TEMP/vulkan/$VULKAN_VERSION/x86_64"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+
+      - name: Install Ninja (Linux)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Build the engine (Windows)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ tools not found" }
+          & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          node tools/build-image-engine.mjs --backend ${{ matrix.backend }} --target ${{ matrix.id }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the engine
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
+        run: node tools/build-image-engine.mjs --backend ${{ matrix.backend }} --target ${{ matrix.id }}
+
+      - name: Check the engine starts
+        run: node tools/build-image-engine.mjs --check --target ${{ matrix.id }}
+
+      # Artifacts don't keep file permissions; "Build apps" marks sd-server as a program again.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: image-engine-${{ matrix.id }}
+          path: engines/sd/${{ matrix.id }}
+          if-no-files-found: error
+          retention-days: 7

@@ -7,6 +7,11 @@ export const PROVIDERS = {
     desc: 'Runs open AI models directly on this computer (llama.cpp). Private, free and unlimited. Works offline after a one-time model download.',
     caps: ['chat', 'code'],
   },
+  localimage: {
+    name: 'Enterprise Image AI', short: 'Local', style: 'localimage', local: true, needsKey: false, builtin: true,
+    desc: 'Makes and edits pictures directly on this computer (stable-diffusion.cpp). Comes with the Enterprise desktop app: private, free, unlimited and offline.',
+    caps: ['image'],
+  },
   ollama: {
     name: 'Ollama', style: 'openai', local: true, needsKey: false, baseUrl: 'http://127.0.0.1:11434/v1',
     desc: 'Use models you have installed with Ollama (ollama.com).', caps: ['chat', 'code', 'vision'], site: 'https://ollama.com',

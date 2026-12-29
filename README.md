@@ -120,6 +120,8 @@ Honest summary, so you know what runs where:
 4. **Neural models that come with Enterprise**: Segment Anything (SlimSAM, Apache-2.0) and MODNet portrait cut-out (Apache-2.0) as AI Select engines, and Whisper base speech-to-text (MIT, by OpenAI) for captions and Learn's speaking questions. They run on your computer or phone with [Transformers.js](https://github.com/huggingface/transformers.js) and ONNX Runtime (WebAssembly), which are in `vendor/transformers`. The models (about 146 MB) are inside the installers and the Android app, so nothing is downloaded and they work offline; the build puts them in `vendor/models` with `node tools/fetch-models.mjs`, which checks every file's SHA-256. Running from source without them, they download once from Hugging Face.
 5. **Enterprise Smart Select** (the default AI Select) uses open models from Google's [MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/vision/interactive_segmenter) (Apache-2.0): two sizes of the EfficientDet object detector (Lite0 and Lite2, whose findings are combined, so people next to each other, half-hidden people and animals of different kinds are each found), which find people, 10 kinds of animals and about 70 kinds of everyday objects, and the interactive "magic touch" segmenter, which traces the exact shape you point at. A wide or tall picture is also looked at in square parts, so a pet held up against someone is found too. Where two people or animals overlap, each is traced again with the other marked "not this", so they come out as separate shapes. The models (about 45 MB) come inside the installers and the Android app, so Smart Select works offline from the start; they run on your computer, on the graphics chip when there is one. (Running Enterprise from source, `npm run models` puts them in place; without them they download once from Google's model storage.) Without one, each traced shape can take a few seconds. These models are made by Google, not by Enterprise.
 
+6. **Enterprise Image AI** makes and edits pictures on your computer: describe a picture, fill a selection (**Generative fill**), widen a picture (**Generative expand**), restyle it, or change it with words ("make it night") in Photo, and make pictures in Design, Video, Effects (background plates) and 3D (textures). It runs [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT), which comes with the desktop app, on the graphics card (Vulkan on Windows and Linux, Metal on Macs) or on the processor. It uses one of two open models, both Apache-2.0 (commercial use allowed): **FLUX.2 klein 4B** by Black Forest Labs (best quality: photographic, follows long descriptions, writes legible text and edits from instructions; 5.3 GB) or **Segmind Vega** with its VegaRT few-step add-on (lighter and faster; 3.5 GB). These models are too big for the installers (GitHub release files and Windows installers stop at 2 GB), so the first time you make a picture Enterprise downloads the one you choose, once, from Hugging Face at a fixed version, checks every file's size and SHA-256, and keeps it across updates. Enterprise suggests the model that suits the computer. With a graphics card a picture takes seconds; with the processor alone, a few minutes (on a 4-core processor, a 768×768 picture takes about 7 minutes with Vega and 14 with FLUX.2 klein). Pictures and descriptions never leave the computer.
+
 Camera tracking follows flat surfaces (planar tracking): it keeps pinned text, images and video on a wall, floor, sign or screen, perspective included, and steadies shaky shots. It does not rebuild the scene in 3D, so it can't place 3D objects in a shot.
 
 AI helps rather than taking over: selections you can refine, drafts you can edit, code changes shown as diffs you approve, and every AI action can be undone. Every change the assistant wants to make is checked before you see it: a value outside a setting's range is capped, and a request that can't work goes back to the AI with the reason, so it can fix it instead of showing you a broken suggestion. The assistant is also told to make only the changes you asked for.
@@ -156,6 +158,13 @@ npm run test:learn    # Learn: every question type, the makers, sample courses, 
 npm run test:music    # Music: every instrument plays, keys and spelling, rhythm, tabs and fingering charts, and printing parts
 npm run test:print    # the desktop app's PDF printing, in Electron (on Linux without a display: xvfb-run -a npm run test:print)
 npm run test:mobile   # every app on a phone, a phone held sideways and a tablet
+npm run test:imagegen # Enterprise Image AI: the model list and the engine service (add -- --run to make pictures)
+```
+
+To make pictures on the computer from source, build Enterprise Image AI's engine once (needs git, CMake and a C++ compiler; the installers already include it):
+
+```bash
+node tools/build-image-engine.mjs
 ```
 
 ```bash
@@ -182,7 +191,7 @@ Each platform is best built on that platform. The included GitHub Actions workfl
 2. Click **Run workflow**, type a version like `1.2.0`, and click **Run workflow**.
 3. About 10 minutes later the release appears on the Releases page, with the Android app too (only if every platform built). A version with a dash, like `2.0.0-dev`, is published as a pre-release.
 
-Pushing a tag like `v1.2.0`, or creating a release with a new tag on the GitHub website, does the same. Leave the version empty to build the installers without publishing them (they are kept on the run page for 90 days). Builds are unsigned; add your signing certificates to the workflow secrets to sign (and notarize on macOS) so users don't see security warnings. Installers bundle CPU and Vulkan/Metal builds of llama.cpp; the much larger CUDA builds are left out to keep downloads around 200 MB.
+Pushing a tag like `v1.2.0`, or creating a release with a new tag on the GitHub website, does the same. Leave the version empty to build the installers without publishing them (they are kept on the run page for 90 days). Builds are unsigned; add your signing certificates to the workflow secrets to sign (and notarize on macOS) so users don't see security warnings. Installers bundle CPU and Vulkan/Metal builds of llama.cpp; the much larger CUDA builds are left out to keep downloads around 200 MB. The workflow first builds Enterprise Image AI's engine for each platform (`.github/workflows/image-engine.yml`, about half an hour the first time, then kept in the Actions cache until `tools/build-image-engine.mjs` changes) and puts it in the installers.
 
 ## Updates
 
@@ -224,6 +233,7 @@ Your work stays on the device. Use **Export project file** in the project menu t
 - Only the app itself can use the microphone; games get pointer lock and fullscreen only.
 - API keys are stored in the app's local storage on this computer, not encrypted. Use your operating system's account security, and revoke a key at its provider if a computer is lost.
 - On Windows and Linux, Electron downloads a spell-check dictionary the first time you type.
+- Enterprise Image AI runs as a separate program (sd-server) that listens only on `127.0.0.1` and answers only requests that carry a key made for that run. It starts when you make a picture and stops after a few idle minutes. Its models are downloaded only from Hugging Face, at fixed versions checked against SHA-256.
 - Update checks read the public list of releases from api.github.com with a fixed User-Agent: nothing about you or your computer is sent. Updates are downloaded only from Enterprise's release page, checked against GitHub's SHA-256 checksum, and installed only when you click.
 
 ## Project layout
@@ -236,6 +246,7 @@ src/core/  Shell, UI kit, projects and assets, undo, settings, platform bridge
 src/ai/    Providers, agent loop, chat UI, offline assistant, media (images, speech, transcription)
 src/vision/ On-device vision: segmentation, inpainting, adjustments
 src/apps/  One folder or file per app (three/ holds 3D + Engine: scene model, physics, game runtime, visual scripting)
+engines/   Enterprise Image AI's engine when built from source (node tools/build-image-engine.mjs; not in git)
 vendor/    Bundled third-party libraries (three.js, Rapier, CodeMirror, Blockly, Anthropic SDK, Mediabunny, PDF.js, pdf-lib, fonts, icons) and their licenses
 tools/     Vendoring, checks, tests, and build-web.mjs, which gathers the app's files for the Android app
 ```
@@ -251,8 +262,9 @@ tools/     Vendoring, checks, tests, and build-web.mjs, which gathers the app's 
 - Green screen: a large see-through thing (a glass pane, a veil) in front of a very uneven screen can come out thinner than it is, and green clothes need **Exclude from green screen**. **Show: Status** shows where; raise **Solid subject** for the first.
 - Sound sync needs the camera's own sound to match against; a camera that recorded no sound at all can't be synced automatically (place the sound by hand). Proxies and editing need a video the computer's decoder can read: ProRes and camera raw files can't be opened yet. Where the computer can't encode H.264, proxies are VP8/VP9 instead.
 - Updates on macOS need permission to change the folder Enterprise.app is in (an administrator account for Applications). A Windows install in a folder that needs administrator rights asks for them.
+- Enterprise Image AI needs its model downloaded once (3.5 or 5.3 GB) and about 8 GB of memory (16 GB for FLUX.2 klein without a graphics card). Without a graphics card each picture takes minutes. Windows on Arm runs the x64 engine through Windows' emulation, on the processor. Phones and tablets don't make pictures on the device yet; there, add an OpenAI, Gemini or Stability key.
 - Local model speed depends on your hardware; small models (1.5–4B) are quick on most laptops, 7B+ wants 8–16 GB of memory. Small models handle simple edit requests well but choose amounts and write longer text less well than 7B+ or cloud models: keep "Suggest, I approve" (Settings → AI) on to see each change before it applies.
 
 ## Licenses
 
-Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, the 21 Design fonts (SIL Open Font License), PDF.js (Apache 2.0), Blockly (Apache 2.0), Rapier (Apache 2.0), pdf-lib (the @cantoo fork, MIT), fontkit (MIT), node-llama-cpp/llama.cpp, Electron). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.
+Third-party notices are in `vendor/LICENSES.txt` (three.js, CodeMirror, Anthropic SDK, Mediabunny, Lucide, Inter, JetBrains Mono, the 21 Design fonts (SIL Open Font License), PDF.js (Apache 2.0), Blockly (Apache 2.0), Rapier (Apache 2.0), pdf-lib (the @cantoo fork, MIT), fontkit (MIT), node-llama-cpp/llama.cpp, Electron). Enterprise Image AI's engine is stable-diffusion.cpp and ggml (both MIT) with cpp-httplib and nlohmann/json (MIT), Oniguruma and darts-clone (BSD), utf8proc (MIT), miniz, stb and kuba/zip (public domain or MIT); their notices come with the engine, in `resources/image-engine/licenses` (`engines/sd/<platform>/licenses` from source). Downloaded AI models keep their own licenses, which Enterprise shows before downloading. Choose a license for your own code before publishing it.

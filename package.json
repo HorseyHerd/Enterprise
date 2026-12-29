@@ -44,7 +44,8 @@
     "dist:mac": "electron-builder --mac",
     "dist:linux": "electron-builder --linux",
     "check": "node tools/check.mjs",
-    "test:mobile": "node tools/test-mobile.mjs"
+    "test:mobile": "node tools/test-mobile.mjs",
+    "test:imagegen": "node tools/test-imagegen.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "*",
@@ -165,7 +166,13 @@
           ]
         }
       ],
-      "icon": "assets/icon.png"
+      "icon": "assets/icon.png",
+      "extraResources": [
+        {
+          "from": "engines/sd/win-x64",
+          "to": "image-engine"
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -199,7 +206,13 @@
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Enterprise uses the microphone when you press Record in Enterprise Music or Enterprise Video.",
         "NSCameraUsageDescription": "Enterprise uses the camera only when you choose to record from it."
-      }
+      },
+      "extraResources": [
+        {
+          "from": "engines/sd/mac-universal",
+          "to": "image-engine"
+        }
+      ]
     },
     "linux": {
       "target": [
@@ -221,7 +234,13 @@
       "icon": "assets/icon.png",
       "synopsis": "All-in-one creative and productivity suite with local AI",
       "maintainer": "Enterprise <noreply@example.invalid>",
-      "syncDesktopName": true
+      "syncDesktopName": true,
+      "extraResources": [
+        {
+          "from": "engines/sd/linux-${arch}",
+          "to": "image-engine"
+        }
+      ]
     },
     "publish": null,
     "portable": {

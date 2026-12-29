@@ -51,7 +51,11 @@ function bigDataDir() {
 }
 
 async function startService() {
-  const opts = { modelsDir: path.join(app.getPath('userData'), 'models'), toolchainsDir: path.join(bigDataDir(), 'toolchains'), buildsDir: path.join(bigDataDir(), 'builds'), log: (...a) => console.log(...a) };
+  // The image engine and the built-in image model come with the installers, outside the app archive (the engine is a program of its own).
+  const res = app.isPackaged ? process.resourcesPath : null;
+  const opts = { modelsDir: path.join(app.getPath('userData'), 'models'), toolchainsDir: path.join(bigDataDir(), 'toolchains'), buildsDir: path.join(bigDataDir(), 'builds'),
+    imageEngineDir: res ? path.join(res, 'image-engine') : undefined, imageModelsDir: res ? path.join(res, 'image-models') : undefined,
+    imageDataDir: bigDataDir(), log: (...a) => console.log(...a) };
   for (const port of STABLE_PORTS) {
     try { return await startServer({ ...opts, port }); } catch (e) { if (e?.code !== 'EADDRINUSE' && e?.code !== 'EACCES') throw e; }
   }

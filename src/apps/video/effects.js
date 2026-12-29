@@ -6,6 +6,7 @@ import { button, iconBtn, dropdown, contextMenu, tabs, textInput, toggle, select
 import { createEditor } from './editor.js';
 import { EFFECTS, EFFECT_CATEGORIES, EFFECT_PRESETS, AI_LOOKS, KEY_PRESETS, effectById, defaultParams } from './effects-lib.js';
 import { learn } from '../../core/learn.js';
+import { ai } from '../../ai/ai.js';
 import { inspectorHeader, textSection, transformSection, propSlider, colorSection, elementSection, clipRateNote, projectSettings } from './panels.js';
 import { autoColor } from './ai-video.js';
 import { trackCamera, stabilizeClip, pinToSurface, drawTrackPoints, cameraSection } from './camera.js';
@@ -109,6 +110,15 @@ export default async function create(ctx) {
     const d = x.getImageData(0, 0, 160, 90).data; let r = 0, g = 0, b = 0, n = 0;
     for (let yy = 0; yy < 90; yy++) for (let xx = 0; xx < 160; xx++) { if (xx > 12 && xx < 148 && yy > 8) continue; const i = (yy * 160 + xx) * 4; const R = d[i], G = d[i + 1], B = d[i + 2]; if (G > R * 1.15 && G > B * 1.1 || B > R * 1.2 && B > G * 1.05) { r += R; g += G; b += B; n++; } }
     return { key: n ? '#' + [r, g, b].map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join('') : '#22c34a', found: n > 0 };
+  }
+  /** A still picture for behind a keyed shot (or any shot), made at the project's shape and put on the track below. */
+  async function backgroundPlate() {
+    const { imageDialog } = await import('../../ai/imagegen-ui.js');
+    const r = await imageDialog({ title: 'Make a background plate', aspect: { w: E.seq.w, h: E.seq.h }, style: 'film', useLabel: 'Add to the timeline',
+      note: 'Describe the place behind your actors, e.g. “a rainy neon street at night, shallow depth of field”. It lands on the timeline like any image; put it under a green-screen shot.' });
+    if (!r) return;
+    try { const a = await ctx.project.assets.add(r.chosen, { name: (r.prompt || 'Background plate').slice(0, 40) + '.png' }); await E.addAsset(a.id); toast('Added the plate. Drag it under your keyed shot if it is not there already.', { kind: 'ok', ms: 3500 }); }
+    catch (e) { toast(e.message, { kind: 'error' }); }
   }
   async function greenScreen() {
     const c = target(); if (!c) return; if (c.type !== 'video' && c.type !== 'image') return toast('Pick a video or image clip filmed in front of a green or blue screen.');
@@ -394,7 +404,9 @@ export default async function create(ctx) {
         '-', { label: graphOn ? 'Hide the graph editor' : 'Graph editor', icon: 'spline', onClick: () => toggleGraph() },
       ] },
       { label: 'Animate', items: () => animMenu(E, () => target()) },
-      { label: 'AI', items: [{ label: 'AI Select & track subject', icon: 'ai-select', onClick: startAISelect }, { label: 'Sync sound from a separate recorder…', icon: 'audio-waveform', onClick: () => openSyncDialog(E) }, { label: 'Choose the AI', icon: 'brain', submenu: () => engineMenu(), subWidth: 330 }, '-', ...EFFECTS.filter((f) => f.cat === 'AI').map((f) => ({ label: f.name, onClick: () => addEffect(f.id) })), '-', { label: 'Green screen (auto)', icon: 'droplet', onClick: greenScreen }] },
+      { label: 'AI', items: () => [{ label: 'AI Select & track subject', icon: 'ai-select', onClick: startAISelect }, { label: 'Sync sound from a separate recorder…', icon: 'audio-waveform', onClick: () => openSyncDialog(E) },
+        { label: 'Make a background plate with AI…', icon: 'image-plus', hint: ai.resolve('image')?.provider === 'localimage' ? 'on device' : '', disabled: !ai.canMakeImages(), onClick: backgroundPlate },
+        { label: 'Fill or change this frame with AI (in Photo)', icon: 'sparkles', onClick: () => ed.editFrameInPhoto() }, { label: 'Choose the AI', icon: 'brain', submenu: () => engineMenu(), subWidth: 330 }, '-', ...EFFECTS.filter((f) => f.cat === 'AI').map((f) => ({ label: f.name, onClick: () => addEffect(f.id) })), '-', { label: 'Green screen (auto)', icon: 'droplet', onClick: greenScreen }] },
     ],
     commands: [
       { id: 'fx.greenscreen', title: 'Remove green screen', icon: 'droplet', keywords: ['chroma key', 'green screen', 'blue screen', 'background'], run: greenScreen },

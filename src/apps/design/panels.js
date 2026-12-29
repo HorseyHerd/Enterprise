@@ -208,7 +208,7 @@ export function createPanels(D) {
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
     drop.addEventListener('drop', async (e) => { e.preventDefault(); drop.classList.remove('over'); const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')); if (files.length) { await D.importPhotos(files); draw(); } });
     body.append(h('div.dz-row', button({ icon: 'upload', label: 'Upload photos', variant: 'primary', size: 'sm', onClick: async () => { const files = await pickFiles({ accept: 'image/*', multiple: true }); if (files?.length) { await D.importPhotos(files); draw(); } } }),
-      button({ icon: 'sparkles', label: 'Create with AI', size: 'sm', title: 'Describe a picture and an image AI makes it (needs an image AI in Settings → AI models & keys)', onClick: () => D.genImage() })), drop);
+      button({ icon: 'sparkles', label: 'Create with AI', size: 'sm', title: 'Describe a picture and AI makes it on this computer (or with your image AI key)', onClick: () => D.genImage() })), drop);
     const imgs = D.project.assets.list('image').slice().reverse();
     if (!imgs.length) { body.append(h('div.dz-muted', 'Photos you add to this project (in any Enterprise app) show up here.')); return; }
     const grid = h('div.dz-photos');

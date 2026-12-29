@@ -13,6 +13,9 @@ export function renderAISettings(root) {
     h('h3', 'Enterprise Local AI'),
     h('p.muted', 'Run open AI models directly on this computer with llama.cpp. Private, free and without limits, and they work offline after a one-time download. Models are made by their listed authors and keep their own licenses.'),
     localSection(),
+    h('h3', 'Enterprise Image AI'),
+    h('p.muted', 'Makes and edits pictures directly on this computer with stable-diffusion.cpp: Generate image, Generative fill and Restyle in Photo, and pictures in Design, Video, Effects, 3D and Chat. Private, free, without limits, and offline.'),
+    imageSection(),
     h('h3', `Also found on ${platform.service ? 'this computer' : 'this device'}`),
     detectedSection(),
     h('h3', 'Bring your own key'),
@@ -77,6 +80,45 @@ function localSection() {
   return wrap;
 }
 
+/* ---------- On-device image models ---------- */
+function imageSection() {
+  const wrap = h('div.stack');
+  if (!platform.service) { wrap.append(h('div.ai-note', icon('info', 16), h('span', 'Pictures are made on the computer in the Enterprise desktop app for Windows, macOS and Linux. Here, add an OpenAI, Gemini or Stability key below to make pictures.'))); return wrap; }
+  let timer;
+  const draw = async () => {
+    let st;
+    try { st = await platform.api('/api/image/status'); } catch (e) { clear(wrap).append(h('div.ai-note.warn', icon('triangle-alert', 16), h('span', 'Could not reach the image engine: ' + e.message))); return; }
+    clear(wrap);
+    if (!st.available) wrap.append(h('div.ai-note.warn', icon('triangle-alert', 16), h('span', st.reason)));
+    else {
+      const dev = st.engine?.cpuOnly ? 'the processor (the graphics card did not work with it)'
+        : st.devices?.gpu ? `the graphics card (${st.devices.gpu})` : st.devices ? 'the processor (no graphics card found), so each picture takes a few minutes' : '';
+      wrap.append(h('div.ai-note', icon('image', 16), h('span', `Image engine ready${st.running ? ' and loaded' : ' (starts when you make a picture, stops when idle)'}${dev ? '. Pictures are made by ' + dev + '.' : ''}`)));
+    }
+    for (const m of st.models || []) {
+      const d = m.download;
+      const busy = d && !d.done && !d.error;
+      const isDefault = st.default === m.id;
+      const status = busy
+        ? h('div.row', spinner(14), h('span.small', d.total ? `${Math.round((d.received / d.total) * 100)}% of ${fmtBytes(d.total)}` : 'Starting…'), button({ label: 'Cancel', size: 'sm', variant: 'ghost', onClick: () => platform.api('/api/image/download-cancel', { id: m.id }).then(draw) }))
+        : m.ready
+          ? h('div.row', m.bundled ? badge('Built in', 'ok') : badge('Downloaded', 'accent'), isDefault ? badge('Used by Automatic', '') : null,
+            button({ label: 'Use for pictures', size: 'sm', onClick: () => { settings.set('ai.default.image', 'localimage:' + m.id); toast(m.name + ' will make pictures'); ai.detect(); draw(); } }),
+            m.bundled ? null : button({ icon: 'trash-2', title: 'Delete model', size: 'sm', variant: 'ghost', onClick: async () => { if (await confirmDialog({ title: 'Delete ' + m.name + '?', message: 'Its files will be removed from this computer. You can download it again later.', okLabel: 'Delete', danger: true })) { await platform.api('/api/image/delete', { id: m.id }); ai.detect(); draw(); } } }))
+          : h('div.row', d?.error ? h('span.small', { style: 'color:var(--danger)' }, d.error) : null,
+            button({ label: `Download (${(m.bytes / 1e9).toFixed(1)} GB)`, icon: 'download', size: 'sm', variant: 'primary', onClick: async () => { try { await platform.api('/api/image/download', { id: m.id }); draw(); } catch (e) { toast(e.message, { kind: 'error' }); } } }));
+      const info = h('div.model-info', h('div.model-name', m.name, !m.ready && st.suggested === m.id ? h('span.badge.ok', { style: 'margin-left:6px' }, 'Suggested for this computer') : null), h('div.small.muted', [m.by, m.license, m.about].filter(Boolean).join(' · ')),
+        m.licenseUrl ? h('a.small', { href: m.licenseUrl, target: '_blank', rel: 'noopener' }, 'License') : null);
+      wrap.append(h('div.model-row', info, status));
+    }
+    const active = (st.models || []).some((m) => m.download && !m.download.done && !m.download.error);
+    clearTimeout(timer); if (active && wrap.isConnected) timer = setTimeout(draw, 1000);
+    if (!active) ai.detect();
+  };
+  draw();
+  return wrap;
+}
+
 /** How much the model can hold at once. Long chats are shortened to fit, so this should match the server. */
 function contextField(pid) {
   const c = ai.config(pid);
@@ -102,7 +144,7 @@ function detectedSection() {
 function cloudSection() {
   const wrap = h('div.stack');
   for (const [pid, p] of Object.entries(PROVIDERS)) {
-    if (pid === 'local' || pid === 'ollama' || pid === 'lmstudio') continue;
+    if (pid === 'local' || pid === 'localimage' || pid === 'ollama' || pid === 'lmstudio') continue;
     const c = ai.config(pid);
     const statusBadge = h('span');
     const setBadge = () => clear(statusBadge).append(ai.ready(pid) ? badge('On', 'ok') : badge('Off'));

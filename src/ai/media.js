@@ -9,13 +9,19 @@ const b64ToBlob = (b64, type = 'image/png') => dataURLToBlob(`data:${type};base6
 /**
  * generateImage({prompt, engine, size:'1024x1024', image?: Blob, mask?: Blob (transparent = area to change), n})
  * Returns Blob[]
+ * On-device extras (Enterprise Image AI): negative, seed, steps, strength (how much a picture may change, 0-1),
+ * mode ('edit' redraws the whole picture as asked; Enterprise keeps what is outside the mask), onProgress({fraction, label, preview}).
  */
-export async function generateImage({ prompt, engine, size = '1024x1024', image, mask, n = 1, signal }) {
+export async function generateImage({ prompt, engine, size = '1024x1024', image, mask, n = 1, signal, negative, seed, steps, quality, strength, mode, onProgress }) {
   const eng = ai.resolve('image', engine);
-  if (!eng) throw new Error('No image generator is set up. Add an OpenAI, Gemini or Stability key, or connect a local Stable Diffusion WebUI in Settings → AI models & keys.');
+  if (!eng) throw new Error('No image generator is set up. In the Enterprise desktop app, pictures are made on the computer; otherwise add an OpenAI, Gemini or Stability key, or connect a local Stable Diffusion WebUI in Settings → AI models & keys.');
   const c = ai.config(eng.provider);
   const [w, hgt] = size.split('x').map(Number);
   switch (eng.provider) {
+    case 'localimage': {
+      const { generateLocal } = await import('./localimage.js');
+      return generateLocal({ model: eng.model, prompt, negative, width: w, height: hgt, image, mask: mask ? await invertMaskForStability(mask) : null, strength, mode, count: n, seed, steps, quality, signal, onProgress });
+    }
     case 'openai': {
       if (image) {
         const fd = new FormData(); fd.append('model', 'gpt-image-1'); fd.append('prompt', prompt); fd.append('image', image, 'image.png'); if (mask) fd.append('mask', mask, 'mask.png'); fd.append('size', pickOpenAISize(w, hgt));

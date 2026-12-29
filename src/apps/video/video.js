@@ -53,7 +53,7 @@ export default async function create(ctx) {
       '-',
       { label: 'AI Select a person, animal or object (Effects)', icon: 'ai-select', onClick: () => { shell.open('effects').then((inst) => inst?.startAISelect?.()); } },
       { label: 'Edit this frame in Photo', icon: 'image', onClick: () => ed.editFrameInPhoto() },
-      ai.hasAny('image') ? { label: 'Generate an image clip…', icon: 'image-plus', onClick: genImage } : null,
+      ai.canMakeImages() ? { label: 'Generate an image clip…', icon: 'image-plus', hint: ai.resolve('image')?.provider === 'localimage' ? 'on device' : '', onClick: genImage } : null,
       ai.ready('openai') ? { label: 'AI voiceover from text…', icon: 'mic', onClick: ttsVoiceover } : null,
       hasLLM ? { label: 'Suggest titles for this video', icon: 'lightbulb', onClick: () => { shell.toggleAI(true); ctx.bus.emit('ai:panel-ask', 'Suggest 5 catchy titles and a one-line description for this video project.'); } } : null,
     ];
@@ -164,10 +164,10 @@ export default async function create(ctx) {
     } }] });
   }
   async function genImage() {
-    const prompt = await ask({ title: 'Generate an image clip', label: 'Describe the image.', placeholder: 'a cozy cabin in snowy mountains at dusk, cinematic' }); if (!prompt?.trim()) return;
-    const busy = toast('Generating…', { ms: 0 });
-    try { const [blob] = await ai.image({ prompt, size: E.seq.w >= E.seq.h ? '1536x1024' : '1024x1536' }); const a = await project.assets.add(blob, { name: prompt.slice(0, 40) + '.png' }); await E.addAsset(a.id); }
-    catch (e) { toast(e.message, { kind: 'error' }); } finally { busy(); }
+    const { imageDialog } = await import('../../ai/imagegen-ui.js');
+    const r = await imageDialog({ title: 'Generate an image clip', aspect: { w: E.seq.w, h: E.seq.h }, style: 'film', useLabel: 'Add to the timeline' }); if (!r) return;
+    try { const a = await project.assets.add(r.chosen, { name: (r.prompt || 'AI image').slice(0, 40) + '.png' }); await E.addAsset(a.id); }
+    catch (e) { toast(e.message, { kind: 'error' }); }
   }
 
   /* ---------- Receive from other apps ---------- */
