@@ -107,7 +107,10 @@ function build(a) {
   }
   if (linux) cfg.push('-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON', '-DCMAKE_INSTALL_RPATH=$ORIGIN', '-DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON');
   if (win && ninja) cfg.push('-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl');
-  if (win) cfg.push('-DCMAKE_CXX_FLAGS=/bigobj');
+  // Visual C++'s usual flags plus /bigobj. /EHs, not /EHsc: ggml's C functions can pass C++ exceptions on (as
+  // stable-diffusion.cpp sets for its own library). Setting CMAKE_CXX_FLAGS replaces the defaults, so all are given.
+  if (win) cfg.push('-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /GR /EHs /bigobj');
+  if (linux && a === 'arm64') armSmeVariants();
   if (backend === 'vulkan') cfg.push('-DSD_VULKAN=ON');
   if (backend === 'metal') cfg.push('-DSD_METAL=ON');
   if (mac) {
@@ -124,6 +127,21 @@ function build(a) {
   if (!bin) fail(`The build finished but ${EXE} is missing.`);
   const files = fs.readdirSync(bin).filter((f) => f === EXE || (win ? /\.dll$/i.test(f) : linux ? /\.so$/.test(f) : false));
   return { dir: bin, files };
+}
+
+// ggml's two Armv9.2 processor variants (SME) need GCC 14 or a recent clang. With an older compiler, such as
+// Ubuntu 22.04's GCC 11 (built there so the engine runs on Linux systems from 2022 on), they are left out: those
+// processors then use the Armv8.6 variant.
+function armSmeVariants() {
+  run('git', ['-C', path.join(src, 'ggml'), 'checkout', '-q', '--', 'src/CMakeLists.txt'], { quiet: true, allowFail: true });
+  const probe = spawnSync(process.env.CC || 'cc', ['-march=armv9.2-a+dotprod+fp16+sve+i8mm+sme', '-x', 'c', '-c', '-', '-o', os.devNull], { input: 'int x;\n', encoding: 'utf8' });
+  if (probe.status === 0) return;
+  const file = path.join(src, 'ggml', 'src', 'CMakeLists.txt');
+  const text = fs.readFileSync(file, 'utf8');
+  const cut = text.replace(/^(\s*)(ggml_add_cpu_backend_variant\(armv9\.2_\d[^\n]*)$/gm, '$1# $2  # left out: this compiler does not support SME');
+  if (cut === text) return;
+  fs.writeFileSync(file, cut);
+  console.log('This compiler does not support Armv9.2 SME, so those two processor variants are left out (those processors use the Armv8.6 variant).');
 }
 
 // Microsoft's C++ runtime and OpenMP DLLs go next to the engine (Microsoft allows these app-local copies), so it

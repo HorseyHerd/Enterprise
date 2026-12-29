@@ -12,7 +12,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { IMAGE_MODELS, pickImageModel, modelBytes } from '../server/image-models.js';
-import { createImageGen } from '../server/imagegen.js';
+import { createImageGen, parseDeviceList } from '../server/imagegen.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -53,6 +53,21 @@ ok(pickImageModel([]) === null, 'pickImageModel with none ready');
 const best = Object.keys(IMAGE_MODELS).sort((a, b) => IMAGE_MODELS[b].rank - IMAGE_MODELS[a].rank);
 ok(pickImageModel(Object.keys(IMAGE_MODELS)) === best[0], 'pickImageModel picks the best ready model');
 ok(pickImageModel([best[best.length - 1]]) === best[best.length - 1], 'pickImageModel with one ready');
+
+// ---------------------------------------------------------------------------------------------------------------
+section('Graphics card detection');
+{
+  // As the engine prints them: name, a tab, then the description. The Mac list is from the GitHub Mac runner.
+  const gpu = (text) => parseDeviceList(text).gpu;
+  ok(gpu('MTL0\tApple Paravirtual device\nBLAS\tAccelerate\nCPU\tApple M1 (Virtual)\n') === 'Apple Paravirtual device', 'a Mac: Metal is the graphics card');
+  ok(gpu('BLAS\tAccelerate\nCPU\tApple M1\n') === null, 'a Mac without Metal: the Accelerate library is not a graphics card');
+  ok(gpu('Vulkan0\tNVIDIA GeForce RTX 3060\r\nCPU\tAMD Ryzen 7 5800X\r\n') === 'NVIDIA GeForce RTX 3060', 'Windows with a graphics card');
+  ok(gpu('Vulkan0\tllvmpipe (LLVM 15.0.7, 256 bits)\nCPU\tIntel(R) Core(TM) i5\n') === null, 'a software renderer is not a graphics card');
+  ok(gpu('Vulkan0\tMicrosoft Basic Render Driver\nCPU\tIntel\n') === null, "Windows' basic display driver is not a graphics card");
+  ok(gpu('CPU\tIntel(R) Xeon(R) Processor @ 2.80GHz\n') === null, 'only the processor');
+  ok(gpu('') === null && parseDeviceList('').list.length === 0, 'nothing printed');
+  ok(gpu('ggml_vulkan: 1 device found\nVulkan0\tAMD Radeon RX 6600\nCPU\tAMD Ryzen 5\n') === 'AMD Radeon RX 6600', 'log lines without a tab are skipped');
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 section('Service without an engine or models');

@@ -16,6 +16,17 @@ const IDLE_MS = 8 * 60 * 1000;
 const ROLE_ARG = { model: '-m', diffusion_model: '--diffusion-model', vae: '--vae', llm: '--llm', clip_l: '--clip_l', clip_g: '--clip_g', t5xxl: '--t5xxl', taesd: '--taesd' };
 
 /**
+ * Reads sd-server --list-devices ("name<tab>description" a line) into {list, gpu}: gpu is the first graphics card,
+ * or null. The processor, math libraries listed as devices (Accelerate on Macs) and software renderers are not
+ * graphics cards.
+ */
+export function parseDeviceList(text) {
+  const list = String(text || '').split(/\r?\n/).filter((l) => l.includes('\t')).map((l) => { const [name, ...rest] = l.split('\t'); return { name: name.trim(), desc: rest.join(' ').trim() }; });
+  const gpu = list.find((d) => !/^(cpu|blas)/i.test(d.name) && !/llvmpipe|lavapipe|swiftshader|software|basic render/i.test(d.desc));
+  return { list, gpu: gpu ? gpu.desc || gpu.name : null };
+}
+
+/**
  * engineDir: the folder with sd-server, or a list of folders to look in (the first one that has it is used).
  */
 export function createImageGen({ engineDir, bundledDir, modelsDir, workDir, log = console.log }) {
@@ -100,10 +111,7 @@ export function createImageGen({ engineDir, bundledDir, modelsDir, workDir, log 
       child.stdout.on('data', (d) => { out += d; });
       const done = () => {
         if (finished) return; finished = true; clearTimeout(timer);
-        const list = out.split(/\r?\n/).filter((l) => l.includes('\t')).map((l) => { const [name, ...rest] = l.split('\t'); return { name: name.trim(), desc: rest.join(' ').trim() }; });
-        // Software renderers count as no graphics card.
-        const gpu = list.find((d) => !/^cpu/i.test(d.name) && !/llvmpipe|lavapipe|swiftshader|software|basic render/i.test(d.desc));
-        devices = { list, gpu: gpu ? gpu.desc || gpu.name : null };
+        devices = parseDeviceList(out);
         listing = null; resolve(devices);
       };
       child.on('exit', done); child.on('error', done);
@@ -185,7 +193,10 @@ export function createImageGen({ engineDir, bundledDir, modelsDir, workDir, log 
     const port = await freePort(); const key = crypto.randomBytes(24).toString('hex');
     const keyFile = path.join(workDir, 'engine.key'); await fsp.writeFile(keyFile, key + '\n', { mode: 0o600 });
     const args = ['--listen-ip', '127.0.0.1', '--listen-port', String(port), '--api-key-file', keyFile,
-      '--output-dir', path.join(workDir, 'output'), '--dgl-dir', path.join(workDir, 'dgl'), '--no-media-view', '--completed-ttl-seconds', '600'];
+      '--output-dir', path.join(workDir, 'output'), '--dgl-dir', path.join(workDir, 'dgl'), '--no-media-view', '--completed-ttl-seconds', '600',
+      // Enterprise stops the engine after IDLE_MS. Should Enterprise itself be killed before it can, the engine
+      // still gives back the model's memory a minute later.
+      '--weight-residency-ttl', String(Math.round(IDLE_MS / 1000) + 60)];
     for (const f of files) { const a = ROLE_ARG[f.role]; if (a) args.push(a, f.path); else if (f.role === 'lora') args.push('--lora-model-dir', path.dirname(f.path)); }
     args.push(...(m.serverArgs || []));
     if (cpuOnly) args.push('--backend', 'cpu');
@@ -193,6 +204,10 @@ export function createImageGen({ engineDir, bundledDir, modelsDir, workDir, log 
     if (process.platform === 'linux') env.LD_LIBRARY_PATH = [run.dir, env.LD_LIBRARY_PATH].filter(Boolean).join(':');
     log('[image] starting the image engine with', m.name);
     const child = spawn(exe, args, { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    // The engine never outlives Enterprise: quitting (even without stop()) ends it too.
+    const endWithUs = () => { try { child.kill(); } catch { /* already gone */ } };
+    process.once('exit', endWithUs);
+    child.once('exit', () => process.removeListener('exit', endWithUs));
     const p = proc = { child, port, key, modelId, exited: false, lines: [] };
     const onData = (d) => {
       for (const line of String(d).split(/\r?\n/)) {

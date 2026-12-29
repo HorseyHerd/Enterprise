@@ -14,7 +14,8 @@ export async function localImageStatus({ fresh = false } = {}) {
 }
 
 const STAGES = {
-  queued: 'Waiting for the picture before it…', waiting: 'Waiting for the picture before it…', preparing: 'Loading the image model…',
+  queued: 'Waiting for the picture before it…', waiting: 'Waiting for the picture before it…',
+  loading: 'Loading the image model (the first picture takes longer)…', preparing: 'Reading the description…',
   conditioning: 'Reading the description…', sampling: 'Drawing…', vae_encode: 'Reading the picture…', vae_decode: 'Finishing the picture…',
   upscaling: 'Adding detail…', encoding: 'Saving the picture…',
 };
