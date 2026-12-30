@@ -1,6 +1,9 @@
 // Keyframe animation for Enterprise 3D and Enterprise Engine: what can be animated, easing, evaluation and motion presets.
 // Keys live on scene records: rec.keys = { position: [{ t, v, e }], rotation: [...], ... }
 // t is the time in seconds, v the value at that time and e how it moves on to the next key (see EASINGS).
+// Smooth keys can also have a tangent type tt (see TANGENTS): free tangents keep their slopes in ti (into the key)
+// and to (out of it), in units per second (one number per component), and tb marks them broken (set separately).
+// What a channel does before its first key and after its last: rec.inf = { channel: { pre, post } } (see INFINITY).
 // Scene settings: doc.anim = { length (seconds), fps, loop }.
 // Characters also have a pose channel (every joint's angles, see character.js), which keys like any other.
 import * as THREE from 'three';
@@ -65,13 +68,69 @@ function slope(keys, i, c, get = (k) => comp(k.v, c)) {
   if (d0 * d1 <= 0) return 0;
   const p = (d0 * h1 + d1 * h0) / (h0 + h1); return 2 * Math.sign(d0) * Math.min(Math.abs(d0), Math.abs(d1), 0.5 * Math.abs(p));
 }
+/** How a curve passes through a smooth key. Stepped keys are keys whose motion (e) is 'step'. */
+export const TANGENTS = {
+  auto: { label: 'Auto', desc: 'Smooth, and never swings past a key' },
+  spline: { label: 'Spline', desc: 'Smooth through the keys; can swing a little past them' },
+  flat: { label: 'Flat', desc: 'Level at the key: eases out of it and into it' },
+  linear: { label: 'Linear', desc: 'Straight towards the keys before and after' },
+  step: { label: 'Stepped', desc: 'Holds the value, then jumps at the next key' },
+  custom: { label: 'Free', desc: 'Set by dragging the key’s handles' },
+};
+/** What a channel does before its first key (pre) and after its last (post). */
+export const INFINITY = {
+  constant: { label: 'Hold', desc: 'Stays at the first or last key' },
+  linear: { label: 'Keep going', desc: 'Carries on in a straight line' },
+  cycle: { label: 'Cycle', desc: 'Plays the keys again and again' },
+  offset: { label: 'Cycle with offset', desc: 'Cycles, each time carrying on from where the last one ended (a walk keeps walking)' },
+  oscillate: { label: 'Oscillate', desc: 'Plays the keys forward, then backward' },
+};
+const segSlope = (keys, i, get) => { const a = keys[i], b = keys[i + 1]; const h = b.t - a.t; return h > 0 ? (get(b) - get(a)) / h : 0; };
+/** The slope (units a second) of component c where the curve leaves key i (side 1) or comes into it (side -1). */
+function tanSlope(keys, i, c, side, get = (k) => comp(k.v, c)) {
+  const k = keys[i], n = keys.length, tt = k.tt;
+  if (tt === 'custom') { const s = side < 0 ? k.ti : k.to; if (s != null) return comp(s, c); }
+  if (tt === 'flat') return 0;
+  if (tt === 'linear') { if (side < 0 ? i > 0 : i >= n - 1) return i > 0 ? segSlope(keys, i - 1, get) : 0; return i < n - 1 ? segSlope(keys, i, get) : 0; }
+  if (tt === 'spline') { if (n < 2) return 0; if (i <= 0) return segSlope(keys, 0, get); if (i >= n - 1) return segSlope(keys, n - 2, get); const a = keys[i - 1], b = keys[i + 1]; return b.t > a.t ? (get(b) - get(a)) / (b.t - a.t) : 0; }
+  return slope(keys, i, c, get);
+}
+/** The slopes into and out of key i for component c, as the curve uses them. */
+export function keySlopes(keys, i, c) { return { in: tanSlope(keys, i, c, -1), out: tanSlope(keys, i, c, 1) }; }
 const C1 = new THREE.Color(), C2 = new THREE.Color();
 function lerpColor(a, b, u) { C1.set(a || '#000000'); C2.set(b || '#000000'); return '#' + C1.lerp(C2, u).getHexString(); }
 function findSeg(keys, t) { let lo = 0, hi = keys.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (keys[m].t <= t) lo = m; else hi = m; } return lo; }
 
-/** The value of one channel at time t (keys sorted by time). */
-export function evalChannel(name, keys, t) {
+/**
+ * The value of one channel at time t (keys sorted by time). inf: what it does before its first key and after its
+ * last ({ pre, post }, see INFINITY; holding the end values when left out).
+ */
+export function evalChannel(name, keys, t, inf) {
   const n = keys?.length; if (!n) return undefined;
+  if (inf && n > 1) {
+    const t0 = keys[0].t, t1 = keys[n - 1].t, L = t1 - t0, mode = t < t0 ? inf.pre : t > t1 ? inf.post : null;
+    if (mode && mode !== 'constant' && L > 1e-6) {
+      const type = CHANNELS[name]?.type || 'number', numeric = type === 'number' || type === 'vec3', dims = type === 'vec3' ? 3 : 1;
+      if (mode === 'linear') {
+        if (!numeric) return copy(keys[t < t0 ? 0 : n - 1].v);
+        const end = t < t0 ? 0 : n - 1, k = keys[end], out = [];
+        for (let c = 0; c < dims; c++) {
+          const get = (x) => comp(x.v, c); let m;
+          if (k.tt === 'flat') m = 0; else if (k.tt === 'custom') m = comp((end ? k.to : k.ti) ?? (end ? k.ti : k.to), c); else m = segSlope(keys, end ? n - 2 : 0, get);
+          out.push(get(k) + m * (t - k.t));
+        }
+        return dims === 3 ? out : out[0];
+      }
+      const cyc = Math.floor((t - t0) / L); let u = t - t0 - cyc * L; if (mode === 'oscillate' && (cyc & 1)) u = L - u;
+      const v = evalCore(name, keys, t0 + u, n);
+      if (mode !== 'offset' || !numeric) return v;
+      if (dims === 1) return v + cyc * (comp(keys[n - 1].v, 0) - comp(keys[0].v, 0));
+      return v.map((x, c) => x + cyc * (comp(keys[n - 1].v, c) - comp(keys[0].v, c)));
+    }
+  }
+  return evalCore(name, keys, t, n);
+}
+function evalCore(name, keys, t, n) {
   const type = CHANNELS[name]?.type || 'number';
   if (n === 1 || t <= keys[0].t) return copy(keys[0].v);
   if (t >= keys[n - 1].t) return copy(keys[n - 1].v);
@@ -84,7 +143,7 @@ export function evalChannel(name, keys, t) {
       const r = [0, 0, 0];
       for (let c = 0; c < 3; c++) {
         const get = (k) => (k.v?.[j] ? +k.v[j][c] || 0 : 0); const y0 = get(k0), y1 = get(k1);
-        r[c] = e === 'smooth' ? (2 * u3 - 3 * u2 + 1) * y0 + (u3 - 2 * u2 + u) * h * slope(keys, i, c, get) + (-2 * u3 + 3 * u2) * y1 + (u3 - u2) * h * slope(keys, i + 1, c, get) : y0 + (y1 - y0) * ue;
+        r[c] = e === 'smooth' ? (2 * u3 - 3 * u2 + 1) * y0 + (u3 - 2 * u2 + u) * h * tanSlope(keys, i, c, 1, get) + (-2 * u3 + 3 * u2) * y1 + (u3 - u2) * h * tanSlope(keys, i + 1, c, -1, get) : y0 + (y1 - y0) * ue;
       }
       out[j] = r;
     }
@@ -93,7 +152,7 @@ export function evalChannel(name, keys, t) {
   const dims = type === 'vec3' ? 3 : 1; const out = new Array(dims);
   for (let c = 0; c < dims; c++) {
     const y0 = comp(k0.v, c), y1 = comp(k1.v, c);
-    if (e === 'smooth') { const m0 = slope(keys, i, c), m1 = slope(keys, i + 1, c); const u2 = u * u, u3 = u2 * u; out[c] = (2 * u3 - 3 * u2 + 1) * y0 + (u3 - 2 * u2 + u) * h * m0 + (-2 * u3 + 3 * u2) * y1 + (u3 - u2) * h * m1; }
+    if (e === 'smooth') { const m0 = tanSlope(keys, i, c, 1), m1 = tanSlope(keys, i + 1, c, -1); const u2 = u * u, u3 = u2 * u; out[c] = (2 * u3 - 3 * u2 + 1) * y0 + (u3 - 2 * u2 + u) * h * m0 + (-2 * u3 + 3 * u2) * y1 + (u3 - u2) * h * m1; }
     else out[c] = y0 + (y1 - y0) * ease(e, u);
   }
   return dims === 3 ? out : out[0];
@@ -101,14 +160,22 @@ export function evalChannel(name, keys, t) {
 export const hasKeys = (rec) => !!rec?.keys && Object.values(rec.keys).some((l) => l?.length);
 export const keysOf = (rec, ch) => rec?.keys?.[ch] || [];
 /** The value a channel shows at time t: its keys when it has some, otherwise the record's own value. */
-export function valueAt(rec, ch, t) { const k = rec?.keys?.[ch]; return k?.length ? evalChannel(ch, k, t) : copy(CHANNELS[ch].get(rec)); }
+export function valueAt(rec, ch, t) { const k = rec?.keys?.[ch]; return k?.length ? evalChannel(ch, k, t, rec.inf?.[ch]) : copy(CHANNELS[ch].get(rec)); }
+/** What a channel does before its first key and after its last: { pre, post } (both 'constant' when not set). */
+export const infOf = (rec, ch) => ({ pre: rec?.inf?.[ch]?.pre || 'constant', post: rec?.inf?.[ch]?.post || 'constant' });
+/** Set what a channel does before its first key and/or after its last (patch: { pre, post }). */
+export function setInfinity(rec, ch, patch) {
+  const cur = { ...infOf(rec, ch), ...patch }; for (const k of ['pre', 'post']) if (!INFINITY[cur[k]]) cur[k] = 'constant';
+  if (cur.pre === 'constant' && cur.post === 'constant') { if (rec.inf) { delete rec.inf[ch]; if (!Object.keys(rec.inf).length) delete rec.inf; } return; }
+  rec.inf ||= {}; rec.inf[ch] = {}; if (cur.pre !== 'constant') rec.inf[ch].pre = cur.pre; if (cur.post !== 'constant') rec.inf[ch].post = cur.post;
+}
 /** Every time with a key (any channel, or only the channels given), sorted. */
 export function keyTimes(rec, chans) { const s = new Set(); for (const [ch, list] of Object.entries(rec?.keys || {})) if (!chans || chans.includes(ch)) for (const k of list || []) s.add(round(k.t)); return [...s].sort((a, b) => a - b); }
 /** When the last key of the scene is. */
 export function lastKeyTime(doc) { let m = 0; for (const r of doc?.objects || []) for (const list of Object.values(r.keys || {})) for (const k of list || []) m = Math.max(m, k.t); return m; }
 export const animSettings = (doc) => ({ length: 5, fps: 30, loop: true, ...(doc?.anim || {}) });
 /** Frame rates for animation and video, film rates included: [frames a second, label]. */
-export const FRAME_RATES = [[23.976, '23.976 (film for video)'], [24, '24 (film)'], [25, '25 (PAL)'], [29.97, '29.97 (NTSC)'], [30, '30'], [48, '48 (high frame rate film)'], [50, '50'], [59.94, '59.94'], [60, '60']];
+export const FRAME_RATES = [[23.976, '23.976 (film for video)'], [24, '24 (film)'], [25, '25 (PAL)'], [29.97, '29.97 (NTSC)'], [30, '30'], [47.952, '47.952 (high frame rate film for video)'], [48, '48 (high frame rate film)'], [50, '50'], [59.94, '59.94'], [60, '60']];
 /** The part of the animation that plays and loops, in seconds: anim.playStart to anim.playEnd (the whole length by default). */
 export function playRange(st) {
   const len = Math.max(1e-3, st.length); let a = Math.max(0, Math.min(len, +st.playStart || 0)), b = st.playEnd == null ? len : Math.max(0, Math.min(len, +st.playEnd));
@@ -138,11 +205,11 @@ export function setKey(rec, ch, t, v, e) {
 export function removeKey(rec, ch, t) {
   const list = rec.keys?.[ch]; if (!list) return false; const i = list.findIndex((x) => Math.abs(x.t - t) < SAME); if (i < 0) return false;
   if (list.length === 1) CHANNELS[ch]?.set(rec, list[0].v);
-  list.splice(i, 1); if (!list.length) delete rec.keys[ch]; if (!Object.keys(rec.keys).length) delete rec.keys; return true;
+  list.splice(i, 1); if (!list.length) { delete rec.keys[ch]; setInfinity(rec, ch, { pre: 'constant', post: 'constant' }); } if (!Object.keys(rec.keys).length) delete rec.keys; return true;
 }
 /** Remove all keys of a channel (or of the whole object), keeping the values shown at time t. */
 export function clearKeys(rec, ch, t = 0) {
-  for (const c of ch ? [ch] : Object.keys(rec.keys || {})) { const list = rec.keys?.[c]; if (!list?.length) continue; CHANNELS[c]?.set(rec, evalChannel(c, list, t)); delete rec.keys[c]; }
+  for (const c of ch ? [ch] : Object.keys(rec.keys || {})) { const list = rec.keys?.[c]; if (!list?.length) continue; CHANNELS[c]?.set(rec, evalChannel(c, list, t, rec.inf?.[c])); delete rec.keys[c]; setInfinity(rec, c, { pre: 'constant', post: 'constant' }); }
   if (rec.keys && !Object.keys(rec.keys).length) delete rec.keys;
 }
 export const keyAt = (rec, ch, t) => (rec?.keys?.[ch] || []).find((x) => Math.abs(x.t - t) < SAME) || null;
@@ -156,6 +223,85 @@ export function nearAngles(prev, cur) {
 }
 /** The rotation key next to time t (before it, else after it), to keep new rotations close to it. */
 export function neighborRotation(rec, t) { const list = rec.keys?.rotation; if (!list?.length) return null; let best = null; for (const k of list) if (k.t <= t + SAME) best = k; return (best || list[0]).v; }
+
+/* ---------------- Tangents and curves (graph editor) ---------------- */
+const dimsOf = (ch) => (CHANNELS[ch]?.type === 'vec3' ? 3 : 1);
+/** Whether a channel's keys have tangents to edit (numbers and X/Y/Z values). */
+export const hasTangents = (ch) => ['vec3', 'number'].includes(CHANNELS[ch]?.type);
+/** A key's tangent fields, to copy with it. */
+export const keyExtras = (k) => { const x = {}; for (const f of ['tt', 'ti', 'to', 'tb']) if (k?.[f] != null) x[f] = Array.isArray(k[f]) ? k[f].slice() : k[f]; return x; };
+/** The tangent type a key shows (see TANGENTS). */
+export const tangentOf = (k) => (k?.e === 'step' ? 'step' : k?.tt || 'auto');
+const r5 = (v) => round(v, 5);
+/** Make key i's tangents free, keeping the slopes the curve has there now. */
+function freeTangents(keys, i, ch) {
+  const k = keys[i]; if (k.tt === 'custom' && k.ti != null && k.to != null) return k;
+  const d = dimsOf(ch), ti = [], to = []; for (let c = 0; c < d; c++) { ti.push(r5(tanSlope(keys, i, c, -1))); to.push(r5(tanSlope(keys, i, c, 1))); }
+  k.tt = 'custom'; k.ti = d === 1 ? ti[0] : ti; k.to = d === 1 ? to[0] : to; return k;
+}
+/**
+ * Give key i of a channel a tangent type (see TANGENTS). Tangents shape smooth motion, so the key's own motion to
+ * the next key goes back to smooth (stepped keys hold instead).
+ */
+export function setTangent(rec, ch, i, type) {
+  const keys = rec.keys?.[ch]; const k = keys?.[i]; if (!k || !TANGENTS[type]) return false;
+  if (type === 'step') { k.e = 'step'; return true; }
+  if (type === 'custom') { if (k.e) delete k.e; freeTangents(keys, i, ch); return true; }
+  delete k.e; delete k.ti; delete k.to; delete k.tb; if (type === 'auto') delete k.tt; else k.tt = type; return true;
+}
+/** Set the slope of component c into (side -1) or out of (side 1) key i. Unbroken tangents turn together. */
+export function setSlope(rec, ch, i, c, side, m) {
+  const keys = rec.keys?.[ch]; if (!keys?.[i] || !hasTangents(ch)) return false; const k = freeTangents(keys, i, ch); if (k.e) delete k.e;
+  const put = (f) => { if (Array.isArray(k[f])) k[f][c] = r5(m); else k[f] = r5(m); };
+  if (k.tb) put(side < 0 ? 'ti' : 'to'); else { put('ti'); put('to'); } return true;
+}
+/** Break key i's tangents (each side moves on its own) or unify them (both take the average slope). */
+export function breakTangents(rec, ch, i, broken = true) {
+  const keys = rec.keys?.[ch]; if (!keys?.[i] || !hasTangents(ch)) return false; const k = freeTangents(keys, i, ch);
+  if (broken) { k.tb = true; return true; }
+  delete k.tb; if (Array.isArray(k.ti)) { const m = k.ti.map((x, c) => r5((x + k.to[c]) / 2)); k.ti = m; k.to = m.slice(); } else k.ti = k.to = r5((k.ti + k.to) / 2); return true;
+}
+/** Rotation keys that turn the long way round (170° to -170°) turn the short way instead. Returns how many changed. */
+export function eulerFilter(rec) {
+  const list = rec?.keys?.rotation; if (!list?.length) return 0; let n = 0;
+  for (let i = 1; i < list.length; i++) { const v = nearAngles(list[i - 1].v, list[i].v); if (!sameValue(v, list[i].v)) { list[i].v = v; n++; } }
+  return n;
+}
+/** Replace a channel's keys with one key a frame from t0 to t1, following the curve (cycles included). Returns how many. */
+export function bakeChannel(rec, ch, t0, t1, fps) {
+  const list = rec?.keys?.[ch]; if (!list?.length) return 0; const inf = rec.inf?.[ch]; const a = Math.round(t0 * fps), b = Math.round(t1 * fps); if (b < a) return 0;
+  const vals = []; for (let f = a; f <= b; f++) vals.push([round(f / fps), evalChannel(ch, list, f / fps, inf)]);
+  rec.keys[ch] = []; for (const [t, v] of vals) setKey(rec, ch, t, v); setInfinity(rec, ch, { pre: 'constant', post: 'constant' }); return vals.length;
+}
+/**
+ * Remove keys the curve does not need: a key goes when the curve without it stays within tol of the curve as it
+ * was (tol in the channel's units; a sensible amount when left out). Returns how many keys went.
+ */
+export function simplifyChannel(rec, ch, tol) {
+  const list = rec?.keys?.[ch]; if (!hasTangents(ch) || !list || list.length < 3) return 0; const d = dimsOf(ch);
+  if (!(tol > 0)) { let lo = Infinity, hi = -Infinity; for (const k of list) for (let c = 0; c < d; c++) { lo = Math.min(lo, comp(k.v, c)); hi = Math.max(hi, comp(k.v, c)); } tol = ch === 'rotation' ? 0.25 : Math.max(1e-4, (hi - lo) * 0.002); }
+  const orig = list.map((k) => ({ ...k, v: copy(k.v) })); const T0 = orig[0].t, T1 = orig[orig.length - 1].t; const step = Math.max(1 / 240, (T1 - T0) / 4000);
+  const samples = []; for (let t = T0; t <= T1 + 1e-9; t += step) samples.push([t, evalChannel(ch, orig, t)]);
+  const fits = (keys, a, b) => { for (const [t, v] of samples) { if (t < a || t > b) continue; const w = evalChannel(ch, keys, t); for (let c = 0; c < d; c++) if (Math.abs(comp(w, c) - comp(v, c)) > tol) return false; } return true; };
+  let removed = 0, cur = list.slice();
+  for (let i = 1; i < cur.length - 1;) {
+    if (cur[i].tt === 'custom' || cur[i].e || cur[i - 1].e) { i++; continue; } // keys someone shaped by hand stay
+    const next = cur.slice(0, i).concat(cur.slice(i + 1)); const a = cur[Math.max(0, i - 2)].t, b = cur[Math.min(cur.length - 1, i + 2)].t;
+    if (fits(next, a, b)) { cur = next; removed++; } else i++;
+  }
+  rec.keys[ch] = cur; return removed;
+}
+/** Make room at time `at`: keys at or after it move dt seconds later (dt < 0: the keys in the time taken out go). */
+export function shiftTime(rec, at, dt) {
+  if (!rec?.keys || !dt) return 0; let n = 0;
+  for (const ch of Object.keys(rec.keys)) {
+    const list = rec.keys[ch]; const cut = dt < 0 ? [at, at - dt] : null;
+    rec.keys[ch] = list.filter((k) => !(cut && k.t >= cut[0] - SAME && k.t < cut[1] - SAME));
+    for (const k of rec.keys[ch]) if (k.t >= at - SAME) { k.t = round(Math.max(0, k.t + dt)); n++; }
+    if (!rec.keys[ch].length) delete rec.keys[ch];
+  }
+  if (!Object.keys(rec.keys).length) delete rec.keys; return n;
+}
 
 /* ---------------- Putting the pose on a three.js object ---------------- */
 function setMaterial(o, fn) { o.traverse((x) => { if (x.isMesh && x.material) for (const m of [].concat(x.material)) fn(m); }); }
@@ -171,17 +317,17 @@ function setProp(o, rec, ch, v, list) {
 const PROPS = ['color', 'opacity', 'intensity', 'lightColor', 'kelvin', 'fov', 'focus'];
 /** Pose the object as its keys say at time t (call after the record's own transform has been applied). */
 export function applyAnimated(o, rec, t) {
-  const K = rec.keys; const flags = (o.userData.animated ||= {});
+  const K = rec.keys, I = rec.inf || {}; const flags = (o.userData.animated ||= {});
   if (K) {
-    if (K.position?.length) o.position.fromArray(evalChannel('position', K.position, t));
-    if (K.rotation?.length) { const r = evalChannel('rotation', K.rotation, t); o.rotation.set(r[0] * D2R, r[1] * D2R, r[2] * D2R); }
-    if (K.scale?.length) o.scale.fromArray(evalChannel('scale', K.scale, t));
-    if (K.visible?.length) o.visible = !!evalChannel('visible', K.visible, t); // keys decide (the record holds the value at the playhead)
-    if (K.pose?.length && o.userData.joints) applyPose(o, evalChannel('pose', K.pose, t));
+    if (K.position?.length) o.position.fromArray(evalChannel('position', K.position, t, I.position));
+    if (K.rotation?.length) { const r = evalChannel('rotation', K.rotation, t, I.rotation); o.rotation.set(r[0] * D2R, r[1] * D2R, r[2] * D2R); }
+    if (K.scale?.length) o.scale.fromArray(evalChannel('scale', K.scale, t, I.scale));
+    if (K.visible?.length) o.visible = !!evalChannel('visible', K.visible, t, I.visible); // keys decide (the record holds the value at the playhead)
+    if (K.pose?.length && o.userData.joints) applyPose(o, evalChannel('pose', K.pose, t, I.pose));
   }
   for (const ch of PROPS) {
     const list = K?.[ch];
-    if (list?.length) { setProp(o, rec, ch, evalChannel(ch, list, t), list); flags[ch] = true; }
+    if (list?.length) { setProp(o, rec, ch, evalChannel(ch, list, t, I[ch]), list); flags[ch] = true; }
     else if (flags[ch]) { setProp(o, rec, ch, CHANNELS[ch].get(rec)); delete flags[ch]; } // keys removed: back to the record's value
   }
 }
@@ -273,7 +419,7 @@ export function walkAlongPath(rec, { turn = true } = {}) {
   const pk = rec?.keys?.position; if (rec?.type !== 'character' || !pk || pk.length < 2) return 0;
   const t0 = pk[0].t, t1 = pk[pk.length - 1].t; if (t1 - t0 < 0.05) return 0;
   const r0 = valueAt(rec, 'rotation', t0);
-  const w = walkKeys(rec.character, { t0, t1, posAt: (t) => evalChannel('position', pk, t), yaw0: r0[1], turn });
+  const w = walkKeys(rec.character, { t0, t1, posAt: (t) => evalChannel('position', pk, t, rec.inf?.position), yaw0: r0[1], turn });
   const keep = (list) => (list || []).filter((k) => k.t < t0 - SAME || k.t > t1 + SAME);
   if (rec.keys.pose) rec.keys.pose = keep(rec.keys.pose);
   for (const k of w.pose) setKey(rec, 'pose', k.t, k.v);

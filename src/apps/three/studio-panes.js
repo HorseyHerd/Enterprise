@@ -25,6 +25,8 @@ export const PANE_LAYOUTS = {
   threeT: { label: 'Three: big view on top', icon: 'panels-top-left', cols: 'var(--sx) 1fr', rows: 'var(--sy) 1fr', cells: ['1 / 1 / 2 / 3', '2 / 1 / 3 / 2', '2 / 2 / 3 / 3'], splits: [{ axis: 'y' }, { axis: 'x', from: 'sy' }], panes: [{ kind: 'persp' }, { kind: 'top', shading: 'wire' }, { kind: 'front', shading: 'wire' }] },
   viewUV: { label: 'View and UV editor', icon: 'layout-grid', cols: 'var(--sx) 1fr', rows: '1fr', cells: ['1 / 1 / 2 / 2', '1 / 2 / 2 / 3'], splits: [{ axis: 'x' }], panes: [{ kind: 'persp' }, { editor: 'uv' }] },
   viewDope: { label: 'View and dope sheet', icon: 'list-video', cols: '1fr', rows: 'var(--sy) 1fr', cells: ['1 / 1 / 2 / 2', '2 / 1 / 3 / 2'], splits: [{ axis: 'y' }], sy: 64, panes: [{ kind: 'persp' }, { editor: 'dope' }] },
+  viewGraph: { label: 'View and graph editor', icon: 'spline', cols: '1fr', rows: 'var(--sy) 1fr', cells: ['1 / 1 / 2 / 2', '2 / 1 / 3 / 2'], splits: [{ axis: 'y' }], sy: 50, panes: [{ kind: 'persp' }, { editor: 'graph' }] },
+  viewGraphDope: { label: 'View, graph editor and dope sheet', icon: 'panel-bottom', cols: 'var(--sx) 1fr', rows: 'var(--sy) 1fr', cells: ['1 / 1 / 2 / 3', '2 / 1 / 3 / 2', '2 / 2 / 3 / 3'], splits: [{ axis: 'y' }, { axis: 'x', from: 'sy' }], sy: 50, sx: 58, panes: [{ kind: 'persp' }, { editor: 'graph' }, { editor: 'dope' }] },
 };
 
 const CSS = `

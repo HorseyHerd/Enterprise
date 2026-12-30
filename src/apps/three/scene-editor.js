@@ -18,6 +18,7 @@ import { combineMeshes, looseParts } from './mesh-tools.js';
 import { createEditMode } from './edit-mode.js';
 import { createCurveMode } from './curve-mode.js';
 import { createUVEditor } from './uv-editor.js';
+import { createGraphEditor } from './graph-editor.js';
 import * as UV from './uv.js';
 import { SURFACE_OPS, SURFACE_LABELS, planeOf, surfaceMesh } from './curves.js';
 import { createSculptMode } from './sculpt-mode.js';
@@ -363,8 +364,9 @@ export function createSceneEditor(ctx, opts = {}) {
     touch(); bus.emit('scene:changed', { source: me }); const r = rec(selId); if (r) updateTransformInputs(r); paintKeys(); tl?.draw();
   }
   /** The timeline moved: show the scene at time t. */
+  const timeWatch = new Set(); // the graph editor and other views that show the playhead
   function onTime(t, playing) {
-    vp.setTime(t, playing); opts.onTime?.(t, playing); if (playing) return;
+    vp.setTime(t, playing); opts.onTime?.(t, playing); for (const fn of timeWatch) try { fn(t, playing); } catch (err) { console.error(err); } if (playing) return;
     bake(t); const r = rec(selId); if (!r || tool) return;
     updateTransformInputs(r); paintKeys();
     if (r.keys && Object.keys(r.keys).some((c) => !A.TRANSFORM.includes(c))) panelSoon();
@@ -1399,7 +1401,7 @@ export function createSceneEditor(ctx, opts = {}) {
     parts: { el, left, leftHead, leftTitle, leftAdd, tree, center, toolbar, toolbarRight, view, overlay, hint, right, split, bottom: opts.bottom || null },
     tb: { sceneBtn, undoBtn, redoBtn, addBtn, modeSeg, snapBtn, editBtn, sculptBtn, poseBtn }, get tool() { return tool; }, showRightTab: (id) => { rightTab = id; renderRight(); }, get rightTab() { return rightTab; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, get poseMode() { return poseMode; }, view, addCharacter, addSprite, addSpriteFiles, addTilemap, get tileMode() { return tileMode; }, project,
     // animation
-    get timeline() { return tl; }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
+    get timeline() { return tl; }, watchTime: (fn) => { timeWatch.add(fn); return () => timeWatch.delete(fn); }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
     cameraFromView, toggleLookThrough: () => toggleLookThrough(), get lookThrough() { return vp.lookThrough; }, activeCamera, setActiveCamera, frame: (id) => vp.frame(id),
     renderAnimationDialog: () => renderAnimationDialog(), renderAnimation: (o = {}) => { const st = A.animSettings(doc); return runAnimationRender({ size: o.size || st.size || '1920x1080', camera: o.camera ?? activeCamera() ?? '', format: o.format || st.format || 'mp4' }); }, activeCamera: () => activeCamera(),
   };
@@ -1412,6 +1414,10 @@ export function createSceneEditor(ctx, opts = {}) {
   let uvEditor = null; const uvEd = () => (uvEditor ||= createUVEditor(E, { settings: ctx.settings }));
   Object.defineProperty(E, 'uvEditor', { get: uvEd, configurable: true });
   E.openUVEditor = () => { if (E.uvHost?.()) return; uvEd().open(); };
+  // The graph editor too: the curves of the animation, in a Studio view or a floating window.
+  let graphEditor = null; const grEd = () => (graphEditor ||= createGraphEditor(E, { settings: ctx.settings }));
+  Object.defineProperty(E, 'graphEditor', { get: grEd, configurable: true });
+  E.openGraphEditor = () => { if (E.graphHost?.()) return; grEd().open(); };
   tl = createTimeline(E, { embedded: !!opts.bottom });
   if (!opts.bottom) center.append(tl.el);
   return E;
