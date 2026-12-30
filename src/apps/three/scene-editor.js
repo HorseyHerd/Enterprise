@@ -28,6 +28,7 @@ import { createPoseMode } from './pose-mode.js';
 import { createRigTools } from './rig-ui.js';
 import { createWeightPaint } from './weight-paint.js';
 import { createDeformers } from './deform-ui.js';
+import { rigTools } from './rig-ai.js';
 import { characterSections } from './character-ui.js';
 import { STYLES as CHAR_STYLES, BODIES as CHAR_BODIES, POSES, OUTFIT, JOINTS, newCharacter, presetPose, poseName, motionName, mirrorPose, cleanPose, clonePose } from './character.js';
 import * as A from './anim.js';
@@ -511,10 +512,18 @@ export function createSceneEditor(ctx, opts = {}) {
   function uniqueName(base) { const names = new Set(doc.objects.map((o) => o.name)); if (!names.has(base)) return base; let i = 2; while (names.has(`${base} ${i}`)) i++; return `${base} ${i}`; }
   const round = (v) => Math.round(v * 1000) / 1000;
   function descendants(id) { const out = []; const walk = (pid) => { for (const o of doc.objects) if (o.parent === pid) { out.push(o.id); walk(o.id); } }; walk(id); return out; }
-  function removeObject(id) { const r = rec(id); if (!r) return; edit('Delete ' + r.name, () => { const gone = new Set([id, ...descendants(id)]); doc.objects = doc.objects.filter((o) => !gone.has(o.id)); }); select(null); }
+  function removeObject(id) { const r = rec(id); if (!r) return; const gone = new Set([id, ...descendants(id)]); edit('Delete ' + r.name, () => { doc.objects = doc.objects.filter((o) => !gone.has(o.id)); }); select(null); skinWarning(gone); }
   function removeSelected() {
     const ids = topSelected(); if (ids.length < 2) return ids[0] && removeObject(ids[0]);
-    edit(`Delete ${ids.length} objects`, () => { const gone = new Set(ids.flatMap((x) => [x, ...descendants(x)])); doc.objects = doc.objects.filter((o) => !gone.has(o.id)); }); select(null);
+    const gone = new Set(ids.flatMap((x) => [x, ...descendants(x)]));
+    edit(`Delete ${ids.length} objects`, () => { doc.objects = doc.objects.filter((o) => !gone.has(o.id)); }); select(null); skinWarning(gone);
+  }
+  /** Deleting joints that shapes are bound to does not break the shapes (those parts stay where they were bound), but it
+   *  is rarely meant: say so, with the way back. */
+  function skinWarning(gone) {
+    const hit = doc.objects.filter((o) => o.skin?.joints?.some((j) => gone.has(j))); if (!hit.length) return;
+    const n = new Set(hit.flatMap((o) => o.skin.joints.filter((j) => gone.has(j)))).size;
+    toast(`${n} deleted joint${n === 1 ? '' : 's'} moved ${hit.length === 1 ? hit[0].name : hit.length + ' shapes'}; those parts now stay where they were bound. Undo brings ${n === 1 ? 'it' : 'them'} back.`, { kind: 'warn', ms: 8000, action: { label: 'Undo', onClick: () => undo() } });
   }
   function duplicate(idOrIds) {
     const roots = (Array.isArray(idOrIds) ? idOrIds : [idOrIds]).filter((x) => rec(x)); if (!roots.length) return;
@@ -1121,6 +1130,32 @@ export function createSceneEditor(ctx, opts = {}) {
     });
     return () => { for (const f of undo.reverse()) f(); };
   }
+  /** A scene with a rig plays through time for real (keys, then IK, constraints and driven keys), and every joint, follower
+   *  and blend shape amount is recorded: other apps and games get the motion the rig makes, not only the keys. */
+  function rigClip(root, { fps = 30, length = 5, name = 'Animation' }) {
+    const inRoot = new Set(); root.traverse((o) => inRoot.add(o));
+    const moving = (r) => r.keys || r.anim?.length || r.cons?.length || r.drv?.length || ['joint', 'control', 'ik'].includes(r.type);
+    const nodes = []; const morphs = [];
+    for (const r of doc.objects) {
+      const o = vp.objects.get(r.id); if (!o || !inRoot.has(o)) continue;
+      if (moving(r)) nodes.push(o);
+      if (r.keys?.pose && o.userData.joints) for (const j of Object.values(o.userData.joints)) nodes.push(j); // a posed character's own joints
+      if (r.shapes?.length && o.morphTargetInfluences?.length) morphs.push(o);
+    }
+    if (!nodes.length && !morphs.length) return null;
+    const n = Math.max(1, Math.round(length * fps)); const times = new Float32Array(n + 1); for (let i = 0; i <= n; i++) times[i] = i / fps;
+    const T = nodes.map(() => ({ P: new Float32Array((n + 1) * 3), Q: new Float32Array((n + 1) * 4), S: new Float32Array((n + 1) * 3), qp: null }));
+    const W = morphs.map((o) => new Float32Array((n + 1) * o.morphTargetInfluences.length)); const q = new THREE.Quaternion();
+    for (let i = 0; i <= n; i++) {
+      vp.setTime(times[i], true); // loops play too, as in a video
+      nodes.forEach((o, k) => { const d = T[k]; o.position.toArray(d.P, i * 3); o.scale.toArray(d.S, i * 3); q.copy(o.quaternion); if (d.qp && d.qp.dot(q) < 0) q.set(-q.x, -q.y, -q.z, -q.w); q.toArray(d.Q, i * 4); d.qp = (d.qp || new THREE.Quaternion()).copy(q); });
+      morphs.forEach((o, k) => { const m = o.morphTargetInfluences; for (let j = 0; j < m.length; j++) W[k][i * m.length + j] = m[j]; });
+    }
+    const tracks = [];
+    nodes.forEach((o, k) => tracks.push(new THREE.VectorKeyframeTrack(o.uuid + '.position', times, T[k].P), new THREE.QuaternionKeyframeTrack(o.uuid + '.quaternion', times, T[k].Q), new THREE.VectorKeyframeTrack(o.uuid + '.scale', times, T[k].S)));
+    morphs.forEach((o, k) => tracks.push(new THREE.NumberKeyframeTrack(o.uuid + '.morphTargetInfluences', times, W[k])));
+    return new THREE.AnimationClip(name, length, tracks);
+  }
   async function exportModel(fmt, onlySelected) {
     const root = vp.exportRoot(onlySelected ? selId : null); if (!root) return;
     const name = (onlySelected ? rec(selId)?.name : doc.name) || 'model';
@@ -1130,7 +1165,7 @@ export function createSceneEditor(ctx, opts = {}) {
       if (fmt === 'glb') {
         // keyframes and loops go along as one animation clip (games and other apps play it)
         const entries = doc.objects.filter((r) => (r.keys || r.anim?.length) && (!onlySelected || r.id === selId)).map((r) => ({ node: vp.objects.get(r.id), rec: r })).filter((e) => e.node);
-        const st = A.animSettings(doc); const animations = entries.some((e) => A.hasKeys(e.rec) || e.rec.anim?.length) ? [A.sampleClip(entries, { fps: st.fps, length: st.length, name: doc.name || 'Animation', pose: (o, r, t) => poseAt(o, r, t, true) })] : [];
+        const st = A.animSettings(doc); const animations = vp.rigOn ? [rigClip(root, { fps: st.fps, length: st.length, name: doc.name || 'Animation' })].filter(Boolean) : entries.some((e) => A.hasKeys(e.rec) || e.rec.anim?.length) ? [A.sampleClip(entries, { fps: st.fps, length: st.length, name: doc.name || 'Animation', pose: (o, r, t) => poseAt(o, r, t, true) })] : [];
         const restore = lightsForExport(root);
         try { const out = await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations }); await platform.download(new Blob([out], { type: 'model/gltf-binary' }), name + '.glb'); }
         finally { restore(); vp.setTime(tl.time, false); }
@@ -1325,10 +1360,12 @@ export function createSceneEditor(ctx, opts = {}) {
           const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
           if (r.type !== 'mesh') return { error: `${r.name} is not a shape. Modifiers work on shapes.` };
           const def = MODIFIERS[a.modifier]; if (!def) return { error: 'Unknown modifier. Use one of: ' + Object.keys(MODIFIERS).join(', ') };
-          const m = { type: a.modifier }; const skipped = [];
+          if (a.modifier === 'lattice') return deform ? deform.addLattice([r.id], { div: a.settings?.divisions, edit: false }) : { error: 'Lattices need the 3D editor.' };
+          if (a.modifier === 'path') { const c = findRec(a.settings?.curve); if (c?.type !== 'curve') return { error: 'Give settings.curve: the name of the curve to follow.' }; return deform ? deform.followCurve([r.id, c.id]) : { error: 'Following a curve needs the 3D editor.' }; }
+          const m = { id: Math.random().toString(36).slice(2, 9), type: a.modifier }; const skipped = [];
           for (const [k, v] of Object.entries(a.settings && typeof a.settings === 'object' ? a.settings : {})) {
             const d = def.params[k]; if (d === undefined) { skipped.push(k); continue; }
-            if (typeof d === 'boolean') m[k] = !!v; else if (k === 'axis') { if (['x', 'y', 'z'].includes(String(v).toLowerCase())) m[k] = String(v).toLowerCase(); else skipped.push(k); }
+            if (typeof d === 'boolean') m[k] = !!v; else if (k === 'axis' || k === 'up') { if (['x', 'y', 'z'].includes(String(v).toLowerCase())) m[k] = String(v).toLowerCase(); else skipped.push(k); }
             else if (isFinite(+v)) m[k] = k === 'levels' ? clamp(Math.round(+v), 0, 4) : k === 'count' ? clamp(Math.round(+v), 1, 200) : k === 'iterations' ? clamp(Math.round(+v), 1, 50) : +v; else skipped.push(k);
           }
           edit('AI: ' + def.label.toLowerCase(), () => { r.modifiers = [...(r.modifiers || []).map((x) => ({ ...x })), m]; });
@@ -1355,7 +1392,7 @@ export function createSceneEditor(ctx, opts = {}) {
           return { ok: true, start: +t0.toFixed(2), end: +t1.toFixed(2), meters: +path.length.toFixed(2), steps };
         }, ['object', 'points']),
       T('set_keyframe', 'Set a keyframe', 'Save a key for an object at a time (seconds). Between keys it moves smoothly. Give any of: position, rotation (degrees), scale, color (hex), opacity (0-1), visible, fov (cameras), intensity (lights). easing (how it moves into the next key): smooth (default), linear, in, out, inout, back, bounce, elastic, step.',
-        { object: { type: 'string' }, time: { type: 'number' }, position: vec, rotation: vec, scale: vec, color: { type: 'string' }, opacity: { type: 'number' }, visible: { type: 'boolean' }, fov: { type: 'number' }, intensity: { type: 'number' }, easing: { type: 'string' } },
+        { object: { type: 'string' }, time: { type: 'number' }, position: vec, rotation: vec, scale: vec, color: { type: 'string' }, opacity: { type: 'number' }, visible: { type: 'boolean' }, fov: { type: 'number' }, intensity: { type: 'number' }, shapes: { type: 'object', description: 'blend shape amounts 0-1, e.g. {"Smile": 1}' }, easing: { type: 'string' } },
         async (a) => {
           const r = findRec(a.object); if (!r) return { error: `No object named "${a.object}". Use list_objects to see names.` };
           const t = Math.max(0, +a.time || 0); const done = [];
@@ -1365,6 +1402,7 @@ export function createSceneEditor(ctx, opts = {}) {
               if (type === 'vec3') { if (!Array.isArray(v) || v.length !== 3 || v.some((x) => !isFinite(+x))) continue; v = v.map(Number); } else if (type === 'number') { v = +v; if (!isFinite(v)) continue; } else if (type === 'bool') v = !!v; else v = String(v);
               A.setKey(r, ch, t, v, A.EASINGS[a.easing] ? a.easing : 'smooth'); done.push(ch);
             }
+            for (const [nm, v] of Object.entries(a.shapes && typeof a.shapes === 'object' ? a.shapes : {})) { if (!r.shapes?.some((x) => x.name === nm) || !isFinite(+v)) continue; A.setKey(r, 'shape:' + nm, t, Math.max(0, Math.min(1, +v)), A.EASINGS[a.easing] ? a.easing : 'smooth'); done.push('shape:' + nm); }
             tl.fitLength(true);
           }, { soft: true });
           if (done.length) tl.expand();
@@ -1466,6 +1504,7 @@ Optional: channel (position, rotation, scale, opacity, color, intensity… defau
           if (act === 'preview_video') { const size = BLAST_SIZES.some(([v]) => v === a.size) ? a.size : undefined; const out = await playblast(size ? { size } : {}); return out ? { ok: true, shown: true, bytes: out.blob.size } : { error: 'The preview was cancelled or failed.' }; }
           return { error: 'Unknown action. Use one of: trail, ghosts, graph_editor, preview_video.' };
         }, ['action']), mutates: false, summarize: (a) => [a.action, a.on === false ? 'off' : ''].filter(Boolean).join(' · ') },
+      ...rigTools(E, T, { findRec, rig, deform }),
     ];
   }
   function animNote() {

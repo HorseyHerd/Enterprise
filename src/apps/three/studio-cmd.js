@@ -116,6 +116,34 @@ export function createCommands(env) {
   }
   C.box = C.cube; C.currentTime = C.frame; C.time = C.frame; C.del = C.delete; C.dup = C.duplicate;
 
+  // Rigging and deformers (3D scenes only: the game editor has no rig tools)
+  const ops = E.rig?.ops, deform = E.deform;
+  if (ops) {
+    const ok = (res, msg) => { if (res?.error) throw new Error(res.error); return typeof msg === 'function' ? msg(res) : msg; };
+    const shapes = () => { const m = sel().filter((r) => r.type === 'mesh'); if (!m.length) throw new Error('Select one or more shapes.'); return m; };
+    const joints = () => sel().filter((r) => r.type === 'joint');
+    const order = () => E.selOrder().map((id) => E.rec(id)).filter(Boolean);
+    Object.assign(C, {
+      skeleton: { args: 'human|animal|chain', desc: 'Add a ready-made skeleton (fitted to the selected shape, if one is selected)', run: ({ pos }) => { const kind = { person: 'human', biped: 'human', quadruped: 'animal' }[pos[0]] || pos[0] || 'human'; const fit = sel().find((r) => r.type === 'mesh'); return ok(ops.addSkeleton(kind, fit?.id || null), (r) => `${E.rec(r.root)?.name}: ${r.joints} joints`); } },
+      joints: { args: '', desc: 'Place joints by clicking in the view (click a joint to branch from it, Enter to finish)', run: () => { E.rig.startJoints(); return 'Click to place joints'; } },
+      bind: { args: '[-max 1-4] [-smooth 0-10]', desc: 'Bind the selected shapes to the selected skeleton (or the only one)', run: ({ flags }) => { const m = shapes(); const o = {}; if (Number.isFinite(+flags.max)) o.maxInfluences = Math.max(1, Math.min(4, Math.round(+flags.max))); if (Number.isFinite(+flags.smooth)) o.smooth = Math.max(0, Math.min(10, +flags.smooth)); return ok(ops.bindSkin(m.map((r) => r.id), joints().map((r) => r.id), o), (r) => `Bound ${r.shapes.map((x) => x.name).join(', ')} to ${r.joints} joints`); } },
+      unbind: { args: '', desc: 'Detach the selected shapes from their skeleton (they keep their look)', run: () => ok(ops.unbindSkin(shapes().map((r) => r.id)), 'Detached') },
+      bindpose: { args: '', desc: 'Put every joint of the selected shapes back where it was when bound', run: () => ok(ops.bindPose(shapes().map((r) => r.id)), 'Back to the bind pose') },
+      weights: { args: '', desc: 'Paint the skin weights of the selected shape', run: () => { const r = shapes()[0]; if (!r.skin) throw new Error(r.name + ' is not bound to a skeleton yet (bind).'); E.rig.paint?.enter(r.id); return 'Painting ' + r.name; } },
+      ik: { args: '', desc: 'Add an IK handle: select the first and last joints of a limb (or just the last)', run: () => { const before = E.doc.objects.length; E.rig.ikHandle(); if (E.doc.objects.length === before) throw new Error('Select the first and the last joint of a chain.'); return E.selected?.name || 'IK handle'; } },
+      constrain: { args: 'point|orient|parent|scale|aim [-keep|-nokeep]', desc: 'The last selected object follows the others', run: ({ pos, flags }) => { const t = (pos[0] || '').toLowerCase(); if (!ops.CONS[t]) throw new Error('Say which: ' + Object.keys(ops.CONS).join(', ')); const o = order(); if (o.length < 2) throw new Error('Select the target first, then the object that follows it.'); const keepOffset = flags.nokeep ? false : flags.keep ? true : t !== 'aim'; return ok(ops.constrain(t, o.slice(0, -1).map((r) => r.id), o.at(-1).id, { keepOffset }), (r) => `${o.at(-1).name} follows ${r.follows.join(', ')}`); } },
+      unconstrain: { args: '[type]', desc: 'Take the constraints off the selection (of one type, or all)', run: ({ pos }) => ok(ops.removeConstraints(need().map((r) => r.id), ops.CONS[pos[0]] ? pos[0] : undefined), 'Constraints removed') },
+      controls: { args: '[circle|square|…]', desc: 'Easy-to-grab controls for the selected joints (one joint: its whole chain)', run: ({ pos }) => { let j = joints().map((r) => r.id); if (!j.length) throw new Error('Select the joints.'); if (j.length === 1) j = ops.jointTree(j[0]).map((r) => r.id); return ok(ops.addFKControls(j, pos[0] ? { shape: pos[0] } : {}), (r) => `${r.controls} controls`); } },
+      mirrorjoints: { args: '', desc: 'Copy the selected joint’s chain to the other side (left and right swap)', run: () => { const j = joints()[0]; if (!j) throw new Error('Select a joint.'); return ok(ops.mirrorJoints(j.id), (r) => `${E.rec(r.root)?.name}: ${r.joints} joints`); } },
+      blendshape: { args: '[name]', desc: 'Select edited copies, then the base shape last: they become its blend shapes. With one shape and a name: make a copy to sculpt', run: ({ pos }) => { const o = order().filter((r) => r.type === 'mesh'); if (o.length >= 2) return ok(ops.addBlendShapes(o.at(-1).id, o.slice(0, -1).map((r) => r.id)), (r) => 'Blend shapes: ' + r.shapes.join(', ')); if (o.length === 1 && pos[0]) return ok(ops.sculptTarget(o[0].id, pos.join(' ')), (r) => `Edit ${E.rec(r.target)?.name}; ${o[0].name} follows it`); throw new Error('Select the edited copies, then the base shape (or one shape and a name).'); } },
+    });
+  }
+  if (deform) Object.assign(C, {
+    lattice: { args: '[across up deep]', desc: 'Put a lattice of points around the selected shapes (2-10 a side) and edit it', run: ({ nums }) => { const m = sel().filter((r) => r.type === 'mesh'); if (!m.length) throw new Error('Select one or more shapes.'); const res = deform.addLattice(m.map((r) => r.id), { div: nums.length >= 3 ? nums.slice(0, 3) : nums.length === 1 ? [nums[0], nums[0], nums[0]] : undefined }); if (res?.error) throw new Error(res.error); return `Lattice ${res.div.join(' × ')}`; } },
+    deform: { args: 'bend|twist|taper|flare|squash|wave', desc: 'Add a deformer to the selected shapes (its settings are in Attributes)', run: ({ pos }) => { const m = sel().filter((r) => r.type === 'mesh'); if (!m.length) throw new Error('Select one or more shapes.'); const res = deform.addDeformer((pos[0] || '').toLowerCase(), m.map((r) => r.id)); if (res?.error) throw new Error(res.error); return res.shapes?.join(', ') || 'Added'; } },
+    follow: { args: '', desc: 'The selected shapes bend along the selected curve (select the curve last)', run: () => { const res = deform.followCurve(); if (res?.error) throw new Error(res.error); return `${res.shapes.join(', ')} ${res.shapes.length === 1 ? 'follows' : 'follow'} ${res.curve}`; } },
+  });
+
   function help(name) { const c = C[name]; return c ? `${name} ${c.args} — ${c.desc}` : `There is no command “${name}”. Type help for the list.`; }
   async function run(line) {
     const words = tokenize(line.trim()); if (!words.length) return { ok: true, result: '' };
