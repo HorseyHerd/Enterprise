@@ -6,7 +6,7 @@ import { h, clear, injectCSS, clamp, mod } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, segmented, slider, toast, contextMenu, num, field, toggle } from '../../core/ui.js';
 import * as M from './mesh.js';
-import { baseMesh, meshGeometry, activeModifiers } from './build.js';
+import { baseMesh, meshGeometry, shownModifiers } from './build.js';
 
 const CSS = `
 .em-bar { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: max-content; display: flex; gap: 3px; align-items: center; padding: 4px 6px; background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; z-index: 3; box-shadow: 0 6px 20px rgba(0,0,0,.28); max-width: calc(100% - 180px); overflow-x: auto; }
@@ -249,7 +249,7 @@ export function createEditMode(E) {
     if (livePending) return; livePending = true;
     requestAnimationFrame(() => {
       livePending = false; const o = obj(), r = rec(); if (!o?.isMesh || !r || !mesh) return;
-      const mods = activeModifiers(r); const shown = mods.length ? M.applyModifiers(mesh, mods) : mesh;
+      const mods = shownModifiers(r); const shown = mods.length ? M.applyModifiers(mesh, mods) : mesh; // with the smooth preview, if it is on
       const g = M.toGeometry(shown, { shading: r.geometry?.shading || 'auto', angle: r.geometry?.angle ?? 35 });
       o.geometry.dispose(); o.geometry = g; vp.request();
     });

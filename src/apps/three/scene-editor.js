@@ -662,7 +662,8 @@ export function createSceneEditor(ctx, opts = {}) {
       return sec('Shape', h('div.small.muted', `${st.verts} points · ${st.faces} faces · ${st.tris} triangles${r.modifiers?.some((m) => m.enabled !== false) ? ' (before modifiers)' : ''}`),
         h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit points, edges and faces (Tab)', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) }),
           button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) })),
-        field('Shading', segmented({ options: [{ value: 'auto', label: 'Auto' }, { value: 'smooth', label: 'Smooth' }, { value: 'flat', label: 'Flat' }], value: r.geometry.shading || 'auto', onChange: (v) => edit('Shading', () => { r.geometry = { ...r.geometry, shading: v }; }) })));
+        field('Shading', segmented({ options: [{ value: 'auto', label: 'Auto' }, { value: 'smooth', label: 'Smooth' }, { value: 'flat', label: 'Flat' }], value: r.geometry.shading || 'auto', onChange: (v) => edit('Shading', () => { r.geometry = { ...r.geometry, shading: v }; }) })),
+        ...smoothRows(r));
     }
     const params = r.geometry.params ||= {}; const defs = PRIMITIVES[kind]?.params || {};
     const rows = Object.keys(defs).map((k) => {
@@ -674,7 +675,25 @@ export function createSceneEditor(ctx, opts = {}) {
     });
     return sec('Shape', h('div.se-grid2', ...rows), kind === 'terrain' ? button({ label: 'New random landscape', icon: 'dices', size: 'sm', onClick: () => edit('Terrain', () => { r.geometry = { ...r.geometry, params: { ...params, seed: Math.floor(Math.random() * 10000) } }; }) }) : null,
       h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Move points, edges and faces, extrude, bevel and more (Tab). The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) }),
-        button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay. The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) })));
+        button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay. The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) })),
+      ...(kind === 'terrain' || kind === 'text' || kind === 'plane' ? [] : smoothRows(r)));
+  }
+  /** Smooth preview: show a shape rounded (subdivided) while its simple cage stays what you edit. Keys 1, 2 and 3. */
+  function smoothRows(r) {
+    const s = r.smooth || {}; const mode = !s.on ? 'off' : s.cage ? 'cage' : 'on';
+    return [field('Smooth preview', segmented({ options: [{ value: 'off', label: 'Off', title: 'The shape as it is (1)' }, { value: 'cage', label: 'With cage', title: 'Smooth, with the edges you edit drawn over it (2)' }, { value: 'on', label: 'Smooth', title: 'Rounded by splitting every face, in the view and in renders (3)' }], value: mode, onChange: (v) => setSmooth([r], v) })),
+      s.on ? field('Smoothness', num({ value: s.levels || 2, min: 1, max: 3, step: 1, width: 60, title: 'How many times every face is split (each level has four times the faces)', onChange: (v) => edit('Smoothness', () => { r.smooth = { ...r.smooth, levels: Math.round(v) }; }) })) : null,
+      s.on ? h('div.row.wrap', button({ label: 'Make it permanent', icon: 'check', size: 'sm', variant: 'subtle', title: 'Turn the smooth preview into the real shape (more points to edit)', onClick: () => bakeSmooth(r) })) : null].filter(Boolean);
+  }
+  /** mode: 'off' | 'on' | 'cage' (or 'toggle'), for the given shapes. */
+  function setSmooth(recs, mode) {
+    const list = recs.filter((x) => x?.type === 'mesh'); if (!list.length) return false;
+    edit(mode === 'off' ? 'Smooth preview off' : 'Smooth preview', () => { for (const x of list) { if (mode === 'off') delete x.smooth; else x.smooth = { levels: 2, ...(x.smooth || {}), on: true, cage: mode === 'cage' }; } });
+    return true;
+  }
+  function bakeSmooth(r) {
+    const geo = meshGeometry(finalMesh(r, {}, { preview: true }), r.geometry?.kind === 'mesh' ? r.geometry : {});
+    edit('Make smooth permanent', () => { r.geometry = geo; delete r.smooth; delete r.modifiers; });
   }
   /* ---------- Modifiers: changes on top of a shape that can be turned off, reordered or applied ---------- */
   const rid = () => 'mod_' + Math.random().toString(36).slice(2, 9);
@@ -1004,6 +1023,7 @@ export function createSceneEditor(ctx, opts = {}) {
     else if (k === 'r') setMode('scale');
     else if (k === 'f') vp.frame(selId);
     else if (k === 'g') vp.setGrid(!vp.showGrid);
+    else if (['1', '2', '3'].includes(e.key) && !e.shiftKey && selId) { if (setSmooth(selIds().map(rec), { 1: 'off', 2: 'cage', 3: 'on' }[e.key])) e.preventDefault(); } // smooth preview
     else if (e.key === 'Escape') { if (vp.lookThrough) toggleLookThrough(false); else select(null); }
   });
   bus.on('scene:changed', ({ source }) => { if (source === me) return; dirty = true; if (visible) refresh(); });
@@ -1167,6 +1187,7 @@ export function createSceneEditor(ctx, opts = {}) {
 
   const E = {
     el, vp, toolbar, toolbarRight,
+    setSmooth: (mode, ids) => setSmooth((ids || selIds()).map(rec), mode),
     get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, get selectedIds() { return selIds(); }, rec, findRec,
     setSelection, toggleSel, selectAll, invertSelection, removeSelected, groupSelected, setParent,
     select, edit, refresh, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,

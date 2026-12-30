@@ -77,6 +77,11 @@ export function createCommands(env) {
       const o = pos[0] && E.findRec(pos.join(' ')); if (!o) throw new Error('Give a distance in metres or the name of an object.');
       E.edit('Focus', () => { for (const r of cams) r.camera = { ...r.camera, dof: true, focusOn: o.id }; }); return `Focus on ${o.name}`;
     } },
+    smooth: { args: 'on|off|cage [levels]', desc: 'Smooth preview for the selected shapes (rounded by subdividing, in the view and in renders)', run: ({ pos, nums }) => {
+      const recs = need().filter((r) => r.type === 'mesh'); if (!recs.length) throw new Error('Select a shape.'); const mode = ['off', 'cage'].includes(pos[0]) ? pos[0] : 'on';
+      E.setSmooth(mode, recs.map((r) => r.id)); if (mode !== 'off' && nums[0] > 0) E.edit('Smoothness', () => { for (const r of recs) r.smooth = { ...r.smooth, levels: Math.max(1, Math.min(3, Math.round(nums[0]))) }; });
+      return `Smooth preview ${mode === 'off' ? 'off' : 'on'}: ${names(recs)}`;
+    } },
     key: { args: '', desc: 'Key the selection at the playhead', run: () => { E.keySelected(); return `Key at frame ${Math.round(E.timeline.time * fps())}`; } },
     frame: { args: 'n', desc: 'Go to a frame (also: currentTime)', run: ({ nums }) => { if (!nums.length) return `Frame ${Math.round(E.timeline.time * fps())}`; E.timeline.setTime(nums[0] / fps()); return `Frame ${nums[0]}`; } },
     play: { args: '[-back]', desc: 'Play the animation (backwards with -back)', run: ({ flags }) => { E.timeline.play(flags.back || flags.b ? -1 : 1); return 'Playing'; } },

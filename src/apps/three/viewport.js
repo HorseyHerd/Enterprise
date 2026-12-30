@@ -8,7 +8,7 @@ import { animSettings } from './anim.js';
 import { setWaterTime } from './fx.js';
 import { Flipbook } from './sprites.js';
 
-const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap'];
+const SIG_KEYS = ['type', 'geometry', 'modifiers', 'smooth', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
 const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], fov: ['camera', 'fov'], focus: ['camera', 'focus'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
@@ -699,7 +699,11 @@ export class Viewport {
     const restore = () => { tmp.dispose(); Object.assign(sc, { background: saved.bg, environment: saved.env, fog: saved.fog, environmentIntensity: saved.ei, backgroundBlurriness: saved.bb }); hiddenStars.forEach((c) => (c.visible = true)); };
     try { const out = fn(); if (out?.then) return out.finally(restore); restore(); return out; } catch (e) { restore(); throw e; }
   }
-  withHelpersHidden(fn) { const g = this.helpers.visible; const sel = this.selBox?.visible; this.helpers.visible = false; try { return fn(); } finally { this.helpers.visible = g; if (this.selBox) this.selBox.visible = sel; this.request(); } }
+  withHelpersHidden(fn) {
+    const g = this.helpers.visible; const sel = this.selBox?.visible; this.helpers.visible = false;
+    const cages = []; this.content.traverse((m) => { if (m.userData.cage && m.visible) { m.visible = false; cages.push(m); } }); // smooth-preview cages are for the editor only
+    try { return fn(); } finally { this.helpers.visible = g; if (this.selBox) this.selBox.visible = sel; cages.forEach((m) => { m.visible = true; }); this.request(); }
+  }
   /** Render a still image (PNG Blob). transparent: drop the background. */
   /** The camera a render uses: the view, or the scene camera looked through with its own field of view (the window may show more). */
   renderCam(width, height) {

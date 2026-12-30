@@ -93,19 +93,30 @@ export function baseMesh(g = {}, ctx = {}) {
 /** Geometry record for a mesh. Every change gets a new revision so viewers know to rebuild. */
 export function meshGeometry(m, from = {}) { return { kind: 'mesh', ...encodeMesh(m), rev: Math.random().toString(36).slice(2, 10), shading: from.shading || 'auto', angle: from.angle ?? 35 }; }
 export const activeModifiers = (rec) => (rec.modifiers || []).filter((x) => x && x.enabled !== false && MODIFIERS[x.type]);
-/** The mesh a shape shows: its base mesh with its modifiers applied. */
-export function finalMesh(rec, ctx = {}) { const mods = activeModifiers(rec); const base = baseMesh(rec.geometry || {}, ctx); return mods.length ? applyModifiers(base, mods) : base; }
+/** Smooth preview: a shape shown (and rendered) rounded by subdividing it, while its simple cage stays what you edit.
+ *  rec.smooth = { on, levels (1-3), cage }. Returns that setting when it applies, else null. */
+export function smoothPreview(rec) {
+  const s = rec?.smooth; if (!s?.on || rec.type !== 'mesh') return null;
+  const k = rec.geometry?.kind; return k === 'text' || k === 'terrain' || k === 'plane' ? null : s;
+}
+/** The modifiers a shape is shown with: its own, then its smooth preview. */
+export function shownModifiers(rec) {
+  const mods = activeModifiers(rec); const s = smoothPreview(rec);
+  return s ? [...mods, { type: 'subdivide', levels: Math.max(1, Math.min(3, Math.round(s.levels || 2))), smooth: true, preview: true }] : mods;
+}
+/** The mesh a shape shows: its base mesh with its modifiers applied (and its smooth preview, with preview: true). */
+export function finalMesh(rec, ctx = {}, { preview = false } = {}) { const mods = preview ? shownModifiers(rec) : activeModifiers(rec); const base = baseMesh(rec.geometry || {}, ctx); return mods.length ? applyModifiers(base, mods) : base; }
 const recGeoCache = new Map();
 /** three.js geometry for a shape record, with its modifiers (cached: changing a color does not redo a smoothed mesh). */
 /** Two records with the same key have exactly the same shape (games share or instance them). */
-export function geometryCacheKey(rec) { return geometryKey(rec.geometry || {}) + '|' + JSON.stringify(activeModifiers(rec)); }
+export function geometryCacheKey(rec) { return geometryKey(rec.geometry || {}) + '|' + JSON.stringify(shownModifiers(rec)); }
 export function recordGeometry(rec, ctx = {}) {
-  const g = rec.geometry || {}; const mods = activeModifiers(rec);
+  const g = rec.geometry || {}; const mods = shownModifiers(rec);
   if (g.kind !== 'mesh' && !mods.length) return makeGeometry(g, ctx);
   if (g.kind === 'text' && !loadedFont) return makeGeometry(g, ctx); // wait for the font before caching
   const key = geometryKey(g) + '|' + JSON.stringify(mods);
   const hit = recGeoCache.get(key); if (hit) { recGeoCache.delete(key); recGeoCache.set(key, hit); return hit.clone(); }
-  const geo = toGeometry(finalMesh(rec, ctx), { shading: g.shading || 'auto', angle: g.angle ?? 35 });
+  const geo = toGeometry(finalMesh(rec, ctx, { preview: true }), { shading: g.shading || 'auto', angle: g.angle ?? 35 });
   recGeoCache.set(key, geo); if (recGeoCache.size > 24) { const old = recGeoCache.keys().next().value; recGeoCache.get(old).dispose(); recGeoCache.delete(old); }
   return geo.clone();
 }
@@ -229,13 +240,27 @@ export function applyTransform(o, rec) {
   o.scale.fromArray(rec.scale || [1, 1, 1]);
 }
 
-/** Build a three.js object for a record. ctx: { getAssetURL(id) -> url|Promise<url>, onAsync() } */
+const CAGE_MAT = new THREE.LineBasicMaterial({ color: 0x9aa4b4, transparent: true, opacity: 0.55, depthTest: true });
+/** The edges of a smoothed shape's cage (its mesh before smoothing), drawn over it in the editor only. */
+function cageLines(rec, ctx) {
+  const mods = activeModifiers(rec); let m = baseMesh(rec.geometry || {}, ctx); if (mods.length) m = applyModifiers(m, mods);
+  const pos = []; const seen = new Set();
+  for (const f of m.f) for (let i = 0; i < f.length; i++) {
+    const a = f[i], b = f[(i + 1) % f.length]; const k = a < b ? a * 4194304 + b : b * 4194304 + a; if (seen.has(k)) continue; seen.add(k);
+    pos.push(...m.v[a], ...m.v[b]);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const l = new THREE.LineSegments(g, CAGE_MAT); l.userData = { helper: true, cage: true }; l.raycast = () => {}; l.renderOrder = 2; return l;
+}
+
+/** Build a three.js object for a record. ctx: { getAssetURL(id) -> url|Promise<url>, onAsync(), cages: false to leave out smooth-preview cages } */
 export function buildObject(rec, ctx = {}) {
   let o;
   if (rec.type === 'mesh') {
     const geo = recordGeometry(rec, ctx);
     o = new THREE.Mesh(geo, makeMaterial(rec.material, ctx, { vertexColors: !!geo.attributes.color }));
     o.castShadow = rec.castShadow !== false; o.receiveShadow = rec.receiveShadow !== false;
+    if (smoothPreview(rec)?.cage && ctx.cages !== false) o.add(cageLines(rec, ctx));
   } else if (rec.type === 'light') o = makeLight(rec.light);
   else if (rec.type === 'camera') { o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000); if (rec.camera?.focus != null) o.userData.focus = rec.camera.focus; }
   else if (rec.type === 'character') o = buildCharacter(rec);
