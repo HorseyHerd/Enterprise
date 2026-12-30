@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass, GTAOPass } from 'three/addons';
 import { lensBlurPass } from './lens-blur.js';
 import { SENSORS, sensorOf, focalFromFov, blurScale, lensLine } from './lens.js';
-import { buildObject, applyTransform, setupEnvironment, applyTimeOfDay, poseAt, DEG, loadFont, geometryKey } from './build.js';
+import { buildObject, applyTransform, setupEnvironment, applyTimeOfDay, poseAt, DEG, loadFont, geometryKey, hdriTexture } from './build.js';
 import { animSettings } from './anim.js';
 import { setWaterTime } from './fx.js';
 import { Flipbook } from './sprites.js';
@@ -214,7 +214,7 @@ export class Viewport {
     this.doc = doc;
     this.set2D(!!doc.settings?.game2d?.on);
     const envSig = JSON.stringify(doc.settings || {});
-    if (envSig !== this.envSig) { this.envSig = envSig; this.env = setupEnvironment(this.scene, this.renderer, doc.settings, this.env); for (const [id, o] of this.objects) if (o.isLight) this.sigs.delete(id); } // lights start again from their own settings
+    if (envSig !== this.envSig) { this.envSig = envSig; this.env = setupEnvironment(this.scene, this.renderer, doc.settings, this.env, this.envCtx()); for (const [id, o] of this.objects) if (o.isLight) this.sigs.delete(id); } // lights start again from their own settings
     if (doc.objects.some((o) => o.geometry?.kind === 'text')) { const had = !!this.fontReady; this.fontReady = await loadFont(new URL('../../../vendor/three/helvetiker_bold.typeface.json', import.meta.url).href); if (!had && this.fontReady) for (const r of doc.objects) if (r.geometry?.kind === 'text') this.sigs.delete(r.id); }
     const ids = new Set(doc.objects.map((r) => r.id));
     for (const [id, o] of this.objects) if (!ids.has(id)) { this.removeObject(id, o); }
@@ -691,11 +691,15 @@ export class Viewport {
     if (hit) return Math.max(0.05, hit.point.clone().sub(from).dot(fwd));
     return Math.max(0.5, this.orbit.target.clone().sub(from).dot(fwd));
   }
+  /** What environments need from the editor: pictures for image lighting, and a redraw once one has loaded. */
+  envCtx() { return { getAssetURL: this.opts.getAssetURL, onReady: () => { this.paneDirty?.(); this.request(); }, onError: (e) => this.opts.onEnvError?.(e) }; }
+  /** Waits for the scene's lighting image (if it has one) so renders never start without it. */
+  async envReady() { const s = this.doc?.settings; if (s?.env === 'hdri' && s.hdri?.asset) { try { await hdriTexture(s.hdri.asset, this.envCtx(), s.hdri.kind).promise; } catch { /* rendered without it */ } } }
   /** Environment maps belong to the renderer that made them, so offscreen renders get their own. */
   withEnvFor(r, fn) {
     const sc = this.scene; const saved = { bg: sc.background, env: sc.environment, fog: sc.fog, ei: sc.environmentIntensity, bb: sc.backgroundBlurriness };
     const hiddenStars = []; sc.children.forEach((c) => { if (c.isPoints && c.material?.sizeAttenuation === false) { hiddenStars.push(c); c.visible = false; } });
-    const tmp = setupEnvironment(sc, r, this.doc?.settings || {}, null);
+    const tmp = setupEnvironment(sc, r, this.doc?.settings || {}, null, this.envCtx());
     const restore = () => { tmp.dispose(); Object.assign(sc, { background: saved.bg, environment: saved.env, fog: saved.fog, environmentIntensity: saved.ei, backgroundBlurriness: saved.bb }); hiddenStars.forEach((c) => (c.visible = true)); };
     try { const out = fn(); if (out?.then) return out.finally(restore); restore(); return out; } catch (e) { restore(); throw e; }
   }
@@ -712,6 +716,7 @@ export class Viewport {
     cam.aspect = width / height; cam.updateProjectionMatrix(); return cam;
   }
   async renderImage({ width = 1920, height = 1080, transparent = false } = {}) {
+    await this.envReady();
     const r = this.offscreen(width, height); const cam = this.renderCam(width, height);
     for (const l of this.content.children) l.traverse((x) => { if (x.isLight && x.shadow) { x.userData.ms = x.shadow.mapSize.x; x.shadow.mapSize.set(4096, 4096); x.shadow.map?.dispose(); x.shadow.map = null; } });
     try {
@@ -728,6 +733,7 @@ export class Viewport {
    * Returns { blob, ext, codec }, or null when cancelled. Throws an error with code NO_ENCODER when this computer cannot encode video.
    */
   async encodeVideo({ width, height, fps = 30, frames, format = 'mp4', bitrate, signal, onProgress, frame }) {
+    await this.envReady();
     const M = await import('mediabunny'); const fmt = format === 'webm' ? 'webm' : 'mp4';
     bitrate ||= Math.round(Math.min(60e6, Math.max(2e6, width * height * fps * 0.12)));
     const codec = await M.getFirstEncodableVideoCodec(fmt === 'webm' ? ['vp9', 'vp8', 'av1'] : ['avc', 'hevc', 'vp9', 'av1'], { width, height, bitrate }).catch(() => null);
@@ -737,7 +743,7 @@ export class Viewport {
     const src = new M.CanvasSource(r.domElement, { codec, quality: new M.Quality({ bitrate, bitrateMode: 'variable' }), keyFrameInterval: 2 });
     output.addVideoTrack(src, { frameRate: fps });
     const sc = this.scene; const saved = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity };
-    const tmpEnv = setupEnvironment(sc, r, this.doc?.settings || {}, null); // environment maps belong to the renderer that made them
+    const tmpEnv = setupEnvironment(sc, r, this.doc?.settings || {}, null, this.envCtx()); // environment maps belong to the renderer that made them
     const own = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity }; Object.assign(sc, saved);
     let composer = null, composerCam = null;
     try {
@@ -760,12 +766,13 @@ export class Viewport {
   }
   /** Fallback for computers without a video encoder: record the canvas in real time (MediaRecorder). Same frame() as encodeVideo. */
   async recordRealtime({ width, height, fps = 30, frames, signal, onProgress, frame }) {
+    await this.envReady();
     const r = this.offscreen(width, height); const cam = this.renderCam(width, height);
     const stream = r.domElement.captureStream(0); const track = stream.getVideoTracks()[0];
     const mime = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8e6 }); const chunks = []; rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     const done = new Promise((res) => (rec.onstop = res)); rec.start();
-    const sc = this.scene; const saved = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity }; const tmpEnv = setupEnvironment(sc, r, this.doc?.settings || {}, null);
+    const sc = this.scene; const saved = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity }; const tmpEnv = setupEnvironment(sc, r, this.doc?.settings || {}, null, this.envCtx());
     const own = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity }; Object.assign(sc, saved);
     let composer = null, composerCam = null;
     try {

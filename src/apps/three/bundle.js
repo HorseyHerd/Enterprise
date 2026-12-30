@@ -28,7 +28,8 @@ export async function runtimeScript() {
 /** Asset ids a scene needs (textures, models) plus every sound in the project (scripts refer to sounds by name). */
 export function usedAssets(scene, allAssets) {
   const ids = new Set();
-  for (const o of scene.objects) { if (o.material?.map) ids.add(o.material.map); if (o.model?.assetId) ids.add(o.model.assetId); for (const x of o.clips?.extra || []) if (x.assetId) ids.add(x.assetId); for (const img of [o.sprite?.image, o.tilemap?.image]) if (img && !String(img).startsWith('builtin:')) ids.add(img); }
+  if (scene.settings?.env === 'hdri' && scene.settings.hdri?.asset) ids.add(scene.settings.hdri.asset); // the lighting picture
+  for (const o of scene.objects) { if (o.material?.map) ids.add(o.material.map); for (const v of Object.values(o.material?.maps || {})) if (v) ids.add(v); if (o.model?.assetId) ids.add(o.model.assetId); for (const x of o.clips?.extra || []) if (x.assetId) ids.add(x.assetId); for (const img of [o.sprite?.image, o.tilemap?.image]) if (img && !String(img).startsWith('builtin:')) ids.add(img); }
   for (const a of allAssets) if (a.type === 'audio' && !a.internal) ids.add(a.id);
   return [...ids];
 }

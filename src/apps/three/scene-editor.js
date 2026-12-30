@@ -10,6 +10,7 @@ import { bus } from '../../core/bus.js';
 import { ai } from '../../ai/ai.js';
 import { Viewport } from './viewport.js';
 import { attachNav, NAV_CSS, NAV_SCHEMES } from './nav.js';
+import { materialMaps, forgetTexture } from './build.js';
 import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, TONE_MAPPINGS, AUTO_HAZE, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh, poseAt } from './build.js';
 import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
 import { createEditMode } from './edit-mode.js';
@@ -28,6 +29,7 @@ import { LOOKS } from './gfx.js';
 import { spriteSections, importSprites, starterItems } from './sprite-editor.js';
 import { createTileMode, tilemapSections, tilesetFromFile } from './tile-mode.js';
 import { cameraSections } from './camera-ui.js';
+import { materialExtraSections, loadTextureSet, classifyTextureFiles, hdriFields, chooseHdri, MATERIAL_UI_CSS } from './material-ui.js';
 import { keepLens, sensorOf } from './lens.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
@@ -131,7 +133,7 @@ export function guessMaterial(text) {
 export function clockText(v) { const hh = Math.floor(v) % 24, mm = Math.round((v - Math.floor(v)) * 60) % 60; return `${hh % 12 || 12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}`; }
 
 export function createSceneEditor(ctx, opts = {}) {
-  injectCSS('scene-editor', CSS); injectCSS('editor-nav', NAV_CSS);
+  injectCSS('scene-editor', CSS); injectCSS('editor-nav', NAV_CSS); injectCSS('material-ui', MATERIAL_UI_CSS);
   const { project, shell, platform } = ctx; const mode = opts.mode || '3d'; const me = mode + Math.random();
   let st = project.data('scenes', () => ({ scenes: [], active: null }));
   let doc = null, selId = null, visible = false, dirty = false, rightTab = 'object';
@@ -543,7 +545,7 @@ export function createSceneEditor(ctx, opts = {}) {
   }
   async function applyTexture(assetId) {
     const r = rec(selId);
-    if (r?.type === 'mesh') { edit('Apply image', () => { r.material = { ...(r.material || {}), map: assetId, preset: r.material?.pattern ? undefined : r.material?.preset }; delete r.material.pattern; }); toast('Image applied to ' + r.name); }
+    if (r?.type === 'mesh') { edit('Apply image', () => { const mm = { ...(r.material || {}) }; const maps = { ...(mm.maps || {}) }; delete mm.map; maps.color = assetId; mm.maps = maps; if (mm.pattern) { delete mm.pattern; delete mm.preset; } r.material = mm; }); toast('Image applied to ' + r.name); }
     else await addImagePlane(project.assets.get(assetId));
   }
 
@@ -640,6 +642,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'mesh' && r.geometry?.kind === 'csg') out.push(sec('Shape', h('div.small.muted', 'Made by combining shapes.'), h('div.row.wrap', button({ label: 'Undo the combine', size: 'sm', onClick: () => undo() }), button({ icon: 'pen-tool', label: 'Edit shape', size: 'sm', onClick: () => editMode.enter(r.id) }))));
     if (r.type === 'mesh') out.push(modifierSection(r));
     if (r.type === 'mesh' || (r.type === 'model' && r.material)) out.push(materialSection(r));
+    if (r.type === 'mesh') out.push(...materialExtraSections(r, matEnv));
     if (r.type === 'light') out.push(lightSection(r));
     if (r.type === 'particles') out.push(particlesSection(r));
     if (r.type === 'camera') out.push(...cameraSections(r, { edit, sec, keyBtn, vp, doc, aspect: renderAspect, objects: () => doc.objects,
@@ -729,22 +732,19 @@ export function createSceneEditor(ctx, opts = {}) {
       h('div.row.wrap', button({ icon: 'plus', label: 'Add modifier', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, Object.entries(MODIFIERS).map(([k, d]) => ({ label: d.label, icon: d.icon, title: d.desc, onClick: () => add(k) })), { minWidth: 220 }) }),
         mods.length > 1 ? button({ label: 'Apply all', icon: 'check', size: 'sm', variant: 'ghost', onClick: () => applyMods(r, mods.length - 1) }) : null));
   }
+  const matEnv = { edit, sec: (...a) => sec(...a), project, platform, shell, refresh: () => refresh() };
   function materialSection(r) {
     const m = r.material ||= { color: '#cccccc' };
     const set = (patch, label = 'Material', soft = true) => edit(label, () => { r.material = { ...r.material, ...patch }; for (const k of Object.keys(patch)) if (patch[k] === undefined) delete r.material[k]; }, { merge: true, soft });
-    const presetGrid = h('div.se-presets', Object.entries(MATERIAL_PRESETS).map(([k, p]) => h('div', { class: 'se-preset' + (m.preset === k ? ' on' : ''), onclick: () => edit('Material', () => { const keep = { map: m.map }; r.material = { ...p, preset: k, ...(keep.map && !p.pattern ? keep : {}) }; delete r.material.label; }) }, h('div.se-ball', { style: { background: p.pattern === 'checker' ? `repeating-conic-gradient(${p.color} 0 25%, #7c7c7c 0 50%) 50%/12px 12px` : p.emissive ? `radial-gradient(circle at 40% 35%, #fff, ${p.color} 45%)` : p.metalness ? `radial-gradient(circle at 35% 30%, #fff 0, ${p.color} 35%, #333 100%)` : p.transmission ? `radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), ${p.color}55 60%)` : p.color } }), p.label)));
-    const tex = m.map ? project.assets.get(m.map) : null;
+    const presetGrid = h('div.se-presets', Object.entries(MATERIAL_PRESETS).map(([k, p]) => h('div', { class: 'se-preset' + (m.preset === k ? ' on' : ''), onclick: () => edit('Material', () => { const maps = { ...materialMaps(m) }; if (p.pattern) delete maps.color; r.material = { ...p, preset: k, ...(Object.keys(maps).length ? { maps, uv: m.uv } : {}) }; if (!r.material.uv) delete r.material.uv; delete r.material.label; }) }, h('div.se-ball', { style: { background: p.pattern === 'checker' ? `repeating-conic-gradient(${p.color} 0 25%, #7c7c7c 0 50%) 50%/12px 12px` : p.emissive ? `radial-gradient(circle at 40% 35%, #fff, ${p.color} 45%)` : p.metalness ? `radial-gradient(circle at 35% 30%, #fff 0, ${p.color} 35%, #333 100%)` : p.transmission ? `radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), ${p.color}55 60%)` : p.color } }), p.label)));
+    const tex = materialMaps(m).color ? project.assets.get(materialMaps(m).color) : null;
     return sec(h('span.grow', 'Material'), presetGrid,
-      h('div.row', field([keyBtn(r, 'color'), 'Color'], colorInput({ value: m.color || '#cccccc', onInput: (v) => set({ color: v }) })), m.map ? null : h('div.spacer')),
+      h('div.row', field([keyBtn(r, 'color'), tex ? 'Tint' : 'Color'], colorInput({ value: m.color || '#cccccc', onInput: (v) => set({ color: v, ...(tex ? { tintMap: true } : {}) }) })), tex ? button({ label: 'Edit picture in Photo', size: 'sm', variant: 'ghost', onClick: () => shell.send('photo', { kind: 'asset', assetId: materialMaps(m).color }) }) : h('div.spacer')),
       slider({ label: 'Metal', min: 0, max: 1, step: 0.01, value: m.metalness ?? 0, onInput: (v) => set({ metalness: v }) }).el,
-      slider({ label: 'Roughness', min: 0, max: 1, step: 0.01, value: m.roughness ?? 0.5, onInput: (v) => set({ roughness: v }) }).el,
+      slider({ label: materialMaps(m).roughness ? 'Roughness (× its picture)' : 'Roughness', min: 0, max: 1, step: 0.01, value: m.roughness ?? 0.5, onInput: (v) => set({ roughness: v }) }).el,
       withKey(slider({ label: 'Opacity', min: 0, max: 1, step: 0.01, value: m.opacity ?? 1, onInput: (v) => set({ opacity: v }) }).el, r, 'opacity'),
       h('div.row', field('Glow', colorInput({ value: m.emissive || '#000000', onInput: (v) => set({ emissive: v, emissiveIntensity: m.emissiveIntensity || 1.5 }) })), slider({ min: 0, max: 5, step: 0.1, value: m.emissiveIntensity ?? 0, onInput: (v) => set({ emissiveIntensity: v }) }).el),
       h('div.row.wrap', h('label.row.small', toggle({ value: !!m.wireframe, onChange: (v) => set({ wireframe: v }, 'Wireframe', false) }), 'Wireframe'), h('label.row.small', toggle({ value: !!m.flat, onChange: (v) => set({ flat: v }, 'Flat shading', false) }), 'Low-poly look'), h('label.row.small', toggle({ value: !!m.doubleSided, onChange: (v) => set({ doubleSided: v }, 'Two-sided', false) }), 'Two-sided')),
-      h('div.se-item', h('div.se-item-h', icon('image', 14), h('span.grow', tex ? tex.name : 'Image texture'), tex ? iconBtn('x', 'Remove image', () => set({ map: undefined }, 'Remove image', false), { size: 'sm' }) : null),
-        h('div.row.wrap', button({ label: tex ? 'Change…' : 'Choose image…', size: 'sm', onClick: (e) => dropdown(e.currentTarget, [{ label: 'From my computer…', icon: 'upload', onClick: async () => { const [f] = await platform.openFiles({ accept: 'image/*' }); if (f) { const a = await project.assets.add(f); set({ map: a.id }, 'Image', false); } } }, ...project.assets.list('image').slice(-12).reverse().map((a) => ({ label: a.name, icon: 'image', onClick: () => set({ map: a.id }, 'Image', false) }))]) }),
-          tex ? field('Repeat', num({ value: m.repeat || 1, min: 0.1, max: 100, step: 0.5, onChange: (v) => set({ repeat: v }, 'Repeat', false) })) : null,
-          tex ? button({ label: 'Edit in Photo', size: 'sm', variant: 'ghost', onClick: () => shell.send('photo', { kind: 'asset', assetId: m.map }) }) : null)),
       button({ label: 'Describe a material…', icon: 'sparkles', size: 'sm', onClick: () => aiMaterial(r) }));
   }
   async function aiMaterial(r) {
@@ -904,10 +904,16 @@ export function createSceneEditor(ctx, opts = {}) {
     return [h('label.row.small', toggle({ value: on, onChange: (v) => set({ timeOfDay: v ? 16 : undefined }, 'Time of day') }), 'Set the time of day'),
       on ? slider({ label: 'Time of day', min: 0, max: 24, step: 0.25, value: s.timeOfDay, format: clockText, onChange: (v) => set({ timeOfDay: v }, 'Time of day') }).el : null];
   }
+  const setSettings = (patch, label = 'Scene settings', soft = false) => edit(label, () => { doc.settings = { ...doc.settings, ...patch }; for (const k of Object.keys(patch)) if (patch[k] === undefined) delete doc.settings[k]; }, { merge: true, soft });
+  /** What the image-lighting fields need from the editor. */
+  const hdrEnv = { project, platform, settings: () => doc.settings, setSettings,
+    addSun: (sun) => { const d = sun.dir; const k = 14; const r = newRecord('sun', { name: 'Sun from the picture', color: sun.color, intensity: Math.min(4, 1.2 + Math.log10(Math.max(1, sun.strength)) * 0.9), position: [round(d[0] * k), round(d[1] * k), round(d[2] * k)] }); r.light.target = [0, 0, 0]; addObject(r, { ground: false }); toast('Added a sun where the picture is brightest. Turn it down if the scene looks too bright.', { ms: 4000 }); } };
   function sceneSections() {
-    const s = doc.settings; const set = (patch, label = 'Scene settings', soft = false) => edit(label, () => { doc.settings = { ...doc.settings, ...patch }; for (const k of Object.keys(patch)) if (patch[k] === undefined) delete doc.settings[k]; }, { merge: true, soft });
-    const swatch = (k) => { const p = ENV_PRESETS[k]; if (p.sky) return `linear-gradient(180deg, ${p.sky.elevation < 10 ? '#3b4a7a, #e8946a' : '#3a78c7, #bcd7f2'})`; return `radial-gradient(circle at 50% 30%, ${p.background}, #000 140%)`; };
-    const out = [sec('Environment', h('div.se-envs', Object.entries(ENV_PRESETS).map(([k, p]) => h('div', { class: 'se-env' + ((s.env || 'studio') === k ? ' on' : ''), style: { background: swatch(k) }, onclick: () => set({ env: k, background: undefined }, 'Environment') }, p.label))),
+    const s = doc.settings; const set = setSettings;
+    const swatch = (k) => { const p = ENV_PRESETS[k]; if (p.sky) return `linear-gradient(180deg, ${p.sky.elevation < 10 ? '#3b4a7a, #e8946a' : '#3a78c7, #bcd7f2'})`; if (p.hdri) return 'linear-gradient(180deg, #5d7fae, #c9d6e4 52%, #6b6150 53%, #3c372e)'; if (p.proc === 'softbox') return 'radial-gradient(ellipse 60% 30% at 50% 18%, #f4f4f4, #2b2e34 70%)'; return `radial-gradient(circle at 50% 30%, ${p.background}, #000 140%)`; };
+    const pickEnv = (k) => { if (k === 'hdri' && !s.hdri?.asset) { chooseHdri(hdrEnv); return; } set({ env: k, background: undefined }, 'Environment'); };
+    const out = [sec('Environment', h('div.se-envs', Object.entries(ENV_PRESETS).map(([k, p]) => h('div', { class: 'se-env' + ((s.env || 'studio') === k ? ' on' : ''), style: { background: swatch(k) }, title: k === 'hdri' ? 'Light the scene with a 360° picture (HDR, EXR, JPEG or PNG)' : null, onclick: () => pickEnv(k) }, p.label))),
+      ...(s.env === 'hdri' ? hdriFields(hdrEnv) : []),
       h('div.row', field('Background', colorInput({ value: s.background || ENV_PRESETS[s.env || 'studio'].background || '#222222', onChange: (v) => set({ background: v }, 'Background') })), s.background ? button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => set({ background: undefined }, 'Background') }) : null),
       slider({ label: 'Brightness', min: 0.2, max: 2.5, step: 0.05, value: s.exposure ?? 1, onChange: (v) => set({ exposure: v }) }).el,
       slider({ label: 'Glow (bloom)', min: 0, max: 2, step: 0.05, value: s.bloom ?? 0, onChange: (v) => set({ bloom: v }) }).el,
@@ -926,6 +932,10 @@ export function createSceneEditor(ctx, opts = {}) {
   async function acceptFiles(files) {
     let used = false;
     if (mode === 'engine' && vp.is2D) { const pics = [...files].filter((f) => f.type.startsWith('image/')); if (pics.length) { used = await addSpriteFiles(pics); files = [...files].filter((f) => !pics.includes(f)); } } // 2D: pictures become sprites
+    const light = [...files].find((f) => /\.(hdr|exr)$/i.test(f.name)); // a lighting picture lights the whole scene
+    if (light) { used = await chooseHdri(hdrEnv, light); files = [...files].filter((f) => f !== light); toast(`The scene is now lit by “${light.name}”. Turn it in the Scene panel.`, { ms: 3500 }); }
+    const sel = rec(selId); const pics = [...files].filter((f) => f.type.startsWith('image/'));
+    if (sel?.type === 'mesh' && pics.length > 1 && Object.keys(classifyTextureFiles(pics).maps).length > 1) { used = (await loadTextureSet(sel, matEnv, pics)) || used; files = [...files].filter((f) => !pics.includes(f)); } // a texture set onto the selected shape
     for (const f of files) {
       const type = isModelFile(f) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') ? 'audio' : null; if (!type) continue;
       const a = type === 'model' ? await addModelFile(f) : await project.assets.add(f, { type }); used = true; if (!a) continue;
@@ -1027,6 +1037,10 @@ export function createSceneEditor(ctx, opts = {}) {
     else if (e.key === 'Escape') { if (vp.lookThrough) toggleLookThrough(false); else select(null); }
   });
   bus.on('scene:changed', ({ source }) => { if (source === me) return; dirty = true; if (visible) refresh(); });
+  bus.on('assets:changed', (a) => { // a picture edited elsewhere (say in Photo) shows its new look here
+    if (!a?.id || !doc) return; const users = doc.objects.filter((r) => Object.values(materialMaps(r.material || {})).includes(a.id)); const lit = doc.settings?.hdri?.asset === a.id;
+    if (!users.length && !lit) return; forgetTexture(a.id); users.forEach((r) => vp.sigs.delete(r.id)); if (lit) vp.envSig = null; vp.sync(doc);
+  });
 
   /* ---------- AI tools ---------- */
   const findRec = (ref) => doc?.objects.find((o) => o.id === ref) || doc?.objects.find((o) => o.name === ref) || doc?.objects.find((o) => o.name?.toLowerCase() === String(ref || '').toLowerCase()) || null;

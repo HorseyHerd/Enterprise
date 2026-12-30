@@ -544,7 +544,7 @@ export class Game {
     this.physics.onCollision = (a, b, n, speed = 0) => { const ea = a.obj.userData.entity, eb = b.obj.userData.entity; if (ea && eb) { this.call(ea, 'onCollision', eb, { normal: n, speed }); this.call(eb, 'onCollision', ea, { normal: n.clone().negate(), speed }); if (ea.has('bullet')) this.bulletHit(ea, eb); if (eb.has('bullet')) this.bulletHit(eb, ea); if (speed > 5 && (isPlayer(ea) || isPlayer(eb)) && this.time.elapsed > 0.5) this.input.rumble(Math.min(1, (speed - 3) / 14), 0.12 + Math.min(0.2, speed / 80)); } }; // crashes are felt
     this.physics.onTrigger = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTrigger', eo); this.call(eo, 'onTrigger', et); } };
     this.physics.onTriggerExit = (t, o) => { const et = t.obj.userData.entity, eo = o.obj.userData.entity; if (et && eo) { this.call(et, 'onTriggerExit', eo); this.call(eo, 'onTriggerExit', et); } };
-    this.env = setupEnvironment(this.scene, this.renderer, doc.settings, null);
+    this.envCtx = { getAssetURL: (id) => this.data.assets?.[id]?.url }; this.env = setupEnvironment(this.scene, this.renderer, doc.settings, null, this.envCtx);
     const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight;
     this.camera = this.is2D ? new THREE.OrthographicCamera(-1, 1, 1, -1, -1000, 1000) : new THREE.PerspectiveCamera(60, w / h, 0.05, 2000);
     const camRec = doc.objects.find((o) => o.type === 'camera' && o.camera?.main !== false);
@@ -841,7 +841,7 @@ export class Game {
     let moved = false;
     if (this.env && !this.env.timed && this.env.canTime) { // a sky without a set time gets one, so scripts can change it
       const sm = this.renderer.shadowMap, keep = [sm.enabled, sm.type];
-      this.env = setupEnvironment(this.scene, this.renderer, { ...this.env.settings, timeOfDay: this.timeOfDay }, this.env);
+      this.env = setupEnvironment(this.scene, this.renderer, { ...this.env.settings, timeOfDay: this.timeOfDay }, this.env, this.envCtx);
       [sm.enabled, sm.type] = keep; moved = true;
     } else moved = this.env?.setTime(this.timeOfDay);
     if (moved) { applyTimeOfDay(this.scene, this.env); for (const it of this.shadowFollow?.items || []) if (it.light.userData.sunDir) it.dir.copy(it.light.userData.sunDir); }

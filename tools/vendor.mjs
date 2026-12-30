@@ -61,6 +61,29 @@ await build({
 });
 fs.unlinkSync(tmpEntry);
 
+// ---- Photoreal renderer for Enterprise 3D: three-gpu-pathtracer + three-mesh-bvh (both MIT), loaded only when used ----
+// three-gpu-pathtracer 0.0.23 is the last version for this three.js (later ones need r187 or newer).
+const ptEntry = path.join(root, 'tools', '.pathtracer-entry.mjs');
+fs.writeFileSync(ptEntry, `export { WebGLPathTracer, PhysicalCamera, PhysicalSpotLight, ShapedAreaLight, BlurredEnvMapGenerator, GradientEquirectTexture, DenoiseMaterial } from 'three-gpu-pathtracer';\n`);
+await build({
+  entryPoints: [ptEntry], bundle: true, format: 'esm', minify: true, outfile: out('three/pathtracer.js'), legalComments: 'eof',
+  nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning',
+  plugins: [{ name: 'three-external', setup(b) { b.onResolve({ filter: /^three$/ }, () => ({ path: 'three', external: true })); } }],
+});
+fs.unlinkSync(ptEntry);
+// HDR and EXR images (image-based lighting) and soft rectangular lights, also loaded only when a scene uses them.
+const hdrEntry = path.join(root, 'tools', '.hdr-entry.mjs');
+fs.writeFileSync(hdrEntry, `export { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+export { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
+export { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
+`);
+await build({
+  entryPoints: [hdrEntry], bundle: true, format: 'esm', minify: true, outfile: out('three/render-extras.js'), legalComments: 'eof',
+  nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning',
+  plugins: [{ name: 'three-external', setup(b) { b.onResolve({ filter: /^three$/ }, () => ({ path: 'three', external: true })); } }],
+});
+fs.unlinkSync(hdrEntry);
+
 // ---- CodeMirror 6 bundled into one ESM file ----
 const cmEntry = `
 export { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars, placeholder, ViewPlugin, Decoration } from '@codemirror/view';
@@ -231,6 +254,8 @@ await import('./icons.mjs');
 // ---- Licenses ----
 const lic = [
   ['three.js (MIT)', 'three/LICENSE'],
+  ['three-gpu-pathtracer (MIT) - the photoreal renderer in Enterprise 3D. Source: https://github.com/gkjohnson/three-gpu-pathtracer', 'three-gpu-pathtracer/LICENSE'],
+  ['three-mesh-bvh (MIT) - fast ray tests for the photoreal renderer. Source: https://github.com/gkjohnson/three-mesh-bvh', 'three-mesh-bvh/LICENSE'],
   ['CodeMirror (MIT)', '@codemirror/view/LICENSE'],
   ['Anthropic TypeScript SDK (MIT)', '@anthropic-ai/sdk/LICENSE'],
   ['Lucide icons (ISC)', 'lucide/LICENSE'],
@@ -258,7 +283,7 @@ const lic = [
   ['PDF.js qcms build (Apache-2.0)', 'pdfjs-dist/wasm/LICENSE_PDFJS_QCMS'],
   ['PDF.js color profile', 'pdfjs-dist/iccs/LICENSE'],
   ['@cantoo/pdf-lib (MIT) - saves changes into PDF files. Source: https://github.com/cantoo-scribe/pdf-lib', '@cantoo/pdf-lib/LICENSE.md'],
-  ['fflate (MIT), bundled in @cantoo/pdf-lib and in the three.js FBX loader', 'fflate/LICENSE'],
+  ['fflate (MIT), bundled in @cantoo/pdf-lib and in the three.js FBX and EXR loaders', 'fflate/LICENSE'],
   ['culori (MIT), bundled in @cantoo/pdf-lib', 'culori/LICENSE'],
   ['node-html-better-parser (MIT), bundled in @cantoo/pdf-lib', 'node-html-better-parser/LICENSE'],
   ['html-entities (MIT), bundled in @cantoo/pdf-lib', 'html-entities/LICENSE'],

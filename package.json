@@ -113,6 +113,8 @@
     "mediabunny": "^1.66.8",
     "pdfjs-dist": "^6.5.438",
     "three": "0.171.0",
+    "three-gpu-pathtracer": "0.0.23",
+    "three-mesh-bvh": "0.8.3",
     "vexflow": "^4.2.5"
   },
   "dependencies": {

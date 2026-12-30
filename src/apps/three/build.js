@@ -189,28 +189,72 @@ function patternTexture(kind, color) {
   const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   PATTERN_CACHE.set(key, t); return t;
 }
-const texCache = new Map();
-function assetTexture(assetId, ctx, onLoad) {
-  if (texCache.has(assetId)) { const t = texCache.get(assetId); if (t.image) return t; }
-  const t = new THREE.Texture(); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; texCache.set(assetId, t);
-  Promise.resolve(ctx.getAssetURL?.(assetId)).then((url) => { if (!url) return; const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => { t.image = img; t.needsUpdate = true; onLoad?.(); }; img.src = url; });
+/* One decoded image per picture asset, shared by every texture made from it (the GPU keeps one copy per color space). */
+const texSources = new Map(); // assetId -> { source, ready, waiting: [fn] }
+/** A texture of an image asset with its own placement. onReady(texture, late) runs at once if the image is
+ *  already loaded (late = false), or when it arrives (late = true): a map is only put on a material with its picture. */
+export function mapTexture(assetId, ctx, { linear = false, repeat = [1, 1], offset = [0, 0], rotation = 0 } = {}, onReady) {
+  let e = texSources.get(assetId);
+  if (!e) {
+    e = { source: new THREE.Source(null), ready: false, waiting: [] }; texSources.set(assetId, e); const entry = e;
+    Promise.resolve(ctx.getAssetURL?.(assetId)).then((url) => {
+      if (!url) { texSources.delete(assetId); return; }
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.onload = () => { entry.source.data = img; entry.ready = true; const w = entry.waiting; entry.waiting = []; w.forEach((f) => f()); };
+      img.onerror = () => texSources.delete(assetId); img.src = url;
+    }, () => texSources.delete(assetId));
+  }
+  const t = new THREE.Texture(); t.source = e.source; t.colorSpace = linear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.repeat.set(+repeat[0] || 1, +repeat[1] || 1); t.offset.set(+offset[0] || 0, +offset[1] || 0);
+  t.center.set(0.5, 0.5); t.rotation = (+rotation || 0) * DEG;
+  const done = (late) => { t.needsUpdate = true; onReady?.(t, late); };
+  if (e.ready) done(false); else e.waiting.push(() => done(true));
   return t;
 }
+/** Forget a picture (after it was replaced) so materials load it again. */
+export function forgetTexture(assetId) { texSources.delete(assetId); hdrCache.delete(assetId); }
+/** The image maps a material uses: { color, normal, roughness, metalness, ao, height, emissive, opacity } (asset ids). */
+export const materialMaps = (m = {}) => { const maps = { ...(m.maps || {}) }; if (m.map && !maps.color) maps.color = m.map; for (const k of Object.keys(maps)) if (!maps[k]) delete maps[k]; return maps; };
+/** Values that need the physical material (cloth sheen, rainbow films, brushed metal, tinted glass and the like). */
+const PHYSICAL_KEYS = ['transmission', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'dispersion'];
+const GLOSS_CHUNK = () => THREE.ShaderChunk.roughnessmap_fragment.replace('roughnessFactor *= texelRoughness.g;', 'roughnessFactor *= 1.0 - texelRoughness.g;');
+
 export function makeMaterial(m = {}, ctx = {}, opts = {}) {
   const preset = MATERIAL_PRESETS[m.preset] || {}; const s = { ...preset, ...m };
   const water = m.preset === 'water'; // moving water (waves, sky reflections) instead of see-through glass
-  const physical = !water && (s.transmission > 0 || s.clearcoat > 0);
+  const maps = water ? {} : materialMaps(s);
+  const physical = !water && (PHYSICAL_KEYS.some((k) => s[k] > 0) || s.specular != null || !!s.tint);
   const mat = new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({
     color: new THREE.Color(s.color || '#cccccc'), metalness: s.metalness ?? 0, roughness: s.roughness ?? 0.5,
     emissive: new THREE.Color(s.emissive || '#000000'), emissiveIntensity: s.emissiveIntensity ?? (s.emissive ? 1 : 0),
     wireframe: !!s.wireframe, flatShading: !!s.flat, side: s.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
-    vertexColors: !!opts.vertexColors && !s.map,
+    vertexColors: !!opts.vertexColors && !maps.color,
   });
-  if (physical) { mat.transmission = s.transmission || 0; mat.thickness = s.thickness ?? 0.5; mat.ior = s.ior ?? 1.45; mat.clearcoat = s.clearcoat || 0; mat.clearcoatRoughness = 0.1; }
+  if (physical) {
+    mat.transmission = s.transmission || 0; mat.thickness = s.thickness ?? 0.5; mat.ior = s.ior ?? 1.45; mat.clearcoat = s.clearcoat || 0; mat.clearcoatRoughness = s.clearcoatRoughness ?? 0.1;
+    if (s.sheen > 0) { mat.sheen = s.sheen; mat.sheenColor.set(s.sheenColor || '#ffffff'); mat.sheenRoughness = s.sheenRoughness ?? 0.6; } // cloth and velvet
+    if (s.specular != null) { mat.specularIntensity = s.specular; mat.specularColor.set(s.specularColor || '#ffffff'); }
+    if (s.iridescence > 0) { mat.iridescence = s.iridescence; mat.iridescenceIOR = s.iridescenceIOR ?? 1.3; mat.iridescenceThicknessRange = [100, s.iridescenceThickness ?? 400]; } // soap bubbles, oil films
+    if (s.anisotropy > 0) { mat.anisotropy = s.anisotropy; mat.anisotropyRotation = (s.anisotropyRotation || 0) * DEG; } // brushed metal
+    if (s.tint) { mat.attenuationColor.set(s.tint); mat.attenuationDistance = s.tintDistance ?? 0.5; } // tinted glass and liquids
+    if (s.dispersion > 0) mat.dispersion = s.dispersion; // glass that splits light into colors
+  }
   const opacity = s.opacity ?? 1; if (opacity < 1) { mat.transparent = true; mat.opacity = opacity; mat.depthWrite = opacity > 0.6; }
-  const rep = +s.repeat || 1;
-  if (s.map) { mat.map = assetTexture(s.map, ctx, () => { mat.needsUpdate = true; ctx.onAsync?.(); }); mat.map.repeat.set(rep, rep); mat.color.set(s.tintMap ? s.color : '#ffffff'); }
-  else if (s.pattern && !water) { const t = patternTexture(s.pattern, s.color || '#cccccc').clone(); t.repeat.set(rep, rep); t.needsUpdate = true; mat.map = t; mat.color.set('#ffffff'); }
+  // Image maps share one image per picture; each material has its own repeat, offset and turn.
+  const uv = s.uv || {}; const r0 = Array.isArray(uv.repeat) ? uv.repeat : [+uv.repeat || +s.repeat || 1, +uv.repeat || +s.repeat || 1];
+  const place = { repeat: r0, offset: uv.offset || [0, 0], rotation: uv.rotation || 0 };
+  const use = (key, prop, linear, after) => { if (maps[key]) mapTexture(maps[key], ctx, { linear, ...place }, (t, late) => { mat[prop] = t; after?.(t); if (late) { mat.needsUpdate = true; ctx.onAsync?.(); } }); };
+  use('color', 'map', false, () => mat.color.set(s.tintMap ? s.color || '#ffffff' : '#ffffff'));
+  use('normal', 'normalMap', true, () => { const k = s.normalStrength ?? 1; mat.normalScale.set(k, s.normalFlipY ? -k : k); });
+  use('roughness', 'roughnessMap', true);
+  use('metalness', 'metalnessMap', true);
+  use('ao', 'aoMap', true, () => { mat.aoMapIntensity = s.aoStrength ?? 1; });
+  if (s.heightMode === 'displace') use('height', 'displacementMap', true, () => { const a = s.heightAmount ?? 0.05; mat.displacementScale = a; mat.displacementBias = -a / 2; });
+  else use('height', 'bumpMap', true, () => { mat.bumpScale = s.heightAmount ?? 1; });
+  use('emissive', 'emissiveMap', false, () => { if (!s.emissive || s.emissive === '#000000') mat.emissive.set('#ffffff'); mat.emissiveIntensity = s.emissiveIntensity || 1; });
+  use('opacity', 'alphaMap', true, () => { if (s.cutout === false) { mat.transparent = true; mat.depthWrite = false; } else mat.alphaTest = 0.5; }); // leaves and fences are cut out cleanly
+  if (s.gloss && maps.roughness) { mat.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', GLOSS_CHUNK()); }; mat.customProgramCacheKey = () => 'gloss'; } // a gloss map is roughness the other way round
+  if (!maps.color && s.pattern && !water) { const t = patternTexture(s.pattern, s.color || '#cccccc').clone(); t.repeat.set(r0[0], r0[1]); t.needsUpdate = true; mat.map = t; mat.color.set('#ffffff'); }
   if (water) makeWater(mat, s);
   return mat;
 }
@@ -317,6 +361,8 @@ export function clipFile(assetId, ctx) {
 /* ============================== Environments ============================== */
 export const ENV_PRESETS = {
   studio: { label: 'Studio', background: '#262a31', env: 'room', envIntensity: 0.9, exposure: 1 },
+  softbox: { label: 'Softbox studio', background: '#2b2e34', proc: 'softbox', envIntensity: 1, exposure: 1 },
+  hdri: { label: 'HDRI image', background: '#1e2229', hdri: true, envIntensity: 1, exposure: 1 },
   daylight: { label: 'Daylight', sky: { elevation: 42, azimuth: 150, turbidity: 2, rayleigh: 1.2 }, envIntensity: 0.9, exposure: 0.85 },
   sunset: { label: 'Sunset', sky: { elevation: 3, azimuth: 205, turbidity: 8, rayleigh: 2.5 }, envIntensity: 0.8, exposure: 0.75, fog: 0.006, fogColor: '#e8a37a' },
   night: { label: 'Night', background: '#070a12', env: 'room', envIntensity: 0.12, exposure: 1.1, fog: 0.018, fogColor: '#070a12', stars: true },
@@ -402,11 +448,69 @@ function placeSun(disc, sun) {
  * Applies environment settings to a scene. Returns { settings, sun: { dir, elevation }, setTime(hours), dispose() }.
  * A sky environment with settings.timeOfDay (hours) puts the sun where it is at that time; setTime moves it later.
  */
-export function setupEnvironment(scene, renderer, settings = {}, prev) {
+/* ---------- Image-based lighting: HDR, EXR or panorama pictures light the scene and can be its background ---------- */
+const hdrCache = new Map(); // assetId -> { tex, promise }
+/** kind: 'hdr' | 'exr' | 'image' (a JPEG or PNG panorama). Loads once; later calls get the same entry. */
+export function hdriTexture(assetId, ctx = {}, kind = 'hdr') {
+  let e = hdrCache.get(assetId); if (e) return e;
+  e = { tex: null, promise: null }; hdrCache.set(assetId, e); const entry = e;
+  e.promise = (async () => {
+    const url = await ctx.getAssetURL?.(assetId); if (!url) throw new Error('The lighting image is missing from the project.');
+    let tex;
+    if (kind === 'image') { tex = await new THREE.TextureLoader().loadAsync(url); tex.colorSpace = THREE.SRGBColorSpace; }
+    else { const X = await import('../../../vendor/three/render-extras.js'); const L = kind === 'exr' ? new X.EXRLoader() : new X.RGBELoader(); L.setDataType(THREE.HalfFloatType); tex = await L.loadAsync(url); }
+    tex.mapping = THREE.EquirectangularReflectionMapping; entry.tex = tex; return tex;
+  })();
+  e.promise.catch(() => hdrCache.delete(assetId));
+  return e;
+}
+/** Where a loaded HDR picture is brightest (its sun or main lamp): { dir: [x, y, z] toward the light, color, strength }. */
+export function hdriSun(assetId, rotationDeg = 0) {
+  const tex = hdrCache.get(assetId)?.tex; const img = tex?.image; if (!img?.data || !img.width) return null;
+  const { width: w, height: hgt, data } = img; const ch = Math.round(data.length / (w * hgt)) || 4; const half = data instanceof Uint16Array;
+  const f = half ? THREE.DataUtils.fromHalfFloat : (x) => x; const lum = (i) => 0.2126 * f(data[i]) + 0.7152 * f(data[i + 1]) + 0.0722 * f(data[i + 2]);
+  const step = Math.max(1, Math.floor(w / 1024)); let best = -1, bx = 0, by = 0, sum = 0, n = 0;
+  for (let y = 0; y < hgt; y += step) for (let x = 0; x < w; x += step) { const L = lum((y * w + x) * ch); sum += L; n++; if (L > best) { best = L; bx = x; by = y; } }
+  // The middle of the bright spot (a sun is a disc, not a pixel) and its color, from the pixels around the peak.
+  const c = [0, 0, 0]; let cx = 0, cy = 0, cw = 0; const rad = Math.max(3, Math.round(w / 36));
+  for (let y = Math.max(0, by - rad); y <= Math.min(hgt - 1, by + rad); y++) for (let dx = -rad; dx <= rad; dx++) {
+    const i = (y * w + ((bx + dx + w) % w)) * ch; const L = lum(i); if (L < best * 0.5) continue;
+    cx += dx * L; cy += y * L; cw += L; c[0] += f(data[i]); c[1] += f(data[i + 1]); c[2] += f(data[i + 2]);
+  }
+  const px = bx + cx / cw, py = cy / cw;
+  // Turning the environment by +a moves what it shows the other way round the up axis.
+  const v = tex.flipY ? 1 - (py + 0.5) / hgt : (py + 0.5) / hgt; const lat = (v - 0.5) * Math.PI, lon = ((px + 0.5) / w - 0.5) * Math.PI * 2 - (rotationDeg || 0) * DEG;
+  const m = Math.max(c[0], c[1], c[2]) || 1; const col = new THREE.Color(c[0] / m, c[1] / m, c[2] / m);
+  return { dir: [Math.cos(lon) * Math.cos(lat), Math.sin(lat), Math.sin(lon) * Math.cos(lat)], color: '#' + col.getHexString(), strength: best / Math.max(1e-6, sum / n) };
+}
+/** A photo studio drawn as light: large soft boxes over, beside and behind the subject on a dark backdrop. */
+let softboxTex = null;
+function softboxHDR() {
+  if (softboxTex) return softboxTex;
+  const w = 512, hgt = 256, data = new Uint16Array(w * hgt * 4), H = THREE.DataUtils.toHalfFloat;
+  // [around (degrees; 90 = toward the default camera), up, width, height, brightness, color]
+  const boxes = [[90, 72, 80, 26, 5, [1, 1, 1]], [140, 28, 34, 42, 9, [1, 0.97, 0.92]], [35, 18, 30, 34, 2.4, [1, 1, 1]], [-55, 24, 20, 52, 6, [0.9, 0.95, 1]]];
+  for (let y = 0; y < hgt; y++) for (let x = 0; x < w; x++) {
+    const lat = ((y + 0.5) / hgt - 0.5) * 180, lon = ((x + 0.5) / w - 0.5) * 360;
+    const base = lat > 0 ? 0.05 + 0.05 * (lat / 90) : 0.025 + 0.02 * (1 + lat / 90); let r = base, g = base, b = base * 1.04;
+    for (const [az, el, bw, bh, I, col] of boxes) {
+      const dl = ((lon - az + 540) % 360) - 180, de = lat - el; const e = Math.max(Math.abs(dl) / (bw / 2), Math.abs(de) / (bh / 2));
+      if (e < 1) { const k = e < 0.8 ? 1 : (1 - e) / 0.2; r += I * col[0] * k; g += I * col[1] * k; b += I * col[2] * k; }
+    }
+    const i = (y * w + x) * 4; data[i] = H(r); data[i + 1] = H(g); data[i + 2] = H(b); data[i + 3] = H(1);
+  }
+  const t = new THREE.DataTexture(data, w, hgt, THREE.RGBAFormat, THREE.HalfFloatType); t.mapping = THREE.EquirectangularReflectionMapping;
+  t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; softboxTex = t; return t;
+}
+
+/** ctx (optional): { getAssetURL(id), onReady() when a lighting image finished loading, onError(err) } */
+export function setupEnvironment(scene, renderer, settings = {}, prev, ctx = {}) {
   prev?.dispose?.();
   const s = { ...DEFAULT_SETTINGS, ...settings }; const pre = ENV_PRESETS[s.env] || ENV_PRESETS.studio;
-  const pmrem = new THREE.PMREMGenerator(renderer); const disposables = [pmrem]; const added = [];
+  const pmrem = new THREE.PMREMGenerator(renderer); const disposables = [pmrem]; const added = []; let disposed = false;
   scene.background = null; scene.environment = null; scene.fog = null;
+  scene.backgroundBlurriness = 0; scene.backgroundIntensity = 1; scene.environmentRotation?.set(0, 0, 0); scene.backgroundRotation?.set(0, 0, 0);
+  const hd = pre.hdri ? s.hdri || {} : null;
   const timed = !!pre.sky && typeof s.timeOfDay === 'number' && isFinite(s.timeOfDay) && !s.background;
   const sun = { dir: new THREE.Vector3(0, 1, 0), elevation: 45, hours: timed ? s.timeOfDay : null };
   let envTex = null, sky = null, envScene = null, stars = null, look = null;
@@ -422,6 +526,18 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
     sun.dir.setFromSphericalCoords(1, (90 - el) * DEG, az * DEG); sun.elevation = el; u.sunPosition.value.copy(sun.dir);
     envTex = pmrem.fromScene(envScene).texture;
     scene.background = envTex; scene.backgroundBlurriness = 0; // the prefiltered sky doubles as the background (no giant sky mesh to clip)
+  } else if (pre.proc === 'softbox') {
+    scene.background = new THREE.Color(s.background || pre.background);
+    envTex = pmrem.fromEquirectangular(softboxHDR()).texture; disposables.push(envTex);
+  } else if (hd) {
+    scene.background = new THREE.Color(s.background || pre.background);
+    const rot = (+hd.rotation || 0) * DEG; scene.environmentRotation?.set(0, rot, 0); scene.backgroundRotation?.set(0, rot, 0);
+    const apply = (tex, late) => {
+      if (disposed) return; const pm = pmrem.fromEquirectangular(tex).texture; disposables.push(pm); envTex = pm;
+      if (late) scene.environment = pm;
+      if ((hd.background || 'image') !== 'color' && !s.background) { scene.background = tex; scene.backgroundBlurriness = hd.background === 'blur' ? THREE.MathUtils.clamp(hd.blur ?? 0.35, 0, 1) : 0; scene.backgroundIntensity = hd.backgroundIntensity ?? hd.intensity ?? 1; }
+    };
+    if (hd.asset) { const e = hdriTexture(hd.asset, ctx, hd.kind); if (e.tex) apply(e.tex, false); else e.promise.then((t) => { apply(t, true); ctx.onReady?.(); }, (err) => ctx.onError?.(err)); }
   } else {
     scene.background = new THREE.Color(s.background || pre.background || '#222');
     if (pre.env === 'room') { const room = new RoomEnvironment(); envTex = pmrem.fromScene(room, 0.04).texture; disposables.push(envTex); room.dispose?.(); }
@@ -429,7 +545,7 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
   if (s.background && pre.sky) scene.background = new THREE.Color(s.background); // a custom color replaces the sky
   let disc = null;
   if (pre.sky && !s.background && s.sunDisc !== false) { disc = makeSunDisc(); placeSun(disc, sun); scene.add(disc); added.push(disc); disposables.push(disc.geometry, disc.material); }
-  scene.environment = envTex; scene.environmentIntensity = look ? look.envIntensity : pre.envIntensity ?? 1;
+  scene.environment = envTex; scene.environmentIntensity = look ? look.envIntensity : hd ? hd.intensity ?? 1 : pre.envIntensity ?? 1;
   let horizon = null; const measureSky = () => (horizon = envScene && !s.background ? horizonColor(renderer, envScene) : null);
   if (fogD) {
     if (pre.sky && !s.background && !pre.fogColor) measureSky(); // haze the color of the sky's own horizon
@@ -461,7 +577,7 @@ export function setupEnvironment(scene, renderer, settings = {}, prev) {
       if (stars) { stars.material.opacity = look.stars; stars.visible = look.stars > 0.01; }
       return true;
     },
-    dispose() { added.forEach((a) => scene.remove(a)); disposables.forEach((d) => d.dispose?.()); envTex?.dispose?.(); if (sky) { sky.geometry.dispose(); sky.material.dispose(); } },
+    dispose() { disposed = true; added.forEach((a) => scene.remove(a)); disposables.forEach((d) => d.dispose?.()); envTex?.dispose?.(); if (sky) { sky.geometry.dispose(); sky.material.dispose(); } },
   };
 }
 
