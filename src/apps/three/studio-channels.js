@@ -8,6 +8,7 @@ import { icon } from '../../core/icons.js';
 import { iconBtn, contextMenu, toast } from '../../core/ui.js';
 import * as A from './anim.js';
 import { PRIMITIVES } from './build.js';
+import { focalFromFov, fovFromFocal, sensorOf } from './lens.js';
 
 const CSS = `
 .stc { display: flex; flex-direction: column; min-height: 0; height: 100%; }
@@ -73,14 +74,17 @@ export function createChannels(env) {
     if (m) { const x = +m[2]; return m[1] === '+' ? cur + x : m[1] === '-' ? cur - x : m[1] === '*' ? cur * x : x ? cur / x : cur; }
     const n = Number(t); return Number.isFinite(n) ? n : null;
   }
+  // Some channels read better in other units: a camera's field of view as the focal length of its lens.
+  const aspect = () => { const [w, hh] = String(E.doc?.anim?.size || '1920x1080').split('x').map(Number); return w / hh || 16 / 9; };
+  const VIEW = { fov: { label: 'Focal length', step: 0.25, show: (v, r) => focalFromFov(v, sensorOf(r.camera), aspect()), read: (mm, r) => fovFromFocal(Math.max(2, mm), sensorOf(r.camera), aspect()) } };
   function targets(ch) { return E.selIds().map((id) => E.rec(id)).filter((r) => r && (!A.CHANNELS[ch]?.when || A.CHANNELS[ch].when(r))); }
   function setNumber(label, ch, comp, text, { scrub = 0, noUndo = false, merge = false } = {}) {
     const recs = targets(ch); if (!recs.length) return;
-    const get = (r) => { const v = A.CHANNELS[ch].get(r); return comp == null ? +v : +v[comp]; };
+    const V = comp == null ? VIEW[ch] : null; const get = (r) => { const v = A.CHANNELS[ch].get(r); const x = comp == null ? +v : +v[comp]; return V ? V.show(x, r) : x; };
     const vals = recs.map((r) => (scrub ? get(r) + scrub : parse(text, get(r))));
     if (vals.some((v) => v == null)) { values(); return; }
     E.edit(label, () => recs.forEach((r, i) => {
-      let v = vals[i]; const def = A.CHANNELS[ch]; if (def.min != null) v = Math.max(def.min, v); if (def.max != null) v = Math.min(def.max, v);
+      let v = V ? V.read(vals[i], r) : vals[i]; const def = A.CHANNELS[ch]; if (def.min != null) v = Math.max(def.min, v); if (def.max != null) v = Math.min(def.max, v);
       if (comp == null) def.set(r, v); else { const arr = [...def.get(r)]; arr[comp] = v; def.set(r, arr); }
     }), { soft: true, noUndo, merge });
     values();
@@ -105,7 +109,8 @@ export function createChannels(env) {
     const lbl = h('span.stc-lbl', { title: `${label}: drag sideways to change it (Shift: faster, Ctrl: finer). Right-click for keys.` }, label);
     const row = h('div.stc-row', lbl, inp); scrubber(lbl, label, ch, comp, step);
     row.addEventListener('contextmenu', (e) => contextMenu(e, keyMenu(ch, label, () => setNumber('Reset ' + label.toLowerCase(), ch, comp, String(def)))));
-    inputs.push({ inp, row, ch, get: (r) => { const v = A.CHANNELS[ch].get(r); return fmt(comp == null ? v : v[comp], ch === 'rotation' ? 2 : 3); } });
+    const V = comp == null ? VIEW[ch] : null;
+    inputs.push({ inp, row, ch, get: (r) => { const v = A.CHANNELS[ch].get(r); return V ? fmt(V.show(v, r), 2) : fmt(comp == null ? v : v[comp], ch === 'rotation' ? 2 : 3); } });
     return row;
   }
   function keyMenu(ch, label, reset) {
@@ -136,7 +141,8 @@ export function createChannels(env) {
       out.push(h('div.stc-sec', 'Animatable'));
       for (const ch of extra) {
         const d = A.CHANNELS[ch];
-        if (d.type === 'number') out.push(numRow(d.label, ch, null, d.max != null && d.max - (d.min || 0) <= 1 ? 0.005 : ch === 'fov' ? 0.2 : 0.02, d.get({ material: {}, light: {}, camera: {} })));
+        const V = VIEW[ch]; const blank = { material: {}, light: {}, camera: {} };
+        if (d.type === 'number') out.push(numRow(V?.label || d.label, ch, null, V?.step || (d.max != null && d.max - (d.min || 0) <= 1 ? 0.005 : 0.02), V ? +V.show(d.get(blank), r).toFixed(2) : d.get(blank)));
         else if (d.type === 'color') {
           const sw = h('div.stc-sw', { style: { background: d.get(r) }, title: 'Choose a color' }); let started = false;
           const pick = h('input', { type: 'color', tabIndex: -1, style: 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none', oninput: () => { if (!started) { started = true; E.checkpoint(d.label); } E.edit(d.label, () => { for (const x of targets(ch)) d.set(x, pick.value); }, { soft: true, noUndo: true }); sw.style.background = pick.value; }, onchange: () => { started = false; } });

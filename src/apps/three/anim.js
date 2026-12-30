@@ -21,6 +21,7 @@ export const CHANNELS = {
   intensity: { label: 'Brightness', type: 'number', min: 0, when: (r) => r.type === 'light', get: (r) => r.light?.intensity ?? 1, set: (r, v) => { r.light = { ...(r.light || {}), intensity: v }; } },
   lightColor: { label: 'Light color', type: 'color', when: (r) => r.type === 'light', get: (r) => r.light?.color || '#ffffff', set: (r, v) => { r.light = { ...(r.light || {}), color: v }; } },
   fov: { label: 'Field of view', type: 'number', min: 5, max: 150, when: (r) => r.type === 'camera', get: (r) => r.camera?.fov || 60, set: (r, v) => { r.camera = { ...(r.camera || {}), fov: v }; } },
+  focus: { label: 'Focus distance', type: 'number', min: 0.05, max: 100000, when: (r) => r.type === 'camera' && !!r.camera?.dof && !r.camera?.focusOn, get: (r) => r.camera?.focus ?? 5, set: (r, v) => { r.camera = { ...(r.camera || {}), focus: v }; } },
   visible: { label: 'Visible', type: 'bool', get: (r) => r.visible !== false, set: (r, v) => { r.visible = !!v; } },
   pose: { label: 'Pose', type: 'pose', when: (r) => r.type === 'character', get: (r) => r.pose || {}, set: (r, v) => { r.pose = cleanPose(v); } },
 };
@@ -162,8 +163,9 @@ function setProp(o, rec, ch, v, list) {
   else if (ch === 'intensity') { if (o.isLight) o.intensity = v * (o.userData.intensityScale ?? 1); }
   else if (ch === 'lightColor') { if (o.isLight) o.color.set(v); }
   else if (ch === 'fov') { if (o.isPerspectiveCamera) { o.fov = v; o.updateProjectionMatrix(); } }
+  else if (ch === 'focus') { if (o.isCamera) o.userData.focus = v; } // a focus pull: renders read it (lens blur)
 }
-const PROPS = ['color', 'opacity', 'intensity', 'lightColor', 'fov'];
+const PROPS = ['color', 'opacity', 'intensity', 'lightColor', 'fov', 'focus'];
 /** Pose the object as its keys say at time t (call after the record's own transform has been applied). */
 export function applyAnimated(o, rec, t) {
   const K = rec.keys; const flags = (o.userData.animated ||= {});

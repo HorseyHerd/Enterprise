@@ -27,6 +27,8 @@ import { PARTICLE_PRESETS, LOOPING_EFFECTS } from './fx.js';
 import { LOOKS } from './gfx.js';
 import { spriteSections, importSprites, starterItems } from './sprite-editor.js';
 import { createTileMode, tilemapSections, tilesetFromFile } from './tile-mode.js';
+import { cameraSections } from './camera-ui.js';
+import { keepLens, sensorOf } from './lens.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
 const CSS = `
@@ -640,7 +642,11 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'mesh' || (r.type === 'model' && r.material)) out.push(materialSection(r));
     if (r.type === 'light') out.push(lightSection(r));
     if (r.type === 'particles') out.push(particlesSection(r));
-    if (r.type === 'camera') out.push(sec('Camera', field([keyBtn(r, 'fov'), 'Field of view'], num({ value: r.camera?.fov || 60, min: 10, max: 120, onChange: (v) => edit('Field of view', () => { r.camera = { ...r.camera, fov: v }; }) })), h('label.row.small', toggle({ value: r.camera?.main !== false, onChange: (v) => edit('Game camera', () => { r.camera.main = v; }) }), 'Use as the game camera'), h('div.row.wrap', button({ label: 'Match the editor view', icon: 'camera', size: 'sm', title: 'Move this camera to the view you see (saves a key at the playhead)', onClick: () => { tl.pause(); cameraToView(r); } }), button({ label: vp.lookThrough === r.id ? 'Stop looking through' : 'Look through', icon: 'scan-eye', size: 'sm', variant: 'ghost', onClick: () => { if (vp.lookThrough === r.id) toggleLookThrough(false); else { if (activeCamera() !== r.id) setActiveCamera(r.id); toggleLookThrough(true); } renderRight(); } }))));
+    if (r.type === 'camera') out.push(...cameraSections(r, { edit, sec, keyBtn, vp, doc, aspect: renderAspect, objects: () => doc.objects,
+      focusNow: (c) => { const o = vp.objects.get(c.id); return o?.isCamera ? vp.focusDepth(o, null) : 5; },
+      setMain: (c, v) => edit('Game camera', () => { c.camera = { ...c.camera, main: v }; }),
+      cameraToView: (c) => { tl.pause(); cameraToView(c); }, isLooking: (c) => vp.lookThrough === c.id,
+      lookThrough: (c) => { if (vp.lookThrough === c.id) toggleLookThrough(false); else { if (activeCamera() !== c.id) setActiveCamera(c.id); toggleLookThrough(true); } renderRight(); } }));
     if (r.type === 'model') out.push(...modelSections(r));
     if (r.type === 'sprite') out.push(...spriteSections(r, { edit, sec, project, vp, scene: doc }));
     if (r.type === 'tilemap') out.push(...tilemapSections(r, { edit, sec, project, tileMode }));
@@ -958,8 +964,16 @@ export function createSceneEditor(ctx, opts = {}) {
     paint();
     modal({ title: 'Render animation video', width: 470, body, actions: [{ label: 'Cancel' }, { label: 'Render', icon: 'clapperboard', primary: true, onClick: () => { runAnimationRender(R); } }] });
   }
+  /** Cameras with a lens picked (a focal length or a sensor) keep it when the picture's shape changes; their field of view follows. */
+  function relens(from, to) {
+    const cams = doc.objects.filter((c) => c.type === 'camera' && (c.camera?.focal != null || c.camera?.sensor)); if (!cams.length) return;
+    history().checkpoint('Picture shape');
+    for (const c of cams) { c.camera = { ...c.camera }; keepLens(c, { sensor: sensorOf(c.camera), aspect: from }, { sensor: sensorOf(c.camera), aspect: to }); }
+    bake(); touch(); vp.sync(doc);
+  }
   async function runAnimationRender(R) {
     const [w, hh] = R.size.split('x').map(Number);
+    const aspect0 = renderAspect(); if (Math.abs(aspect0 - w / hh) > 1e-3) relens(aspect0, w / hh); // a new picture shape keeps each chosen lens
     doc.anim = { ...A.animSettings(doc), size: R.size, format: R.format, ...(R.camera ? { camera: R.camera } : {}) }; touch(); vp.renderAspect = w / hh; if (vp.lookThrough) vp.applyLookThrough();
     const p = progress({ title: 'Rendering animation…' }); const t0 = performance.now();
     try {

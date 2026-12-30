@@ -1,6 +1,8 @@
 // Editor viewport shared by Enterprise 3D and Enterprise Engine.
 import * as THREE from 'three';
-import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass, GTAOPass, BokehPass } from 'three/addons';
+import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass, GTAOPass } from 'three/addons';
+import { lensBlurPass } from './lens-blur.js';
+import { SENSORS, sensorOf, focalFromFov, blurScale, lensLine } from './lens.js';
 import { buildObject, applyTransform, setupEnvironment, applyTimeOfDay, poseAt, DEG, loadFont, geometryKey } from './build.js';
 import { animSettings } from './anim.js';
 import { setWaterTime } from './fx.js';
@@ -8,7 +10,7 @@ import { Flipbook } from './sprites.js';
 
 const SIG_KEYS = ['type', 'geometry', 'modifiers', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
-const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], fov: ['camera', 'fov'] };
+const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], fov: ['camera', 'fov'], focus: ['camera', 'focus'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
   if (k === 'geometry') return geometryKey(r.geometry);
   if (k === 'clips') return r.clips ? [(r.clips.extra || []).map((x) => x.assetId), r.clips.inPlace !== false, r.clips.names || null] : null; // which clip plays, its speed and looping need no rebuild
@@ -291,8 +293,36 @@ export class Viewport {
     if (!this.frameGuide) { this.frameGuide = document.createElement('div'); this.frameGuide.className = 'vp-frame-wrap'; this.frameGuide.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1'; this.frameGuide.innerHTML = '<div class="vp-gate" style="position:absolute;box-shadow:0 0 0 9999px rgba(0,0,0,var(--gate-mask,.45));outline:1px solid rgba(255,255,255,.55)"></div>'; this.container.append(this.frameGuide); }
     Object.assign(this.frameGuide.style, R.pane ? { inset: 'auto', left: R.x + 'px', top: R.y + 'px', width: w + 'px', height: hh + 'px' } : { inset: '0', left: '', top: '', width: '', height: '' });
     const fw = a < ra ? w : hh * ra, fh = a < ra ? w / ra : hh; Object.assign(this.frameGuide.firstChild.style, { left: (w - fw) / 2 + 'px', top: (hh - fh) / 2 + 'px', width: fw + 'px', height: fh + 'px' });
+    this.drawGuides(this.frameGuide.firstChild, fw, fh);
     this.opts.onGate?.(this.frameGuide.firstChild, { width: fw, height: fh });
     this.request();
+  }
+  /**
+   * Guides over the picture when looking through a camera (camera.guides): safe action (90 %), safe title (80 %),
+   * thirds, the centre, a mask for the shape the film will be cut to, and a line about the lens.
+   */
+  drawGuides(gate, w, h) {
+    const rec = this.doc?.objects?.find((o) => o.id === this.lookThrough); const C = rec?.camera || {}; const G = C.guides || {};
+    const key = JSON.stringify([G, Math.round(w), Math.round(h), Math.round((C.fov || 60) * 100), C.fstop, C.dof, C.sensor, C.focus, C.focusOn, this.renderAspect]);
+    if (gate.dataset.key === key) return; gate.dataset.key = key;
+    const NS = 'http://www.w3.org/2000/svg'; const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('width', w); svg.setAttribute('height', h); svg.style.cssText = 'position:absolute;inset:0;overflow:visible';
+    const el = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); svg.append(e); return e; };
+    const line = { fill: 'none', stroke: 'rgba(255,255,255,.55)', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' };
+    const ratio = parseFloat(G.mask);
+    if (ratio > 0) { // bars where the film will be cut away
+      const a = w / h, o = G.maskOpacity ?? 0.85, fill = `rgba(0,0,0,${o})`;
+      if (ratio > a + 1e-3) { const bh = (h - w / ratio) / 2; el('rect', { x: 0, y: 0, width: w, height: bh, fill }); el('rect', { x: 0, y: h - bh, width: w, height: bh, fill }); el('line', { ...line, x1: 0, x2: w, y1: bh, y2: bh }); el('line', { ...line, x1: 0, x2: w, y1: h - bh, y2: h - bh }); }
+      else if (ratio < a - 1e-3) { const bw = (w - h * ratio) / 2; el('rect', { x: 0, y: 0, width: bw, height: h, fill }); el('rect', { x: w - bw, y: 0, width: bw, height: h, fill }); el('line', { ...line, x1: bw, x2: bw, y1: 0, y2: h }); el('line', { ...line, x1: w - bw, x2: w - bw, y1: 0, y2: h }); }
+    }
+    const box = (inset, dash) => el('rect', { ...line, x: w * inset, y: h * inset, width: w * (1 - 2 * inset), height: h * (1 - 2 * inset), 'stroke-dasharray': dash });
+    if (G.action) box(0.05, '6 4');
+    if (G.title) box(0.1, '2 3');
+    if (G.thirds) for (const f of [1 / 3, 2 / 3]) { el('line', { ...line, x1: w * f, x2: w * f, y1: 0, y2: h, stroke: 'rgba(255,255,255,.35)' }); el('line', { ...line, x1: 0, x2: w, y1: h * f, y2: h * f, stroke: 'rgba(255,255,255,.35)' }); }
+    if (G.center) { const c = Math.min(w, h) * 0.03; el('line', { ...line, x1: w / 2 - c, x2: w / 2 + c, y1: h / 2, y2: h / 2 }); el('line', { ...line, x1: w / 2, x2: w / 2, y1: h / 2 - c, y2: h / 2 + c }); }
+    const hud = document.createElement('div'); hud.className = 'vp-lens'; hud.style.cssText = 'position:absolute;left:8px;bottom:6px;right:8px;display:flex;gap:10px;justify-content:space-between;font:11px/1.3 var(--font-mono, monospace);color:rgba(255,255,255,.85);text-shadow:0 1px 2px rgba(0,0,0,.8);pointer-events:none';
+    const left = document.createElement('span'); left.textContent = lensLine(C, this.renderAspect || 16 / 9); hud.append(left);
+    if (C.dof) { const right = document.createElement('span'); const t = C.focusOn ? this.doc?.objects?.find((o) => o.id === C.focusOn)?.name : null; right.textContent = t ? `Focus: ${t}` : `Focus ${C.focus != null ? (C.focus < 1 ? Math.round(C.focus * 100) + ' cm' : +C.focus.toFixed(2) + ' m') : 'auto'}`; hud.append(right); }
+    gate.replaceChildren(svg, hud);
   }
   removeObject(id, o) { if (this.gizmo.object === o || this.gizmo.object?.userData.proxyFor === id) this.gizmo.detach(); o.parent?.remove(o); if (o.target) this.helpers.remove(o.target); this.disposeObject(o); this.objects.delete(id); this.sigs.delete(id); const p = this.proxies.get(id); if (p) { this.helpers.remove(p); this.proxies.delete(id); } if (this.selected === id) this.select(null); }
   disposeObject(o) { if (o.isEmitter) o.dispose(); o.traverse((m) => { if (m.userData.tplOrig) { m.material = m.userData.tplOrig; delete m.userData.tplOrig; } if (m.isMesh && !m.userData.shared) { m.geometry?.dispose?.(); const mats = Array.isArray(m.material) ? m.material : [m.material]; mats.forEach((x) => x?.dispose?.()); } }); }
@@ -620,14 +650,35 @@ export class Viewport {
       ao.blendIntensity = THREE.MathUtils.clamp(s.aoStrength ?? 1, 0, 2); c.addPass(ao);
     }
     const bloom = s.bloom || 0; if (bloom > 0) c.addPass(new UnrealBloomPass(new THREE.Vector2(width, height), bloom, 0.4, 0.82));
-    let bokeh = null; if (s.dof) { bokeh = new BokehPass(this.scene, cam, { focus: 5, aperture: 0.002, maxblur: 0.01 }); c.addPass(bokeh); }
+    const lens = this.lensFor(cam, width, height, still); if (lens) c.addPass(lensBlurPass(this.scene, cam, lens)); // focuses again every frame: the camera and the subject can move
     c.addPass(new OutputPass()); c.addPass(new SMAAPass(width, height));
     const dispose = c.dispose.bind(c); c.dispose = () => { for (const p of c.passes) p.dispose?.(); dispose(); }; // the passes' own buffers too
-    if (bokeh) { // focus again every frame: the camera and the subject can move
-      const blur = THREE.MathUtils.clamp(s.dofBlur ?? 0.5, 0, 1); const render = c.render.bind(c);
-      c.render = (dt) => { const f = this.focusDepth(cam, s.dofFocus); const u = bokeh.uniforms; u.focus.value = f; u.aperture.value = (0.02 * blur) / Math.max(0.1, f); u.maxblur.value = 0.003 + 0.017 * blur; u.nearClip.value = cam.near; u.farClip.value = cam.far; render(dt); };
-    }
     return c;
+  }
+  /**
+   * Depth of field for a render camera: a scene camera with Depth of field on uses its own lens (focal length, f-stop,
+   * sensor, focus); otherwise the scene's Depth of field setting blurs like a 50 mm lens opened by its Blur amount.
+   * Returns lens() for the lens blur pass, or null.
+   */
+  lensFor(cam, width, height, still = false) {
+    const s = this.doc?.settings || {}; const aspect = width / height;
+    const id = cam.userData?.lensOf || cam.userData?.id; const rec = id ? this.doc?.objects?.find((o) => o.id === id && o.type === 'camera') : null; const C = rec?.camera;
+    let L = null;
+    if (C?.dof) { const sensor = sensorOf(C); const live = this.objects.get(id); L = { focal: focalFromFov(live?.isPerspectiveCamera ? live.fov : C.fov || 60, sensor, aspect), fstop: C.fstop || 2.8, sensor, focusOn: C.focusOn || null, fixed: () => (C.focusOn ? null : this.objects.get(id)?.userData.focus ?? C.focus ?? null) }; }
+    else if (s.dof) { const blur = THREE.MathUtils.clamp(s.dofBlur ?? 0.5, 0, 1); L = { focal: 50, fstop: 22 * Math.pow(2, -blur * 6), sensor: SENSORS.ff, focusOn: s.dofFocus || null, fixed: () => null }; }
+    if (!L) return null;
+    return () => {
+      const live = this.objects.get(id); if (C?.dof && live?.isPerspectiveCamera) L.focal = focalFromFov(live.fov, L.sensor, aspect); // a zoom animates the lens
+      const focus = L.fixed() ?? this.focusDepth(cam, L.focusOn);
+      return { focus, scale: blurScale({ focal: L.focal, fstop: L.fstop, focus, sensor: L.sensor, aspect }), nearest: this.nearestDepth(cam), samples: still ? 700 : 260 };
+    };
+  }
+  /** How far the nearest visible thing is in front of the camera (metres, along the view), roughly: from bounding spheres. */
+  nearestDepth(cam) {
+    cam.updateMatrixWorld(); const from = cam.getWorldPosition(new THREE.Vector3()), fwd = cam.getWorldDirection(new THREE.Vector3());
+    const fr = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); const sph = new THREE.Sphere(); let best = Infinity;
+    this.content.traverseVisible((m) => { if (!m.isMesh || !m.geometry) return; if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere(); sph.copy(m.geometry.boundingSphere).applyMatrix4(m.matrixWorld); if (fr.intersectsSphere(sph)) best = Math.min(best, sph.center.clone().sub(from).dot(fwd) - sph.radius); });
+    return Math.max(cam.near, best);
   }
   /** How far in front of the camera (along its view) an object is, or what the middle of the picture shows. */
   focusDepth(cam, id) {
@@ -650,8 +701,14 @@ export class Viewport {
   }
   withHelpersHidden(fn) { const g = this.helpers.visible; const sel = this.selBox?.visible; this.helpers.visible = false; try { return fn(); } finally { this.helpers.visible = g; if (this.selBox) this.selBox.visible = sel; this.request(); } }
   /** Render a still image (PNG Blob). transparent: drop the background. */
+  /** The camera a render uses: the view, or the scene camera looked through with its own field of view (the window may show more). */
+  renderCam(width, height) {
+    const cam = this.outCam().clone(); const o = this.lookThrough && !this.is2D ? this.objects.get(this.lookThrough) : null;
+    if (o?.isPerspectiveCamera) { cam.fov = o.fov; cam.userData.lensOf = this.lookThrough; }
+    cam.aspect = width / height; cam.updateProjectionMatrix(); return cam;
+  }
   async renderImage({ width = 1920, height = 1080, transparent = false } = {}) {
-    const r = this.offscreen(width, height); const cam = this.outCam().clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
+    const r = this.offscreen(width, height); const cam = this.renderCam(width, height);
     for (const l of this.content.children) l.traverse((x) => { if (x.isLight && x.shadow) { x.userData.ms = x.shadow.mapSize.x; x.shadow.mapSize.set(4096, 4096); x.shadow.map?.dispose(); x.shadow.map = null; } });
     try {
       this.withEnvFor(r, () => this.withHelpersHidden(() => { if (transparent) { this.scene.background = null; r.setClearColor(0, 0); r.render(this.scene, cam); } else { const c = this.composerFor(r, cam, width, height, { still: true }); c.render(); c.dispose?.(); } }));
@@ -671,7 +728,7 @@ export class Viewport {
     bitrate ||= Math.round(Math.min(60e6, Math.max(2e6, width * height * fps * 0.12)));
     const codec = await M.getFirstEncodableVideoCodec(fmt === 'webm' ? ['vp9', 'vp8', 'av1'] : ['avc', 'hevc', 'vp9', 'av1'], { width, height, bitrate }).catch(() => null);
     if (!codec) { const e = new Error('This computer has no video encoder for ' + fmt.toUpperCase() + ' files.'); e.code = 'NO_ENCODER'; throw e; }
-    const r = this.offscreen(width, height); const cam = this.outCam().clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
+    const r = this.offscreen(width, height); const cam = this.renderCam(width, height);
     const output = new M.Output({ format: fmt === 'webm' ? new M.WebMOutputFormat() : new M.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new M.BufferTarget() });
     const src = new M.CanvasSource(r.domElement, { codec, quality: new M.Quality({ bitrate, bitrateMode: 'variable' }), keyFrameInterval: 2 });
     output.addVideoTrack(src, { frameRate: fps });
@@ -699,7 +756,7 @@ export class Viewport {
   }
   /** Fallback for computers without a video encoder: record the canvas in real time (MediaRecorder). Same frame() as encodeVideo. */
   async recordRealtime({ width, height, fps = 30, frames, signal, onProgress, frame }) {
-    const r = this.offscreen(width, height); const cam = this.outCam().clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
+    const r = this.offscreen(width, height); const cam = this.renderCam(width, height);
     const stream = r.domElement.captureStream(0); const track = stream.getVideoTracks()[0];
     const mime = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8e6 }); const chunks = []; rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);

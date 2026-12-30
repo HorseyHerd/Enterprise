@@ -237,7 +237,7 @@ export function buildObject(rec, ctx = {}) {
     o = new THREE.Mesh(geo, makeMaterial(rec.material, ctx, { vertexColors: !!geo.attributes.color }));
     o.castShadow = rec.castShadow !== false; o.receiveShadow = rec.receiveShadow !== false;
   } else if (rec.type === 'light') o = makeLight(rec.light);
-  else if (rec.type === 'camera') o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000);
+  else if (rec.type === 'camera') { o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000); if (rec.camera?.focus != null) o.userData.focus = rec.camera.focus; }
   else if (rec.type === 'character') o = buildCharacter(rec);
   else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
   else if (rec.type === 'sprite') o = buildSprite(rec, ctx);

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { newRecord, PRIMITIVES, MATERIAL_PRESETS } from './build.js';
 import * as A from './anim.js';
+import { SENSORS, sensorOf, fovFromFocal } from './lens.js';
 
 /** Words of a line: quoted text stays together; flags (-all, -r) are separate from negative numbers (-2). */
 export function tokenize(line) {
@@ -20,7 +21,7 @@ function parseArgs(words) {
   }
   return { pos, flags, nums: pos.map(Number).filter((n) => Number.isFinite(n)) };
 }
-const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at']);
+const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor']);
 
 /** env: { E, studio }. Returns { run(line) -> { ok, result } | { error }, list, help(name) }. */
 export function createCommands(env) {
@@ -29,6 +30,7 @@ export function createCommands(env) {
   const need = () => { const s = sel(); if (!s.length) throw new Error('Select something first.'); return s; };
   const names = (recs) => recs.map((r) => r.name).join(', ');
   const fps = () => A.animSettings(E.doc).fps;
+  const aspect = () => { const [w, hh] = String(E.doc?.anim?.size || '1920x1080').split('x').map(Number); return w / hh || 16 / 9; };
   const vec3 = (n, base) => (n.length >= 3 ? n.slice(0, 3) : n.length === 1 ? [n[0], n[0], n[0]] : null) || base;
   function add(kind, o = {}, opts = {}) { const r = newRecord(kind, o); E.addObject(r, opts); return r.name; }
   function transform(ch, { nums, flags }, label) {
@@ -62,6 +64,19 @@ export function createCommands(env) {
     material: { args: 'preset', desc: 'Give the selection a material: ' + Object.keys(MATERIAL_PRESETS).join(', '), run: ({ pos }) => { const p = MATERIAL_PRESETS[pos[0]]; if (!p) throw new Error('Materials: ' + Object.keys(MATERIAL_PRESETS).join(', ')); const recs = need().filter((r) => r.material); E.edit('Material', () => { for (const r of recs) { r.material = { ...p, preset: pos[0] }; delete r.material.label; } }); return names(recs); } },
     light: { args: 'sun|point|spot|sky', desc: 'Add a light', run: ({ pos }) => add({ sun: 'sun', point: 'point', bulb: 'point', spot: 'spot', sky: 'hemisphere' }[pos[0] || 'point'] || 'point', {}, { ground: false }) },
     camera: { args: '', desc: 'Add a camera where you are looking from', run: () => { E.cameraFromView(); return E.selected?.name || 'Camera'; } },
+    lens: { args: 'mm [-sensor ff|s35|lf|f65|apsc|t43|s16|phone]', desc: 'Put a lens on the selected camera (focal length in mm)', run: ({ nums, flags }) => {
+      const cams = need().filter((r) => r.type === 'camera'); if (!cams.length) throw new Error('Select a camera.'); const mm = nums[0]; if (!(mm > 0)) throw new Error('Give a focal length in mm, like lens 35.');
+      const sensor = flags.sensor && SENSORS[flags.sensor] ? flags.sensor : null; if (flags.sensor && !sensor) throw new Error('Sensors: ' + Object.keys(SENSORS).join(', '));
+      E.edit('Lens', () => { for (const r of cams) { r.camera = { ...r.camera, ...(sensor ? { sensor } : {}), focal: mm }; r.camera.fov = Math.round(fovFromFocal(mm, sensorOf(r.camera), aspect()) * 1000) / 1000; } });
+      return `${mm} mm on ${names(cams)}`;
+    } },
+    fstop: { args: 'n', desc: 'Set the selected camera’s aperture and turn on its depth of field', run: ({ nums }) => { const cams = need().filter((r) => r.type === 'camera'); if (!cams.length) throw new Error('Select a camera.'); if (!(nums[0] > 0)) throw new Error('Give an f-stop, like fstop 2.8.'); E.edit('Aperture', () => { for (const r of cams) r.camera = { ...r.camera, dof: true, fstop: nums[0], focus: r.camera.focus ?? 5 }; }); return `f/${nums[0]}`; } },
+    focus: { args: 'metres | object', desc: 'Focus the selected camera at a distance, or on an object', run: ({ pos, nums }) => {
+      const cams = need().filter((r) => r.type === 'camera'); if (!cams.length) throw new Error('Select a camera.');
+      if (nums.length) { E.edit('Focus distance', () => { for (const r of cams) { r.camera = { ...r.camera, dof: true, focus: nums[0] }; delete r.camera.focusOn; } }); return `Focus ${nums[0]} m`; }
+      const o = pos[0] && E.findRec(pos.join(' ')); if (!o) throw new Error('Give a distance in metres or the name of an object.');
+      E.edit('Focus', () => { for (const r of cams) r.camera = { ...r.camera, dof: true, focusOn: o.id }; }); return `Focus on ${o.name}`;
+    } },
     key: { args: '', desc: 'Key the selection at the playhead', run: () => { E.keySelected(); return `Key at frame ${Math.round(E.timeline.time * fps())}`; } },
     frame: { args: 'n', desc: 'Go to a frame (also: currentTime)', run: ({ nums }) => { if (!nums.length) return `Frame ${Math.round(E.timeline.time * fps())}`; E.timeline.setTime(nums[0] / fps()); return `Frame ${nums[0]}`; } },
     play: { args: '[-back]', desc: 'Play the animation (backwards with -back)', run: ({ flags }) => { E.timeline.play(flags.back || flags.b ? -1 : 1); return 'Playing'; } },
