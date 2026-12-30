@@ -21,7 +21,7 @@ function parseArgs(words) {
   }
   return { pos, flags, nums: pos.map(Number).filter((n) => Number.isFinite(n)) };
 }
-const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor', 'spacing', 'slope', 'seed']);
+const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor', 'spacing', 'slope', 'seed', 'radius', 'strength']);
 
 /** env: { E, studio }. Returns { run(line) -> { ok, result } | { error }, list, help(name) }. */
 export function createCommands(env) {
@@ -152,6 +152,16 @@ export function createCommands(env) {
       const res = fx.addScatter(E.selOrder(), { ...(Number.isFinite(nums[0]) ? { count: nums[0] } : {}), ...(flags.spacing != null ? { spacing: +flags.spacing } : {}), settings });
       if (res.error) throw new Error(res.error); return `${res.copies} copies of ${res.sources.join(', ')} over ${res.surface}`;
     } },
+    ...(E.vp.opts.film ? { field: { args: '[wind|turbulence|vortex|attract|repel|slow] [strength] [-radius m] [-name text]', desc: 'Add a force field that pushes the particle effects (next to the selected one)', run: ({ pos, nums, flags }) => {
+      const word = (pos.find((w) => !Number.isFinite(+w)) || 'wind').toLowerCase();
+      const kind = { wind: 'wind', turbulence: 'turbulence', vortex: 'vortex', attract: 'attract', repel: 'attract', slow: 'drag', drag: 'drag' }[word];
+      if (!kind) throw new Error(`There is no “${word}” force field. Choose wind, turbulence, vortex, attract, repel or slow.`);
+      const o = {}; const st = Number.isFinite(nums[0]) ? nums[0] : flags.strength != null && Number.isFinite(+flags.strength) ? +flags.strength : null;
+      if (st != null) o.strength = word === 'repel' ? -Math.abs(st) : st; else if (word === 'repel') o.strength = -6;
+      if (flags.radius != null && Number.isFinite(+flags.radius)) o.radius = Math.max(0, +flags.radius); if (typeof (flags.name ?? flags.n) === 'string') o.name = flags.name ?? flags.n;
+      const res = fx.addField(kind, o); if (res.error) throw new Error(res.error);
+      return `${res.name} pushes ${res.effects} particle effect${res.effects === 1 ? '' : 's'}`;
+    } } } : {}),
   });
 
   function help(name) { const c = C[name]; return c ? `${name} ${c.args} — ${c.desc}` : `There is no command “${name}”. Type help for the list.`; }

@@ -11,6 +11,7 @@ import { encodePNG } from '../../core/png.js';
 import { createMotionViz } from './motion-viz.js';
 import { RigDisplay, linkSkins, evaluateRig, hasRig, RIG_TYPES } from './rig.js';
 import { syncScatters, followScatters } from './scatter.js';
+import { ParticleSim, syncSims, makeFieldHelper } from './particle-sim.js';
 
 /** Distance from the camera along its view, for depth passes (handles skinned, morphing and instanced meshes like three.js's own depth material). */
 const DEPTH_VERT = `
@@ -30,7 +31,7 @@ void main() {
   vDepth = -mvPosition.z;
 }`;
 
-const SIG_KEYS = ['type', 'geometry', 'modifiers', 'smooth', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap', 'curve', 'skin', 'shapes', 'joint', 'control'];
+const SIG_KEYS = ['type', 'geometry', 'modifiers', 'smooth', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap', 'curve', 'skin', 'shapes', 'joint', 'control', 'field'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
 const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], kelvin: ['light', 'kelvin'], fov: ['camera', 'fov'], focus: ['camera', 'focus'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
@@ -261,7 +262,7 @@ export class Viewport {
     const ids = new Set(doc.objects.map((r) => r.id));
     for (const [id, o] of this.objects) if (!ids.has(id)) { this.removeObject(id, o); }
     const pixelArt = !!doc.settings?.game2d?.pixel; // 2D pictures: sharp pixels or smooth
-    const ctx = { getAssetURL: this.opts.getAssetURL, pixelArt, onAsync: (o) => { this.selBox?.update(); this.paneDirty(); this.request(); if (o?.userData?.modelLoaded && o.userData.rec?.type === 'model') this.opts.onModelLoaded?.(o.userData.id); } };
+    const ctx = { getAssetURL: this.opts.getAssetURL, pixelArt, particles: this.opts.film ? () => new ParticleSim() : null, onAsync: (o) => { this.selBox?.update(); this.paneDirty(); this.request(); if (o?.userData?.modelLoaded && o.userData.rec?.type === 'model') this.opts.onModelLoaded?.(o.userData.id); } };
     let reselect = false;
     for (const rec of doc.objects) {
       let o = this.objects.get(rec.id); const sig = sigOf(rec) + (rec.sprite || rec.tilemap ? (pixelArt ? '|px' : '') : '');
@@ -274,6 +275,7 @@ export class Viewport {
         this.makeProxy(rec, o);
         if (this.selected === rec.id) reselect = true;
       }
+      if (o.isEmitter) { const ps = JSON.stringify(rec.particles || {}); if (o.userData.psig !== ps) { if (o.userData.psig != null) o.configure(rec.particles || {}); o.userData.psig = ps; } } // new settings from the panel
       o.visible = rec.visible !== false; o.userData.rec = rec; o.name = rec.name || '';
       if (o !== this.gizmo.object || !this.gizmo.dragging) poseAt(o, rec, this.time, this.playing); // after visibility: keys can hide and show
       const L = this.layerOf(rec); if (L?.visible === false) o.visible = false; this.templateLook(o, L?.lock === 'template'); // display layers
@@ -284,6 +286,7 @@ export class Viewport {
     linkSkins(this.objects); this.rigOn = hasRig(doc); this.rigShown = doc.objects.some((r) => RIG_TYPES.has(r.type)); if (this.rigOn) this.evalRig(this.gizmo.dragging ? this.gizmo.object?.userData.id : null);
     if (this.rigShown && !this.rigDisplay) this.rigDisplay = new RigDisplay(this);
     syncScatters(this); // copies of objects over surfaces, after everything they copy is built and placed
+    syncSims(this); // film particles: worked out along the timeline, pushed by force fields
     applyTimeOfDay(this.content, this.env);
     this.emitters = [...this.objects.values()].filter((o) => o.isEmitter); for (const em of this.emitters) em.showStill(); // particles: a still picture until selected or played
     if (reselect) this.select(this.selected);
@@ -304,6 +307,7 @@ export class Viewport {
     }
     if (this.rigOn) this.evalRig(this.gizmo.dragging ? this.gizmo.object?.userData.id : null);
     if (this.scatters?.length) followScatters(this);
+    if (this.sims?.length) for (const sim of this.sims) { if (!sim.visible) continue; try { sim.setTime(t); } catch (e) { console.error('Particles', e); } } // film particles: exactly as they are at this time (hidden ones wait)
   }
   /** IK, constraints and driven keys, after keys have posed everything (skip: an object being dragged). */
   evalRig(skip = null) {
@@ -380,10 +384,11 @@ export class Viewport {
     gate.replaceChildren(svg, hud);
   }
   removeObject(id, o) { if (this.gizmo.object === o || this.gizmo.object?.userData.proxyFor === id) this.gizmo.detach(); o.parent?.remove(o); if (o.target) this.helpers.remove(o.target); this.disposeObject(o); this.objects.delete(id); this.sigs.delete(id); const p = this.proxies.get(id); if (p) { this.helpers.remove(p); this.proxies.delete(id); } if (this.selected === id) this.select(null); }
-  disposeObject(o) { if (o.isEmitter) o.dispose(); o.traverse((m) => { if (m.userData.tplOrig) { m.material = m.userData.tplOrig; delete m.userData.tplOrig; } if (m.isMesh && !m.userData.shared) { m.geometry?.dispose?.(); const mats = Array.isArray(m.material) ? m.material : [m.material]; mats.forEach((x) => x?.dispose?.()); } }); }
+  disposeObject(o) { if (o.isEmitter || o.isParticleSim) o.dispose(); o.traverse((m) => { if (m.userData.tplOrig) { m.material = m.userData.tplOrig; delete m.userData.tplOrig; } if (m.isMesh && !m.userData.shared) { m.geometry?.dispose?.(); const mats = Array.isArray(m.material) ? m.material : [m.material]; mats.forEach((x) => x?.dispose?.()); } }); }
   // Lights and cameras get a small clickable handle in the editor (never in renders or games).
   makeProxy(rec, o) {
     const old = this.proxies.get(rec.id); if (old) { this.helpers.remove(old); this.proxies.delete(rec.id); }
+    if (rec.type === 'field') { const p = makeFieldHelper(rec); p.userData = { proxyFor: rec.id, id: rec.id, kind: 'field', helper: true }; p.visible = rec.id !== this.lookThrough; this.helpers.add(p); this.proxies.set(rec.id, p); return; } // arrows, swirls or rings that show what it does
     if (rec.type !== 'light' && rec.type !== 'camera' && rec.type !== 'particles') return;
     const kind = rec.type === 'camera' ? 'camera' : rec.type === 'particles' ? 'particles' : rec.light?.kind || 'directional'; const color = rec.type === 'camera' ? 0x8ab4ff : rec.type === 'particles' ? 0xff9a3c : lightColor(rec.light).getHex();
     const mat = new THREE.MeshBasicMaterial({ color, wireframe: kind === 'camera' || kind === 'particles', toneMapped: false, depthTest: true });
@@ -628,7 +633,7 @@ export class Viewport {
     const shading = p.shading || 'smooth', back = [], mask = cam.layers.mask, bg = sc.background;
     const hide = (o) => { if (o?.visible) { back.push(o); o.visible = false; } };
     if (show.grid === false) hide(this.grid);
-    for (const px of this.proxies.values()) { const k = px.userData.kind; if ((show.lights === false && k !== 'camera' && k !== 'particles') || (show.cameras === false && k === 'camera') || (show.effects === false && k === 'particles')) hide(px); }
+    for (const px of this.proxies.values()) { const k = px.userData.kind; if ((show.lights === false && k !== 'camera' && k !== 'particles' && k !== 'field') || (show.cameras === false && k === 'camera') || (show.effects === false && (k === 'particles' || k === 'field'))) hide(px); }
     if (show.gizmo === false) hide(this.gizmoHelper);
     if (show.selection === false) { hide(this.selBox); for (const b of this.extraBoxes.values()) hide(b); }
     const iso = p.isolate?.length && p.index < 4 ? ISO_LAYER0 + p.index : -1;

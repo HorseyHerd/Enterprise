@@ -40,7 +40,7 @@ import { BEHAVIORS } from './runtime.js';
 import { importModelFile as importModelAsset, isModelFile, MODEL_ACCEPT, ANIM_ACCEPT, animationFiles } from './model-import.js';
 import { fitClips, guessClip, startClip, fileTitle } from './clips.js';
 import { clipFile } from './build.js';
-import { PARTICLE_PRESETS, LOOPING_EFFECTS } from './fx.js';
+import { PARTICLE_PRESETS, LOOPING_EFFECTS, BURST_EFFECTS } from './fx.js';
 import { LOOKS } from './gfx.js';
 import { spriteSections, importSprites, starterItems } from './sprite-editor.js';
 import { createTileMode, tilemapSections, tilesetFromFile } from './tile-mode.js';
@@ -208,6 +208,7 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Viewport ---------- */
   const vp = new Viewport(view, {
     getAssetURL: (id) => project.assets.url(id),
+    film: mode !== 'engine', // particles worked out along the timeline (the same every time), pushed by force fields
     onModelLoaded: (id) => { if (id === selId && !tool && rightTab === 'object' && !right.contains(document.activeElement)) renderRight(); }, // its animation clips are known now
     onClipStop: (id) => { if (id === selId) renderRight(); },
     canDrag: (id) => { const r = rec(id); return !!r && !r.locked && r.visible !== false; }, // 2D: drag things straight across the view
@@ -661,7 +662,7 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Outliner ---------- */
-  const RIG_ICON = { joint: 'git-commit-horizontal', control: 'circle-dot', ik: 'target', scatter: 'trees' };
+  const RIG_ICON = { joint: 'git-commit-horizontal', control: 'circle-dot', ik: 'target', scatter: 'trees', field: 'wind' };
   const typeIcon = (r) => RIG_ICON[r.type] || (r.skin ? 'person-standing' : null) || (r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'sprite' ? (r.anims?.length ? 'film' : 'image') : r.type === 'tilemap' ? 'grid-2x2' : r.type === 'group' ? 'boxes' : r.type === 'curve' ? 'spline' : r.geometry?.kind === 'surface' ? SURFACE_OPS[r.geometry.op]?.icon || 'spline' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box'));
   function renderTree() {
     clear(tree); if (!doc) return;
@@ -786,7 +787,7 @@ export function createSceneEditor(ctx, opts = {}) {
   function objectSections(r) {
     const out = [];
     const nameIn = textInput({ value: r.name, onChange: (v) => v.trim() && edit('Rename', () => { r.name = v.trim(); }, { soft: true }) });
-    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? (r.geometry?.kind === 'mesh' ? 'Editable shape' : r.geometry?.kind === 'surface' ? 'Surface' : PRIMITIVES[r.geometry?.kind]?.label || 'Shape') : ({ tilemap: 'Tile map' }[r.type] || r.type[0].toUpperCase() + r.type.slice(1)))), nameIn,
+    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? (r.geometry?.kind === 'mesh' ? 'Editable shape' : r.geometry?.kind === 'surface' ? 'Surface' : PRIMITIVES[r.geometry?.kind]?.label || 'Shape') : ({ tilemap: 'Tile map', field: 'Force field', particles: 'Particle effect' }[r.type] || r.type[0].toUpperCase() + r.type.slice(1)))), nameIn,
       h('div.row', iconBtn('copy', 'Duplicate', () => duplicate(r.id), { size: 'sm' }), iconBtn('focus', 'Focus', () => vp.frame(r.id), { size: 'sm' }), iconBtn('arrow-down', 'Drop to ground', () => dropToGround(r.id), { size: 'sm' }), h('div.spacer'), iconBtn('trash-2', 'Delete', () => removeObject(r.id), { size: 'sm' }))));
     const P = vecRow('Position', r, 'position', 0.1), R = vecRow('Rotation', r, 'rotation', 5, 1), Sc = vecRow('Scale', r, 'scale', 0.1);
     xyzInputs = { position: P.ins, rotation: R.ins, scale: Sc.ins };
@@ -955,7 +956,7 @@ export function createSceneEditor(ctx, opts = {}) {
     const set = (patch, soft = true) => edit('Effect', () => { r.particles = { ...r.particles, ...patch }; }, { merge: true, soft });
     const area = v('area') || [0, 0, 0];
     return sec('Effect',
-      field('Kind', selectInput({ options: LOOPING_EFFECTS.map((k) => ({ value: k, label: PARTICLE_PRESETS[k].label })), value: p.preset || 'fire', onChange: (k) => edit('Effect: ' + PARTICLE_PRESETS[k].label, () => {
+      field('Kind', selectInput({ options: (mode === 'engine' ? LOOPING_EFFECTS : [...LOOPING_EFFECTS, ...BURST_EFFECTS]).map((k) => ({ value: k, label: PARTICLE_PRESETS[k].label + (PARTICLE_PRESETS[k].burst ? ' (all at once)' : '') })), value: p.preset || 'fire', onChange: (k) => edit('Effect: ' + PARTICLE_PRESETS[k].label, () => {
         const oldLabel = pr.label; r.particles = { preset: k }; if (!r.name || r.name === oldLabel || r.name.startsWith(oldLabel + ' ')) r.name = uniqueName(PARTICLE_PRESETS[k].label);
         if (PARTICLE_PRESETS[k].follow && r.position[1] < 5) r.position = [r.position[0], 12, r.position[2]];
       }) })),
@@ -971,7 +972,7 @@ export function createSceneEditor(ctx, opts = {}) {
       h('div.se-xyz', h('span', 'Starts in'), ...[0, 1, 2].map((i) => num({ value: area[i] || 0, min: 0, max: 200, step: 0.1, title: ['Width', 'Height', 'Depth'][i] + ' of the area new particles appear in', onChange: (x) => { const a = [...area]; a[i] = x; set({ area: a }, false); } }))),
       h('label.row.small', toggle({ value: v('blend') === 'add', onChange: (x) => set({ blend: x ? 'add' : 'normal' }, false) }), 'Glows'),
       mode === 'engine' ? h('label.row.small', toggle({ value: v('follow') === 'camera', onChange: (x) => set({ follow: x ? 'camera' : 'none' }, false) }), 'Stays over the camera (weather)') : null,
-      h('div.small.muted', mode === 'engine' ? 'Select it to see it move. Scripts can switch it with self.particles.stop() and .start(), or puff out a few with .burst(20).' : 'Select it, or play the timeline, to see it move.'));
+      h('div.small.muted', mode === 'engine' ? 'Select it to see it move. Scripts can switch it with self.particles.stop() and .start(), or puff out a few with .burst(20).' : 'Worked out along the timeline: move the time slider or play to see it move. A frame always looks the same, in the view and in renders.'));
   }
   /* ---------- Model files and their animation clips ---------- */
   const fmtSec = (v) => (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + ' s';
@@ -1163,7 +1164,7 @@ export function createSceneEditor(ctx, opts = {}) {
   async function exportModel(fmt, onlySelected) {
     const root = vp.exportRoot(onlySelected ? selId : null); if (!root) return;
     const name = (onlySelected ? rec(selId)?.name : doc.name) || 'model';
-    const stash = []; root.traverse((o) => { if (o !== root && (o.userData.cage || o.userData.editorOnly)) stash.push([o, o.parent]); }); // curve lines and smooth-preview cages stay out of files
+    const stash = []; root.traverse((o) => { if (o !== root && (o.userData.cage || o.userData.editorOnly || o.userData.noExport || (o.isPoints && o.parent?.isEmitter))) stash.push([o, o.parent]); }); // curve lines, smooth-preview cages and particles stay out of files
     for (const [o] of stash) o.parent.remove(o);
     try {
       if (fmt === 'glb') {

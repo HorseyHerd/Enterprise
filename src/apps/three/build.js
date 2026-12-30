@@ -350,7 +350,7 @@ function cageLines(rec, ctx) {
   const l = new THREE.LineSegments(g, CAGE_MAT); l.userData = { helper: true, cage: true }; l.raycast = () => {}; l.renderOrder = 2; return l;
 }
 
-/** Build a three.js object for a record. ctx: { getAssetURL(id) -> url|Promise<url>, onAsync(), cages: false to leave out smooth-preview cages } */
+/** Build a three.js object for a record. ctx: { getAssetURL(id) -> url|Promise<url>, onAsync(), cages: false to leave out smooth-preview cages, particles(rec): makes particle effects (else game particles) } */
 export function buildObject(rec, ctx = {}) {
   let o;
   if (rec.type === 'mesh') {
@@ -364,7 +364,8 @@ export function buildObject(rec, ctx = {}) {
   else if (rec.type === 'light') o = makeLight(rec.light, ctx);
   else if (rec.type === 'camera') { o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000); if (rec.camera?.focus != null) o.userData.focus = rec.camera.focus; }
   else if (rec.type === 'character') o = buildCharacter(rec);
-  else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
+  else if (rec.type === 'particles') o = ctx.particles?.(rec) || new Emitter(rec.particles || {}); // the 3D app works film particles out along the timeline (particle-sim.js); games use these
+  else if (rec.type === 'field') o = new THREE.Group(); // a force field: it pushes film particles (particle-sim.js); the editor shows its handle
   else if (rec.type === 'scatter') o = new THREE.Group(); // its copies are made by syncScatters (scatter.js), once the surface and sources are built
   else if (rec.type === 'sprite') o = buildSprite(rec, ctx);
   else if (rec.type === 'tilemap') o = buildTilemap(rec, ctx);
@@ -819,6 +820,7 @@ export function newRecord(kind, o = {}) {
     const preset = PARTICLE_PRESETS[kind] ? kind : o.preset || 'fire'; const pr = PARTICLE_PRESETS[preset];
     return Object.assign(base, { type: 'particles', name: base.name || pr.label, particles: { preset, ...(o.particles || {}) }, castShadow: false, receiveShadow: false, position: o.position || (pr.follow ? [0, 12, 0] : [0, 0.3, 0]) });
   }
+  if (kind === 'field') return Object.assign(base, { type: 'field', name: base.name || 'Force field', field: { kind: o.field?.kind || 'wind', ...(o.field || {}) }, castShadow: false, receiveShadow: false, position: o.position || [0, 1, 0] }); // settings left out come from FIELD_KINDS (particle-sim.js)
   if (kind === 'water') return Object.assign(newRecord('plane', { ...o, name: base.name || 'Water', params: { width: 20, depth: 20, ...(o.params || {}) } }), { material: { preset: 'water', color: MATERIAL_PRESETS.water.color, roughness: 0.05, metalness: 0 }, castShadow: false });
   if (kind === 'tilemap') { // 2D: tiles painted from a tileset. o.image: an asset or 'builtin:tiles'; o.cols/o.rows: the tileset's grid; o.cells: { "x,y": tile }
     const image = o.image || 'builtin:tiles'; const art = String(image).startsWith('builtin:') ? BUILTIN_ART[image.slice(8)] : null;

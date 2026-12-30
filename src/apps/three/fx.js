@@ -68,6 +68,7 @@ export const PARTICLE_PRESETS = {
 export const LOOPING_EFFECTS = Object.keys(PARTICLE_PRESETS).filter((k) => !PARTICLE_PRESETS[k].burst);
 export const BURST_EFFECTS = Object.keys(PARTICLE_PRESETS).filter((k) => PARTICLE_PRESETS[k].burst);
 const LOOKS = { soft: 0, spark: 1, square: 2, ring: 3, streak: 4 };
+export const PARTICLE_LOOKS = LOOKS;
 const CONFETTI = ['#ff4d6d', '#ffd23f', '#3bceac', '#4d96ff', '#b388ff', '#ff9f1c'].map((c) => new THREE.Color(c));
 const MAX_PARTICLES = 12000;
 
@@ -109,6 +110,8 @@ void main() {
   #include <colorspace_fragment>
   #include <fog_fragment>
 }`;
+
+export const PARTICLE_FRAG = FRAG; // the looks, shared with the film particles (particle-sim.js)
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _up = new THREE.Vector3(), _size = new THREE.Vector2();
 
