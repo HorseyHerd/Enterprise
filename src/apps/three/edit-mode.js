@@ -7,6 +7,8 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, segmented, slider, toast, contextMenu, num, field, toggle } from '../../core/ui.js';
 import * as M from './mesh.js';
 import * as T from './mesh-tools.js';
+import * as UV from './uv.js';
+import { carryUVs } from './uv.js';
 import { baseMesh, meshGeometry, shownModifiers } from './build.js';
 
 const CSS = `
@@ -27,6 +29,7 @@ const CSS = `
 .em-xyz input { width: 100% !important; }
 `;
 
+const SEAM = new THREE.Color('#ff5a5f');
 const SEL = new THREE.Color('#ffa03a'), DARK = new THREE.Color('#15171c'), WIRE_X = new THREE.Color('#9aa3b2'), HOVER = new THREE.Color('#ffffff'), CUT = new THREE.Color('#ffd84d'), BAD = new THREE.Color('#ff5a4f'), CREASE = new THREE.Color('#e254ff'), HARD = new THREE.Color('#3fa7ff');
 const emptySel = (mode) => ({ mode, verts: new Set(), edges: new Set(), faces: new Set() });
 const cloneSel = (s) => ({ mode: s.mode, verts: new Set(s.verts), edges: new Set(s.edges), faces: new Set(s.faces) });
@@ -236,6 +239,36 @@ export const OPS = {
       const out = new Set(); for (let i = m.f.length - n; i < m.f.length; i++) out.add(i); return { sel: toMode(m, s, out) };
     },
   },
+  /* ----- Texture layout (UVs): these change only where the picture goes on the faces ----- */
+  uvcut: {
+    label: 'Cut UVs', icon: 'scissors', desc: 'Cut the texture layout along the selected edges (a seam), or cut the selected faces off as their own piece.',
+    run(m, s) {
+      UV.ensureUV(m);
+      if (s.mode === 'face') { const faces = facesOf(m, s); if (!faces.size) return { error: 'Select faces or edges to cut.' }; UV.cutLoose(m, faces); }
+      else { const keys = [...edgesOf(m, s)]; if (!keys.length) return { error: 'Select the edges to cut along.' }; UV.cutEdges(m, keys); }
+      m.uvFresh = true; return { sel: s };
+    },
+  },
+  uvsew: {
+    label: 'Sew UVs', icon: 'link-2', desc: 'Join the texture layout back together along the selected edges (or wherever the selected faces meet).',
+    params: { move: { label: 'Move the smaller piece to join', type: 'bool' } }, defaults: () => ({ move: true }),
+    run(m, s, p) {
+      UV.ensureUV(m); let keys;
+      if (s.mode === 'face') { const faces = facesOf(m, s); keys = [...M.edgeMap(m)].filter(([, e]) => e.faces.length === 2 && e.faces.every((fi) => faces.has(fi))).map(([k]) => k); }
+      else keys = [...edgesOf(m, s)];
+      const n = keys.length ? UV.sewEdges(m, keys, { move: !!p.move }) : 0; if (!n) return { error: 'Nothing to sew here: select edges along a seam (red lines).' };
+      m.uvFresh = true; return { sel: s, note: n === 1 ? 'Sewed 1 edge.' : `Sewed ${n} edges.` };
+    },
+  },
+  unwrap: {
+    label: 'Unwrap', icon: 'scan', desc: 'Lay the selected faces (or the whole shape) out flat for texturing: finds seams, unfolds and packs the pieces.',
+    params: { angle: { label: 'Seams where it bends more than', min: 20, max: 89, step: 1, unit: '°' } }, defaults: () => ({ angle: 66 }),
+    run(m, s, p) { const faces = facesOf(m, s); const r = UV.autoUnwrap(m, faces.size ? faces : null, { angle: p.angle }); m.uvFresh = true; return { sel: s, note: r.shells === 1 ? 'Laid out as 1 piece.' : `Laid out as ${r.shells} pieces.` }; },
+  },
+  unfold: {
+    label: 'Unfold UVs', icon: 'expand', desc: 'Flatten the texture layout of the selected faces (or the whole shape) with as little stretching as possible, keeping its seams.',
+    run(m, s) { const faces = facesOf(m, s); const r = UV.unfold(m, faces.size ? faces : null); m.uvFresh = true; return { sel: s, note: r.opened ? `Cut ${r.opened} closed piece${r.opened === 1 ? '' : 's'} open first.` : undefined }; },
+  },
 };
 function innerEdges(m, faces) { const em = M.edgeMap(m); const out = new Set(); for (const [k, e] of em) if (e.faces.length === 2 && faces.has(e.faces[0]) && faces.has(e.faces[1])) out.add(k); return out; }
 
@@ -259,7 +292,7 @@ export function createEditMode(E) {
   injectCSS('edit-mode', CSS);
   const vp = E.vp; const canvas = vp.renderer.domElement;
   let id = null, mesh = null, sel = emptySel('face'), heldRev = null;
-  const opt = { xray: false, prop: false, propR: 1, mirror: false, orient: 'world' };
+  const opt = { xray: false, prop: false, propR: 1, mirror: false, orient: 'world', seams: true };
   let knifeTool = null, weldTool = null;
   let last = null, loopTool = null, box = null, drag = null, hoverKey = '', armedBox = false, livePending = false, cageGeo = null;
   const rec = () => (id ? E.rec(id) : null);
@@ -278,10 +311,10 @@ export function createEditMode(E) {
   const hoverMat = fat(HOVER, 3, { depthTest: false, transparent: true });
   const hoverPtMat = new THREE.PointsMaterial({ size: 13, sizeAttenuation: false, color: HOVER, depthTest: false, transparent: true, alphaTest: 0.5 });
   const cutMat = fat(CUT, 2.5, { depthTest: false, transparent: true }), badMat = fat(BAD, 2.5, { depthTest: false, transparent: true });
-  const creaseMat = fat(CREASE, 3), hardMat = fat(HARD, 2.2);
+  const creaseMat = fat(CREASE, 3), hardMat = fat(HARD, 2.2), seamMat = fat(SEAM, 2.4);
   const cutPtMat = new THREE.PointsMaterial({ size: 9, sizeAttenuation: false, color: CUT, depthTest: false, transparent: true, alphaTest: 0.5 });
-  let ptsObj = null, selPtsObj = null, lineObj = null, selLineObj = null, faceObj = null, creaseObj = null, hardObj = null;
-  let edges = [], selEdgeList = [], selVertList = [], creaseList = [], hardList = []; // edges: [a, b, key]
+  let ptsObj = null, selPtsObj = null, lineObj = null, selLineObj = null, faceObj = null, creaseObj = null, hardObj = null, seamObj = null;
+  let edges = [], selEdgeList = [], selVertList = [], creaseList = [], hardList = [], seamList = []; // edges: [a, b, key]
   const hoverLine = segs(hoverMat, 20); hoverLine.name = '__hover';
   const hoverPt = new THREE.Points(new THREE.BufferGeometry(), hoverPtMat); hoverPt.renderOrder = 21;
   const cutLine = segs(cutMat, 22); cutLine.name = '__cut';
@@ -296,7 +329,7 @@ export function createEditMode(E) {
     const arr = a.data.array; list.forEach(([x, y], i) => { arr.set(mesh.v[x], i * 6); arr.set(mesh.v[y], i * 6 + 3); }); a.data.needsUpdate = true;
   }
 
-  function dropOverlay() { for (const o of [ptsObj, selPtsObj, lineObj, selLineObj, faceObj, creaseObj, hardObj]) if (o) { ov.remove(o); o.geometry.dispose(); } ptsObj = selPtsObj = lineObj = selLineObj = faceObj = creaseObj = hardObj = null; }
+  function dropOverlay() { for (const o of [ptsObj, selPtsObj, lineObj, selLineObj, faceObj, creaseObj, hardObj, seamObj]) if (o) { ov.remove(o); o.geometry.dispose(); } ptsObj = selPtsObj = lineObj = selLineObj = faceObj = creaseObj = hardObj = seamObj = null; }
   function buildOverlay() {
     dropOverlay(); if (!mesh) return;
     ptsMat.map = selPtsMat.map = hoverPtMat.map = dotTexture();
@@ -309,7 +342,10 @@ export function createEditMode(E) {
     // creased edges (pink) and hard edges (blue)
     const ed = mesh.ed; creaseList = ed?.size ? edges.filter(([, , k]) => ed.get(k)?.c > 0) : []; hardList = ed?.size ? edges.filter(([, , k]) => ed.get(k)?.h === 1) : [];
     hardObj = segs(hardMat, 12); setSegs(hardObj, new Float32Array(hardList.length * 6)); creaseObj = segs(creaseMat, 12.5); setSegs(creaseObj, new Float32Array(creaseList.length * 6));
-    ov.add(faceObj, lineObj, hardObj, creaseObj, selLineObj, ptsObj, selPtsObj); cageGeo?.dispose(); cageGeo = null;
+    // UV seams (red): where the texture layout is cut, so neighbouring faces sit apart in the picture
+    const seams = opt.seams !== false && mesh.fu ? UV.seamEdges(mesh) : null; seamList = seams?.size ? edges.filter(([, , k]) => seams.has(k)) : [];
+    seamObj = segs(seamMat, 12.2); setSegs(seamObj, new Float32Array(seamList.length * 6));
+    ov.add(faceObj, lineObj, hardObj, seamObj, creaseObj, selLineObj, ptsObj, selPtsObj); cageGeo?.dispose(); cageGeo = null;
     paint();
   }
   /** Write point positions into the overlay (cheap: used while dragging). */
@@ -317,7 +353,7 @@ export function createEditMode(E) {
     if (!ptsObj) return;
     const P = ptsObj.geometry.attributes.position; mesh.v.forEach((p, i) => P.array.set(p, i * 3)); P.needsUpdate = true; ptsObj.geometry.computeBoundingSphere();
     const SP = selPtsObj.geometry.attributes.position; if (SP) { selVertList.forEach((i, j) => SP.array.set(mesh.v[i], j * 3)); SP.needsUpdate = true; selPtsObj.geometry.computeBoundingSphere(); }
-    writeSegs(lineObj, edges); writeSegs(selLineObj, selEdgeList); writeSegs(hardObj, hardList); writeSegs(creaseObj, creaseList);
+    writeSegs(lineObj, edges); writeSegs(selLineObj, selEdgeList); writeSegs(hardObj, hardList); writeSegs(creaseObj, creaseList); writeSegs(seamObj, seamList);
     faceHighlight(); cageGeo = null; vp.request();
   }
   function faceHighlight() {
@@ -336,7 +372,7 @@ export function createEditMode(E) {
     selPtsObj.visible = selVertList.length > 0; ptsObj.visible = sel.mode === 'vert';
     setSegs(selLineObj, new Float32Array(selEdgeList.length * 6));
     lineMat.color.copy(opt.xray ? WIRE_X : DARK);
-    for (const m of [ptsMat, selPtsMat, lineMat, selLineMat, creaseMat, hardMat]) m.depthTest = !opt.xray;
+    for (const m of [ptsMat, selPtsMat, lineMat, selLineMat, creaseMat, hardMat, seamMat]) m.depthTest = !opt.xray;
     positions();
   }
   function setHover(kind, data) {
@@ -390,7 +426,7 @@ export function createEditMode(E) {
     vp.helpers.add(ov); E.setTool(api); vp.tool = tool; vp.select(null); vp.gizmo.detach();
     vp.gizmo.addEventListener('dragging-changed', onDragChange); vp.gizmo.addEventListener('objectChange', onObjChange);
     styleSolid(obj()); buildOverlay(); bar(); E.hint('Click to select · Shift+click to add · Shift+drag to box select · Alt+click for a loop · Tab when done');
-    E.refreshPanel(); return true;
+    E.refreshPanel(); tell('enter'); return true;
   }
   function exit() {
     if (!id) return;
@@ -401,10 +437,12 @@ export function createEditMode(E) {
     barEl?.remove(); barEl = null; boxEl?.remove(); boxEl = null;
     vp.tool = null; E.setTool(null); E.hint(null);
     vp.sigs.delete(was); E.refresh(); E.select(was); // fresh material, gizmo back on the object
+    tell('exit');
   }
 
   /* ---------- Selection helpers ---------- */
-  function setSel(s, { keepAdjust = false } = {}) { sel = s; if (!keepAdjust) hideAdjust(); paint(); placePivot(); panel(); }
+  function setSel(s, { keepAdjust = false } = {}) { sel = s; if (!keepAdjust) hideAdjust(); paint(); placePivot(); panel(); tell('select'); }
+  const watchers = new Set(); const tell = (what) => { for (const f of watchers) { try { f(what); } catch (e) { console.warn(e); } } };
   function setMode(mode) { if (sel.mode === mode) return; setSel(M.convertSelection(mesh, sel, mode)); bar(); }
   function selectAll() { setSel(M.convertSelection(mesh, { mode: 'vert', verts: new Set(mesh.v.map((_, i) => i)), edges: new Set(), faces: new Set() }, sel.mode)); }
   function selectNone() { setSel(emptySel(sel.mode)); }
@@ -591,16 +629,24 @@ export function createEditMode(E) {
     else return false;
     const s0 = adjust ? cloneSel(last.selBefore) : cloneSel(sel);
     const view = vp.camera.getWorldDirection(new THREE.Vector3()).transformDirection(new THREE.Matrix4().copy(worldMatrix()).invert());
-    let res; try { res = op.run(mesh, s0, last.params, [view.x, view.y, view.z]); } catch (e) { console.warn(e); res = { error: 'That did not work on this selection.' }; }
+    delete mesh.uvFresh; let res; try { res = op.run(mesh, s0, last.params, [view.x, view.y, view.z]); } catch (e) { console.warn(e); res = { error: 'That did not work on this selection.' }; }
     if (!res || res.error) { mesh = M.cloneMesh(last.before); if (!adjust) last = null; if (res?.error) toast(res.error, { kind: 'warn', ms: 2600 }); positions(); return false; }
+    if (last.before.fu) { try { carryUVs(last.before, mesh); if (res.part) carryUVs(last.before, res.part); } catch (e) { console.warn('Could not keep the UVs', e); } } // the texture layout follows the change
+    delete mesh.uvFresh;
     let extra;
     if (res.part) { const r = rec(); const copy = JSON.parse(JSON.stringify(r)); copy.id = 'obj_' + Math.random().toString(36).slice(2, 10); copy.name = E.uniqueName(r.name.replace(/ part( \d+)?$/, '') + ' part'); copy.geometry = meshGeometry(res.part, r.geometry); copy.keys = undefined; extra = () => E.doc.objects.push(copy); toast(`Separated into “${copy.name}”`, { ms: 2200 }); }
     sel = res.sel || emptySel(sel.mode);
     commit(op.label, { noUndo: adjust, extra });
-    buildOverlay(); placePivot();
+    buildOverlay(); placePivot(); tell('mesh');
     if (res.note) toast(res.note, { ms: 1800 });
     if (op.params) showAdjust(); else hideAdjust();
     return true;
+  }
+  /** Change the texture layout (UVs) of the shape being edited: fn(mesh) changes mesh.uv / mesh.fu. One undo step unless noUndo (live dragging). */
+  function applyUV(label, fn, { noUndo = false, seams = true } = {}) {
+    if (!mesh) return false; last = null; hideAdjust();
+    try { UV.ensureUV(mesh); fn?.(mesh); } catch (e) { console.warn(e); toast('That did not work on this selection.', { kind: 'warn' }); return false; }
+    delete mesh.uvFresh; commit(label, { noUndo }); if (seams) buildOverlay(); tell('uv'); return true;
   }
 
   /* ---------- Adjust the last action ---------- */
@@ -777,7 +823,7 @@ export function createEditMode(E) {
     const c = b.getCenter(new THREE.Vector3()); const size = Math.max(0.3, b.getSize(new THREE.Vector3()).length());
     const dir = vp.camera.position.clone().sub(vp.orbit.target).normalize(); vp.orbit.target.copy(c); vp.camera.position.copy(c).addScaledVector(dir, size * 1.6 + 0.6); vp.request();
   }
-  function setOpt(k, v) { opt[k] = v; if (k === 'xray') { styleSolid(obj()); paint(); } if (k === 'orient') placePivot(); bar(); panel(); if (k === 'prop' || k === 'mirror' || k === 'xray') toast(`${{ prop: 'Soft selection', mirror: 'Mirror editing', xray: 'See-through' }[k]} ${v ? 'on' : 'off'}`, { ms: 1000 }); }
+  function setOpt(k, v) { opt[k] = v; if (k === 'seams') { buildOverlay(); tell('options'); return; } if (k === 'xray') { styleSolid(obj()); paint(); } if (k === 'orient') placePivot(); bar(); panel(); if (k === 'prop' || k === 'mirror' || k === 'xray') toast(`${{ prop: 'Soft selection', mirror: 'Mirror editing', xray: 'See-through' }[k]} ${v ? 'on' : 'off'}`, { ms: 1000 }); }
 
   /* ---------- Menus, bar, inspector ---------- */
   const opItem = (name, extra = {}) => ({ label: OPS[name].label, icon: OPS[name].icon, shortcut: OPS[name].key, onClick: () => run(name, extra) });
@@ -790,6 +836,7 @@ export function createEditMode(E) {
       { label: 'Whole shape', icon: 'box', submenu: [opItem('mirror'), opItem('symmetrize'), opItem('reduce'), opItem('smooth'), opItem('flip'), opItem('recalc')] },
       { label: 'Edges', icon: 'gem', submenu: [opItem('crease'), opItem('crease', { amount: 0 }), '-', opItem('harden'), opItem('soften'), opItem('autoedges')].map((x, i) => (i === 1 ? { ...x, label: 'Remove crease', icon: 'eraser' } : x)) }, '-',
       opItem('duplicate'), opItem('detach'), opItem('separate'), '-',
+      { label: 'Texture layout (UVs)', icon: 'layout-grid', submenu: [opItem('unwrap'), opItem('unfold'), opItem('uvcut'), opItem('uvsew'), '-', { label: 'Open the UV editor', icon: 'layout-grid', onClick: () => E.openUVEditor?.() }, { label: opt.seams ? 'Hide UV seams' : 'Show UV seams', onClick: () => setOpt('seams', !opt.seams) }] }, '-',
       { label: 'Delete', icon: 'trash-2', danger: true, submenu: [{ label: 'Points', onClick: () => run('delete', { what: 'verts' }) }, { label: 'Edges', onClick: () => run('delete', { what: 'edges' }) }, { label: 'Faces', onClick: () => run('delete', { what: 'faces' }) }] }, '-',
       { label: 'Select all', shortcut: 'A', onClick: selectAll }, { label: 'Select none', shortcut: 'Alt+A', onClick: selectNone }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+I', onClick: invert },
       { label: 'Select connected', shortcut: 'L', onClick: linked }, { label: 'Grow selection', shortcut: 'Ctrl+=', onClick: grow }, { label: 'Shrink selection', shortcut: 'Ctrl+-', onClick: shrink }, '-',
@@ -828,7 +875,8 @@ export function createEditMode(E) {
       ...grp('Cut and join', tb('connect'), tb('slice'), tb('chamfer'), tb('merge'), tb('weld', startWeld), tb('collapse'), tb('dissolve'), tb('detach'), tb('separate'), tb('delete')),
       ...grp('Whole shape', tb('mirror'), tb('symmetrize'), tb('reduce'), tb('smooth'), tb('flip'), tb('recalc')),
       ...grp('Edges', tb('crease'), tb('harden'), tb('soften'), tb('autoedges')),
-      h('div.small.muted', 'Creased edges show in pink, hard edges in blue. Creases keep edges sharp in the smooth preview and in Smooth.')));
+      ...grp('Texture layout (UVs)', tb('unwrap'), tb('unfold'), tb('uvcut'), tb('uvsew'), button({ icon: 'layout-grid', label: 'UV editor', title: 'Open the UV editor to see and arrange where the picture goes', size: 'sm', variant: 'subtle', onClick: () => E.openUVEditor?.() })),
+      h('div.small.muted', 'Creased edges show in pink, hard edges in blue, UV seams in red. Creases keep edges sharp in the smooth preview and in Smooth.')));
     out.push(sec('Select', h('div.row.wrap', button({ label: 'All', size: 'sm', onClick: selectAll }), button({ label: 'None', size: 'sm', onClick: selectNone }), button({ label: 'Invert', icon: 'contrast', size: 'sm', onClick: invert }), button({ label: 'Connected', size: 'sm', onClick: linked }), button({ label: 'Grow', icon: 'plus', size: 'sm', onClick: grow }), button({ label: 'Shrink', icon: 'minus', size: 'sm', onClick: shrink })),
       h('div.small.muted', 'Alt+click or double-click an edge for a whole loop. Shift+drag draws a box; Ctrl+drag removes from the selection.')));
     out.push(sec('Options', h('label.row.small', toggle({ value: opt.xray, onChange: (v) => setOpt('xray', v) }), 'See through (select hidden parts too)'),
@@ -849,7 +897,7 @@ export function createEditMode(E) {
     if (rev !== heldRev || r.geometry?.kind !== 'mesh') {
       mesh = baseMesh(r.geometry || {}); heldRev = rev; last = null; hideAdjust(); if (knifeTool) stopKnife(); if (weldTool) stopWeld();
       const s = cloneSel(sel); s.verts = new Set([...s.verts].filter((i) => i < mesh.v.length)); s.faces = new Set([...s.faces].filter((i) => i < mesh.f.length));
-      const em = M.edgeMap(mesh); s.edges = new Set([...s.edges].filter((k) => em.has(k))); sel = s; buildOverlay();
+      const em = M.edgeMap(mesh); s.edges = new Set([...s.edges].filter((k) => em.has(k))); sel = s; buildOverlay(); tell('mesh');
     }
     styleSolid(obj()); placePivot(); bar();
   }
@@ -864,6 +912,7 @@ export function createEditMode(E) {
     /** Faces whose outward direction points along `dir` (shape space), e.g. [0, 1, 0] = the top. */
     facesFacing(dir, minDot = 0.7) { const d = M.vec.norm(dir); return mesh.f.map((f, i) => [i, M.vec.dot(M.faceNormal(mesh, f), d)]).filter(([, x]) => x >= minDot).map(([i]) => i); },
     adjust(params) { return last ? run(last.name, params, { adjust: true }) : false; },
+    applyUV, watch(fn) { watchers.add(fn); return () => watchers.delete(fn); },
     get lastAction() { return last ? { name: last.name, params: { ...last.params } } : null; },
     boxSelect, pickAt: (e) => ({ vert: pickVert(e), edge: pickEdge(e), face: pickFace(e) }), tool, pivot,
   };

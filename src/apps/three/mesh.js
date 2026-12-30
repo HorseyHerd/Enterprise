@@ -14,12 +14,101 @@ const norm = (a) => { const l = len(a); return l > 1e-12 ? [a[0] / l, a[1] / l, 
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const AX = { x: 0, y: 1, z: 2 };
 export const vec = { sub, add, mul, dot, cross, len, norm, lerp };
+const lerp2 = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 
 /* ============================== Topology ============================== */
 const EK = 4194304; // 2^22: edge keys stay exact for meshes under four million points
 export const ekey = (a, b) => (a < b ? a * EK + b : b * EK + a);
 export const ekeyVerts = (k) => [Math.floor(k / EK), k % EK];
-export const cloneMesh = (m) => { const o = { v: m.v.map((p) => p.slice()), f: m.f.map((f) => f.slice()) }; if (m.ed?.size) o.ed = new Map([...m.ed].map(([k, d]) => [k, { ...d }])); return o; };
+export const cloneMesh = (m) => { const o = { v: m.v.map((p) => p.slice()), f: m.f.map((f) => f.slice()) }; if (m.ed?.size) o.ed = new Map([...m.ed].map(([k, d]) => [k, { ...d }])); if (m.uv && m.fu) { o.uv = m.uv.map((q) => q.slice()); o.fu = m.fu.map((x) => (x ? x.slice() : null)); } return o; };
+
+/* ---------- Texture coordinates (UVs) ----------
+   m.uv: [[u, v]] UV points, and m.fu: for each face, the UV point at each of its corners (in the order of m.f).
+   Optional: a shape without them is box-projected (one texture repeat per meter). Faces that share UV points are
+   joined in the layout; where neighbors don't share, there is a seam. A face whose fu is null is box-projected. */
+export const hasUV = (m) => !!(m?.uv && m.fu && m.fu.length === m.f.length && m.fu.every((x, i) => x && x.length === m.f[i].length));
+/** The box projection shapes without UVs show: along the face's main axis, one repeat per meter. */
+export function boxUVOf(p, n) {
+  const a = Math.abs(n[0]) >= Math.abs(n[1]) && Math.abs(n[0]) >= Math.abs(n[2]) ? 0 : Math.abs(n[1]) >= Math.abs(n[2]) ? 1 : 2;
+  return a === 0 ? [n[0] > 0 ? -p[2] : p[2], p[1]] : a === 1 ? [p[0], n[1] > 0 ? -p[2] : p[2]] : [n[2] > 0 ? p[0] : -p[0], p[1]];
+}
+/** Give faces UVs: cornerUV(face index, face) -> [[u, v] per corner]. Neighbors whose UVs agree all along their shared
+ *  edge are joined in the layout; elsewhere there is a seam. The faces given are cut loose from the others' layout.
+ *  Faces not given keep theirs (or get none, if the shape had none). */
+export function setCornerUVs(m, cornerUV, faceList = null) {
+  if (!m.uv || !m.fu) { m.uv = []; m.fu = m.f.map(() => null); }
+  if (m.fu.length !== m.f.length) m.fu = m.f.map((_, i) => m.fu[i] || null);
+  const faces = (faceList ? [...faceList] : [...m.f.keys()]).filter((fi) => m.f[fi]);
+  const raw = new Map(), off = new Map(); let n = 0;
+  for (const fi of faces) { const f = m.f[fi]; const cs = cornerUV(fi, f) || []; raw.set(fi, f.map((_, k) => { const q = cs[k] || [0, 0]; return [Number.isFinite(q[0]) ? q[0] : 0, Number.isFinite(q[1]) ? q[1] : 0]; })); off.set(fi, n); n += f.length; }
+  const par = new Int32Array(n); for (let i = 0; i < n; i++) par[i] = i;
+  const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const join = (x, y) => { x = find(x); y = find(y); if (x !== y) par[x] = y; };
+  const eq = (p, q) => Math.abs(p[0] - q[0]) < 1e-6 && Math.abs(p[1] - q[1]) < 1e-6;
+  const seen = new Map();
+  for (const fi of faces) {
+    const f = m.f[fi], L = f.length, rf = raw.get(fi);
+    for (let k = 0; k < L; k++) {
+      const a = f[k], k2 = (k + 1) % L; const key = ekey(a, f[k2]); const o = seen.get(key); if (!o) { seen.set(key, [fi, k]); continue; }
+      const [gi, j] = o; const g = m.f[gi], Lg = g.length, rg = raw.get(gi); const ga = g[j] === a ? j : (j + 1) % Lg, gb = g[j] === a ? (j + 1) % Lg : j;
+      if (eq(rf[k], rg[ga]) && eq(rf[k2], rg[gb])) { join(off.get(fi) + k, off.get(gi) + ga); join(off.get(fi) + k2, off.get(gi) + gb); }
+    }
+  }
+  const pt = new Map();
+  for (const fi of faces) { const o = off.get(fi); m.fu[fi] = raw.get(fi).map((q, k) => { const r = find(o + k); let j = pt.get(r); if (j === undefined) { j = m.uv.length; m.uv.push(q.slice()); pt.set(r, j); } return j; }); }
+  return compactUV(m);
+}
+/** Drop UV points no face uses (and broken corner lists). */
+export function compactUV(m) {
+  if (!m.uv || !m.fu) return m;
+  if (m.fu.length !== m.f.length) m.fu = m.f.map((_, i) => m.fu[i] || null);
+  const map = new Int32Array(m.uv.length).fill(-1); const uv = [];
+  m.fu = m.fu.map((fu, fi) => {
+    const f = m.f[fi]; if (!fu || !f || fu.length !== f.length || fu.some((j) => !(j >= 0 && j < m.uv.length))) return null;
+    return fu.map((j) => { if (map[j] < 0) { map[j] = uv.length; uv.push(m.uv[j]); } return map[j]; });
+  });
+  m.uv = uv; if (!m.fu.some(Boolean)) { delete m.uv; delete m.fu; }
+  return m;
+}
+const TAU = Math.PI * 2;
+const turn = (y, x) => { let a = Math.atan2(y, x) / TAU; if (a < 0) a += 1; return a >= 1 ? 0 : a; };
+/** Around a seam: a face's corners stay together (0.95 and 0.02 become 0.95 and 1.02); corners on the axis (flags) take the others' middle. */
+export function wrapCorners(us, onAxis = null, mode = 'avg') {
+  const idx = us.map((_, k) => k).filter((k) => !onAxis?.[k]); let vals = idx.map((k) => us[k]);
+  if (vals.length && Math.max(...vals) - Math.min(...vals) > 0.5) vals = vals.map((u) => (u < 0.5 ? u + 1 : u));
+  const out = us.slice(); idx.forEach((k, j) => { out[k] = vals[j]; });
+  if (onAxis) { const at = !vals.length ? 0.5 : mode === 'max' ? Math.max(...vals) : mode === 'min' ? Math.min(...vals) : vals.reduce((s, x) => s + x, 0) / vals.length; onAxis.forEach((a, k) => { if (a) out[k] = at; }); }
+  return out;
+}
+const domAxis = (n) => (Math.abs(n[0]) >= Math.abs(n[1]) && Math.abs(n[0]) >= Math.abs(n[2]) ? 0 : Math.abs(n[1]) >= Math.abs(n[2]) ? 1 : 2);
+/** UVs for the built-in shapes, laid out as their ready-made versions are (so making one editable keeps its texture in place). */
+function primitiveUVs(kind, m, d) {
+  const C = (x) => Math.max(-1, Math.min(1, x));
+  const fns = {
+    box: (f, n) => f.map((i) => { const [x, y, z] = m.v[i]; const a = domAxis(n); return a === 0 ? (n[0] > 0 ? [0.5 - z / d.D, 0.5 + y / d.H] : [0.5 + z / d.D, 0.5 + y / d.H]) : a === 1 ? (n[1] > 0 ? [0.5 + x / d.W, 0.5 - z / d.D] : [0.5 + x / d.W, 0.5 + z / d.D]) : n[2] > 0 ? [0.5 + x / d.W, 0.5 + y / d.H] : [0.5 - x / d.W, 0.5 + y / d.H]; }),
+    plane: (f) => f.map((i) => [0.5 + m.v[i][0] / d.W, 0.5 - m.v[i][2] / d.D]),
+    cylinder: (f, n) => {
+      const c = Math.cos(d.rotY || 0), s = Math.sin(d.rotY || 0); const P = f.map((i) => { const [x, y, z] = m.v[i]; return [x * c - z * s, y, x * s + z * c]; }); // as it was before the ready-made shape was turned
+      if (Math.abs(n[1]) > 0.999) { const r = Math.max(1e-9, ...P.map((q) => Math.hypot(q[0], q[2]))); return P.map(([x, , z]) => (n[1] > 0 ? [0.5 + (0.5 * z) / r, 0.5 + (0.5 * x) / r] : [0.5 + (0.5 * z) / r, 0.5 - (0.5 * x) / r])); }
+      const ax = P.map((q) => Math.hypot(q[0], q[2]) < 1e-7); const k0 = ax.indexOf(true); const ym = P.reduce((t, q) => t + q[1], 0) / P.length;
+      const us = wrapCorners(P.map((q) => turn(q[0], q[2])), ax, k0 >= 0 && P[k0][1] > ym ? 'max' : 'min'); return P.map((q, k) => [us[k], 0.5 + q[1] / d.H]);
+    },
+    sphere: (f) => { const us = wrapCorners(f.map((i) => turn(m.v[i][2], -m.v[i][0])), f.map((i) => Math.hypot(m.v[i][0], m.v[i][2]) < 1e-7 * d.R)); return f.map((i, k) => [us[k], 1 - Math.acos(C(m.v[i][1] / d.R)) / Math.PI]); },
+    torus: (f) => { const us = wrapCorners(f.map((i) => turn(m.v[i][1], m.v[i][0]))); const vs = wrapCorners(f.map((i) => turn(m.v[i][2], Math.hypot(m.v[i][0], m.v[i][1]) - d.R))); return f.map((_, k) => [us[k], vs[k]]); },
+    capsule: (f) => {
+      const { R: r, L: length } = d; const cb = -length / 2, ct = length / 2; const total = Math.PI * r + length;
+      const arc = (y) => (y <= cb ? r * Math.acos(C(-(y - cb) / r)) : y >= ct ? (r * Math.PI) / 2 + length + r * Math.asin(C((y - ct) / r)) : (r * Math.PI) / 2 + (y - cb));
+      const us = wrapCorners(f.map((i) => turn(m.v[i][0], m.v[i][2])), f.map((i) => Math.hypot(m.v[i][0], m.v[i][2]) < 1e-7)); return f.map((i, k) => [us[k], arc(m.v[i][1]) / total]);
+    },
+    ico: (f) => { const us = wrapCorners(f.map((i) => (turn(m.v[i][2], -m.v[i][0]) + 0.5) % 1), f.map((i) => Math.hypot(m.v[i][0], m.v[i][2]) < 1e-7 * d.R)); return f.map((i, k) => [us[k], 0.5 + Math.atan2(m.v[i][1], Math.hypot(m.v[i][0], m.v[i][2])) / Math.PI]); },
+    quadsphere: (f) => { // a cross of six squares, one per side of the cube it was blown up from
+      const c = faceCenter(m, f); const a = domAxis(c); const sg = c[a] > 0 ? 1 : -1; const cell = { '0,1': [2, 1], '0,-1': [0, 1], '1,1': [1, 2], '1,-1': [1, 0], '2,1': [1, 1], '2,-1': [3, 1] }[a + ',' + sg];
+      return f.map((i) => { const q = mul(m.v[i], 1 / Math.max(1e-9, Math.abs(m.v[i][a]))); const [x, y, z] = q; const uv = a === 0 ? (sg > 0 ? [0.5 - z / 2, 0.5 + y / 2] : [0.5 + z / 2, 0.5 + y / 2]) : a === 1 ? (sg > 0 ? [0.5 + x / 2, 0.5 - z / 2] : [0.5 + x / 2, 0.5 + z / 2]) : sg > 0 ? [0.5 + x / 2, 0.5 + y / 2] : [0.5 - x / 2, 0.5 + y / 2]; return [(cell[0] + uv[0]) / 4, 0.125 + (cell[1] + uv[1]) / 4]; });
+    },
+  };
+  const fn = fns[kind]; if (!fn) return m;
+  return setCornerUVs(m, (fi, f) => fn(f, faceNormal(m, f)));
+}
 
 /* ---------- Per-edge settings: creases (how sharp smoothing keeps an edge) and hard or soft shading ----------
    m.ed: Map(edge key -> { c: crease 0..1 (1 = always sharp), h: 1 hard | -1 soft | 0 }). Optional; most meshes have none. */
@@ -83,11 +172,18 @@ export function stats(m) { let tris = 0; for (const f of m.f) tris += f.length -
 
 /** Drop unused points and broken faces. Returns old->new point index (-1 = removed). */
 export function compact(m) {
-  m.f = m.f.map((f) => f.filter((v, i) => v !== f[(i + 1) % f.length])).filter((f) => f.length >= 3 && new Set(f).size === f.length);
+  const uvOn = !!(m.uv && m.fu); const nf = [], nfu = [];
+  for (let fi = 0; fi < m.f.length; fi++) {
+    const f = m.f[fi]; const keep = f.map((v, i) => v !== f[(i + 1) % f.length]); const face = f.filter((_, i) => keep[i]);
+    if (face.length < 3 || new Set(face).size !== face.length) continue;
+    nf.push(face); if (uvOn) { const fu = m.fu[fi]; nfu.push(fu && fu.length === f.length ? fu.filter((_, i) => keep[i]) : null); }
+  }
+  m.f = nf; if (uvOn) m.fu = nfu;
   const used = new Uint8Array(m.v.length); for (const f of m.f) for (const i of f) used[i] = 1;
   const remap = new Int32Array(m.v.length).fill(-1); const v = [];
   for (let i = 0; i < m.v.length; i++) if (used[i]) { remap[i] = v.length; v.push(m.v[i]); }
   m.v = v; m.f = m.f.map((f) => f.map((i) => remap[i])); remapEdgeInfo(m, remap);
+  if (uvOn) compactUV(m);
   return remap;
 }
 
@@ -109,6 +205,12 @@ export function encodeMesh(m) {
   let list = m.ed?.size ? [...m.ed].filter(([, d]) => d.c > 0 || d.h) : [];
   if (list.length) { const live = new Set(); for (const f of m.f) for (let i = 0; i < f.length; i++) live.add(ekey(f[i], f[(i + 1) % f.length])); list = list.filter(([key]) => live.has(key)); } // settings of edges that are gone
   if (list.length) { const e = new Float32Array(list.length * 4); list.forEach(([key, d], i) => { const [a, b] = ekeyVerts(key); e.set([a, b, d.c || 0, d.h || 0], i * 4); }); out.e = toB64(new Uint8Array(e.buffer)); }
+  if (m.uv?.length && m.fu?.length === m.f.length && m.fu.some(Boolean)) { // UVs: points as float pairs, then one UV point per face corner (none: 0xffffffff)
+    const ua = new Float32Array(m.uv.length * 2); m.uv.forEach((q, i) => { ua[i * 2] = q[0]; ua[i * 2 + 1] = q[1]; });
+    const fa = new Uint32Array(n - m.f.length); let o = 0;
+    m.f.forEach((f, fi) => { const fu = m.fu[fi]; const ok = fu && fu.length === f.length; for (let c = 0; c < f.length; c++) fa[o++] = ok ? fu[c] : 0xffffffff; });
+    out.uv = toB64(new Uint8Array(ua.buffer)); out.fu = toB64(new Uint8Array(fa.buffer));
+  }
   return out;
 }
 /** Just the points, from a flat Float32Array [x, y, z, …] (sculpting changes points but never faces). */
@@ -118,8 +220,15 @@ export function decodeMesh(g) {
   let pb, fb; try { pb = fromB64(g.v); fb = fromB64(g.f); } catch { return { v: [], f: [] }; }
   const pos = new Float32Array(pb.buffer, pb.byteOffset, pb.byteLength >> 2), fs = new Uint32Array(fb.buffer, fb.byteOffset, fb.byteLength >> 2);
   const v = []; for (let i = 0; i + 2 < pos.length; i += 3) v.push([pos[i], pos[i + 1], pos[i + 2]]);
-  const f = []; for (let i = 0; i < fs.length;) { const n = fs[i++]; if (!n || i + n > fs.length) break; const face = []; for (let j = 0; j < n; j++) face.push(fs[i++]); if (n >= 3 && face.every((x) => x < v.length)) f.push(face); }
-  const m = { v, f };
+  let uvPts = null, fa = null; // UVs, when the shape has a layout
+  if (g.uv && g.fu) { try { const ub = fromB64(g.uv), cb = fromB64(g.fu); const ua = new Float32Array(ub.buffer, ub.byteOffset, ub.byteLength >> 2); uvPts = []; for (let i = 0; i + 1 < ua.length; i += 2) uvPts.push([ua[i], ua[i + 1]]); fa = new Uint32Array(cb.buffer, cb.byteOffset, cb.byteLength >> 2); } catch { uvPts = fa = null; } }
+  const f = [], fu = []; let fo = 0;
+  for (let i = 0; i < fs.length;) {
+    const n = fs[i++]; if (!n || i + n > fs.length) break; const face = []; for (let j = 0; j < n; j++) face.push(fs[i++]);
+    let cu = null; if (fa) { if (fo + n <= fa.length) { cu = Array.from(fa.subarray(fo, fo + n)); if (cu.some((x) => x >= uvPts.length)) cu = null; } fo += n; }
+    if (n >= 3 && face.every((x) => x < v.length)) { f.push(face); fu.push(cu); }
+  }
+  const m = { v, f }; if (uvPts && fu.some(Boolean)) { m.uv = uvPts; m.fu = fu; }
   if (g.e) { try { const eb = fromB64(g.e); const e = new Float32Array(eb.buffer, eb.byteOffset, eb.byteLength >> 2); const ed = new Map(); for (let i = 0; i + 3 < e.length; i += 4) { const a = e[i], b = e[i + 1]; if (a < v.length && b < v.length && a !== b) ed.set(ekey(a, b), { c: e[i + 2], h: e[i + 3] }); } if (ed.size) m.ed = ed; } catch { /* old or damaged: no edge settings */ } }
   return m;
 }
@@ -131,16 +240,16 @@ export function meshFromPrimitive(kind, p = {}) {
   const z = (v, d) => (v !== '' && v != null && Number.isFinite(+v) && +v >= 0 ? +v : d);
   const segs = (v, d, lo = 3, hi = 64) => Math.max(lo, Math.min(hi, Math.round(n(v, d))));
   switch (kind) {
-    case 'box': return box(n(p.width, 1), n(p.height, 1), n(p.depth, 1));
-    case 'plane': return grid(n(p.width, 10), n(p.depth, 10), 1, 1);
-    case 'cylinder': return cylinder(z(p.radiusTop, 0.5), z(p.radiusBottom, 0.5), n(p.height, 1), segs(p.detail, 32));
-    case 'cone': return cylinder(0, n(p.radius, 0.5), n(p.height, 1), segs(p.detail, 32));
-    case 'pyramid': { const m = cylinder(0, n(p.radius, 0.7), n(p.height, 1), 4); const c = Math.SQRT1_2; m.v = m.v.map(([x, y, z]) => [x * c - z * c, y, x * c + z * c]); return m; }
-    case 'sphere': { const w = segs(p.detail, 32); return uvSphere(n(p.radius, 0.5), w, Math.max(4, w >> 1)); }
-    case 'torus': { const t = segs(p.detail, 32); return torus(n(p.radius, 0.5), n(p.tube, 0.18), Math.max(8, t >> 1), t); }
-    case 'capsule': return capsule(n(p.radius, 0.35), z(p.length, 0.9), segs(p.detail, 16));
-    case 'icosahedron': return icosphere(n(p.radius, 0.6), Math.max(0, Math.min(4, Math.round(+p.detail || 0))));
-    case 'quadsphere': return quadSphere(n(p.radius, 0.5), Math.max(1, Math.min(64, Math.round(+p.divisions || 8))));
+    case 'box': { const W = n(p.width, 1), H = n(p.height, 1), D = n(p.depth, 1); return primitiveUVs('box', box(W, H, D), { W, H, D }); }
+    case 'plane': { const W = n(p.width, 10), D = n(p.depth, 10); return primitiveUVs('plane', grid(W, D, 1, 1), { W, D }); }
+    case 'cylinder': { const H = n(p.height, 1); return primitiveUVs('cylinder', cylinder(z(p.radiusTop, 0.5), z(p.radiusBottom, 0.5), H, segs(p.detail, 32)), { H }); }
+    case 'cone': { const H = n(p.height, 1); return primitiveUVs('cylinder', cylinder(0, n(p.radius, 0.5), H, segs(p.detail, 32)), { H }); }
+    case 'pyramid': { const H = n(p.height, 1); const m = cylinder(0, n(p.radius, 0.7), H, 4); const c = Math.SQRT1_2; m.v = m.v.map(([x, y, z]) => [x * c - z * c, y, x * c + z * c]); return primitiveUVs('cylinder', m, { H, rotY: Math.PI / 4 }); }
+    case 'sphere': { const w = segs(p.detail, 32); const R = n(p.radius, 0.5); return primitiveUVs('sphere', uvSphere(R, w, Math.max(4, w >> 1)), { R }); }
+    case 'torus': { const t = segs(p.detail, 32); const R = n(p.radius, 0.5); return primitiveUVs('torus', torus(R, n(p.tube, 0.18), Math.max(8, t >> 1), t), { R }); }
+    case 'capsule': { const R = n(p.radius, 0.35), L = z(p.length, 0.9); return primitiveUVs('capsule', capsule(R, L, segs(p.detail, 16)), { R, L }); }
+    case 'icosahedron': { const R = n(p.radius, 0.6); return primitiveUVs('ico', icosphere(R, Math.max(0, Math.min(4, Math.round(+p.detail || 0)))), { R }); }
+    case 'quadsphere': return primitiveUVs('quadsphere', quadSphere(n(p.radius, 0.5), Math.max(1, Math.min(64, Math.round(+p.divisions || 8)))), {});
   }
   return null;
 }
@@ -193,7 +302,7 @@ export function capsule(r = 0.35, length = 0.9, n = 16) {
   const v = [[0, length / 2 + r, 0]], f = []; const rings = []; const cap = Math.max(2, Math.round(n / 4));
   const profile = [];
   for (let j = 1; j <= cap; j++) { const a = (j / cap) * (Math.PI / 2); profile.push([Math.sin(a) * r, length / 2 + Math.cos(a) * r]); }
-  for (let j = 0; j <= cap - 1; j++) { const a = Math.PI / 2 + ((j + 1) / cap) * (Math.PI / 2); profile.push([Math.sin(a) * r, -length / 2 + Math.cos(a) * r]); }
+  for (let j = 0; j <= cap - 1; j++) { const a = Math.PI / 2 + (j / cap) * (Math.PI / 2); profile.push([Math.sin(a) * r, -length / 2 + Math.cos(a) * r]); } // from the bottom's widest ring to just above its tip
   for (const [rad, y] of profile) { const s = v.length; rings.push(s); for (let i = 0; i < n; i++) { const t = (i / n) * Math.PI * 2; v.push([Math.sin(t) * rad, y, Math.cos(t) * rad]); } }
   const bottom = v.length; v.push([0, -length / 2 - r, 0]);
   const at = (k, i) => rings[k] + ((i + n) % n);
@@ -237,9 +346,11 @@ export function meshFromGeometry(geo, { quads = true, tol = 1e-5 } = {}) {
     let j = seen.get(k); if (j === undefined) { j = v.length; v.push([x, y, z]); seen.set(k, j); } remap[i] = j;
   }
   const idx = geo.index ? Array.from(geo.index.array) : Array.from({ length: pos.count }, (_, i) => i);
+  const ua = geo.attributes.uv; const raw = []; // its UVs come along
   let f = [];
-  for (let i = 0; i + 2 < idx.length; i += 3) { const a = remap[idx[i]], b = remap[idx[i + 1]], c = remap[idx[i + 2]]; if (a !== b && b !== c && a !== c) f.push([a, b, c]); }
-  const m = { v, f }; if (quads) trisToQuads(m);
+  for (let i = 0; i + 2 < idx.length; i += 3) { const a = remap[idx[i]], b = remap[idx[i + 1]], c = remap[idx[i + 2]]; if (a !== b && b !== c && a !== c) { f.push([a, b, c]); if (ua) raw.push([idx[i], idx[i + 1], idx[i + 2]].map((s) => [ua.getX(s), ua.getY(s)])); } }
+  const m = { v, f }; if (ua && f.length) setCornerUVs(m, (fi) => raw[fi]);
+  if (quads) trisToQuads(m);
   return m;
 }
 /** Join pairs of neighboring triangles back into quads (the shared edge must be the longest side of both, like a quad's diagonal). */
@@ -255,14 +366,18 @@ export function trisToQuads(m, maxAngle = 30) {
     cand.push({ e, f0, f1, s: c * 1000 + l });
   }
   cand.sort((a, b) => b.s - a.s); // flattest pairs first
+  const uvOn = !!(m.uv && m.fu && m.fu.length === m.f.length); const outU = [];
+  const uvAt = (fi, vi) => m.fu[fi]?.[m.f[fi].indexOf(vi)];
   for (const c of cand) {
     if (used[c.f0] || used[c.f1]) continue;
     const t0 = m.f[c.f0], t1 = m.f[c.f1];
+    if (uvOn && (uvAt(c.f0, c.e.a) !== uvAt(c.f1, c.e.a) || uvAt(c.f0, c.e.b) !== uvAt(c.f1, c.e.b) || !m.fu[c.f0] || !m.fu[c.f1])) continue; // a UV seam runs along the diagonal
     const o0 = t0.find((x) => x !== c.e.a && x !== c.e.b), o1 = t1.find((x) => x !== c.e.a && x !== c.e.b);
     const i = t0.indexOf(o0); const quad = [o0, t0[(i + 1) % 3], o1, t0[(i + 2) % 3]];
     if (!convexQuad(m, quad)) continue;
-    used[c.f0] = used[c.f1] = 1; out.push(quad);
+    used[c.f0] = used[c.f1] = 1; out.push(quad); if (uvOn) outU.push([uvAt(c.f0, o0), uvAt(c.f0, quad[1]), uvAt(c.f1, o1), uvAt(c.f0, quad[3])]);
   }
+  if (uvOn) m.fu = m.fu.filter((_, i) => !used[i]).concat(outU);
   m.f = m.f.filter((_, i) => !used[i]).concat(out);
   return m;
 }
@@ -346,15 +461,19 @@ export function toGeometry(m, { shading = 'auto', angle = 35 } = {}) {
     for (const g of vf[vi]) { if (shading === 'auto' && g !== fi && dot(fn[g], own) < cosA) continue; const r = fnRaw[g]; s[0] += r[0]; s[1] += r[1]; s[2] += r[2]; }
     const l = len(s); return l > 1e-12 ? mul(s, 1 / l) : own;
   };
+  const uvOn = !!(m.uv && m.fu);
   for (let fi = 0; fi < m.f.length; fi++) {
     const n = fn[fi]; const a = Math.abs(n[0]) >= Math.abs(n[1]) && Math.abs(n[0]) >= Math.abs(n[2]) ? 0 : Math.abs(n[1]) >= Math.abs(n[2]) ? 1 : 2;
+    const face = m.f[fi]; const fu = uvOn && m.fu[fi] && m.fu[fi].length === face.length ? m.fu[fi] : null; // its own UVs, else box-projected
     const cache = new Map();
     for (const tri of tris[fi]) {
       for (const vi of tri) {
         const p = m.v[vi]; P[o] = p[0]; P[o + 1] = p[1]; P[o + 2] = p[2];
         let cn = cache.get(vi); if (!cn) cache.set(vi, (cn = cornerNormal(vi, fi)));
         N[o] = cn[0]; N[o + 1] = cn[1]; N[o + 2] = cn[2];
-        const uo = (o / 3) * 2; if (a === 0) { U[uo] = n[0] > 0 ? -p[2] : p[2]; U[uo + 1] = p[1]; } else if (a === 1) { U[uo] = p[0]; U[uo + 1] = n[1] > 0 ? -p[2] : p[2]; } else { U[uo] = n[2] > 0 ? p[0] : -p[0]; U[uo + 1] = p[1]; }
+        const uo = (o / 3) * 2;
+        if (fu) { const q = m.uv[fu[face.indexOf(vi)]]; U[uo] = q ? q[0] : 0; U[uo + 1] = q ? q[1] : 0; }
+        else if (a === 0) { U[uo] = n[0] > 0 ? -p[2] : p[2]; U[uo + 1] = p[1]; } else if (a === 1) { U[uo] = p[0]; U[uo + 1] = n[1] > 0 ? -p[2] : p[2]; } else { U[uo] = n[2] > 0 ? p[0] : -p[0]; U[uo + 1] = p[1]; }
         o += 3;
       }
       faceOfTri[t++] = fi;
@@ -841,6 +960,12 @@ export function catmullClark(m, levels = 1, { smooth = true } = {}) {
     });
     const v = vp.concat(ep, fp); const f = []; const base = nv + ek.length;
     F.forEach((face, fi) => { const k = face.length; for (let i = 0; i < k; i++) f.push([face[i], eIndex.get(ekey(face[i], face[(i + 1) % k])), base + fi, eIndex.get(ekey(face[(i - 1 + k) % k], face[i]))]); });
+    let uv = null, fuN = null;
+    if (hasUV(cur)) { // each face's UVs split straight: corners keep theirs, edges take the middle, the face its average
+      uv = cur.uv.map((q) => q.slice()); fuN = []; const mid = new Map();
+      const midOf = (a, b) => { const key = a < b ? a * 4194304 + b : b * 4194304 + a; let j = mid.get(key); if (j === undefined) { j = uv.length; uv.push(lerp2(cur.uv[a], cur.uv[b])); mid.set(key, j); } return j; };
+      F.forEach((face, fi) => { const cu = cur.fu[fi]; const k = face.length; const c = uv.length; uv.push([cu.reduce((s, j) => s + cur.uv[j][0], 0) / k, cu.reduce((s, j) => s + cur.uv[j][1], 0) / k]); for (let i = 0; i < k; i++) fuN.push([cu[i], midOf(cu[i], cu[(i + 1) % k]), c, midOf(cu[(i - 1 + k) % k], cu[i])]); });
+    }
     const nsharp = new Map(), nhard = new Map(); // both halves of a split edge keep what is left of its crease, and its hardness
     if (sharp.size || hard.size) for (const k of ek) {
       const s = sharp.get(k), hf = hard.get(k); if (!s && !hf) continue; const e = em.get(k), mi = eIndex.get(k);
@@ -848,9 +973,10 @@ export function catmullClark(m, levels = 1, { smooth = true } = {}) {
       if (hf) { nhard.set(ekey(e.a, mi), hf); nhard.set(ekey(mi, e.b), hf); }
     }
     sharp = nsharp; hard = nhard;
-    cur = { v, f };
+    cur = uv ? { v, f, uv, fu: fuN } : { v, f };
   }
   if (cur === m) return cloneMesh(m);
+  if (cur.uv) cur.uvFresh = true; // its UVs were split along with it (tools need not carry them over)
   if (sharp.size || hard.size) {
     cur.ed = new Map(); for (const [k, s] of sharp) cur.ed.set(k, { c: s === Infinity ? 1 : Math.min(0.99, s / 3), h: 0 });
     for (const [k, hf] of hard) { const d = cur.ed.get(k); if (d) d.h = hf; else cur.ed.set(k, { c: 0, h: hf }); }
@@ -916,28 +1042,32 @@ const MOD_FN = {
     const a = AX[p.axis] ?? 0; const tol = 1e-4; const n = m.v.length; const map = new Int32Array(n);
     const v = m.v.map((q) => q.slice());
     for (let i = 0; i < n; i++) { if (p.merge !== false && Math.abs(m.v[i][a]) <= tol) { map[i] = i; v[i][a] = 0; } else { const q = m.v[i].slice(); q[a] = -q[a]; map[i] = v.length; v.push(q); } }
-    const f = m.f.map((x) => x.slice());
-    for (const face of m.f) { if (face.every((i) => map[i] === i)) continue; f.push(face.map((i) => map[i]).reverse()); }
-    const out = { v, f };
+    const f = m.f.map((x) => x.slice()); const uvOn = hasUV(m); const fu = uvOn ? m.fu.map((x) => x.slice()) : null; const uv = uvOn ? m.uv.map((q) => q.slice()) : null; const copyOf = new Map();
+    m.f.forEach((face, fi) => { // the mirrored half lies on the same UVs (with its own UV points, joined to the original along the middle)
+      if (face.every((i) => map[i] === i)) return; f.push(face.map((i) => map[i]).reverse());
+      if (uvOn) fu.push(m.fu[fi].map((j, k) => { if (map[face[k]] === face[k]) return j; let c = copyOf.get(j); if (c === undefined) { c = uv.length; uv.push(m.uv[j].slice()); copyOf.set(j, c); } return c; }).reverse());
+    });
+    const out = { v, f }; if (uvOn) { out.uv = uv; out.fu = fu; }
     if (m.ed?.size) { out.ed = new Map(); for (const [k, d] of m.ed) { const [x, y] = ekeyVerts(k); out.ed.set(k, { ...d }); out.ed.set(ekey(map[x], map[y]), { ...d }); } }
     return out;
   },
   array(m, p) {
     const count = Math.max(1, Math.min(200, Math.round(p.count))); const a = AX[p.axis] ?? 0; const b = bounds(m); const step = b.size[a] + (+p.gap || 0);
-    const out = { v: [], f: [] };
-    for (let c = 0; c < count; c++) { const o = out.v.length; for (const q of m.v) { const r = q.slice(); r[a] += step * c; out.v.push(r); } for (const face of m.f) out.f.push(face.map((i) => i + o)); }
+    const out = { v: [], f: [] }; const uvOn = hasUV(m); if (uvOn) { out.uv = []; out.fu = []; } // every copy lies on the same UVs
+    for (let c = 0; c < count; c++) { const o = out.v.length, uo = uvOn ? out.uv.length : 0; for (const q of m.v) { const r = q.slice(); r[a] += step * c; out.v.push(r); } if (uvOn) for (const q of m.uv) out.uv.push(q.slice()); m.f.forEach((face, fi) => { out.f.push(face.map((i) => i + o)); if (uvOn) out.fu.push(m.fu[fi].map((j) => j + uo)); }); }
     return out;
   },
   solidify(m, p) {
     const t = +p.thickness || 0; if (!t) return m; const n = m.v.length; const pn = pointNormals(m); const em = edgeMap(m);
-    const v = m.v.concat(m.v.map((q, i) => sub(q, mul(pn[i], t)))); const f = m.f.map((x) => x.slice());
-    for (const face of m.f) f.push(face.map((i) => i + n).reverse());
+    const v = m.v.concat(m.v.map((q, i) => sub(q, mul(pn[i], t)))); const f = m.f.map((x) => x.slice()); const uvOn = hasUV(m); const fu = uvOn ? m.fu.map((x) => x.slice()) : null;
+    const U = uvOn ? m.uv.length : 0;
+    m.f.forEach((face, fi) => { f.push(face.map((i) => i + n).reverse()); if (uvOn) fu.push(m.fu[fi].map((j) => j + U).reverse()); }); // the back lies on the front's UVs (its own UV points)
     for (const e of em.values()) {
-      if (e.faces.length !== 1) continue; const face = m.f[e.faces[0]]; const ia = face.indexOf(e.a);
+      if (e.faces.length !== 1) continue; const fi = e.faces[0]; const face = m.f[fi]; const ia = face.indexOf(e.a);
       const [a, b] = face[(ia + 1) % face.length] === e.b ? [e.a, e.b] : [e.b, e.a];
-      f.push([b, a, a + n, b + n]);
+      f.push([b, a, a + n, b + n]); if (uvOn) { const ua = m.fu[fi][face.indexOf(a)], ub = m.fu[fi][face.indexOf(b)]; fu.push([ub, ua, ua + U, ub + U]); } // a thin strip along the border's UVs
     }
-    return { v, f };
+    return uvOn ? { v, f, uv: m.uv.concat(m.uv).map((q) => q.slice()), fu } : { v, f };
   },
   bend(m, p) {
     const ang = ((+p.angle || 0) * Math.PI) / 180; if (Math.abs(ang) < 1e-6) return m;

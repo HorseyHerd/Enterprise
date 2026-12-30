@@ -501,7 +501,7 @@ export class Game {
     await loadPhysics();
     this.build(JSON.parse(JSON.stringify(doc)));
     this.resize(); this._last = performance.now();
-    const loop = (t) => { this._raf = requestAnimationFrame(loop); const dt = Math.min(0.05, (t - this._last) / 1000); this._last = t; this.frame(dt); };
+    const loop = (t) => { this._raf = requestAnimationFrame(loop); const dt = Math.max(0, Math.min(0.05, (t - this._last) / 1000)); this._last = Math.max(this._last, t); this.frame(dt); }; // a frame's time can be earlier than the start after a slow build: never run the clock backwards
     this._raf = requestAnimationFrame(loop);
     this.host?.send({ type: 'ready' });
     if (this.data.title?.on) this.showTitle(this.data.title); else this.showHint();

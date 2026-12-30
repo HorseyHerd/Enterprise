@@ -35,5 +35,20 @@ for (const f of files.filter((f) => f.includes(path.sep + 'src' + path.sep))) {
   }
 }
 for (const [c, owners] of classOwners) if (owners.size > 1) { bad++; console.error(`✗ the class .${c} is styled by more than one part (${[...owners].join(', ')}); give each its own name`); }
+// The game exporter (bundle.js) packs a fixed list of 3D modules into one script, in order: each module's own imports
+// must be in that list, earlier, in a form it can rewrite.
+{
+  const dir = path.join(root, 'src/apps/three'); const b = fs.readFileSync(path.join(dir, 'bundle.js'), 'utf8');
+  const list = JSON.parse((b.match(/const MODULES = (\[[^\]]*\])/)?.[1] || '[]').replace(/'/g, '"'));
+  list.forEach((id, i) => {
+    const src = fs.readFileSync(path.join(dir, id + '.js'), 'utf8');
+    for (const m of src.matchAll(/^import\s+(.+?)\s+from\s+'([^']+)';/gm)) {
+      const [, what, from] = m; if (from === 'three' || from === 'three/addons') continue;
+      const dep = from.match(/^\.\/([\w-]+)\.js$/)?.[1];
+      if (!dep || !(/^\{[^}]*\}$/.test(what) || /^\* as \w+$/.test(what))) { bad++; console.error(`✗ games cannot carry the import of '${from}' in three/${id}.js`); continue; }
+      const at = list.indexOf(dep); if (at < 0 || at > i) { bad++; console.error(`✗ three/${id}.js uses ${dep}.js, which games ${at < 0 ? 'do not carry (add it to MODULES in bundle.js)' : 'load after it (move it earlier in MODULES)'}`); }
+    }
+  });
+}
 console.log(bad ? `${bad} problem(s) found` : `All ${files.length} files parse and all apps are present.`);
 process.exit(bad ? 1 : 0);

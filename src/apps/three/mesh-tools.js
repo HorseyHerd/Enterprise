@@ -3,6 +3,7 @@
 // creases and hard or soft edges, and joining or splitting whole shapes.
 // Every tool changes the mesh in place and returns what to select next, or { error } with a sentence for the person.
 import * as M from './mesh.js';
+import { carryUVs, ensureUV } from './uv.js';
 
 const { sub, add, mul, dot, cross, len, norm, lerp } = M.vec;
 const AX = { x: 0, y: 1, z: 2 };
@@ -375,8 +376,12 @@ export function slice(m, { axis = 'x', pos = 0, keep = 'both', faces = null } = 
 export function mirrorMesh(m, { axis = 'x', merge = true, tol = 1e-4 } = {}) {
   const a = AX[axis] ?? 0; const n = m.v.length; const map = new Int32Array(n);
   for (let i = 0; i < n; i++) { if (merge && Math.abs(m.v[i][a]) <= tol) { map[i] = i; m.v[i][a] = 0; } else { const q = m.v[i].slice(); q[a] = -q[a]; map[i] = m.v.length; m.v.push(q); } }
-  const count = m.f.length; const out = new Set();
-  for (let fi = 0; fi < count; fi++) { const f = m.f[fi]; if (f.every((i) => map[i] === i)) continue; m.f.push(f.map((i) => map[i]).reverse()); out.add(m.f.length - 1); }
+  const count = m.f.length; const out = new Set(); const uvOn = M.hasUV(m); const copyOf = new Map();
+  for (let fi = 0; fi < count; fi++) {
+    const f = m.f[fi]; if (f.every((i) => map[i] === i)) continue; m.f.push(f.map((i) => map[i]).reverse()); out.add(m.f.length - 1);
+    if (uvOn) m.fu.push(m.fu[fi].map((j, k) => { if (map[f[k]] === f[k]) return j; let c = copyOf.get(j); if (c === undefined) { c = m.uv.length; m.uv.push(m.uv[j].slice()); copyOf.set(j, c); } return c; }).reverse()); // the mirror image lies on the same UVs
+  }
+  if (uvOn) m.uvFresh = true;
   if (m.ed?.size) for (const [k, dd] of [...m.ed]) { const [x, y] = M.ekeyVerts(k); if (x < n && y < n) m.ed.set(M.ekey(map[x], map[y]), { ...dd }); }
   return { faces: out };
 }
@@ -384,7 +389,9 @@ export function mirrorMesh(m, { axis = 'x', merge = true, tol = 1e-4 } = {}) {
 export function symmetrize(m, { axis = 'x', keep = '+' } = {}) {
   const a = AX[axis] ?? 0; const b = M.bounds(m); const tol = Math.max(1e-5, Math.max(...b.size) * 1e-4);
   for (const p of m.v) if (Math.abs(p[a]) <= tol) p[a] = 0; // points already close to the middle sit on it
+  const before = M.hasUV(m) ? M.cloneMesh(m) : null;
   slice(m, { axis, pos: 0, keep: keep === '-' ? 'below' : 'above' });
+  if (before) carryUVs(before, m);
   if (!m.f.length) return { error: `Nothing is on the ${keep === '-' ? 'minus' : 'plus'} side of ${axis.toUpperCase()} to copy.` };
   mirrorMesh(m, { axis, merge: true, tol });
   return { faces: new Set() };
@@ -491,18 +498,22 @@ export function looseParts(m) {
   return [...groups.values()].map((fs) => {
     const part = { v: m.v.map((p) => p.slice()), f: fs.map((fi) => m.f[fi].slice()) };
     if (m.ed?.size) part.ed = new Map([...m.ed].map(([k, d]) => [k, { ...d }]));
+    if (m.uv && m.fu) { part.uv = m.uv.map((q) => q.slice()); part.fu = fs.map((fi) => (m.fu[fi] ? m.fu[fi].slice() : null)); }
     M.compact(part); return part;
   });
 }
 /** One mesh from several, each moved by its 4x4 matrix (column-major array, as three.js stores it). */
 export function combineMeshes(list) {
-  const out = { v: [], f: [] };
+  const out = { v: [], f: [] }; const anyUV = list.some(({ mesh }) => mesh.uv && mesh.fu); if (anyUV) { out.uv = []; out.fu = []; }
   for (const { mesh, matrix } of list) {
     const o = out.v.length; const e = matrix;
+    if (anyUV) { const uo = out.uv.length; const has = mesh.uv && mesh.fu && mesh.fu.length === mesh.f.length; if (has) for (const q of mesh.uv) out.uv.push(q.slice()); mesh.f.forEach((f, fi) => out.fu.push(has && mesh.fu[fi] ? mesh.fu[fi].map((j) => j + uo) : null)); }
     for (const [x, y, z] of mesh.v) out.v.push(e ? [e[0] * x + e[4] * y + e[8] * z + e[12], e[1] * x + e[5] * y + e[9] * z + e[13], e[2] * x + e[6] * y + e[10] * z + e[14]] : [x, y, z]);
     const flip = e && e[0] * (e[5] * e[10] - e[9] * e[6]) - e[4] * (e[1] * e[10] - e[9] * e[2]) + e[8] * (e[1] * e[6] - e[5] * e[2]) < 0; // a mirrored shape turns inside out unless its faces flip
     for (const f of mesh.f) { const g = f.map((i) => i + o); out.f.push(flip ? g.reverse() : g); }
+    if (flip && anyUV) for (let k = out.fu.length - mesh.f.length; k < out.fu.length; k++) if (out.fu[k]) out.fu[k].reverse();
     if (mesh.ed?.size) { if (!out.ed) out.ed = new Map(); for (const [k, d] of mesh.ed) { const [a, b] = M.ekeyVerts(k); out.ed.set(M.ekey(a + o, b + o), { ...d }); } }
   }
+  if (anyUV) ensureUV(out); // shapes that had no UVs keep the box projection they were shown with
   return out;
 }

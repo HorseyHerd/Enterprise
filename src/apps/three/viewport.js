@@ -194,8 +194,19 @@ export class Viewport {
     for (const b of this.extraBoxes.values()) b.update();
     for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o?.isRectAreaLight) aimAreaLight(o, o.userData.rec); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = (o.visible || this.selected === id) && id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(p.userData.kind)); if (p.userData.line && (o.target || o.isRectAreaLight)) { p.updateMatrixWorld(); const l = p.userData.line; const L = o.userData.rec?.light; const to = o.target ? o.target.position.clone() : L?.aim !== false && L?.target ? new THREE.Vector3().fromArray(L.target) : null; l.geometry.setFromPoints([new THREE.Vector3(), to ? p.worldToLocal(to) : new THREE.Vector3(0, 0, -1.5)]); l.computeLineDistances(); } } }
     if (this.panes && !this.is2D) { this.renderPanes(); return; }
+    if (this.uvChecker && !this.is2D) { this.drawChecker(this.camera); return; }
     this.renderer.render(this.scene, this.camera);
   }
+  /** The UV checker look (a numbered test grid on every surface, to see how textures will sit), with the handles drawn on top. */
+  drawChecker(cam) {
+    const r = this.renderer, sc = this.scene, bg = sc.background; const specials = [...this.specialObjects()];
+    try {
+      this.helpers.visible = false; for (const o of specials) o.visible = false; sc.overrideMaterial = paneMaterials().checker; r.render(sc, cam);
+      sc.overrideMaterial = null; for (const o of specials) o.visible = true; r.autoClear = false; sc.background = null; this.helpers.visible = true; r.render(this.helpers, cam);
+    } finally { sc.overrideMaterial = null; sc.background = bg; r.autoClear = true; this.helpers.visible = true; }
+  }
+  /** Show every surface with the UV checker (on) or as it is (off). */
+  setUVChecker(on) { this.uvChecker = !!on; this.paneDirty?.(); this.request(); }
 
   /** Particle effects move while the timeline plays, and while one of them is selected (to see how it looks). */
   tickEffects() {
@@ -600,7 +611,7 @@ export class Viewport {
     const pass = (mat, layer) => { if (layer != null) cam.layers.set(layer); sc.overrideMaterial = mat || null; if (mat) specials(true); r.render(sc, cam); if (mat) specials(false); sc.overrideMaterial = null; cam.layers.mask = mask; };
     try {
       this.helpers.visible = false;
-      pass(shading === 'wire' ? M.wire : shading === 'xray' ? M.xray : null, iso >= 0 ? iso : null); // the objects
+      pass(shading === 'wire' ? M.wire : shading === 'xray' ? M.xray : this.uvChecker || shading === 'uvcheck' ? M.checker : null, iso >= 0 ? iso : null); // the objects
       r.autoClear = false; sc.background = null;
       if (shading === 'wireOnShaded') pass(M.wireOver, iso >= 0 ? iso : null); // their wireframe over the shading
       if (this.hlCount && show.selection !== false && this.selectionStyle === 'wire') pass(shading === 'wire' ? M.hlWire : M.hl, HL_LAYER); // the selection, as a bright wireframe
@@ -929,8 +940,29 @@ function paneMaterials() {
     hl: biased(new THREE.MeshBasicMaterial({ color: 0x3fe0a5, wireframe: true, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false }), 'hl'),
     hlWire: biased(new THREE.MeshBasicMaterial({ color: 0x5cffb8, wireframe: true, depthWrite: false, toneMapped: false }), 'hw'),
     xray: new THREE.MeshLambertMaterial({ color: 0xc8d0dc, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide }),
+    checker: (() => { const t = new THREE.CanvasTexture(uvTestCanvas()); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; return new THREE.MeshStandardMaterial({ map: t, roughness: 0.85, metalness: 0, side: THREE.DoubleSide }); })(),
   };
   return paneMats;
+}
+let testCanvas = null;
+/**
+ * A UV test picture (1024 px): an 8 × 8 checker with a name in every square (A1 at the bottom left, H8 at the top right),
+ * so stretching, squashing, turned or mirrored pieces show at a glance. Shared by the 3D view and the UV editor.
+ */
+export function uvTestCanvas() {
+  if (testCanvas) return testCanvas;
+  const S = 1024, n = 8, c = S / n; const cv = document.createElement('canvas'); cv.width = cv.height = S; const g = cv.getContext('2d');
+  const hues = [8, 32, 52, 140, 175, 205, 255, 300]; // one hue per row, so a piece's place in the picture is easy to read
+  for (let row = 0; row < n; row++) for (let col = 0; col < n; col++) {
+    const x = col * c, y = (n - 1 - row) * c; const dark = (row + col) % 2 === 0;
+    g.fillStyle = dark ? '#3a3f48' : '#c9ced6'; g.fillRect(x, y, c, c);
+    g.fillStyle = `hsla(${hues[row]}, 70%, ${dark ? 62 : 42}%, 0.9)`; g.fillRect(x + c * 0.1, y + c * 0.1, c * 0.12, c * 0.12); // a corner mark shows which way is up and whether it is mirrored
+    g.fillStyle = dark ? '#e9ecf1' : '#20242b'; g.font = `600 ${Math.round(c * 0.3)}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(String.fromCharCode(65 + col) + (row + 1), x + c / 2, y + c / 2 + c * 0.02);
+    g.strokeStyle = dark ? 'rgba(255,255,255,.18)' : 'rgba(0,0,0,.16)'; g.lineWidth = 2; g.strokeRect(x + 1, y + 1, c - 2, c - 2);
+  }
+  g.strokeStyle = 'rgba(0,0,0,.5)'; g.lineWidth = 4; g.strokeRect(2, 2, S - 4, S - 4);
+  testCanvas = cv; return cv;
 }
 /** How many meters tall the 2D view is at zoom 1. */
 export const VIEW2D_HEIGHT = 12;

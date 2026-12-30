@@ -54,7 +54,7 @@ export function materialLibrary(r, env) {
   const mine = myList(project);
   const groupOf = (k) => LIBRARY.find(([, ks]) => ks.includes(k))?.[0];
   let group = lastGroup || groupOf(m.preset) || 'Basics';
-  const grid = h('div.se-presets.mx-lib'); const tabs = h('div.mx-tabs');
+  const grid = h('div.se-presets.mtl-lib'); const tabs = h('div.mtl-tabs');
   const applyPreset = (k) => edit('Material', () => { const p = presetLook(k); const maps = { ...materialMaps(m) }; if (p.pattern) delete maps.color; r.material = { ...p, ...(Object.keys(maps).length ? { maps, ...(m.uv ? { uv: m.uv } : {}) } : {}) }; });
   const item = (label, look, on, onClick, onMenu) => { const ball = h('div.se-ball'); const el = h('div', { class: 'se-preset' + (on ? ' on' : ''), title: label, onclick: onClick, oncontextmenu: onMenu }, ball, h('span', label)); ball.style.background = look.color || '#888'; showThumb(ball, look, ctx); return el; };
   const draw = () => {
@@ -65,11 +65,11 @@ export function materialLibrary(r, env) {
           { label: 'Update from this shape', icon: 'refresh-cw', onClick: () => { x.material = JSON.parse(JSON.stringify(r.material)); project.touch(); draw(); } },
           { label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename material', value: x.name, okLabel: 'Rename' }); if (n?.trim()) { x.name = n.trim(); project.touch(); draw(); } } },
           { label: 'Remove from my materials', icon: 'trash-2', danger: true, onClick: () => { mine.splice(mine.indexOf(x), 1); project.touch(); draw(); } }]); })),
-        h('div.se-preset.mx-save', { title: 'Keep this shape’s material to use again in this project', onclick: () => saveMine(r, env).then((ok) => ok && draw()) }, h('div.se-ball.mx-plus', icon('plus', 18)), h('span', 'Save this one')));
+        h('div.se-preset.mtl-save', { title: 'Keep this shape’s material to use again in this project', onclick: () => saveMine(r, env).then((ok) => ok && draw()) }, h('div.se-ball.mtl-plus', icon('plus', 18)), h('span', 'Save this one')));
     } else grid.replaceChildren(...(LIBRARY.find(([g]) => g === group)?.[1] || []).map((k) => item(MATERIAL_PRESETS[k].label, presetLook(k), m.preset === k, () => applyPreset(k))));
   };
   draw();
-  return h('div.mx-libwrap', tabs, grid);
+  return h('div.mtl-libwrap', tabs, grid);
 }
 /** Keep a shape's material in the project's "Mine" list. */
 export async function saveMine(r, env) {
@@ -149,10 +149,10 @@ export function materialExtraSections(r, env) {
     r.material = mm;
   });
   const pick = async (key) => { const [f] = await platform.openFiles({ accept: 'image/*' }); if (!f) return; const a = await project.assets.add(f, { type: 'image' }); setMap(key, a.id, 'Texture: ' + MAP_SLOTS.find((x) => x.key === key).label.toLowerCase()); };
-  const thumb = (id) => { const t = h('span.mx-thumb'); if (id) Promise.resolve(project.assets.url?.(id)).then((u) => { if (u) t.style.backgroundImage = `url("${u}")`; }); return t; };
+  const thumb = (id) => { const t = h('span.mtl-thumb'); if (id) Promise.resolve(project.assets.url?.(id)).then((u) => { if (u) t.style.backgroundImage = `url("${u}")`; }); return t; };
   const rows = MAP_SLOTS.map((slot) => {
     const id = maps[slot.key]; const a = id ? project.assets.get(id) : null;
-    return h('div.mx-row', { title: slot.hint }, thumb(id), h('span.mx-name', h('b', slot.label), h('span.small.muted', a ? a.name : 'None')),
+    return h('div.mtl-row', { title: slot.hint }, thumb(id), h('span.mtl-name', h('b', slot.label), h('span.small.muted', a ? a.name : 'None')),
       button({ label: id ? 'Change' : 'Add', size: 'sm', variant: 'ghost', onClick: () => pick(slot.key) }),
       id ? iconBtn('x', 'Remove this picture', () => setMap(slot.key, null, 'Remove texture'), { size: 'sm' }) : null);
   });
@@ -161,7 +161,7 @@ export function materialExtraSections(r, env) {
   const any = Object.keys(maps).length > 0;
   const textures = sec('Textures',
     h('div.row.wrap', button({ label: 'Load a texture set…', icon: 'images', size: 'sm', title: 'Pick all the pictures of one material at once; each goes where its file name says (base color, normal, roughness…)', onClick: () => loadTextureSet(r, env) })),
-    h('div.mx-list', ...rows),
+    h('div.mtl-list', ...rows),
     any ? h('div.se-grid2',
       field('Repeat across', num({ value: rep[0], min: 0.01, max: 1000, step: 0.25, onChange: (v) => setUV({ repeat: [v, rep[1]] }) })),
       field('Repeat up', num({ value: rep[1], min: 0.01, max: 1000, step: 0.25, onChange: (v) => setUV({ repeat: [rep[0], v] }) })),
@@ -177,7 +177,7 @@ export function materialExtraSections(r, env) {
     maps.opacity ? h('label.row.small', toggle({ value: m.cutout !== false, onChange: (v) => set({ cutout: v ? undefined : false }, 'Cut-out') }), 'Cut out cleanly (off: soft see-through)') : null,
     any && r.smooth?.on !== true && m.heightMode === 'displace' ? h('div.small.muted', 'Tip: turn on Smooth preview (key 3) or add a Smooth modifier so the height has faces to move.') : null);
 
-  const pane = (label, on, body) => h('details.mx-more', { open: on }, h('summary', label), ...body);
+  const pane = (label, on, body) => h('details.mtl-more', { open: on }, h('summary', label), ...body);
   const physKeys = ['sheen', 'iridescence', 'anisotropy', 'specular', 'tint', 'dispersion', 'clearcoat', 'transmission'];
   const surface = sec('Surface details',
     pane('Cloth sheen (velvet, fabric)', m.sheen > 0, [slider({ label: 'Sheen', min: 0, max: 1, step: 0.01, value: m.sheen ?? 0, onInput: (v) => set({ sheen: v || undefined }, 'Sheen', true) }).el,
@@ -251,22 +251,22 @@ export function hdriFields(env) {
 }
 
 export const MATERIAL_UI_CSS = `
-.mx-list { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
-.mx-row { display: grid; grid-template-columns: 30px 1fr auto auto; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 6px; }
-.mx-row:hover { background: var(--bg-2); }
-.mx-thumb { width: 28px; height: 28px; border-radius: 5px; background: var(--bg-3) center / cover no-repeat; box-shadow: inset 0 0 0 1px var(--line); }
-.mx-name { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
-.mx-name b { font-weight: 500; font-size: 12.5px; }
-.mx-name .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mx-more { border-top: 1px solid var(--line); padding: 4px 0; }
-.mx-more > summary { cursor: pointer; font-size: 12.5px; color: var(--text-2); padding: 4px 0; list-style-position: inside; }
-.mx-more[open] > summary { color: var(--text); }
-.mx-more > :not(summary) { margin: 4px 0 6px; }
-.mx-tabs { display: flex; gap: 2px; margin-bottom: 6px; flex-wrap: wrap; }
-.mx-tabs button { font: inherit; font-size: 11.5px; padding: 3px 8px; border-radius: 6px; border: 0; background: transparent; color: var(--text-2); cursor: pointer; }
-.mx-tabs button:hover { background: var(--bg-3); } .mx-tabs button.on { background: var(--bg-3); color: var(--text); font-weight: 500; }
-.mx-lib { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.mx-lib .se-preset span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.mtl-list { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+.mtl-row { display: grid; grid-template-columns: 30px 1fr auto auto; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 6px; }
+.mtl-row:hover { background: var(--bg-2); }
+.mtl-thumb { width: 28px; height: 28px; border-radius: 5px; background: var(--bg-3) center / cover no-repeat; box-shadow: inset 0 0 0 1px var(--line); }
+.mtl-name { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.mtl-name b { font-weight: 500; font-size: 12.5px; }
+.mtl-name .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mtl-more { border-top: 1px solid var(--line); padding: 4px 0; }
+.mtl-more > summary { cursor: pointer; font-size: 12.5px; color: var(--text-2); padding: 4px 0; list-style-position: inside; }
+.mtl-more[open] > summary { color: var(--text); }
+.mtl-more > :not(summary) { margin: 4px 0 6px; }
+.mtl-tabs { display: flex; gap: 2px; margin-bottom: 6px; flex-wrap: wrap; }
+.mtl-tabs button { font: inherit; font-size: 11.5px; padding: 3px 8px; border-radius: 6px; border: 0; background: transparent; color: var(--text-2); cursor: pointer; }
+.mtl-tabs button:hover { background: var(--bg-3); } .mtl-tabs button.on { background: var(--bg-3); color: var(--text); font-weight: 500; }
+.mtl-lib { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mtl-lib .se-preset span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .se-ball.img { width: 48px; height: 48px; border-radius: 8px; box-shadow: none; }
-.mx-plus { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 8px; box-shadow: none; border: 1px dashed var(--line); color: var(--text-2); background: transparent; }
+.mtl-plus { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 8px; box-shadow: none; border: 1px dashed var(--line); color: var(--text-2); background: transparent; }
 `;

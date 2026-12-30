@@ -13,10 +13,12 @@ import { attachNav, NAV_CSS, NAV_SCHEMES } from './nav.js';
 import { materialMaps, forgetTexture } from './build.js';
 import { kelvinColor, KELVIN_PRESETS } from './kelvin.js';
 import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, TONE_MAPPINGS, AUTO_HAZE, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh, poseAt } from './build.js';
-import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats, bounds as meshBounds } from './mesh.js';
+import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats, bounds as meshBounds, cloneMesh, hasUV } from './mesh.js';
 import { combineMeshes, looseParts } from './mesh-tools.js';
 import { createEditMode } from './edit-mode.js';
 import { createCurveMode } from './curve-mode.js';
+import { createUVEditor } from './uv-editor.js';
+import * as UV from './uv.js';
 import { SURFACE_OPS, SURFACE_LABELS, planeOf, surfaceMesh } from './curves.js';
 import { createSculptMode } from './sculpt-mode.js';
 import { createPoseMode } from './pose-mode.js';
@@ -673,6 +675,7 @@ export function createSceneEditor(ctx, opts = {}) {
       r.type === 'character' ? { label: 'Ready-made pose', icon: 'sparkles', submenu: Object.entries(POSES).map(([k, p]) => ({ label: p.label, icon: p.icon, checked: r.posePreset === k, onClick: () => edit('Pose: ' + p.label, () => { r.pose = presetPose(r.character, k); r.posePreset = k; }) })) } : null,
       r.type === 'character' ? '-' : null,
       r.type === 'mesh' ? { label: 'Sculpt', icon: 'brush', onClick: () => sculptMode.enter(r.id) } : null,
+      r.type === 'mesh' ? { label: 'Edit UVs (texture layout)', icon: 'layout-grid', onClick: () => E.openUVEditor() } : null,
       r.type === 'tilemap' ? { label: 'Paint tiles', icon: 'paintbrush', onClick: () => tileMode.enter(r.id) } : null,
       r.type === 'mesh' && r.modifiers?.length ? { label: 'Apply modifiers', icon: 'check', title: 'Make the modifiers part of the shape', onClick: () => applyMods(r, r.modifiers.length - 1) } : null,
       r.type === 'mesh' ? '-' : null,
@@ -795,7 +798,7 @@ export function createSceneEditor(ctx, opts = {}) {
       const st = meshStats(baseMesh(r.geometry));
       return sec('Shape', h('div.small.muted', `${st.verts} points · ${st.faces} faces · ${st.tris} triangles${r.modifiers?.some((m) => m.enabled !== false) ? ' (before modifiers)' : ''}`),
         h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Edit points, edges and faces (Tab)', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) }),
-          button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) })),
+          button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) }), button({ icon: 'layout-grid', label: 'UVs', title: 'Edit the texture layout: where a picture goes on this shape', size: 'sm', variant: 'subtle', onClick: () => E.openUVEditor() })),
         field('Shading', segmented({ options: [{ value: 'auto', label: 'Auto' }, { value: 'smooth', label: 'Smooth' }, { value: 'flat', label: 'Flat' }], value: r.geometry.shading || 'auto', onChange: (v) => edit('Shading', () => { r.geometry = { ...r.geometry, shading: v }; }) })),
         ...smoothRows(r));
     }
@@ -809,7 +812,7 @@ export function createSceneEditor(ctx, opts = {}) {
     });
     return sec('Shape', h('div.se-grid2', ...rows), kind === 'terrain' ? button({ label: 'New random landscape', icon: 'dices', size: 'sm', onClick: () => edit('Terrain', () => { r.geometry = { ...r.geometry, params: { ...params, seed: Math.floor(Math.random() * 10000) } }; }) }) : null,
       h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit shape', title: 'Move points, edges and faces, extrude, bevel and more (Tab). The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) }),
-        button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay. The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) })),
+        button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes, like clay. The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) }), button({ icon: 'layout-grid', label: 'UVs', title: 'Edit the texture layout: where a picture goes on this shape. The settings above are fixed after that.', size: 'sm', variant: 'subtle', onClick: () => E.openUVEditor() })),
       ...(kind === 'terrain' || kind === 'text' || kind === 'plane' ? [] : smoothRows(r)));
   }
   /** Smooth preview: show a shape rounded (subdivided) while its simple cage stays what you edit. Keys 1, 2 and 3. */
@@ -1333,6 +1336,35 @@ export function createSceneEditor(ctx, opts = {}) {
             if (a.sharpen != null) { const v = { off: 0, light: 0.15, medium: 0.35, strong: 0.6 }[a.sharpen]; s.sharpen = v; }
           }
           for (const k of Object.keys(s)) if (s[k] === undefined) delete s[k]; doc.settings = s; }); return { ok: true }; }),
+      { ...T('texture_layout', 'Lay out a texture', 'Make or change where a picture (texture) goes on a shape: its texture layout, or UVs. action: unwrap (finds seams where the shape bends, flattens each piece and packs them; best for most shapes), automatic (projects from six sides, then packs), flat, cylinder, ball or box (projections; axis x, y, z or best), pack (fits the pieces into the square without overlapping), straighten (turns each piece upright), relax (evens out stretching), check (reports pieces, stretching, mirrored faces and texel density, changing nothing), show_editor (opens the UV editor for the person), test_grid (shows or hides a test grid on shapes in the view; on: true or false). Works on the whole shape; a ready-made shape becomes an editable mesh.',
+        { object: { type: 'string', description: 'the shape (default: the selected one)' }, action: { type: 'string' }, axis: { type: 'string', description: 'x, y, z or best' }, padding: { type: 'number', description: 'texture pixels between pieces, default 4' }, size: { type: 'number', description: 'texture size in pixels, default 1024' }, on: { type: 'boolean' } },
+        async (a) => {
+          const act = String(a.action || '').toLowerCase().replace(/[\s-]+/g, '_');
+          if (act === 'test_grid') { const on = a.on ?? !vp.uvChecker; vp.setUVChecker(!!on); return { ok: true, test_grid: !!on }; }
+          const r = a.object ? findRec(a.object) : rec(selId); if (!r) return { error: a.object ? `No object named "${a.object}". Use list_objects to see names.` : 'Select a shape or name one.' };
+          if (r.type !== 'mesh') return { error: `${r.name} is not a shape. Texture layouts are for shapes.` };
+          if (act === 'show_editor') { if (selId !== r.id && !editMode.active) select(r.id); E.openUVEditor(); return { ok: true, note: 'The UV editor is open.' }; }
+          const size = clamp(Math.round(+a.size || 1024), 64, 16384), padding = clamp(+a.padding || 4, 0, 64); const axis = ['x', 'y', 'z'].includes(a.axis) ? a.axis : 'best';
+          const editing = editMode.active && editMode.id === r.id; const m = editing ? editMode.mesh : baseMesh(r.geometry);
+          if (act === 'check') {
+            const c = cloneMesh(m); UV.ensureUV(c); const d = UV.distortion(c); let worst = 0, sum = 0, area = 0, mirrored = 0, outside = 0;
+            c.fu.forEach((fu, fi) => { const w = Math.abs(UV.faceArea(c, fi)); area += w; sum += Math.abs(d[fi]) * w; worst = Math.max(worst, Math.abs(d[fi])); if (UV.uvArea(c, fi) < 0) mirrored++; if (fu.some((j) => c.uv[j][0] < -1e-6 || c.uv[j][0] > 1 + 1e-6 || c.uv[j][1] < -1e-6 || c.uv[j][1] > 1 + 1e-6)) outside++; });
+            return { object: r.name, faces: c.f.length, pieces: UV.shells(c).length, has_own_layout: hasUV(m), stretching: { average: +(area ? sum / area : 0).toFixed(3), worst: +worst.toFixed(3), note: '0 is none, 1 is a lot' }, mirrored_faces: mirrored, faces_outside_square: outside, texel_density: `${Math.round(UV.texelDensity(c, null, size))} pixels per meter at ${size} px` };
+          }
+          const ops = {
+            unwrap: (mm) => { const res = UV.autoUnwrap(mm, null, { padding, size }); return `${res.shells} piece${res.shells === 1 ? '' : 's'}`; },
+            automatic: (mm) => { UV.projectAuto(mm, null, { padding, size }); },
+            flat: (mm) => { UV.projectPlanar(mm, null, { axis }); }, cylinder: (mm) => { UV.projectCylinder(mm, null, { axis }); }, ball: (mm) => { UV.projectSphere(mm, null, { axis: axis === 'best' ? 'y' : axis }); }, box: (mm) => { UV.projectBox(mm); },
+            pack: (mm) => { const res = UV.layout(mm, null, { padding, size }); if (!res.shells) throw new Error('The pieces do not fit. Try less padding.'); },
+            straighten: (mm) => { UV.orientShells(mm); }, relax: (mm) => { UV.optimize(mm); },
+          };
+          const fn = ops[act]; if (!fn) return { error: 'Unknown action. Use one of: unwrap, automatic, flat, cylinder, ball, box, pack, straighten, relax, check, show_editor, test_grid.' };
+          const label = 'Texture layout: ' + act; let note = '', err = null;
+          if (editing) { editMode.applyUV(label, (mm) => { try { note = fn(mm) || ''; } catch (e) { err = e.message; } }); }
+          else { const was = r.geometry.kind; try { UV.ensureUV(m); note = fn(m) || ''; } catch (e) { err = e.message; } if (!err) edit(label, () => { r.geometry = meshGeometry(m, was === 'mesh' ? r.geometry : {}); }, { soft: true }); if (!err && was !== 'mesh') note += (note ? '; ' : '') + (was === 'surface' ? 'the surface is now an editable shape and no longer follows its curves' : 'the shape is now an editable mesh'); }
+          if (err) return { error: err };
+          E.uvEditor.refresh?.(); return { ok: true, object: r.name, action: act, note: note || undefined };
+        }, ['action']), summarize: (a) => [a.action, a.object].filter(Boolean).join(' · ') },
     ];
   }
   function animNote() {
@@ -1376,6 +1408,10 @@ export function createSceneEditor(ctx, opts = {}) {
   const sculptMode = createSculptMode(E);
   const tileMode = createTileMode(E);
   const curveMode = createCurveMode(E);
+  // The UV editor is made the first time it is wanted (Studio view or floating window).
+  let uvEditor = null; const uvEd = () => (uvEditor ||= createUVEditor(E, { settings: ctx.settings }));
+  Object.defineProperty(E, 'uvEditor', { get: uvEd, configurable: true });
+  E.openUVEditor = () => { if (E.uvHost?.()) return; uvEd().open(); };
   tl = createTimeline(E, { embedded: !!opts.bottom });
   if (!opts.bottom) center.append(tl.el);
   return E;

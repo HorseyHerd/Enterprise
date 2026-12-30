@@ -304,7 +304,7 @@ export function createTimeline(E, { embedded = false } = {}) {
   function setTime(t, isPlaying = false) { time = Math.max(0, t); E.onTime(time, isPlaying); paintTime(); draw(); }
   function paintTime() { const st = S(); if (document.activeElement !== frameIn) frameIn.value = Math.round(time * st.fps); timeLbl.textContent = time.toFixed(2) + ' s'; }
   function step(now) {
-    if (!playing) return; const st = S(); const [a, b] = A.playRange(st); const dt = Math.min(0.1, (now - last) / 1000) * speed; last = now; let t = time + dt;
+    if (!playing) return; const st = S(); const [a, b] = A.playRange(st); const dt = Math.max(0, Math.min(0.1, (now - last) / 1000)) * speed; last = Math.max(last, now); let t = time + dt;
     if (speed < 0 && t <= a) { if (st.loop) t = b - ((a - t) % Math.max(1e-3, b - a)); else { setTime(a, false); pause(); return; } } // playing backwards
     else if (t >= b) { if (st.loop) t = a + ((t - a) % Math.max(1e-3, b - a)); else { setTime(b, false); pause(); return; } }
     setTime(t, true); raf = requestAnimationFrame(step);

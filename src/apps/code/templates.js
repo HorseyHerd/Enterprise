@@ -52,7 +52,7 @@ addEventListener('keydown', (e) => keys[e.key.toLowerCase()] = true);
 addEventListener('keyup', (e) => keys[e.key.toLowerCase()] = false);
 
 function loop(now) {
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = Math.max(last, now); // a frame's time can be a little before the start
   if (keys['arrowleft'] || keys['a']) player.x -= player.speed * dt;
   if (keys['arrowright'] || keys['d']) player.x += player.speed * dt;
   player.x = Math.max(0, Math.min(c.width - player.w, player.x));

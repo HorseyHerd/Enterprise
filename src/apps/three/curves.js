@@ -3,6 +3,7 @@
 // sweep (move a profile along a path), fill (a flat face inside a closed curve) and tube (a thick line).
 // Plain functions on arrays: a curve is { points: [[x, y, z]], closed, smooth }; meshes are { v, f }.
 import * as M from './mesh.js';
+import { shells, uvArea, layout } from './uv.js';
 
 const { sub, add, mul, dot, cross, len, norm, lerp } = M.vec;
 const ok = (p) => Array.isArray(p) && p.length >= 3 && p.every(Number.isFinite);
@@ -79,16 +80,55 @@ export function pathFrames(pts, closed) {
 function turn(v, k, th) { const c = Math.cos(th), s = Math.sin(th); return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c))); }
 
 /* ============================== Mesh helpers ============================== */
+/**
+ * Texture coordinates for a grid of rings, in meters: one along each ring (its columns), the other from ring to ring (its rows),
+ * each the average length over the grid, so a texture runs straight along the shape. A ring that goes all the way round,
+ * or rows that loop back, get a seam (their own UV points where they meet the start). swap: rows give u, columns v.
+ * Returns node(row, column) -> a UV point index.
+ */
+function gridUV(m, rings, { wrap, loop, swap = false, flipV = false }) {
+  const n = rings.length, k = rings[0]?.length || 0; const P = (i, j) => m.v[rings[i % n][j % k]];
+  const cols = wrap ? k : k - 1, rows = loop ? n : n - 1;
+  const U = [0]; for (let j = 0; j < cols; j++) { let d = 0; for (let i = 0; i < n; i++) d += len(sub(P(i, j + 1), P(i, j))); U.push(U[j] + d / n); }
+  const V = [0]; for (let i = 0; i < rows; i++) { let d = 0; for (let j = 0; j < k; j++) d += len(sub(P(i + 1, j), P(i, j))); V.push(V[i] + d / k); }
+  const at = new Map();
+  return (i, j) => { const key = i * (k + 2) + j; let x = at.get(key); if (x === undefined) { x = m.uv.length; const u = U[j], v = flipV ? U[cols] - u : u; m.uv.push(swap ? [V[i], v] : [v, V[i]]); at.set(key, x); } return x; };
+}
+/** Add a face with its corners' grid places. A corner that repeats the one before it (a point shared on an axis, like a cone's tip) is dropped, and the kept one sits halfway between the two in the layout. */
+function gridFace(m, q, g, node) {
+  const L = q.length; const f = [], fu = [];
+  for (let t = 0; t < L; t++) {
+    if (q[t] === q[(t + L - 1) % L]) continue; const nx = (t + 1) % L;
+    if (q[nx] === q[t]) { const a = m.uv[node(...g[t])], b = m.uv[node(...g[nx])]; m.uv.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); fu.push(m.uv.length - 1); } else fu.push(node(...g[t]));
+    f.push(q[t]);
+  }
+  if (f.length >= 3 && new Set(f).size === f.length) { m.f.push(f); m.fu.push(fu); }
+}
 /** Faces from rings of points: ring i joined to ring i + 1. wrap: the rings go all the way round. loop: the last ring joins the first. */
 function skin(m, rings, { wrap, loop }) {
-  const n = rings.length, k = rings[0]?.length || 0; const cols = wrap ? k : k - 1;
+  const n = rings.length, k = rings[0]?.length || 0; const cols = wrap ? k : k - 1; const node = gridUV(m, rings, { wrap, loop });
   for (let i = 0; i + (loop ? 0 : 1) < n; i++) {
     const A = rings[i], B = rings[(i + 1) % n];
-    for (let j = 0; j < cols; j++) { const jj = (j + 1) % k; const q = [A[j], A[jj], B[jj], B[j]]; const f = q.filter((x, t) => x !== q[(t + 3) % 4]); if (f.length >= 3 && new Set(f).size === f.length) m.f.push(f); }
+    for (let j = 0; j < cols; j++) { const jj = (j + 1) % k; gridFace(m, [A[j], A[jj], B[jj], B[j]], [[i, j], [i, j + 1], [i + 1, j + 1], [i + 1, j]], node); }
   }
 }
 const signedVolume = (m) => { let v = 0; for (const f of m.f) for (let i = 1; i + 1 < f.length; i++) v += dot(m.v[f[0]], cross(m.v[f[i]], m.v[f[i + 1]])); return v / 6; };
-const flipAll = (m) => { m.f = m.f.map((f) => f.slice().reverse()); };
+const flipAll = (m) => { m.f = m.f.map((f) => f.slice().reverse()); if (m.fu) m.fu = m.fu.map((x) => (x ? x.slice().reverse() : null)); };
+/**
+ * Finish a surface's texture layout: caps get a flat projection seen from outside, pieces that read mirrored from outside
+ * are turned the right way, and everything is packed into the texture square (pieces keep their direction, so a texture runs along the shape).
+ */
+function finishUV(m) {
+  if (!m.f.length) { delete m.uv; delete m.fu; return m; }
+  m.f.forEach((f, fi) => {
+    if (m.fu[fi]) return; const n = M.faceNormal(m, f); const up = Math.abs(n[1]) >= 0.9 ? [0, 0, n[1] > 0 ? -1 : 1] : [0, 1, 0];
+    const r = norm(cross(up, n)), u2 = cross(n, r); m.fu[fi] = f.map((vi) => { m.uv.push([dot(m.v[vi], r), dot(m.v[vi], u2)]); return m.uv.length - 1; });
+  });
+  M.compactUV(m); if (!m.uv) return m;
+  for (const fs of shells(m)) { let a = 0; for (const fi of fs) a += uvArea(m, fi); if (a < 0) { const pts = new Set(); for (const fi of fs) for (const j of m.fu[fi]) pts.add(j); for (const j of pts) m.uv[j][0] = -m.uv[j][0]; } }
+  layout(m, null, { padding: 4, size: 1024, rotate: false });
+  return m;
+}
 /** Make faces point outward: by volume for closed shapes, else away from a line (axis) or a middle point. */
 function faceOut(m, { closed, from }) {
   if (closed) { if (signedVolume(m) < 0) flipAll(m); return; }
@@ -96,7 +136,7 @@ function faceOut(m, { closed, from }) {
   if (s < 0) flipAll(m);
 }
 /** A cap face over a ring of points. rev: the other way round (the first ring of a skin needs that to match its faces). */
-const cap = (m, ring, rev = false) => { if (ring.length >= 3 && new Set(ring).size === ring.length) m.f.push(rev ? ring.slice().reverse() : ring.slice()); };
+const cap = (m, ring, rev = false) => { if (ring.length >= 3 && new Set(ring).size === ring.length) { m.f.push(rev ? ring.slice().reverse() : ring.slice()); m.fu.push(null); } }; // its UVs are made at the end, once it faces out
 /** Add points, reusing one for spots that sit on the same place in a ring (like the tip of a cone on the axis). */
 function addRing(m, pts) { return pts.map((p) => { m.v.push(p); return m.v.length - 1; }); }
 
@@ -117,7 +157,7 @@ export const SURFACE_LABELS = { angle: 'Angle', segments: 'Segments', detail: 'C
 export function surfaceMesh(g = {}) {
   const op = SURFACE_OPS[g.op] ? g.op : 'revolve'; const p = { ...SURFACE_OPS[op].params, ...(g.params || {}) };
   const curves = (g.curves || []).filter((c) => (c?.points || []).filter(ok).length >= 2);
-  const m = { v: [], f: [] }; if (curves.length < SURFACE_OPS[op].curves) return m;
+  const m = { v: [], f: [], uv: [], fu: [] }; if (curves.length < SURFACE_OPS[op].curves) return { v: [], f: [] };
   const detail = clampInt(p.detail, 1, 48, 4);
   try {
     if (op === 'revolve') revolve(m, curves[0], g.axis, p, detail);
@@ -126,7 +166,7 @@ export function surfaceMesh(g = {}) {
     else if (op === 'loft') loft(m, curves, p, detail);
     else sweep(m, curves[0], curves[1], p, detail);
   } catch (e) { console.warn('surface', e); return { v: [], f: [] }; }
-  return m;
+  return finishUV(m);
 }
 function revolve(m, c, axis, p, detail) {
   const o = ok(axis?.o) ? axis.o : [0, 0, 0]; let d = ok(axis?.d) ? norm(axis.d) : [0, 1, 0]; if (len(d) < 0.5) d = [0, 1, 0];
@@ -139,9 +179,11 @@ function revolve(m, c, axis, p, detail) {
   for (let s = 0; s < steps; s++) { const th = (angle * Math.PI / 180) * (s / S); rings.push(prof.map((q, j) => (shared[j] >= 0 ? shared[j] : (m.v.push(add(o, turn(sub(q, o), d, th))), m.v.length - 1)))); }
   // rings run around the axis; joined across the profile's points
   const cols = closedProf ? prof.length : prof.length - 1;
+  const down = dot(sub(prof[prof.length - 1], prof[0]), d) < 0; // the texture's up follows the axis, however the profile was drawn
+  const node = gridUV(m, rings, { wrap: closedProf, loop: full, swap: true, flipV: down });
   for (let s = 0; s + (full ? 0 : 1) < steps; s++) {
     const A = rings[s], B = rings[(s + 1) % steps];
-    for (let j = 0; j < cols; j++) { const jj = (j + 1) % prof.length; const q = [A[j], B[j], B[jj], A[jj]]; const f = q.filter((x, t) => x !== q[(t + 3) % 4]); if (f.length >= 3 && new Set(f).size === f.length) m.f.push(f); }
+    for (let j = 0; j < cols; j++) { const jj = (j + 1) % prof.length; gridFace(m, [A[j], B[j], B[jj], A[jj]], [[s, j], [s + 1, j], [s + 1, j + 1], [s, j + 1]], node); }
   }
   // a part turn of a closed profile can close its two flat ends
   if (!full && closedProf && p.caps) { cap(m, rings[0]); cap(m, rings[steps - 1], true); }
@@ -203,10 +245,10 @@ function sweep(m, profC, pathC, p, detail) {
 /** A round tube along a curve (curves drawn thick, like cables, rope or wire). */
 export function tubeMesh(c, radius = 0.05, sides = 8, per = 6) {
   const path = sampleCurve(c, per); const closed = !!c.closed && path.length >= 3; const m = { v: [], f: [] }; if (path.length < 2 || !(radius > 0)) return m;
-  const k = clampInt(sides, 3, 64, 8); const { R, S } = pathFrames(path, closed);
+  m.uv = []; m.fu = []; const k = clampInt(sides, 3, 64, 8); const { R, S } = pathFrames(path, closed);
   const rings = path.map((P, i) => addRing(m, Array.from({ length: k }, (_, j) => { const a = (j / k) * Math.PI * 2; return add(P, add(mul(R[i], Math.cos(a) * radius), mul(S[i], Math.sin(a) * radius))); })));
   skin(m, rings, { wrap: true, loop: closed });
   if (!closed) { cap(m, rings[0], true); cap(m, rings[rings.length - 1]); }
   if (signedVolume(m) < 0) flipAll(m);
-  return m;
+  return finishUV(m);
 }

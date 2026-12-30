@@ -3,7 +3,7 @@
 // which run anywhere: double-click the file, put it on a website, or host it with Enterprise Server.
 import { blobToDataURL } from '../../core/dom.js';
 
-const MODULES = ['csg', 'mesh', 'kelvin', 'character', 'anim', 'fx', 'clips', 'sprites', 'tiles', 'build', 'physics', 'pathfind', 'gfx', 'systems', 'gamepad', 'input', 'controls', 'menu', 'runtime']; // dependency order
+const MODULES = ['csg', 'mesh', 'uv', 'curves', 'kelvin', 'character', 'anim', 'fx', 'clips', 'sprites', 'tiles', 'build', 'physics', 'pathfind', 'gfx', 'systems', 'gamepad', 'input', 'controls', 'menu', 'runtime']; // dependency order
 const here = (f) => new URL(f, import.meta.url).href;
 const vendor = (f) => new URL('../../../vendor/three/' + f, import.meta.url).href;
 const textCache = new Map();
@@ -17,6 +17,7 @@ export async function runtimeScript() {
     src = src.replace(/^import \* as THREE from 'three';[ \t]*$/m, '');
     src = src.replace(/^import \{([^}]+)\} from 'three\/addons';[ \t]*$/m, (m, names) => { names.split(',').map((x) => x.trim()).filter(Boolean).forEach((n) => addons.add(n)); return ''; });
     src = src.replace(/^import \{([^}]+)\} from '\.\/([\w-]+)\.js';[ \t]*$/gm, (m, names, mod) => `const {${names.replace(/\s+as\s+/g, ': ')}} = __m_${mod};`); // import { a as b } → const { a: b }
+    src = src.replace(/^import \* as (\w+) from '\.\/([\w-]+)\.js';[ \t]*$/gm, (m, name, mod) => `const ${name} = __m_${mod};`); // import * as M → the whole module
     if (/^import /m.test(src)) throw new Error(`Unexpected import left in ${id}.js`);
     src = src.replace(/^export (async function|function|class|const|let) (\w+)/gm, (m, kw, name) => { exports.push(name); return `${kw} ${name}`; });
     if (/^export /m.test(src)) throw new Error(`Unexpected export left in ${id}.js`); // only `export function/class/const/let name` can be bundled

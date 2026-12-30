@@ -32,6 +32,7 @@ export const WORKSPACES = {
   modeling: { label: 'Modeling', icon: 'box', task: 'model', layout: 'four', out: true, dock: 'attributes', shelf: 'model' },
   sculpting: { label: 'Sculpting', icon: 'brush', task: 'model', layout: 'single', out: false, dock: 'attributes', shelf: 'sculpt' },
   animation: { label: 'Animation', icon: 'film', task: 'animate', layout: 'viewDope', out: true, dock: 'channels', shelf: 'anim' },
+  uv: { label: 'UV editing', icon: 'layout-grid', task: 'model', layout: 'viewUV', out: true, dock: 'attributes', shelf: 'uv' },
   rigging: { label: 'Rigging', icon: 'person-standing', task: 'rig', layout: 'twoH', out: true, dock: 'channels', shelf: 'rig' },
   rendering: { label: 'Rendering', icon: 'aperture', task: 'render', layout: 'single', out: true, dock: 'attributes', shelf: 'render', rightTab: 'render' },
 };
@@ -45,6 +46,7 @@ const KEYS = [
   ['F8', 'Object mode'], ['F9  F10  F11', 'Points, edges, faces'], ['F2 … F6', 'Modeling, Rigging, Animation, Effects, Rendering menus'],
   ['S', 'Key the selection'], ['Shift + W / E / R', 'Key only where it is, how it is turned, or its size'], ['Alt + V', 'Play or stop'], ['Esc', 'Stop playing'], [',  /  .', 'Previous / next key'], ['Alt + ,  /  Alt + .', 'Previous / next frame'], ['Home  /  End', 'First / last frame'],
   ['K  /  J  /  Shift + M', 'Multi-cut, connect, weld to a target (while editing a shape)'],
+  ['In the UV editor', '1 2 3 4: points, edges, faces, whole pieces · Q W E R: select, move, turn, scale (Ctrl snaps) · F / A: frame · arrows nudge a pixel (Shift: ten) · Alt+drag or middle-drag pans · wheel zooms'],
   ['Drawing a curve', 'Click to place points · click the first point to close · Enter, double-click or right-click to finish · Backspace takes one back · C closes'],
   ['Tab on a curve', 'Move its points · double-click the line to add one · Delete removes · A selects all'],
   ['Ctrl + G', 'Group the selection'], ['Ctrl + D', 'Duplicate'], ['Tab', 'Edit the shape or curve (or pose the character)'], ['Ctrl + Space', 'Views only (hide the panels)'], ['F12', 'Render the view'],
@@ -54,7 +56,7 @@ const CSS = `
 .se[data-layout=studio] { grid-template-rows: auto auto minmax(0, 1fr) auto auto auto; grid-template-areas: "status status status status" "shelf shelf shelf shelf" "tools out view dock" "time time time time" "range range range range" "cmd cmd cmd cmd"; }
 .se[data-layout=studio] > .se-view { grid-area: view; min-height: 0; }
 .se[data-layout=studio] .se-overlay, .se[data-layout=studio] .se-hint { display: none; }
-.se[data-layout=studio] .em-bar { top: calc(var(--ap-y, 0px) + 34px); left: var(--bar-cx, calc(var(--ap-x, 0px) + var(--ap-w, 100%) / 2)); max-width: calc(100% - 16px); flex-wrap: wrap; justify-content: center; }
+.se[data-layout=studio] .em-bar { top: calc(var(--ap-y, 0px) + 34px); left: var(--bar-cx, calc(var(--ap-x, 0px) + var(--ap-w, 100%) / 2)); max-width: calc(var(--ap-w, 100%) - 16px); flex-wrap: wrap; justify-content: center; }
 .se[data-layout=studio] .em-adjust { left: calc(var(--ap-x, 0px) + 10px); bottom: calc(100% - var(--ap-y, 0px) - var(--ap-h, 100%) + 40px); }
 .se[data-layout=studio].st-full > :not(.se-view):not(.st-status) { display: none; }
 .st-status { grid-area: status; display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 6px; background: var(--bg-1); border-bottom: 1px solid var(--line); overflow: hidden; min-width: 0; }
@@ -201,6 +203,9 @@ export function createStudio(env) {
       item('curve.circle', 'circle', 'Add a circle curve', () => E.addCurve('circle')), item('curve.square', 'square', 'Add a square curve', () => E.addCurve('square')), item('curve.spiral', 'spline', 'Add a spiral curve (give it a thickness for a spring)', () => E.addCurve('spiral')), '-',
       ...Object.entries(SURFACE_OPS).map(([k, o]) => item('surf.' + k, o.icon, `${o.label}: ${o.desc}`, () => E.makeSurface(k))), '-',
       item('curve.edit', 'pen-tool', 'Edit the selected curve’s points (Tab)', () => { const r = E.selected; if (r?.type === 'curve') E.curveMode.enter(r.id); else toast('Select a curve first.'); })] },
+    uv: { label: 'UVs', items: () => [item('uv.editor', 'layout-grid', 'Open the UV editor beside the view', () => E.openUVEditor()), item('uv.check', 'grid-3x3', 'Test grid on shapes: shows how the texture layout stretches', () => E.vp.setUVChecker(!E.vp.uvChecker)), '-',
+      item('uv.unwrap', 'scan', 'Unwrap: find seams, unfold and pack (the selected faces, or the whole shape)', () => uvAct('unwrap')), item('uv.auto', 'box', 'Automatic projection from six sides', () => uvAct('auto')), item('uv.planar', 'square', 'Flat projection (best fit)', () => uvAct('planar', 'best')), item('uv.cyl', 'cylinder', 'Cylinder projection', () => uvAct('cylinder', 'best')), item('uv.ball', 'globe', 'Ball projection', () => uvAct('sphere', 'y')), item('uv.box', 'package', 'Box projection', () => uvAct('box')), '-',
+      item('uv.cut', 'scissors', 'Cut the texture layout along the selected edges', () => uvAct('cut')), item('uv.sew', 'link-2', 'Sew the selected edges together', () => uvAct('sew', false)), item('uv.unfold', 'expand', 'Unfold with the least stretching', () => uvAct('unfold')), item('uv.pack', 'layout-dashboard', 'Pack the pieces into the square', () => uvAct('layout'))] },
     sculpt: { label: 'Sculpt', items: () => Object.entries(BRUSHES).map(([k, b]) => item('brush.' + k, b.icon, `${b.label}: ${b.desc}`, () => enterSculpt(k))) },
     rig: { label: 'Rigging', items: () => [item('rig.person', 'person-standing', 'Add a person', () => clickAdd('Character', 0)), item('rig.pose', 'hand', 'Pose the selected character (Tab)', () => { const r = E.selected; if (r?.type === 'character') E.poseMode.enter(r.id); else toast('Select a character to pose it.'); }), '-',
       item('rig.group', 'boxes', 'Group: parts move with their group', () => E.groupSelected()), item('rig.unparent', 'corner-up-right', 'Take the selection out of its group', () => { for (const id of E.selIds()) E.setParent(id, null); })] },
@@ -213,6 +218,7 @@ export function createStudio(env) {
     fx: { label: 'Effects', items: () => { const fx = E.addMenu().find((x) => x?.label === 'Effects & water')?.submenu || []; return fx.filter((x) => x && x !== '-' && !x.header).map((x, i) => item('fx.' + i, x.icon || 'sparkles', 'Add ' + x.label.toLowerCase(), () => x.onClick())); } },
     custom: { label: 'Custom', items: () => [...S.custom.map((c, i) => item('custom.' + i, c.icon || 'terminal', c.label + (c.cmd ? ` (${c.cmd})` : ''), () => runCustom(c), { custom: i })), item('custom.add', 'plus', 'New button from a command…', () => newCustom())] },
   };
+  function uvAct(name, ...args) { const r = E.selected; if (!E.editMode?.active && r?.type !== 'mesh') { toast('Select a shape first.'); return; } E.uvEditor.actions[name](...args); }
   const ALL_ITEMS = new Map();
   function item(id, ic, title, run, extra = {}) { const it = { id, icon: ic, title, run, ...extra }; ALL_ITEMS.set(id, it); return it; }
   let shelfTab = wsState().shelf || 'shapes';
@@ -297,8 +303,11 @@ export function createStudio(env) {
       dope: { label: 'Dope sheet', icon: 'list-video',
         mount(body) { const tl = E.timeline; dopeWas = tl.collapsed; body.append(tl.el); tl.setCollapsed(false); tl.active = true; requestAnimationFrame(() => tl.draw()); },
         unmount() { const tl = E.timeline; if (dopeWas != null) tl.setCollapsed(dopeWas); dopeWas = null; tl.el.remove(); } },
+      uv: { label: 'UV editor', icon: 'layout-grid', mount(body) { E.uvEditor.mount(body); }, unmount() { E.uvEditor.unmount(); } },
     },
   });
+  // In Studio the UV editor opens in a view beside the 3D view (elsewhere it floats).
+  E.uvHost = () => { if (!active) return false; if (!panes.hasEditor('uv')) setLayout('viewUV'); return true; };
   /** Tool bars (Edit shape, Sculpt, Pose) sit at the top of the active view, below its header. */
   function placeBars() {
     if (!mounted) return; const c = panes.activeCell; const vr = P.view.getBoundingClientRect(); const r = c && !c.editor ? c.el.getBoundingClientRect() : vr;
@@ -647,7 +656,11 @@ export function createStudio(env) {
         { label: 'Curves', items: () => [{ label: 'Draw on the ground', icon: 'pen-line', onClick: () => E.curveMode.startDraw({ on: 'ground' }) }, { label: 'Draw upright (to revolve)', icon: 'pencil', onClick: () => E.curveMode.startDraw({ on: 'view' }) }, { label: 'Draw on shapes', icon: 'magnet', onClick: () => E.curveMode.startDraw({ on: 'surface' }) },
           { label: 'Ready-made curves', icon: 'spline', submenu: [{ label: 'Circle', icon: 'circle', onClick: () => E.addCurve('circle') }, { label: 'Square', icon: 'square', onClick: () => E.addCurve('square') }, { label: 'Spiral', icon: 'spline', onClick: () => E.addCurve('spiral') }, { label: 'Vase profile', icon: 'spline', onClick: () => E.addCurve('profile') }] }, '-',
           { header: 'Make a surface' }, ...Object.entries(SURFACE_OPS).map(([k, o]) => ({ label: o.label, icon: o.icon, hint: k === 'loft' ? 'two or more curves' : k === 'sweep' ? 'profile, then path' : 'a curve', onClick: () => E.makeSurface(k) })), '-',
-          { label: 'Edit points', icon: 'pen-tool', shortcut: 'Tab', disabled: E.selected?.type !== 'curve', onClick: () => E.curveMode.enter(E.selected.id) }] }],
+          { label: 'Edit points', icon: 'pen-tool', shortcut: 'Tab', disabled: E.selected?.type !== 'curve', onClick: () => E.curveMode.enter(E.selected.id) }] },
+        { label: 'UV', items: () => [{ label: 'UV editor', icon: 'layout-grid', onClick: () => E.openUVEditor() }, { label: 'UV editing workspace', icon: 'layout-dashboard', onClick: () => setWorkspace('uv') }, '-',
+          { header: 'Make a texture layout' }, { label: 'Unwrap', icon: 'scan', hint: 'seams, unfold and pack', onClick: () => uvAct('unwrap') }, { label: 'Automatic', icon: 'box', hint: 'from six sides', onClick: () => uvAct('auto') }, { label: 'Flat', icon: 'square', onClick: () => uvAct('planar', 'best') }, { label: 'Cylinder', icon: 'cylinder', onClick: () => uvAct('cylinder', 'best') }, { label: 'Ball', icon: 'globe', onClick: () => uvAct('sphere', 'y') }, { label: 'Box', icon: 'package', onClick: () => uvAct('box') }, '-',
+          { label: 'Cut along the selected edges', icon: 'scissors', onClick: () => uvAct('cut') }, { label: 'Sew the selected edges', icon: 'link-2', onClick: () => uvAct('sew', false) }, { label: 'Unfold', icon: 'expand', onClick: () => uvAct('unfold') }, { label: 'Pack pieces into the square', icon: 'layout-dashboard', onClick: () => uvAct('layout') }, '-',
+          { label: 'Test grid on shapes', icon: 'grid-3x3', checked: !!E.vp.uvChecker, onClick: () => E.vp.setUVChecker(!E.vp.uvChecker) }, ...(E.editMode?.active ? [{ label: 'Show UV seams', checked: E.editMode.options.seams !== false, onClick: () => E.editMode.setOption('seams', E.editMode.options.seams === false) }] : [])] }],
       rig: [{ label: 'Character', items: () => [...(E.addMenu().find((x) => x?.label === 'Character')?.submenu || []), '-', { label: 'Pose the selected character', icon: 'hand', shortcut: 'Tab', disabled: r?.type !== 'character', onClick: () => E.poseMode.enter(r.id) }] }],
       animate: [{ label: 'Key', items: () => [{ label: 'Key the selection', icon: 'diamond', shortcut: 'S', onClick: () => E.keySelected() }, { label: 'Key only where it is', shortcut: 'Shift+W', onClick: () => keyOnly('position') }, { label: 'Key only how it is turned', shortcut: 'Shift+E', onClick: () => keyOnly('rotation') }, { label: 'Key only its size', shortcut: 'Shift+R', onClick: () => keyOnly('scale') }, '-',
         { label: 'Auto key', icon: 'circle-dot', checked: !!E.timeline.auto, onClick: () => { E.timeline.auto = !E.timeline.auto; paintRange(); } }, { label: 'Ready-made motions', icon: 'sparkles', disabled: !r, submenu: () => (r ? E.timeline.motionItems(r) : []) }, '-',

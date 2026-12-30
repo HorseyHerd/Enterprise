@@ -126,6 +126,7 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
     undo: () => E.undo(), redo: () => E.redo(), invertSelection: () => E.invertSelection(),
     editor: E, // the scene editor (selection, objects)
     renderView: rview, // the render window
+    get studio() { return studio; }, // the Studio workspace (layouts, menus)
     acceptFiles: (files) => E.acceptFiles(files),
     receive: async (p) => {
       if (p.kind === 'texture' && p.assetId) await E.applyTexture(p.assetId);

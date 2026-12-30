@@ -11,6 +11,7 @@ export const SHADING = {
   wireOnShaded: { label: 'Shaded with wireframe', icon: 'cuboid', key: '6' },
   wire: { label: 'Wireframe', icon: 'vector-square', key: '4' },
   xray: { label: 'See-through', icon: 'scan-eye' },
+  uvcheck: { label: 'Test grid (texture layout)', icon: 'grid-3x3' },
 };
 export const SHOW = { grid: 'Grid', lights: 'Lights', cameras: 'Cameras', effects: 'Effects (particles)', gizmo: 'Move handles', selection: 'Selection highlight', axis: 'Axes in the corner', hud: 'Polygon counts' };
 // Layouts: CSS grid tracks (var(--sx) and var(--sy) are the splitter positions), where each view goes, and the splitters
@@ -22,6 +23,7 @@ export const PANE_LAYOUTS = {
   twoV: { label: 'Two stacked', icon: 'rows-2', cols: '1fr', rows: 'var(--sy) 1fr', cells: ['1 / 1 / 2 / 2', '2 / 1 / 3 / 2'], splits: [{ axis: 'y' }], panes: [{ kind: 'persp' }, { kind: 'top', shading: 'wire' }] },
   threeL: { label: 'Three: big view on the left', icon: 'layout-template', cols: 'var(--sx) 1fr', rows: 'var(--sy) 1fr', cells: ['1 / 1 / 3 / 2', '1 / 2 / 2 / 3', '2 / 2 / 3 / 3'], splits: [{ axis: 'x' }, { axis: 'y', from: 'sx' }], panes: [{ kind: 'persp' }, { kind: 'top', shading: 'wire' }, { kind: 'front', shading: 'wire' }] },
   threeT: { label: 'Three: big view on top', icon: 'panels-top-left', cols: 'var(--sx) 1fr', rows: 'var(--sy) 1fr', cells: ['1 / 1 / 2 / 3', '2 / 1 / 3 / 2', '2 / 2 / 3 / 3'], splits: [{ axis: 'y' }, { axis: 'x', from: 'sy' }], panes: [{ kind: 'persp' }, { kind: 'top', shading: 'wire' }, { kind: 'front', shading: 'wire' }] },
+  viewUV: { label: 'View and UV editor', icon: 'layout-grid', cols: 'var(--sx) 1fr', rows: '1fr', cells: ['1 / 1 / 2 / 2', '1 / 2 / 2 / 3'], splits: [{ axis: 'x' }], panes: [{ kind: 'persp' }, { editor: 'uv' }] },
   viewDope: { label: 'View and dope sheet', icon: 'list-video', cols: '1fr', rows: 'var(--sy) 1fr', cells: ['1 / 1 / 2 / 2', '2 / 1 / 3 / 2'], splits: [{ axis: 'y' }], sy: 64, panes: [{ kind: 'persp' }, { editor: 'dope' }] },
 };
 

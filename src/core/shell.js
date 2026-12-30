@@ -295,11 +295,25 @@ window.addEventListener('resize', () => requestAnimationFrame(fitDock));
 
 function renderMenus(inst, def) {
   clear(els.menubar);
-  for (const m of menusFor(inst)) {
-    const b = h('button.menubar-item', { type: 'button', onclick: (e) => dropdown(e.currentTarget, typeof m.items === 'function' ? m.items() : m.items, { minWidth: 230 }) }, m.label);
-    els.menubar.append(b);
-  }
+  const items = (m) => (typeof m.items === 'function' ? m.items() : m.items);
+  const btns = menusFor(inst).map((m) => { const b = h('button.menubar-item', { type: 'button', onclick: (e) => dropdown(e.currentTarget, items(m), { minWidth: 230 }) }, m.label); b._menu = m; return b; });
+  // Menus that do not fit move into a "more" menu at the end instead of crowding together.
+  const more = h('button.menubar-item.menubar-more', { type: 'button', hidden: true, 'aria-label': 'More menus', dataset: { tip: 'More menus' },
+    onclick: (e) => dropdown(e.currentTarget, btns.filter((b) => b.hidden).map((b) => ({ label: b._menu.label, submenu: () => items(b._menu) })), { minWidth: 200 }) }, icon('chevrons-right', 15));
+  els.menubar.append(...btns, more);
+  fitMenus();
 }
+function fitMenus() {
+  const bar = els.menubar; const more = bar?.querySelector('.menubar-more'); if (!more) return;
+  if (!fitMenus.ro && bar.parentElement) { fitMenus.ro = new ResizeObserver(() => requestAnimationFrame(fitMenus)); fitMenus.ro.observe(bar.parentElement); } // the space beside the app name, not the menus themselves
+  const btns = [...bar.children].filter((b) => b !== more); btns.forEach((b) => { b.hidden = false; }); more.hidden = true; bar.classList.remove('tight');
+  const over = () => bar.scrollWidth > bar.clientWidth + 1;
+  if (!bar.clientWidth || !over()) return;
+  bar.classList.add('tight'); if (!over()) return; // closer together first
+  more.hidden = false;
+  for (let i = btns.length - 1; i > 0 && over(); i--) btns[i].hidden = true;
+}
+
 
 /** The app's menus, with the standard Edit items added. */
 function menusFor(inst) {
