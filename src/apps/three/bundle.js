@@ -3,7 +3,7 @@
 // which run anywhere: double-click the file, put it on a website, or host it with Enterprise Server.
 import { blobToDataURL } from '../../core/dom.js';
 
-const MODULES = ['csg', 'mesh', 'character', 'anim', 'fx', 'clips', 'sprites', 'tiles', 'build', 'physics', 'pathfind', 'gfx', 'systems', 'gamepad', 'input', 'controls', 'menu', 'runtime']; // dependency order
+const MODULES = ['csg', 'mesh', 'kelvin', 'character', 'anim', 'fx', 'clips', 'sprites', 'tiles', 'build', 'physics', 'pathfind', 'gfx', 'systems', 'gamepad', 'input', 'controls', 'menu', 'runtime']; // dependency order
 const here = (f) => new URL(f, import.meta.url).href;
 const vendor = (f) => new URL('../../../vendor/three/' + f, import.meta.url).href;
 const textCache = new Map();
@@ -19,6 +19,7 @@ export async function runtimeScript() {
     src = src.replace(/^import \{([^}]+)\} from '\.\/([\w-]+)\.js';[ \t]*$/gm, (m, names, mod) => `const {${names.replace(/\s+as\s+/g, ': ')}} = __m_${mod};`); // import { a as b } → const { a: b }
     if (/^import /m.test(src)) throw new Error(`Unexpected import left in ${id}.js`);
     src = src.replace(/^export (async function|function|class|const|let) (\w+)/gm, (m, kw, name) => { exports.push(name); return `${kw} ${name}`; });
+    if (/^export /m.test(src)) throw new Error(`Unexpected export left in ${id}.js`); // only `export function/class/const/let name` can be bundled
     out += `const __m_${id} = (() => {\n${src}\nreturn { ${exports.join(', ')} };\n})();\n`;
   }
   return `(function () {\n"use strict";\nconst THREE = window.__T;\nconst { ${[...addons].join(', ')} } = window.__T;\n${out}window.__ENTERPRISE_GAME = __m_runtime;\n})();\n`;
@@ -41,7 +42,9 @@ const safe = (code) => code.replace(/<\/script/gi, '<\\/script').replace(/<!--/g
 export async function gameHTML(scene, { assets = [], getBlob, title, bridge = false, save = null, prefs = null, levels = null, scenes = null, titleScreen = null } = {}) {
   // A game with levels carries every scene it can go to (each once), the order of its levels and its title screen.
   const docs = [scene, ...(levels || []), ...(scenes || [])].filter((d, i, a) => d?.objects && a.findIndex((x) => x?.id === d.id) === i);
-  const [three, rapier, runtime] = await Promise.all([getText(vendor('three-game.js')), getText(new URL('../../../vendor/rapier/rapier-game.js', import.meta.url).href), runtimeScript()]);
+  // HDR skies and soft (area) lights need extra three.js parts: carried only by games that use them.
+  const extras = docs.some((d) => d.objects.some((o) => o.light?.kind === 'area') || (d.settings?.env === 'hdri' && ['hdr', 'exr'].includes(d.settings.hdri?.kind)));
+  const [three, rapier, runtime, extra] = await Promise.all([getText(vendor('three-game.js')), getText(new URL('../../../vendor/rapier/rapier-game.js', import.meta.url).href), runtimeScript(), extras ? getText(vendor('render-extras-game.js')) : '']);
   const map = {};
   for (const id of new Set(docs.flatMap((d) => usedAssets(d, assets)))) { const a = assets.find((x) => x.id === id); const blob = await getBlob(id); if (blob) map[id] = { url: await blobToDataURL(blob), name: a?.name || id }; }
   const data = { scene, assets: map, bridge };
@@ -58,7 +61,7 @@ export async function gameHTML(scene, { assets = [], getBlob, title, bridge = fa
 <style>${PAGE_CSS}</style></head>
 <body><div id="game"></div>
 <script>${safe(three)}</script>
-<script>${safe(rapier)}</script>
+${extra ? `<script>${safe(extra)}</script>\n` : ''}<script>${safe(rapier)}</script>
 <script>window.__GAME__ = ${json};</script>
 <script>${safe(runtime)}</script>
 <script>window.__ENTERPRISE_GAME.boot();</script>

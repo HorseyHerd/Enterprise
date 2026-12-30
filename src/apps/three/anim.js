@@ -5,6 +5,7 @@
 // Characters also have a pose channel (every joint's angles, see character.js), which keys like any other.
 import * as THREE from 'three';
 import { applyPose, cleanPose, clonePose, samePose, CHAR_MOTIONS, motionKeys, walkKeys } from './character.js';
+import { kelvinColor } from './kelvin.js';
 
 const D2R = Math.PI / 180;
 const round = (v, d = 4) => { const f = 10 ** d; return Math.round(v * f) / f; };
@@ -19,7 +20,8 @@ export const CHANNELS = {
   color: { label: 'Color', type: 'color', when: (r) => r.type === 'mesh', get: (r) => r.material?.color || '#cccccc', set: (r, v) => { r.material = { ...(r.material || {}), color: v }; } },
   opacity: { label: 'Opacity', type: 'number', min: 0, max: 1, when: (r) => r.type === 'mesh', get: (r) => r.material?.opacity ?? 1, set: (r, v) => { r.material = { ...(r.material || {}), opacity: v }; } },
   intensity: { label: 'Brightness', type: 'number', min: 0, when: (r) => r.type === 'light', get: (r) => r.light?.intensity ?? 1, set: (r, v) => { r.light = { ...(r.light || {}), intensity: v }; } },
-  lightColor: { label: 'Light color', type: 'color', when: (r) => r.type === 'light', get: (r) => r.light?.color || '#ffffff', set: (r, v) => { r.light = { ...(r.light || {}), color: v }; } },
+  lightColor: { label: 'Light color', type: 'color', when: (r) => r.type === 'light' && !r.light?.kelvin, get: (r) => r.light?.color || '#ffffff', set: (r, v) => { r.light = { ...(r.light || {}), color: v }; } },
+  kelvin: { label: 'Color temperature', type: 'number', min: 1000, max: 25000, when: (r) => r.type === 'light' && !!r.light?.kelvin, get: (r) => r.light?.kelvin ?? 6500, set: (r, v) => { r.light = { ...(r.light || {}), kelvin: Math.round(v) }; } },
   fov: { label: 'Field of view', type: 'number', min: 5, max: 150, when: (r) => r.type === 'camera', get: (r) => r.camera?.fov || 60, set: (r, v) => { r.camera = { ...(r.camera || {}), fov: v }; } },
   focus: { label: 'Focus distance', type: 'number', min: 0.05, max: 100000, when: (r) => r.type === 'camera' && !!r.camera?.dof && !r.camera?.focusOn, get: (r) => r.camera?.focus ?? 5, set: (r, v) => { r.camera = { ...(r.camera || {}), focus: v }; } },
   visible: { label: 'Visible', type: 'bool', get: (r) => r.visible !== false, set: (r, v) => { r.visible = !!v; } },
@@ -162,10 +164,11 @@ function setProp(o, rec, ch, v, list) {
   else if (ch === 'opacity') { const fade = (list || []).some((k) => k.v < 0.999) || (rec.material?.opacity ?? 1) < 1; setMaterial(o, (m) => { m.opacity = v; if (m.transparent !== fade) { m.transparent = fade; m.needsUpdate = true; } m.depthWrite = !fade || v > 0.6; }); }
   else if (ch === 'intensity') { if (o.isLight) o.intensity = v * (o.userData.intensityScale ?? 1); }
   else if (ch === 'lightColor') { if (o.isLight) o.color.set(v); }
+  else if (ch === 'kelvin') { if (o.isLight) o.color.copy(kelvinColor(v)); }
   else if (ch === 'fov') { if (o.isPerspectiveCamera) { o.fov = v; o.updateProjectionMatrix(); } }
   else if (ch === 'focus') { if (o.isCamera) o.userData.focus = v; } // a focus pull: renders read it (lens blur)
 }
-const PROPS = ['color', 'opacity', 'intensity', 'lightColor', 'fov', 'focus'];
+const PROPS = ['color', 'opacity', 'intensity', 'lightColor', 'kelvin', 'fov', 'focus'];
 /** Pose the object as its keys say at time t (call after the record's own transform has been applied). */
 export function applyAnimated(o, rec, t) {
   const K = rec.keys; const flags = (o.userData.animated ||= {});

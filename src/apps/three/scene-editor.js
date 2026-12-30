@@ -11,6 +11,7 @@ import { ai } from '../../ai/ai.js';
 import { Viewport } from './viewport.js';
 import { attachNav, NAV_CSS, NAV_SCHEMES } from './nav.js';
 import { materialMaps, forgetTexture } from './build.js';
+import { kelvinColor, KELVIN_PRESETS } from './kelvin.js';
 import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, TONE_MAPPINGS, AUTO_HAZE, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh, poseAt } from './build.js';
 import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
 import { createEditMode } from './edit-mode.js';
@@ -86,6 +87,7 @@ const CSS = `
 .se-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .se-preset { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10.5px; color: var(--text-2); cursor: pointer; padding: 4px 2px; border-radius: 8px; border: 1px solid transparent; text-align: center; }
 .se-preset:hover { background: var(--bg-3); } .se-preset.on { border-color: var(--accent); }
+.se-kelvin { height: 6px; border-radius: 3px; margin: -2px 0 6px; }
 .se-ball { width: 34px; height: 34px; border-radius: 50%; box-shadow: inset -6px -8px 14px rgba(0,0,0,.45), inset 5px 6px 10px rgba(255,255,255,.35); }
 .se-envs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .se-env { height: 58px; border-radius: 10px; border: 2px solid transparent; cursor: pointer; display: flex; align-items: flex-end; padding: 6px 8px; font-size: 12px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
@@ -453,7 +455,7 @@ export function createSceneEditor(ctx, opts = {}) {
       { label: 'Tile map', icon: 'grid-2x2', submenu: [{ label: 'Starter tiles (grass, stone, bricks…)', icon: 'grid-2x2', onClick: () => addTilemap() }, { label: 'From a tileset picture…', icon: 'upload', onClick: pickTileset }] }] : [];
     return [...(vp.is2D ? [{ header: '2D' }, ...sprites] : []), { header: 'Shapes' }, ...['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'roundedBox', 'icosahedron', 'torusKnot', 'teapot', 'plane'].map(prim),
       { label: 'Text & landscape', icon: 'type', submenu: [prim('text'), prim('terrain')] },
-      { label: 'Lights', icon: 'lightbulb', submenu: [{ label: 'Sun', icon: 'sun', onClick: () => addObject(newRecord('sun')) }, { label: 'Light bulb', icon: 'lightbulb', onClick: () => addObject(newRecord('point')) }, { label: 'Spotlight', icon: 'flashlight', onClick: () => addObject(newRecord('spot')) }, { label: 'Sky light', icon: 'cloud-sun', onClick: () => addObject(newRecord('hemisphere')) }] },
+      { label: 'Lights', icon: 'lightbulb', submenu: [{ label: 'Sun', icon: 'sun', onClick: () => addObject(newRecord('sun')) }, { label: 'Light bulb', icon: 'lightbulb', onClick: () => addObject(newRecord('point')) }, { label: 'Spotlight', icon: 'flashlight', onClick: () => addObject(newRecord('spot')) }, { label: 'Soft box (area light)', icon: 'rectangle-horizontal', onClick: () => addObject(newRecord('area'), { ground: false }) }, { label: 'Sky light', icon: 'cloud-sun', onClick: () => addObject(newRecord('hemisphere')) }] },
       { label: 'Effects & water', icon: 'sparkles', submenu: [...LOOPING_EFFECTS.map((k) => ({ label: PARTICLE_PRESETS[k].label, icon: PARTICLE_PRESETS[k].icon, onClick: () => addObject(newRecord(k), { ground: false }) })), '-',
         { label: 'Water', icon: 'waves', onClick: () => addObject(newRecord('water', { position: [0, 0.05, 0] }), { ground: false }) }] },
       { label: 'Character', icon: 'person-standing', submenu: [...Object.entries(CHAR_STYLES).map(([k, st]) => ({ label: st.label, icon: st.icon, onClick: () => addCharacter(k) })), '-',
@@ -763,14 +765,32 @@ export function createSceneEditor(ctx, opts = {}) {
   }
   const withKey = (el, r, ch) => { el.querySelector('.slider-head')?.prepend(keyBtn(r, ch)); return el; };
   function lightSection(r) {
-    const l = r.light; const set = (patch, soft = true) => edit('Light', () => { r.light = { ...r.light, ...patch }; }, { merge: true, soft });
-    const tgt = l.target || [0, 0, 0];
-    return sec('Light', field([keyBtn(r, 'lightColor'), 'Color'], colorInput({ value: l.color || '#ffffff', onInput: (v) => set({ color: v }) })),
-      withKey(slider({ label: 'Brightness', min: 0, max: 5, step: 0.05, value: l.intensity ?? 1, onInput: (v) => set({ intensity: v }) }).el, r, 'intensity'),
+    const l = r.light; const set = (patch, soft = true) => edit('Light', () => { r.light = { ...r.light, ...patch }; for (const k of Object.keys(patch)) if (patch[k] === undefined) delete r.light[k]; }, { merge: true, soft });
+    const tgt = l.target || [0, 0, 0]; const area = l.kind === 'area'; const aims = l.kind === 'directional' || l.kind === 'spot' || (area && l.aim !== false);
+    const temp = !!l.kelvin; const kc = (k) => '#' + kelvinColor(k).getHexString(THREE.SRGBColorSpace);
+    const kelvinRow = temp ? [withKey(slider({ label: 'Temperature', min: 1500, max: 12000, step: 50, unit: ' K', value: l.kelvin, onInput: (v) => set({ kelvin: v }) }).el, r, 'kelvin'),
+      h('div.se-kelvin', { style: { background: `linear-gradient(90deg, ${[1500, 2500, 3500, 4500, 5500, 6500, 8000, 10000, 12000].map(kc).join(', ')})` } }),
+      field('Like', selectInput({ options: [{ value: '', label: 'Choose a light source…' }, ...KELVIN_PRESETS.map(([k, n]) => ({ value: String(k), label: `${n} · ${k} K` }))], value: String(KELVIN_PRESETS.find(([k]) => k === l.kelvin)?.[0] || ''), onChange: (v) => v && set({ kelvin: +v }, false) }))] : [];
+    return sec('Light',
+      temp ? null : field([keyBtn(r, 'lightColor'), 'Color'], colorInput({ value: l.color || '#ffffff', onInput: (v) => set({ color: v }) })),
+      l.kind !== 'ambient' && l.kind !== 'hemisphere' ? h('label.row.small', { title: 'Set the color the way film crews do: warm lamps are around 3200 K, daylight around 5600 K' }, toggle({ value: temp, onChange: (v) => set({ kelvin: v ? 5600 : undefined }, false) }), 'Color by temperature (kelvin)') : null,
+      ...kelvinRow,
+      withKey(slider({ label: 'Brightness', min: 0, max: area ? 20 : 5, step: 0.05, value: l.intensity ?? 1, onInput: (v) => set({ intensity: v }) }).el, r, 'intensity'),
       l.kind === 'spot' ? slider({ label: 'Cone angle', min: 5, max: 80, value: l.angle ?? 35, unit: '°', onInput: (v) => set({ angle: v }) }).el : null,
+      l.kind === 'spot' ? slider({ label: 'Soft edge', min: 0, max: 1, step: 0.01, value: l.penumbra ?? 0.35, onInput: (v) => set({ penumbra: v }) }).el : null,
+      area ? field('Shape', segmented({ options: [{ value: 'rect', label: 'Panel' }, { value: 'round', label: 'Disc' }], value: l.round ? 'round' : 'rect', onChange: (v) => set({ round: v === 'round' || undefined }, false) })) : null,
+      area ? h('div.se-grid2', field(l.round ? 'Size (m)' : 'Width (m)', num({ value: l.width ?? 1.5, min: 0.01, max: 100, step: 0.1, onChange: (v) => set({ width: v }, false) })), l.round ? null : field('Height (m)', num({ value: l.height ?? 1, min: 0.01, max: 100, step: 0.1, onChange: (v) => set({ height: v }, false) }))) : null,
+      area ? h('label.row.small', { title: 'Off: turn the panel yourself with the rotate tool' }, toggle({ value: l.aim !== false, onChange: (v) => set({ aim: v ? undefined : false }, false) }), 'Face a point') : null,
       l.kind === 'hemisphere' ? field('Ground color', colorInput({ value: l.groundColor || '#3a3027', onInput: (v) => set({ groundColor: v }) })) : null,
-      l.kind === 'directional' || l.kind === 'spot' ? h('div.se-xyz', h('span', 'Aim at'), ...[0, 1, 2].map((i) => num({ value: tgt[i], step: 0.5, onChange: (v) => { const t = [...tgt]; t[i] = v; set({ target: t }, false); } }))) : null,
-      l.kind !== 'hemisphere' && l.kind !== 'ambient' ? h('label.row.small', toggle({ value: l.castShadow !== false, onChange: (v) => set({ castShadow: v }, false) }), 'Casts shadows') : null);
+      aims ? h('div.se-xyz', h('span', 'Aim at'), ...[0, 1, 2].map((i) => num({ value: tgt[i], step: 0.5, onChange: (v) => { const t = [...tgt]; t[i] = v; set({ target: t }, false); } }))) : null,
+      aims ? field('Aim at a shape', selectInput({ options: [{ value: '', label: 'Choose…' }, ...doc.objects.filter((o) => o.id !== r.id && ['mesh', 'model', 'character', 'sprite'].includes(o.type)).map((o) => ({ value: o.id, label: o.name || o.id }))], value: '', onChange: (id) => id && aimAt(r, id) })) : null,
+      area ? h('div.small.muted', 'Area lights give soft light. Their soft shadows show in the photoreal render.') : null,
+      l.kind !== 'hemisphere' && l.kind !== 'ambient' && !area ? h('label.row.small', toggle({ value: l.castShadow !== false, onChange: (v) => set({ castShadow: v }, false) }), 'Casts shadows') : null);
+  }
+  /** Point a light at the middle of a shape. */
+  function aimAt(r, id) {
+    const o = vp.objects.get(id); if (!o) return; const c = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3());
+    edit('Aim light', () => { r.light = { ...r.light, target: [round(c.x), round(c.y), round(c.z)] }; }); toast(`Aimed at “${rec(id)?.name || 'the shape'}”.`, { ms: 1800 });
   }
   /** Particle effect settings: a kind (fire, smoke, rain…) and everything about how it looks and moves. */
   function particlesSection(r) {
@@ -778,7 +798,7 @@ export function createSceneEditor(ctx, opts = {}) {
     const set = (patch, soft = true) => edit('Effect', () => { r.particles = { ...r.particles, ...patch }; }, { merge: true, soft });
     const area = v('area') || [0, 0, 0];
     return sec('Effect',
-      field('Kind', select({ options: LOOPING_EFFECTS.map((k) => ({ value: k, label: PARTICLE_PRESETS[k].label })), value: p.preset || 'fire', onChange: (k) => edit('Effect: ' + PARTICLE_PRESETS[k].label, () => {
+      field('Kind', selectInput({ options: LOOPING_EFFECTS.map((k) => ({ value: k, label: PARTICLE_PRESETS[k].label })), value: p.preset || 'fire', onChange: (k) => edit('Effect: ' + PARTICLE_PRESETS[k].label, () => {
         const oldLabel = pr.label; r.particles = { preset: k }; if (!r.name || r.name === oldLabel || r.name.startsWith(oldLabel + ' ')) r.name = uniqueName(PARTICLE_PRESETS[k].label);
         if (PARTICLE_PRESETS[k].follow && r.position[1] < 5) r.position = [r.position[0], 12, r.position[2]];
       }) })),

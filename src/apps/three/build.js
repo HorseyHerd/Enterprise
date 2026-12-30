@@ -6,6 +6,7 @@ import { RoundedBoxGeometry, TeapotGeometry, TextGeometry, FontLoader, SimplexNo
 import { csg } from './csg.js';
 import { meshFromPrimitive, meshFromGeometry, decodeMesh, encodeMesh, applyModifiers, toGeometry, MODIFIERS } from './mesh.js';
 import { applyAnimated } from './anim.js';
+import { kelvinColor } from './kelvin.js';
 import { buildCharacter, applyPose, newCharacter, STYLES, BODIES } from './character.js';
 import { makeWater, Emitter, PARTICLE_PRESETS } from './fx.js';
 import { fitClips, keepInPlace, nameClips, restPose, fileTitle } from './clips.js';
@@ -275,9 +276,24 @@ export function makeMaterial(m = {}, ctx = {}, opts = {}) {
 }
 
 /* ============================== Lights & objects ============================== */
-export function makeLight(l = {}) {
-  const color = new THREE.Color(l.color || '#ffffff'); const k = { point: 20, spot: 40, hemisphere: 1, ambient: 1 }[l.kind] ?? 2; const I = (l.intensity ?? 1) * k; let o;
+/** The color a light shines with: its temperature when it has one, else its color. */
+export const lightColor = (l = {}) => (l.kelvin ? kelvinColor(l.kelvin) : new THREE.Color(l.color || '#ffffff'));
+/* Area lights need lookup tables from the render extras; they load the first time a scene has one. */
+let areaLib = null;
+/** HDR/EXR loaders and soft-light tables: the game copy when an exported game carries it, else the module. */
+const renderExtras = () => (globalThis.__TX ? Promise.resolve(globalThis.__TX) : import('../../../vendor/three/render-extras.js'));
+export function loadAreaLights() { areaLib ||= renderExtras().then((X) => { X.RectAreaLightUniformsLib.init(); areaLib.done = true; }); return areaLib; }
+export const sceneHasAreaLights = (doc) => !!doc?.objects?.some((o) => o.type === 'light' && o.light?.kind === 'area');
+
+export function makeLight(l = {}, ctx = {}) {
+  const color = lightColor(l); const k = { point: 20, spot: 40, area: 12, hemisphere: 1, ambient: 1 }[l.kind] ?? 2; const I = (l.intensity ?? 1) * k; let o;
   switch (l.kind) {
+    case 'area': { // a glowing panel or disc: soft light and soft shadows (fully in the photoreal renderer)
+      const w = Math.max(0.01, +l.width || 1.5), hh = Math.max(0.01, +(l.round ? l.width : l.height) || 1);
+      o = new THREE.RectAreaLight(color, I, w, hh); o.userData.round = !!l.round;
+      if (!areaLib?.done) loadAreaLights().then(() => ctx.onAsync?.(o));
+      break;
+    }
     case 'point': o = new THREE.PointLight(color, I, l.distance ?? 0, 2); break;
     case 'spot': o = new THREE.SpotLight(color, I, l.distance ?? 0, (l.angle ?? 35) * DEG, l.penumbra ?? 0.35, 2); break;
     case 'hemisphere': o = new THREE.HemisphereLight(color, new THREE.Color(l.groundColor || '#3a3027'), I); break;
@@ -320,7 +336,7 @@ export function buildObject(rec, ctx = {}) {
     o = new THREE.Mesh(geo, makeMaterial(rec.material, ctx, { vertexColors: !!geo.attributes.color }));
     o.castShadow = rec.castShadow !== false; o.receiveShadow = rec.receiveShadow !== false;
     if (smoothPreview(rec)?.cage && ctx.cages !== false) o.add(cageLines(rec, ctx));
-  } else if (rec.type === 'light') o = makeLight(rec.light);
+  } else if (rec.type === 'light') o = makeLight(rec.light, ctx);
   else if (rec.type === 'camera') { o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000); if (rec.camera?.focus != null) o.userData.focus = rec.camera.focus; }
   else if (rec.type === 'character') o = buildCharacter(rec);
   else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
@@ -344,7 +360,14 @@ export function buildObject(rec, ctx = {}) {
   } else o = new THREE.Group();
   o.name = rec.name || ''; o.userData.id = rec.id; o.userData.rec = rec;
   applyTransform(o, rec); o.visible = rec.visible !== false;
+  if (o.isRectAreaLight) aimAreaLight(o, rec);
   return o;
+}
+/** Area lights face what they aim at (or keep their own turn when they aim at nothing). */
+export function aimAreaLight(o, rec) {
+  const t = rec?.light?.target; if (!t || rec.light.aim === false) return;
+  o.updateMatrixWorld(); const w = new THREE.Vector3().fromArray(t); if (o.parent) o.parent.updateMatrixWorld();
+  if (w.distanceToSquared(o.getWorldPosition(new THREE.Vector3())) > 1e-8) o.lookAt(w);
 }
 
 const modelBytes = new Map();
@@ -473,7 +496,7 @@ export function hdriTexture(assetId, ctx = {}, kind = 'hdr') {
     const url = await ctx.getAssetURL?.(assetId); if (!url) throw new Error('The lighting image is missing from the project.');
     let tex;
     if (kind === 'image') { tex = await new THREE.TextureLoader().loadAsync(url); tex.colorSpace = THREE.SRGBColorSpace; }
-    else { const X = await import('../../../vendor/three/render-extras.js'); const L = kind === 'exr' ? new X.EXRLoader() : new X.RGBELoader(); L.setDataType(THREE.HalfFloatType); tex = await L.loadAsync(url); }
+    else { const X = await renderExtras(); const L = kind === 'exr' ? new X.EXRLoader() : new X.RGBELoader(); L.setDataType(THREE.HalfFloatType); tex = await L.loadAsync(url); }
     tex.mapping = THREE.EquirectangularReflectionMapping; entry.tex = tex; return tex;
   })();
   e.promise.catch(() => hdrCache.delete(assetId));
@@ -519,6 +542,88 @@ function softboxHDR() {
 }
 
 /** ctx (optional): { getAssetURL(id), onReady() when a lighting image finished loading, onError(err) } */
+/* ---------------- Surroundings for the photoreal renderer ---------------- */
+// A path tracer reads the surroundings pixel by pixel, so it needs plain panoramas, not the blurred maps the editor
+// uses: skies and the studio room are photographed into a cube from the middle and unwrapped; pictures are used as
+// they are. Panoramas here are { data: Float32Array RGBA, width, height } with rows from the bottom (up is +y).
+const PANO_VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+const PANO_FRAG = `uniform samplerCube cube; varying vec2 vUv;
+void main() { float t = (vUv.x - 0.5) * 6.283185307; float p = (1.0 - vUv.y) * 3.141592654; float sp = sin(p);
+  gl_FragColor = vec4(textureCube(cube, vec3(sp * cos(t), cos(p), sp * sin(t))).rgb, 1.0); }`;
+function capturePanorama(renderer, envScene, cubeSize = 256) {
+  const cubeRT = new THREE.WebGLCubeRenderTarget(cubeSize, { type: THREE.HalfFloatType });
+  new THREE.CubeCamera(0.05, 20000, cubeRT).update(renderer, envScene);
+  const width = cubeSize * 4, height = cubeSize * 2; const rt = new THREE.WebGLRenderTarget(width, height, { type: THREE.FloatType, depthBuffer: false });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms: { cube: { value: cubeRT.texture } }, vertexShader: PANO_VERT, fragmentShader: PANO_FRAG, depthTest: false, depthWrite: false }));
+  quad.frustumCulled = false; const sc = new THREE.Scene(); sc.add(quad);
+  const prevRT = renderer.getRenderTarget(), prevTM = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;
+  const data = new Float32Array(width * height * 4);
+  try { renderer.setRenderTarget(rt); renderer.render(sc, new THREE.Camera()); renderer.readRenderTargetPixels(rt, 0, 0, width, height, data); }
+  finally { renderer.setRenderTarget(prevRT); renderer.toneMapping = prevTM; rt.dispose(); cubeRT.dispose(); quad.geometry.dispose(); quad.material.dispose(); }
+  return { data, width, height };
+}
+/** A loaded panorama texture (HDR/EXR data or a JPEG/PNG picture) as a linear float panorama. */
+function textureToPano(tex) {
+  const img = tex.image; const { width, height } = img;
+  const data = new Float32Array(width * height * 4);
+  if (img.data) { // HDR/EXR: half or full floats; flipY says whether the rows run from the top
+    const half = tex.type === THREE.HalfFloatType, src = img.data, F = THREE.DataUtils.fromHalfFloat;
+    for (let y = 0; y < height; y++) { const sy = tex.flipY ? height - 1 - y : y; for (let i = 0; i < width * 4; i++) { const v = src[sy * width * 4 + i]; data[y * width * 4 + i] = half ? F(v) : v; } }
+  } else { // a picture: draw it, then undo its sRGB curve
+    const c = document.createElement('canvas'); c.width = width; c.height = height; const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    const px = g.getImageData(0, 0, width, height).data; const lin = new Float32Array(256); for (let i = 0; i < 256; i++) { const c = i / 255; lin[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+    for (let y = 0; y < height; y++) { const sy = height - 1 - y; for (let x = 0; x < width; x++) { const s = (sy * width + x) * 4, d = (y * width + x) * 4; data[d] = lin[px[s]]; data[d + 1] = lin[px[s + 1]]; data[d + 2] = lin[px[s + 2]]; data[d + 3] = 1; } }
+  }
+  return { data, width, height };
+}
+function panoTexture({ data, width, height }) {
+  const H = THREE.DataUtils.toHalfFloat, half = new Uint16Array(data.length); for (let i = 0; i < data.length; i++) half[i] = H(Math.min(65000, data[i]));
+  const t = new THREE.DataTexture(half, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
+  Object.assign(t, { mapping: THREE.EquirectangularReflectionMapping, colorSpace: THREE.LinearSRGBColorSpace, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, generateMipmaps: false, needsUpdate: true });
+  return t;
+}
+/**
+ * The scene's surroundings for the photoreal renderer: { environment (lights the scene), background (seen behind it:
+ * a texture or a color), environmentIntensity, backgroundIntensity, backgroundBlurriness, rotation (radians, about the
+ * vertical), dispose() }. fill: { ambient, sky, ground } (linear colors, already scaled) from sky lights and ambient
+ * lights, which a path tracer has no use for as lights: they are painted into the surroundings, which lights the
+ * scene the same way (a sky light is exactly a sky of one color above a ground of another).
+ */
+export async function traceEnvironment(renderer, settings = {}, ctx = {}, fill = null) {
+  const s = { ...DEFAULT_SETTINGS, ...settings }; const pre = ENV_PRESETS[s.env] || ENV_PRESETS.studio;
+  const hd = pre.hdri ? s.hdri || {} : null; const timed = !!pre.sky && typeof s.timeOfDay === 'number' && isFinite(s.timeOfDay) && !s.background;
+  const out = { environment: null, background: null, environmentIntensity: 1, backgroundIntensity: 1, backgroundBlurriness: 0, rotation: 0, textures: [], dispose() { this.textures.forEach((t) => t.dispose()); } };
+  let pano = null, envI = pre.envIntensity ?? 1;
+  if (pre.sky) {
+    const sky = new Sky(); sky.scale.setScalar(4500); const u = sky.material.uniforms; u.mieCoefficient.value = 0.005; u.mieDirectionalG.value = 0.8;
+    let el = pre.sky.elevation, az = pre.sky.azimuth;
+    if (timed) { ({ elevation: el, azimuth: az } = sunAt(s.timeOfDay)); const look = skyFor(el); u.turbidity.value = look.turbidity; u.rayleigh.value = look.rayleigh; envI = look.envIntensity; }
+    else { u.turbidity.value = pre.sky.turbidity; u.rayleigh.value = pre.sky.rayleigh; }
+    u.sunPosition.value.setFromSphericalCoords(1, (90 - el) * DEG, az * DEG);
+    const envScene = new THREE.Scene(); envScene.add(sky); pano = capturePanorama(renderer, envScene, 256); sky.geometry.dispose(); sky.material.dispose();
+  } else if (pre.proc === 'softbox') pano = textureToPano(softboxHDR());
+  else if (hd?.asset) { const e = hdriTexture(hd.asset, ctx, hd.kind); pano = textureToPano(e.tex || await e.promise); envI = hd.intensity ?? 1; out.rotation = (+hd.rotation || 0) * DEG; }
+  else if (pre.env === 'room') { const room = new RoomEnvironment(); pano = capturePanorama(renderer, room, 128); room.dispose?.(); }
+  // What is seen behind the scene: the sky or the picture itself, else a color.
+  const showsPano = pano && ((pre.sky && !s.background) || (hd && (hd.background || 'image') !== 'color' && !s.background));
+  if (showsPano) {
+    out.background = panoTexture(pano); out.textures.push(out.background);
+    if (hd) { out.backgroundBlurriness = hd.background === 'blur' ? THREE.MathUtils.clamp(hd.blur ?? 0.35, 0, 1) : 0; out.backgroundIntensity = hd.backgroundIntensity ?? hd.intensity ?? 1; }
+  } else out.background = new THREE.Color(s.background || pre.background || '#222');
+  // The light: the panorama at its strength, plus the fill lights painted in.
+  const F = fill && (fill.ambient || fill.sky || fill.ground) ? fill : null;
+  if (pano || F) {
+    const p = pano || { data: new Float32Array(64 * 32 * 4), width: 64, height: 32 }; const { width, height } = p; const d = new Float32Array(p.data.length);
+    const a = F?.ambient || { r: 0, g: 0, b: 0 }, sk = F?.sky || { r: 0, g: 0, b: 0 }, gr = F?.ground || { r: 0, g: 0, b: 0 }; const k = pano ? envI : 0;
+    for (let y = 0; y < height; y++) {
+      const up = y >= height / 2; const add = [a.r + (up ? sk.r : gr.r), a.g + (up ? sk.g : gr.g), a.b + (up ? sk.b : gr.b)];
+      for (let x = 0, i = y * width * 4; x < width; x++, i += 4) { d[i] = p.data[i] * k + add[0]; d[i + 1] = p.data[i + 1] * k + add[1]; d[i + 2] = p.data[i + 2] * k + add[2]; d[i + 3] = 1; }
+    }
+    out.environment = panoTexture({ data: d, width, height }); out.textures.push(out.environment);
+  }
+  return out;
+}
+
 export function setupEnvironment(scene, renderer, settings = {}, prev, ctx = {}) {
   prev?.dispose?.();
   const s = { ...DEFAULT_SETTINGS, ...settings }; const pre = ENV_PRESETS[s.env] || ENV_PRESETS.studio;
@@ -606,7 +711,7 @@ export function applyTimeOfDay(root, env) {
   const { sun } = env; const e = sun.elevation; const day = smooth(-2, 10, e), moon = smooth(-4, -12, e);
   root.traverse((o) => {
     if (!o.isLight || o.userData.rec?.keys) return; // animated lights keep their keys
-    const l = o.userData.rec?.light || {}; const base = (l.intensity ?? 1) * (o.userData.intensityScale ?? 1); const color = new THREE.Color(l.color || '#ffffff');
+    const l = o.userData.rec?.light || {}; const base = (l.intensity ?? 1) * (o.userData.intensityScale ?? 1); const color = lightColor(l);
     if (o.isDirectionalLight) {
       const night = e < -4; const dir = night ? new THREE.Vector3(-sun.dir.x, Math.abs(sun.dir.y) + 0.35, -sun.dir.z).normalize() : sun.dir.clone();
       if (!o.parent || o.parent.isScene) { const t = o.target.position; const dist = Math.max(20, o.position.distanceTo(t)); o.position.copy(t).addScaledVector(dir, dist); }
@@ -658,9 +763,9 @@ export function newRecord(kind, o = {}) {
     if (kind === 'plane' || kind === 'terrain') base.castShadow = false;
     return base;
   }
-  if (['sun', 'point', 'spot', 'hemisphere', 'ambient'].includes(kind)) {
-    Object.assign(base, { type: 'light', castShadow: kind !== 'hemisphere' && kind !== 'ambient', name: base.name || { sun: 'Sun', point: 'Light bulb', spot: 'Spotlight', hemisphere: 'Sky light', ambient: 'Ambient light' }[kind], light: { kind: kind === 'sun' ? 'directional' : kind, color: o.color || '#ffffff', intensity: o.intensity ?? (kind === 'hemisphere' ? 0.45 : kind === 'ambient' ? 0.3 : 1), target: [0, 0, 0] } });
-    if (!o.position) base.position = kind === 'sun' ? [6, 10, 4] : kind === 'spot' ? [3, 5, 3] : [0, 3, 0];
+  if (['sun', 'point', 'spot', 'area', 'hemisphere', 'ambient'].includes(kind)) {
+    Object.assign(base, { type: 'light', castShadow: kind !== 'hemisphere' && kind !== 'ambient' && kind !== 'area', name: base.name || { sun: 'Sun', point: 'Light bulb', spot: 'Spotlight', area: 'Soft box', hemisphere: 'Sky light', ambient: 'Ambient light' }[kind], light: { kind: kind === 'sun' ? 'directional' : kind, color: o.color || '#ffffff', intensity: o.intensity ?? (kind === 'hemisphere' ? 0.45 : kind === 'ambient' ? 0.3 : 1), target: o.target || (kind === 'area' ? [0, 1, 0] : [0, 0, 0]), ...(kind === 'area' ? { width: o.width ?? 1.5, height: o.height ?? 1 } : {}), ...(o.kelvin ? { kelvin: o.kelvin } : {}) } });
+    if (!o.position) base.position = kind === 'sun' ? [6, 10, 4] : kind === 'spot' ? [3, 5, 3] : kind === 'area' ? [2.5, 3, 2.5] : [0, 3, 0];
     return base;
   }
   if (kind === 'camera') return Object.assign(base, { type: 'camera', name: base.name || 'Camera', camera: { fov: 60, main: true }, position: o.position || [0, 3, 8], castShadow: false });

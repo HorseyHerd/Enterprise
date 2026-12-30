@@ -3,14 +3,33 @@ import * as THREE from 'three';
 import { OrbitControls, TransformControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, SMAAPass, GTAOPass } from 'three/addons';
 import { lensBlurPass } from './lens-blur.js';
 import { SENSORS, sensorOf, focalFromFov, blurScale, lensLine } from './lens.js';
-import { buildObject, applyTransform, setupEnvironment, applyTimeOfDay, poseAt, DEG, loadFont, geometryKey, hdriTexture } from './build.js';
+import { buildObject, applyTransform, setupEnvironment, applyTimeOfDay, poseAt, DEG, loadFont, geometryKey, hdriTexture, aimAreaLight, lightColor, loadAreaLights, sceneHasAreaLights } from './build.js';
 import { animSettings } from './anim.js';
 import { setWaterTime } from './fx.js';
 import { Flipbook } from './sprites.js';
+import { encodePNG } from '../../core/png.js';
+
+/** Distance from the camera along its view, for depth passes (handles skinned, morphing and instanced meshes like three.js's own depth material). */
+const DEPTH_VERT = `
+#include <common>
+#include <batching_pars_vertex>
+#include <morphtarget_pars_vertex>
+#include <skinning_pars_vertex>
+varying float vDepth;
+void main() {
+  #include <batching_vertex>
+  #include <skinbase_vertex>
+  #include <morphinstance_vertex>
+  #include <begin_vertex>
+  #include <morphtarget_vertex>
+  #include <skinning_vertex>
+  #include <project_vertex>
+  vDepth = -mvPosition.z;
+}`;
 
 const SIG_KEYS = ['type', 'geometry', 'modifiers', 'smooth', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
-const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], fov: ['camera', 'fov'], focus: ['camera', 'focus'] };
+const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], kelvin: ['light', 'kelvin'], fov: ['camera', 'fov'], focus: ['camera', 'focus'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
   if (k === 'geometry') return geometryKey(r.geometry);
   if (k === 'clips') return r.clips ? [(r.clips.extra || []).map((x) => x.assetId), r.clips.inPlace !== false, r.clips.names || null] : null; // which clip plays, its speed and looping need no rebuild
@@ -173,7 +192,7 @@ export class Viewport {
     if (!this.needs && !changed) return; this.needs = Math.max(0, this.needs - 1);
     if (!this.container.isConnected || !this.container.clientWidth) return;
     for (const b of this.extraBoxes.values()) b.update();
-    for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = (o.visible || this.selected === id) && id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(p.userData.kind)); if (p.userData.line && o.target) { p.updateMatrixWorld(); const l = p.userData.line; l.geometry.setFromPoints([new THREE.Vector3(), p.worldToLocal(o.target.position.clone())]); l.computeLineDistances(); } } }
+    for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o?.isRectAreaLight) aimAreaLight(o, o.userData.rec); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = (o.visible || this.selected === id) && id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(p.userData.kind)); if (p.userData.line && (o.target || o.isRectAreaLight)) { p.updateMatrixWorld(); const l = p.userData.line; const L = o.userData.rec?.light; const to = o.target ? o.target.position.clone() : L?.aim !== false && L?.target ? new THREE.Vector3().fromArray(L.target) : null; l.geometry.setFromPoints([new THREE.Vector3(), to ? p.worldToLocal(to) : new THREE.Vector3(0, 0, -1.5)]); l.computeLineDistances(); } } }
     if (this.panes && !this.is2D) { this.renderPanes(); return; }
     this.renderer.render(this.scene, this.camera);
   }
@@ -213,7 +232,7 @@ export class Viewport {
   async sync(doc) {
     this.doc = doc;
     this.set2D(!!doc.settings?.game2d?.on);
-    const envSig = JSON.stringify(doc.settings || {});
+    const { render: _renderSettings, ...envSettings } = doc.settings || {}; const envSig = JSON.stringify(envSettings); // render settings change nothing in the editor
     if (envSig !== this.envSig) { this.envSig = envSig; this.env = setupEnvironment(this.scene, this.renderer, doc.settings, this.env, this.envCtx()); for (const [id, o] of this.objects) if (o.isLight) this.sigs.delete(id); } // lights start again from their own settings
     if (doc.objects.some((o) => o.geometry?.kind === 'text')) { const had = !!this.fontReady; this.fontReady = await loadFont(new URL('../../../vendor/three/helvetiker_bold.typeface.json', import.meta.url).href); if (!had && this.fontReady) for (const r of doc.objects) if (r.geometry?.kind === 'text') this.sigs.delete(r.id); }
     const ids = new Set(doc.objects.map((r) => r.id));
@@ -330,11 +349,13 @@ export class Viewport {
   makeProxy(rec, o) {
     const old = this.proxies.get(rec.id); if (old) { this.helpers.remove(old); this.proxies.delete(rec.id); }
     if (rec.type !== 'light' && rec.type !== 'camera' && rec.type !== 'particles') return;
-    const kind = rec.type === 'camera' ? 'camera' : rec.type === 'particles' ? 'particles' : rec.light?.kind || 'directional'; const color = rec.type === 'camera' ? 0x8ab4ff : rec.type === 'particles' ? 0xff9a3c : new THREE.Color(rec.light?.color || '#ffffff').getHex();
+    const kind = rec.type === 'camera' ? 'camera' : rec.type === 'particles' ? 'particles' : rec.light?.kind || 'directional'; const color = rec.type === 'camera' ? 0x8ab4ff : rec.type === 'particles' ? 0xff9a3c : lightColor(rec.light).getHex();
     const mat = new THREE.MeshBasicMaterial({ color, wireframe: kind === 'camera' || kind === 'particles', toneMapped: false, depthTest: true });
     let geo; if (kind === 'particles') geo = new THREE.OctahedronGeometry(0.28); else if (kind === 'camera') geo = new THREE.ConeGeometry(0.35, 0.6, 4).rotateX(Math.PI / 2).rotateZ(Math.PI / 4); else if (kind === 'spot') geo = new THREE.ConeGeometry(0.2, 0.35, 12).rotateX(Math.PI / 2); else if (kind === 'directional') geo = new THREE.SphereGeometry(0.28, 16, 8); else geo = new THREE.SphereGeometry(0.16, 12, 8);
+    if (kind === 'area') { const w = Math.max(0.01, +rec.light.width || 1.5), hh = rec.light.round ? w : Math.max(0.01, +rec.light.height || 1); geo = rec.light.round ? new THREE.CircleGeometry(w / 2, 40) : new THREE.PlaneGeometry(w, hh); Object.assign(mat, { transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }); }
     const p = new THREE.Mesh(geo, mat); p.userData = { proxyFor: rec.id, id: rec.id, kind, helper: true }; p.visible = rec.id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(kind));
-    if (kind === 'directional' || kind === 'spot') { const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color, dashSize: 0.2, gapSize: 0.12, transparent: true, opacity: 0.6 })); p.add(line); p.userData.line = line; }
+    if (kind === 'area') { const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color, toneMapped: false })); edge.raycast = () => {}; p.add(edge); }
+    if (kind === 'directional' || kind === 'spot' || kind === 'area') { const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color, dashSize: 0.2, gapSize: 0.12, transparent: true, opacity: 0.6 })); p.add(line); p.userData.line = line; }
     this.helpers.add(p); this.proxies.set(rec.id, p);
   }
   /** Mouse position in -1..1 viewport coordinates. */
@@ -667,12 +688,15 @@ export class Viewport {
     if (C?.dof) { const sensor = sensorOf(C); const live = this.objects.get(id); L = { focal: focalFromFov(live?.isPerspectiveCamera ? live.fov : C.fov || 60, sensor, aspect), fstop: C.fstop || 2.8, sensor, focusOn: C.focusOn || null, fixed: () => (C.focusOn ? null : this.objects.get(id)?.userData.focus ?? C.focus ?? null) }; }
     else if (s.dof) { const blur = THREE.MathUtils.clamp(s.dofBlur ?? 0.5, 0, 1); L = { focal: 50, fstop: 22 * Math.pow(2, -blur * 6), sensor: SENSORS.ff, focusOn: s.dofFocus || null, fixed: () => null }; }
     if (!L) return null;
-    return () => {
+    const lens = () => {
       const live = this.objects.get(id); if (C?.dof && live?.isPerspectiveCamera) L.focal = focalFromFov(live.fov, L.sensor, aspect); // a zoom animates the lens
       const focus = L.fixed() ?? this.focusDepth(cam, L.focusOn);
-      return { focus, scale: blurScale({ focal: L.focal, fstop: L.fstop, focus, sensor: L.sensor, aspect }), nearest: this.nearestDepth(cam), samples: still ? 700 : 260 };
+      return { focus, scale: blurScale({ focal: L.focal, fstop: L.fstop, focus, sensor: L.sensor, aspect }), nearest: this.nearestDepth(cam), samples: still ? 700 : 260, focal: L.focal, fstop: L.fstop };
     };
+    return lens;
   }
+  /** The real lens of a render camera for the photoreal renderer: { focus (m), aperture (mm across), focal, fstop }, or null when nothing is blurred. */
+  lensOf(cam, width, height) { const f = this.lensFor(cam, width, height, true); if (!f) return null; const l = f(); return { focus: l.focus, aperture: l.focal / Math.max(0.5, l.fstop), focal: l.focal, fstop: l.fstop }; }
   /** How far the nearest visible thing is in front of the camera (metres, along the view), roughly: from bounding spheres. */
   nearestDepth(cam) {
     cam.updateMatrixWorld(); const from = cam.getWorldPosition(new THREE.Vector3()), fwd = cam.getWorldDirection(new THREE.Vector3());
@@ -694,7 +718,7 @@ export class Viewport {
   /** What environments need from the editor: pictures for image lighting, and a redraw once one has loaded. */
   envCtx() { return { getAssetURL: this.opts.getAssetURL, onReady: () => { this.paneDirty?.(); this.request(); }, onError: (e) => this.opts.onEnvError?.(e) }; }
   /** Waits for the scene's lighting image (if it has one) so renders never start without it. */
-  async envReady() { const s = this.doc?.settings; if (s?.env === 'hdri' && s.hdri?.asset) { try { await hdriTexture(s.hdri.asset, this.envCtx(), s.hdri.kind).promise; } catch { /* rendered without it */ } } }
+  async envReady() { const s = this.doc?.settings; if (s?.env === 'hdri' && s.hdri?.asset) { try { await hdriTexture(s.hdri.asset, this.envCtx(), s.hdri.kind).promise; } catch { /* rendered without it */ } } if (sceneHasAreaLights(this.doc)) await loadAreaLights(); }
   /** Environment maps belong to the renderer that made them, so offscreen renders get their own. */
   withEnvFor(r, fn) {
     const sc = this.scene; const saved = { bg: sc.background, env: sc.environment, fog: sc.fog, ei: sc.environmentIntensity, bb: sc.backgroundBlurriness };
@@ -707,6 +731,69 @@ export class Viewport {
     const g = this.helpers.visible; const sel = this.selBox?.visible; this.helpers.visible = false;
     const cages = []; this.content.traverse((m) => { if (m.userData.cage && m.visible) { m.visible = false; cages.push(m); } }); // smooth-preview cages are for the editor only
     try { return fn(); } finally { this.helpers.visible = g; if (this.selBox) this.selBox.visible = sel; cages.forEach((m) => { m.visible = true; }); this.request(); }
+  }
+  /**
+   * A render pass for compositing, from the render camera (PNG Blob): matte (white where things are), depth (16-bit gray,
+   * near white unless nearBlack; the file notes the distances it covers), normal (which way surfaces face, as seen from
+   * the camera, normal maps included), id (one flat color per object; the file lists which color is which).
+   */
+  async renderPass(kind, { width = 1920, height = 1080, nearBlack = false } = {}) {
+    await this.envReady();
+    const r = new THREE.WebGLRenderer({ antialias: kind === 'matte' || kind === 'normal', preserveDrawingBuffer: true, alpha: true }); r.setPixelRatio(1); r.setSize(width, height, false);
+    r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.NoToneMapping; r.setClearColor(0x000000, kind === 'matte' ? 1 : 0);
+    const cam = this.renderCam(width, height); const sc = this.scene; const made = []; const swapped = []; const hidden = [];
+    const saved = { bg: sc.background, fog: sc.fog }; sc.background = null; sc.fog = null;
+    for (const c of sc.children) if (c !== this.content && c.visible && !c.isLight) { c.visible = false; hidden.push(c); } // the sky's sun, stars, helpers
+    const recOf = (o) => { while (o && o !== this.content) { if (o.userData?.id && o.parent === this.content) return o.userData.rec || { id: o.userData.id, name: o.name }; o = o.parent; } return null; };
+    const legend = new Map(); const idColor = (rec) => {
+      // The same object gets the same color in every render (from its id), well mixed so similar ids look nothing alike.
+      let x = 2166136261; for (const ch of String(rec?.id || '')) x = Math.imul(x ^ ch.charCodeAt(0), 16777619);
+      x ^= x >>> 16; x = Math.imul(x, 0x85ebca6b); x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35); x ^= x >>> 16; x >>>= 0;
+      const c = new THREE.Color().setHSL((x & 0xffff) / 65536, 0.55 + ((x >>> 16) & 0xff) / 255 * 0.4, 0.38 + ((x >>> 24) & 0xff) / 255 * 0.3);
+      if (rec) legend.set(rec.id, { name: rec.name || rec.id, hex: '#' + c.getHexString() }); return c;
+    };
+    const depthMat = kind === 'depth' ? new THREE.ShaderMaterial({ vertexShader: DEPTH_VERT, fragmentShader: 'varying float vDepth; void main() { gl_FragColor = vec4(vDepth, 0.0, 0.0, 1.0); }', side: THREE.DoubleSide }) : null; if (depthMat) made.push(depthMat);
+    this.content.traverse((o) => {
+      if ((o.isPoints || o.isLine || o.isSprite) && o.visible) { o.visible = false; hidden.push(o); return; }
+      if (!o.isMesh || !o.material) return;
+      const one = (m) => {
+        if (kind === 'depth') return depthMat;
+        if (kind === 'normal') { const n = new THREE.MeshNormalMaterial({ normalMap: m.normalMap || null, normalScale: m.normalScale || new THREE.Vector2(1, 1), side: m.side, flatShading: !!m.flatShading }); made.push(n); return n; }
+        const b = new THREE.MeshBasicMaterial({ color: kind === 'id' ? idColor(recOf(o)) : 0xffffff, side: m.side, toneMapped: false, alphaMap: m.alphaMap || null, alphaTest: m.alphaTest || 0 }); made.push(b); return b;
+      };
+      swapped.push([o, o.material]); o.material = Array.isArray(o.material) ? o.material.map(one) : one(o.material);
+    });
+    let restored = false; const restore = () => {
+      if (restored) return; restored = true;
+      for (const [o, m] of swapped) o.material = m; made.forEach((m) => m.dispose()); hidden.forEach((o) => { o.visible = true; }); sc.background = saved.bg; sc.fog = saved.fog;
+    };
+    try {
+      // Draw and read back at once, then put the scene back before the slower file writing (the editor keeps drawing).
+      const px = this.withHelpersHidden(() => {
+        if (kind === 'depth') {
+          const rt = new THREE.WebGLRenderTarget(width, height, { type: THREE.FloatType }); const f = new Float32Array(width * height * 4);
+          try { r.setRenderTarget(rt); r.setClearColor(0, 0); r.clear(); r.render(sc, cam); r.readRenderTargetPixels(rt, 0, 0, width, height, f); } finally { r.setRenderTarget(null); rt.dispose(); }
+          return f;
+        }
+        r.render(sc, cam); const gl = r.getContext(); const b = new Uint8Array(width * height * 4); gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, b); return b;
+      });
+      restore();
+      const row = (y) => (height - 1 - y) * width * 4; // GL rows run from the bottom
+      if (kind === 'depth') {
+        let near = Infinity, far = 0; for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 0.5) { const z = px[i]; if (z < near) near = z; if (z > far) far = z; }
+        if (!(far > 0)) { near = cam.near; far = cam.far; } const span = Math.max(1e-6, far - near); const out = new Uint16Array(width * height);
+        for (let y = 0; y < height; y++) for (let x = 0, i = row(y); x < width; x++, i += 4) { if (px[i + 3] <= 0.5) continue; const t = (px[i] - near) / span; out[y * width + x] = Math.round(65535 * (nearBlack ? 0.0001 + 0.9999 * t : 1 - 0.9999 * t)); }
+        const [lo, hi] = nearBlack ? ['black', 'white'] : ['white', 'black'];
+        return await encodePNG({ width, height, data: out, channels: 1, bitDepth: 16, text: { Software: 'Enterprise 3D', Description: `Depth from the camera: ${lo} is ${near.toFixed(3)} m, ${hi} is ${far.toFixed(3)} m; the empty background is 0.`, 'Depth near (m)': near.toFixed(4), 'Depth far (m)': far.toFixed(4) } });
+      }
+      const ch = kind === 'matte' ? 1 : 4; const out = new Uint8Array(width * height * ch);
+      for (let y = 0; y < height; y++) for (let x = 0, i = row(y); x < width; x++, i += 4) { const o = (y * width + x) * ch; if (ch === 1) out[o] = px[i]; else { out[o] = px[i]; out[o + 1] = px[i + 1]; out[o + 2] = px[i + 2]; out[o + 3] = px[i + 3]; } }
+      const text = { Software: 'Enterprise 3D', Description: { matte: 'Matte: white where things are', normal: 'Surface directions seen from the camera (red right, green up, blue toward the camera)', id: 'One flat color per object' }[kind] };
+      if (kind === 'id' && legend.size) text.Objects = [...legend.values()].map((v) => `${v.hex} ${v.name}`).join('; ');
+      return await encodePNG({ width, height, data: out, channels: ch, text });
+    } finally {
+      restore(); r.dispose(); r.forceContextLoss?.(); this.request();
+    }
   }
   /** Render a still image (PNG Blob). transparent: drop the background. */
   /** The camera a render uses: the view, or the scene camera looked through with its own field of view (the window may show more). */

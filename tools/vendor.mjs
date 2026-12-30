@@ -82,6 +82,12 @@ await build({
   nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning',
   plugins: [{ name: 'three-external', setup(b) { b.onResolve({ filter: /^three$/ }, () => ({ path: 'three', external: true })); } }],
 });
+// The same extras as one classic script for exported games (global __TX), using the game's own three.js (global __T).
+await build({
+  entryPoints: [hdrEntry], bundle: true, format: 'iife', globalName: '__TX', minify: true, outfile: out('three/render-extras-game.js'), legalComments: 'none',
+  nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning', banner: { js: '/* three.js addons (MIT License, Copyright 2010-2024 three.js authors) */' },
+  plugins: [{ name: 'three-global', setup(b) { b.onResolve({ filter: /^three$/ }, () => ({ path: 'three', namespace: 'three-global' })); b.onLoad({ filter: /.*/, namespace: 'three-global' }, () => ({ contents: 'module.exports = window.__T;', loader: 'js' })); } }],
+});
 fs.unlinkSync(hdrEntry);
 
 // ---- CodeMirror 6 bundled into one ESM file ----
