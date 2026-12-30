@@ -27,6 +27,7 @@ import { createSculptMode } from './sculpt-mode.js';
 import { createPoseMode } from './pose-mode.js';
 import { createRigTools } from './rig-ui.js';
 import { createWeightPaint } from './weight-paint.js';
+import { createDeformers } from './deform-ui.js';
 import { characterSections } from './character-ui.js';
 import { STYLES as CHAR_STYLES, BODIES as CHAR_BODIES, POSES, OUTFIT, JOINTS, newCharacter, presetPose, poseName, motionName, mirrorPose, cleanPose, clonePose } from './character.js';
 import * as A from './anim.js';
@@ -151,7 +152,7 @@ export function createSceneEditor(ctx, opts = {}) {
   let doc = null, selId = null, visible = false, dirty = false, rightTab = 'object';
   const extra = new Set(); // other selected objects (Shift or Ctrl+click); selId is the one with the gizmo and the inspector
   let multi = null; // while several selected objects move together
-  let rig = null; // the rigging tools (made once the editor exists)
+  let rig = null, deform = null; // the rigging tools and deformers (made once the editor exists)
   let tl = null, dragBefore = null, keyTipShown = false; const keyBtns = []; // the timeline; animated values before a drag; the inspector's key buttons
   const S = shared(project); const history = () => shared(project).history;
 
@@ -283,8 +284,8 @@ export function createSceneEditor(ctx, opts = {}) {
   }
   /** Read every surface's curves again. Returns [record, geometry before] for the ones that changed. */
   function syncSurfaces() {
-    if (!doc) return []; const list = doc.objects.filter((r) => r.type === 'mesh' && r.geometry?.kind === 'surface' && r.geometry.src?.length); if (!list.length) return [];
-    const byId = new Map(doc.objects.map((r) => [r.id, r])); const changed = [];
+    if (!doc) return []; const list = doc.objects.filter((r) => r.type === 'mesh' && r.geometry?.kind === 'surface' && r.geometry.src?.length); const paths = deform?.syncPaths() || []; if (!list.length) return paths;
+    const byId = new Map(doc.objects.map((r) => [r.id, r])); const changed = paths;
     for (const r of list) {
       const g = r.geometry; const src = g.src.map((id) => byId.get(id)); if (src.some((c) => c?.type !== 'curve')) continue; // a curve was deleted: the shape stays as it was
       const next = surfaceInputs(src, g, byId); if (JSON.stringify(next.curves) === JSON.stringify(g.curves) && JSON.stringify(next.axis ?? null) === JSON.stringify(g.axis ?? null)) continue;
@@ -519,7 +520,7 @@ export function createSceneEditor(ctx, opts = {}) {
     const roots = (Array.isArray(idOrIds) ? idOrIds : [idOrIds]).filter((x) => rec(x)); if (!roots.length) return;
     const ids = roots.flatMap((x) => [x, ...descendants(x)]); const map = new Map(ids.map((x) => [x, 'obj_' + Math.random().toString(36).slice(2, 10)]));
     const copies = [];
-    edit(roots.length > 1 ? `Duplicate ${roots.length} objects` : 'Duplicate ' + rec(roots[0]).name, () => { for (const x of ids) { const c = JSON.parse(JSON.stringify(rec(x))); c.id = map.get(x); if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent); if (roots.includes(x)) { c.name = uniqueName(rec(x).name); c.position = [c.position[0] + 1, c.position[1], c.position[2] + 0.5]; copies.push(c.id); } doc.objects.push(c); } rig?.ops.remapRefs(doc.objects.filter((o) => [...map.values()].includes(o.id)), map); });
+    edit(roots.length > 1 ? `Duplicate ${roots.length} objects` : 'Duplicate ' + rec(roots[0]).name, () => { for (const x of ids) { const c = JSON.parse(JSON.stringify(rec(x))); c.id = map.get(x); if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent); if (roots.includes(x)) { c.name = uniqueName(rec(x).name); c.position = [c.position[0] + 1, c.position[1], c.position[2] + 0.5]; copies.push(c.id); } doc.objects.push(c); } rig?.ops.remapRefs(doc.objects.filter((o) => [...map.values()].includes(o.id)), map); deform?.remapRefs(doc.objects.filter((o) => [...map.values()].includes(o.id)), map); });
     if (copies.length > 1) setSelection(copies, map.get(selId) || copies[copies.length - 1]); else select(copies[0]);
   }
   function setParent(id, parentId) {
@@ -857,19 +858,19 @@ export function createSceneEditor(ctx, opts = {}) {
     const items = mods.map((m, i) => {
       const def = MODIFIERS[m.type]; if (!def) return null;
       const ctl = Object.keys(def.params).map((k) => {
-        const v = m[k] ?? def.params[k]; const label = MOD_PARAM_LABELS[k] || k;
-        if (k === 'axis') return field(label, axisSeg(m, i, k));
+        const v = m[k] ?? def.params[k]; const label = def.labels?.[k] || MOD_PARAM_LABELS[k] || k;
+        if (k === 'axis' || k === 'up') return field(label, axisSeg(m, i, k));
         if (typeof def.params[k] === 'boolean') return h('label.row.small', toggle({ value: v !== false, onChange: (x) => change('Modifier', (list) => { list[i][k] = x; }) }), label);
         const ints = ['levels', 'count', 'iterations', 'seed'].includes(k);
-        const step = ints ? 1 : k === 'angle' ? 5 : Math.abs(def.params[k]) < 0.01 ? 0.001 : Math.abs(def.params[k]) < 0.2 ? 0.01 : 0.1;
-        return field(label, num({ value: v, step, min: k === 'levels' ? 0 : ints ? 1 : k === 'angle' || k === 'amount' || k === 'gap' || k === 'thickness' || k === 'strength' ? -Infinity : 0, max: k === 'levels' ? 5 : k === 'count' ? 200 : k === 'iterations' ? 50 : Infinity, onChange: (x) => change('Modifier', (list) => { list[i][k] = x; }) }));
+        const step = ints ? 1 : k === 'angle' || k === 'twist' ? 5 : k === 'offset' ? 0.01 : Math.abs(def.params[k]) < 0.01 ? 0.001 : Math.abs(def.params[k]) < 0.2 ? 0.01 : 0.1;
+        return field(label, num({ value: v, step, min: k === 'levels' ? 0 : ints ? 1 : ['angle', 'amount', 'gap', 'thickness', 'strength', 'curve', 'amplitude', 'offset', 'twist'].includes(k) ? -Infinity : k === 'length' ? 0.01 : 0, max: k === 'levels' ? 5 : k === 'count' ? 200 : k === 'iterations' ? 50 : Infinity, onChange: (x) => change('Modifier', (list) => { list[i][k] = x; }) }));
       });
       return h('div.se-item', h('div.se-item-h', icon(def.icon, 14), h('span.grow', def.label),
         toggle({ value: m.enabled !== false, title: 'Show this change', onChange: (x) => change(x ? 'Turn on modifier' : 'Turn off modifier', (list) => { list[i].enabled = x; }) }),
         iconBtn('arrow-up', 'Move up (changes the order they apply in)', () => change('Reorder modifiers', (list) => { if (i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]]; }), { size: 'sm', disabled: i === 0 }),
         iconBtn('check', 'Apply: make it part of the shape', () => applyMods(r, i), { size: 'sm' }),
         iconBtn('x', 'Remove', () => change('Remove modifier', (list) => { list.splice(i, 1); }), { size: 'sm' })),
-        h('div.small.muted', def.desc), h('div.se-grid2', ...ctl));
+        h('div.small.muted', def.desc), h('div.se-grid2', ...ctl), def.custom ? deform?.modifierExtras(r, m, i, change) || null : null);
     });
     const add = (k) => change('Add ' + MODIFIERS[k].label, (list) => { list.push({ id: rid(), type: k, ...MODIFIERS[k].params }); });
     return sec(h('span.grow', 'Modifiers'), mods.length ? null : h('div.small.muted', 'Changes on top of the shape that you can turn off, reorder or apply later: smooth it, mirror it, repeat it, bend it…'), ...items,
@@ -1509,6 +1510,7 @@ Optional: channel (position, rotation, scale, opacity, color, intensity… defau
   const tileMode = createTileMode(E);
   const curveMode = createCurveMode(E);
   rig = mode === 'engine' ? null : createRigTools(E, { settings: ctx.settings }); E.rig = rig || {};
+  deform = createDeformers(E); E.deform = deform; if (rig) rig.deformItems = () => deform.items();
   if (rig) rig.paint = createWeightPaint(E, rig.ops);
   // The UV editor is made the first time it is wanted (Studio view or floating window).
   let uvEditor = null; const uvEd = () => (uvEditor ||= createUVEditor(E, { settings: ctx.settings }));

@@ -34,6 +34,7 @@ export default async function create(ctx) {
   });
 
   studio = createStudio({ E, ctx, settings: ctx.settings, renderImage: () => renderImage(), turntable: () => turntable(), aiMenu: () => aiMenu() });
+  E.showDock = (id) => { if (studio?.active) studio.showDock(id); }; // a panel a tool or deformer wants open (Studio only)
   studio.apply();
   const rview = createRenderView({ E, ctx, platform, project, shell, onRendered: () => learn.signal('3d.render') });
 

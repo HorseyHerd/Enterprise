@@ -211,7 +211,7 @@ export function createStudio(env) {
     sculpt: { label: 'Sculpt', items: () => Object.entries(BRUSHES).map(([k, b]) => item('brush.' + k, b.icon, `${b.label}: ${b.desc}`, () => enterSculpt(k))) },
     rig: { label: 'Rigging', items: () => [item('rig.person', 'person-standing', 'Add a person', () => clickAdd('Character', 0)), item('rig.pose', 'hand', 'Pose the selected character (Tab)', () => { const r = E.selected; if (r?.type === 'character') E.poseMode.enter(r.id); else toast('Select a character to pose it.'); }), '-',
       item('rig.group', 'boxes', 'Group: parts move with their group', () => E.groupSelected()), item('rig.unparent', 'corner-up-right', 'Take the selection out of its group', () => { for (const id of E.selIds()) E.setParent(id, null); }), '-',
-      ...(E.rig?.shelf ? E.rig.shelf(item) : [])] },
+      ...(E.rig?.shelf ? E.rig.shelf(item) : []), ...(E.deform?.shelf ? ['-', ...E.deform.shelf(item)] : [])] },
     anim: { label: 'Animation', items: () => [item('anim.key', 'diamond', 'Key the selection at the playhead (S)', () => E.keySelected()), item('anim.auto', 'circle-dot', 'Auto key: every change becomes a key', () => { E.timeline.auto = !E.timeline.auto; paintRange(); }), '-',
       item('anim.motion', 'sparkles', 'Ready-made motions for the selection', (e) => { const r = E.selected; if (!r) { toast('Select an object first.'); return; } dropdown(e.currentTarget, E.timeline.motionItems(r), { minWidth: 230 }); }),
       item('anim.cam', 'camera', 'Put the camera where your view is (a key at the playhead)', () => E.cameraFromView()), item('anim.look', 'scan-eye', 'Look through the scene camera', () => E.toggleLookThrough()), '-',
@@ -699,7 +699,7 @@ export function createStudio(env) {
   }
   let toolDock = null; // the side panel shown before a rigging tool needed the attributes (its settings and joint list)
   function followTool() {
-    const t = E.tool; const wants = !!(t?.inspector && ['weights', 'joints'].includes(t.name));
+    const t = E.tool; const wants = !!(t?.inspector && ['weights', 'joints', 'lattice'].includes(t.name));
     if (wants && dockTab !== 'attributes') { toolDock = dockTab; showDock('attributes'); }
     else if (!wants && toolDock) { const d = toolDock; toolDock = null; if (dockTab === 'attributes') showDock(d); }
   }
@@ -709,7 +709,7 @@ export function createStudio(env) {
 
   const api = {
     get active() { return active; }, get layout() { return panes.layout; }, get workspace() { return active ? S.workspace : 'simple'; }, get task() { return S.task; },
-    apply, menus, keyGuard, onTime, onStatus, onEdit, onValues, onRadial, setWorkspace, setLayout, setTask, runLine, commands, panes,
+    apply, menus, keyGuard, onTime, onStatus, onEdit, onValues, onRadial, setWorkspace, setLayout, setTask, runLine, commands, panes, showDock,
     enable() { S.on = true; save(); apply(); },
   };
   cmdEnv.studio = api;

@@ -1024,8 +1024,44 @@ export const MODIFIERS = {
   displace: { label: 'Bumpy surface', icon: 'mountain', params: { strength: 0.08, scale: 2, seed: 1 }, desc: 'Natural bumps, like rock or bark.' },
   smooth: { label: 'Relax', icon: 'waves', params: { iterations: 4, factor: 0.5 }, desc: 'Evens out lumps without adding detail.' },
   weld: { label: 'Merge close points', icon: 'merge', params: { distance: 0.001 }, desc: 'Joins points that sit on top of each other.' },
+  flare: { label: 'Flare', icon: 'cone', params: { start: 1, end: 0.6, curve: 0.3, axis: 'y' }, desc: 'Widens or narrows the shape from one end to the other, with a bulge (or a pinch) in the middle: vases, columns, tree trunks.' },
+  squash: { label: 'Squash and stretch', icon: 'shrink', params: { amount: -0.4, expand: 1, axis: 'y', base: true }, desc: 'Squashes or stretches the shape along an axis and bulges it out the other ways, so it keeps its volume.' },
+  wave: { label: 'Wave', icon: 'waves', params: { amplitude: 0.15, length: 1, offset: 0, axis: 'x', up: 'z', pin: false }, labels: { axis: 'Along', up: 'Moves' }, desc: 'Ripples the shape like a wave: flags, cloth, water, tentacles.' },
+  lattice: { label: 'Lattice', icon: 'grid-3x3', params: {}, custom: true, desc: 'A cage of points around the shape: move the points and the shape bends smoothly with them.' },
+  path: { label: 'Follow a curve', icon: 'route', params: { axis: 'x', fit: true, offset: 0, twist: 0 }, custom: true, labels: { axis: 'Length along' }, desc: 'Bends the shape along a curve, like a train on its track or a cable along a wall. It follows when the curve changes.' },
 };
-export const MOD_PARAM_LABELS = { levels: 'Levels', smooth: 'Round (not just split)', axis: 'Axis', merge: 'Join at the middle', count: 'Count', gap: 'Gap', thickness: 'Thickness', angle: 'Angle', amount: 'Amount', strength: 'Strength', scale: 'Size of bumps', seed: 'Variation', iterations: 'Passes', factor: 'Strength', distance: 'Distance' };
+export const MOD_PARAM_LABELS = { levels: 'Levels', smooth: 'Round (not just split)', axis: 'Axis', merge: 'Join at the middle', count: 'Count', gap: 'Gap', thickness: 'Thickness', angle: 'Angle', amount: 'Amount', strength: 'Strength', scale: 'Size of bumps', seed: 'Variation', iterations: 'Passes', factor: 'Strength', distance: 'Distance', start: 'Size at the start', end: 'Size at the end', curve: 'Bulge', expand: 'Bulge out', base: 'Keep the bottom in place', amplitude: 'Height', length: 'Wavelength', offset: 'Shift', up: 'Moves', pin: 'Keep the start still', fit: 'Stretch along the whole curve', twist: 'Twist' };
+
+/* ---------- Lattice: an open uniform B-spline volume over a box (a Bezier volume up to 4 points a side) ----------
+   Its rest points sit at the Greville spots, so moving every point the same way moves (or turns, or scales) the shape exactly.
+   A lattice modifier is { div: [x, y, z], box: { min, max }, pts: [dx, dy, dz, ...] } with offsets in the shape's own space. */
+export const latticeDiv = (d) => [0, 1, 2].map((i) => Math.max(2, Math.min(10, Math.round(+(Array.isArray(d) ? d[i] : 3)) || 2)));
+function latticeKnots(n) { const d = Math.min(3, n - 1); const inner = n - d - 1; const k = []; for (let i = 0; i <= d; i++) k.push(0); for (let i = 1; i <= inner; i++) k.push(i / (inner + 1)); for (let i = 0; i <= d; i++) k.push(1); return { k, d }; }
+/** Where the n points along one side rest, from 0 to 1. */
+export function latticeRest(n) { const { k, d } = latticeKnots(n); const out = []; for (let i = 0; i < n; i++) { let s = 0; for (let j = 1; j <= d; j++) s += k[i + j]; out.push(s / d); } return out; }
+function latticeBasis(n, t, K) {
+  const { k, d } = K; t = Math.min(1, Math.max(0, t)); const N = new Float64Array(n);
+  let s = d; while (s < n - 1 && t >= k[s + 1]) s++;
+  const Nd = new Float64Array(d + 1), left = new Float64Array(d + 1), right = new Float64Array(d + 1); Nd[0] = 1;
+  for (let j = 1; j <= d; j++) { left[j] = t - k[s + 1 - j]; right[j] = k[s + j] - t; let saved = 0; for (let r = 0; r < j; r++) { const tmp = Nd[r] / (right[r + 1] + left[j - r]); Nd[r] = saved + right[r + 1] * tmp; saved = left[j - r] * tmp; } Nd[j] = saved; }
+  for (let j = 0; j <= d; j++) N[s - d + j] = Nd[j];
+  return N;
+}
+/** How much each of the n points along a side pulls at t (0 to 1). */
+export function latticeWeights(n, t) { return Array.from(latticeBasis(n, t, latticeKnots(n))); }
+/** p → where the lattice moves it (points outside the box move with its nearest side). */
+export function latticeField(box, div, off) {
+  const [nu, nv, nw] = latticeDiv(div); const mn = box.min, sz = [0, 1, 2].map((i) => Math.max(1e-9, box.max[i] - mn[i]));
+  const Ku = latticeKnots(nu), Kv = latticeKnots(nv), Kw = latticeKnots(nw);
+  return (q) => {
+    const Bu = latticeBasis(nu, (q[0] - mn[0]) / sz[0], Ku), Bv = latticeBasis(nv, (q[1] - mn[1]) / sz[1], Kv), Bw = latticeBasis(nw, (q[2] - mn[2]) / sz[2], Kw);
+    let dx = 0, dy = 0, dz = 0;
+    for (let i = 0; i < nu; i++) { if (!Bu[i]) continue; for (let j = 0; j < nv; j++) { const bij = Bu[i] * Bv[j]; if (!bij) continue; for (let k = 0; k < nw; k++) { const b = bij * Bw[k]; if (!b) continue; const o = ((i * nv + j) * nw + k) * 3; dx += b * (off[o] || 0); dy += b * (off[o + 1] || 0); dz += b * (off[o + 2] || 0); } } }
+    return [q[0] + dx, q[1] + dy, q[2] + dz];
+  };
+}
+/** The box a new lattice gets: the shape's bounds with a little room. */
+export function latticeBox(m) { const b = bounds(m); const pad = Math.max(1e-3, Math.max(...b.size) * 0.02); return { min: b.min.map((x) => x - pad), max: b.max.map((x) => x + pad) }; }
 
 export function applyModifiers(base, mods = []) {
   let m = cloneMesh(base);
@@ -1093,4 +1129,47 @@ const MOD_FN = {
   },
   smooth(m, p) { smoothVerts(m, null, Math.max(1, Math.min(50, Math.round(p.iterations))), Math.max(0, Math.min(1, +p.factor)), { keepBorder: true }); return m; },
   weld(m, p) { weld(m, Math.max(1e-6, +p.distance || 0.001)); return m; },
+  flare(m, p) {
+    const s0 = Number.isFinite(+p.start) ? +p.start : 1, s1 = Number.isFinite(+p.end) ? +p.end : 1, c = +p.curve || 0; if (s0 === 1 && s1 === 1 && !c) return m;
+    const a = AX[p.axis] ?? 1; const u = (a + 1) % 3, w = (a + 2) % 3; const b = bounds(m); const L = b.size[a] || 1;
+    m.v = m.v.map((q) => { const t = (q[a] - b.min[a]) / L; const s = Math.max(0, s0 + (s1 - s0) * t + c * Math.sin(Math.PI * t)); const r = q.slice(); r[u] = b.center[u] + (q[u] - b.center[u]) * s; r[w] = b.center[w] + (q[w] - b.center[w]) * s; return r; });
+    return m;
+  },
+  squash(m, p) {
+    const k = Math.max(-0.95, +p.amount || 0); if (!k) return m; const a = AX[p.axis] ?? 1; const u = (a + 1) % 3, w = (a + 2) % 3; const b = bounds(m); const L = b.size[a] || 1;
+    const base = p.base !== false ? b.min[a] : b.center[a]; const e = Math.max(0, Number.isFinite(+p.expand) ? +p.expand : 1); const full = 1 / Math.sqrt(1 + k) - 1; // the width that keeps the volume
+    m.v = m.v.map((q) => { const t = (q[a] - b.min[a]) / L; const s = Math.max(0, 1 + full * e * (0.35 + 0.65 * Math.sin(Math.PI * t))); const r = q.slice(); r[a] = base + (q[a] - base) * (1 + k); r[u] = b.center[u] + (q[u] - b.center[u]) * s; r[w] = b.center[w] + (q[w] - b.center[w]) * s; return r; });
+    return m;
+  },
+  wave(m, p) {
+    const A = +p.amplitude || 0; if (!A) return m; const a = AX[p.axis] ?? 0; let d = AX[p.up] ?? 2; if (d === a) d = (a + 2) % 3;
+    const b = bounds(m); const L = Math.max(1e-4, +p.length || 1); const off = +p.offset || 0; const size = b.size[a] || 1;
+    m.v = m.v.map((q) => { const x = q[a] - b.min[a]; const amp = p.pin ? A * Math.min(1, x / size) : A; const r = q.slice(); r[d] += amp * Math.sin((x / L + off) * Math.PI * 2); return r; });
+    return m;
+  },
+  lattice(m, p) {
+    const off = p.pts; if (!p.box || !Array.isArray(off) || !off.length || !off.some((x) => x)) return m; // nothing moved yet
+    const move = latticeField(p.box, p.div, off); m.v = m.v.map(move); return m;
+  },
+  path(m, p) {
+    const P = p.path?.pts; if (!Array.isArray(P) || P.length < 2) return m;
+    const closed = !!p.path.closed && P.length > 2; const pts = closed ? [...P, P[0]] : P; const n = pts.length;
+    const S = new Float64Array(n); for (let i = 1; i < n; i++) S[i] = S[i - 1] + len(sub(pts[i], pts[i - 1])); const total = S[n - 1]; if (total < 1e-6) return m;
+    const T = pts.map((_, i) => norm(sub(pts[closed && i === n - 1 ? 1 : Math.min(n - 1, i + 1)], pts[closed && i === 0 ? n - 2 : Math.max(0, i - 1)])));
+    let N0 = Math.abs(T[0][1]) < 0.95 ? [0, 1, 0] : [1, 0, 0]; N0 = norm(sub(N0, mul(T[0], dot(N0, T[0])))); // up, as far as the curve allows
+    const Nn = [N0]; for (let i = 1; i < n; i++) { const pr = Nn[i - 1]; const v = sub(pr, mul(T[i], dot(pr, T[i]))); const l = len(v); Nn.push(l > 1e-8 ? mul(v, 1 / l) : pr); } // carried along without twisting
+    const a = AX[p.axis] ?? 0; const up = a === 1 ? 2 : 1; const side = 3 - a - up; const e = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]; const sgn = dot(cross(e[a], e[up]), e[side]) < 0 ? -1 : 1;
+    const b = bounds(m); const Lsh = b.size[a] || 1; const scale = p.fit !== false ? total / Lsh : 1; const off = (+p.offset || 0) * total; const tw = ((+p.twist || 0) * Math.PI) / 180;
+    m.v = m.v.map((q) => {
+      let s = (q[a] - b.min[a]) * scale + off; if (closed) s = ((s % total) + total) % total;
+      let pos, t0, n0;
+      if (s <= 0) { pos = add(pts[0], mul(T[0], s)); t0 = T[0]; n0 = Nn[0]; }
+      else if (s >= total) { pos = add(pts[n - 1], mul(T[n - 1], s - total)); t0 = T[n - 1]; n0 = Nn[n - 1]; }
+      else { let lo = 0, hi = n - 1; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (S[mid] <= s) lo = mid; else hi = mid; } const f = (s - S[lo]) / ((S[hi] - S[lo]) || 1); pos = lerp(pts[lo], pts[hi], f); t0 = norm(lerp(T[lo], T[hi], f)); n0 = lerp(Nn[lo], Nn[hi], f); }
+      n0 = norm(sub(n0, mul(t0, dot(n0, t0)))); const b0 = cross(t0, n0);
+      const y = q[up] - b.center[up], z = (q[side] - b.center[side]) * sgn; const ang = tw * (s / total); const c = Math.cos(ang), si = Math.sin(ang);
+      return add(add(pos, mul(n0, y * c - z * si)), mul(b0, y * si + z * c));
+    });
+    return m;
+  },
 };

@@ -119,7 +119,7 @@ export function createCurveMode(E) {
     if (livePending) return; livePending = true;
     requestAnimationFrame(() => { // surfaces made from this curve follow along; everything is put back after drawing, so the undo step stays whole
       livePending = false; const r = rec(); if (!r || !drag) return; const saved = r.curve; r.curve = { ...saved, points: pts };
-      const changed = E.syncSurfaces?.() || []; vp.sync(E.doc); r.curve = saved; for (const [s, g] of changed) s.geometry = g;
+      const changed = E.syncSurfaces?.() || []; vp.sync(E.doc); r.curve = saved; for (const [s, g, mods] of changed) { s.geometry = g; if (mods) s.modifiers = mods; }
     });
   }
   function insertAt(e) {
