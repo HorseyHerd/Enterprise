@@ -737,11 +737,11 @@ export class Viewport {
    * near white unless nearBlack; the file notes the distances it covers), normal (which way surfaces face, as seen from
    * the camera, normal maps included), id (one flat color per object; the file lists which color is which).
    */
-  async renderPass(kind, { width = 1920, height = 1080, nearBlack = false } = {}) {
+  async renderPass(kind, { width = 1920, height = 1080, nearBlack = false, cam: useCam = null } = {}) {
     await this.envReady();
     const r = new THREE.WebGLRenderer({ antialias: kind === 'matte' || kind === 'normal', preserveDrawingBuffer: true, alpha: true }); r.setPixelRatio(1); r.setSize(width, height, false);
     r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.NoToneMapping; r.setClearColor(0x000000, kind === 'matte' ? 1 : 0);
-    const cam = this.renderCam(width, height); const sc = this.scene; const made = []; const swapped = []; const hidden = [];
+    const cam = useCam || this.renderCam(width, height); const sc = this.scene; const made = []; const swapped = []; const hidden = [];
     const saved = { bg: sc.background, fog: sc.fog }; sc.background = null; sc.fog = null;
     for (const c of sc.children) if (c !== this.content && c.visible && !c.isLight) { c.visible = false; hidden.push(c); } // the sky's sun, stars, helpers
     const recOf = (o) => { while (o && o !== this.content) { if (o.userData?.id && o.parent === this.content) return o.userData.rec || { id: o.userData.id, name: o.name }; o = o.parent; } return null; };
@@ -802,9 +802,9 @@ export class Viewport {
     if (o?.isPerspectiveCamera) { cam.fov = o.fov; cam.userData.lensOf = this.lookThrough; }
     cam.aspect = width / height; cam.updateProjectionMatrix(); return cam;
   }
-  async renderImage({ width = 1920, height = 1080, transparent = false } = {}) {
+  async renderImage({ width = 1920, height = 1080, transparent = false, cam: useCam = null } = {}) {
     await this.envReady();
-    const r = this.offscreen(width, height); const cam = this.renderCam(width, height);
+    const r = this.offscreen(width, height); const cam = useCam || this.renderCam(width, height);
     for (const l of this.content.children) l.traverse((x) => { if (x.isLight && x.shadow) { x.userData.ms = x.shadow.mapSize.x; x.shadow.mapSize.set(4096, 4096); x.shadow.map?.dispose(); x.shadow.map = null; } });
     try {
       this.withEnvFor(r, () => this.withHelpersHidden(() => { if (transparent) { this.scene.background = null; r.setClearColor(0, 0); r.render(this.scene, cam); } else { const c = this.composerFor(r, cam, width, height, { still: true }); c.render(); c.dispose?.(); } }));

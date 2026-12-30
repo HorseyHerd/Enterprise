@@ -290,12 +290,12 @@ export function makeLight(l = {}, ctx = {}) {
   switch (l.kind) {
     case 'area': { // a glowing panel or disc: soft light and soft shadows (fully in the photoreal renderer)
       const w = Math.max(0.01, +l.width || 1.5), hh = Math.max(0.01, +(l.round ? l.width : l.height) || 1);
-      o = new THREE.RectAreaLight(color, I, w, hh); o.userData.round = !!l.round;
+      o = new THREE.RectAreaLight(color, I, w, hh); o.userData.round = !!l.round; o.isCircular = !!l.round; // a disc in the photoreal renderer
       if (!areaLib?.done) loadAreaLights().then(() => ctx.onAsync?.(o));
       break;
     }
     case 'point': o = new THREE.PointLight(color, I, l.distance ?? 0, 2); break;
-    case 'spot': o = new THREE.SpotLight(color, I, l.distance ?? 0, (l.angle ?? 35) * DEG, l.penumbra ?? 0.35, 2); break;
+    case 'spot': o = new THREE.SpotLight(color, I, l.distance ?? 0, (l.angle ?? 35) * DEG, l.penumbra ?? 0.35, 2); o.radius = Math.max(0, l.size ?? 0.05); break; // radius: the bulb's size, for soft shadows in the photoreal renderer
     case 'hemisphere': o = new THREE.HemisphereLight(color, new THREE.Color(l.groundColor || '#3a3027'), I); break;
     case 'ambient': o = new THREE.AmbientLight(color, I); break;
     default: o = new THREE.DirectionalLight(color, I);

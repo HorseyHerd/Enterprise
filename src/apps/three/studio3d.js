@@ -9,12 +9,11 @@ import { createSceneEditor } from './scene-editor.js';
 import { newRecord, PRIMITIVES, MATERIAL_PRESETS } from './build.js';
 import { GENERATORS } from './templates.js';
 import { createStudio } from './studio-ui.js';
-
-const SIZES = [['1920x1080', 'HD 1920 × 1080'], ['3840x2160', '4K 3840 × 2160'], ['1280x720', '1280 × 720'], ['1080x1080', 'Square 1080'], ['1080x1920', 'Vertical 1080 × 1920']];
+import { createRenderView, renderSettings, RENDER_SIZES } from './render-view.js';
 
 export default async function create(ctx) {
   const { project, shell, platform } = ctx;
-  const R = { size: '1920x1080', transparent: false, seconds: 6, video: '1280x720' };
+  const R = { seconds: 6, video: '1280x720' };
   let studio = null; // the Studio workspace, made once the editor exists
   const E = createSceneEditor(ctx, {
     mode: '3d',
@@ -36,6 +35,7 @@ export default async function create(ctx) {
 
   studio = createStudio({ E, ctx, settings: ctx.settings, renderImage: () => renderImage(), turntable: () => turntable(), aiMenu: () => aiMenu() });
   studio.apply();
+  const rview = createRenderView({ E, ctx, platform, project, shell, onRendered: () => learn.signal('3d.render') });
 
   /* ---------- Rendering ---------- */
   function renderPanel() {
@@ -51,10 +51,13 @@ export default async function create(ctx) {
         S.dof ? field('Focus on', select({ options: [{ value: '', label: 'The middle of the picture' }, ...focusable.map((o) => ({ value: o.id, label: o.name }))], value: focusable.some((o) => o.id === S.dofFocus) ? S.dofFocus : '', onChange: (v) => set('Focus', (st) => { if (v) st.dofFocus = v; else delete st.dofFocus; }) })) : null,
         S.dof ? slider({ label: 'Blur', min: 0, max: 100, step: 1, value: Math.round((S.dofBlur ?? 0.5) * 100), unit: '%', reset: 50, onInput: (v) => set('Blur amount', (st) => { st.dofBlur = v / 100; }, { merge: true, soft: true }) }).el : null,
         h('div.small.muted', 'Used by Render image, Render animation and turntables.')),
-      sec('Still image', select({ options: SIZES.map(([value, label]) => ({ value, label })), value: R.size, onChange: (v) => (R.size = v) }),
-        h('label.row.small', toggle({ value: R.transparent, onChange: (v) => (R.transparent = v) }), 'Transparent background'),
-        button({ icon: 'aperture', label: 'Render image', variant: 'primary', onClick: () => renderImage() }),
-        h('div.small.muted', 'Renders from the current view with soft shadows, glow and smooth edges.')),
+      sec('Render window', (() => { const RS = renderSettings(E.doc); const setR = (k, v) => E.edit('Render settings', () => { E.doc.settings = { ...E.doc.settings, render: { ...renderSettings(E.doc), [k]: v } }; }, { noUndo: true, soft: true });
+        return h('div.col', { style: { gap: '8px', display: 'flex', flexDirection: 'column' } },
+          select({ options: [{ value: 'photoreal', label: 'Photoreal (real light, refines over time)' }, { value: 'fast', label: 'Fast (the editor look, in a moment)' }], value: RS.engine, onChange: (v) => setR('engine', v) }),
+          select({ options: RENDER_SIZES.map(([value, label, d]) => ({ value, label: `${label} (${d})` })), value: RENDER_SIZES.some(([v]) => v === RS.size) ? RS.size : '1920x1080', onChange: (v) => setR('size', v) }),
+          h('label.row.small', toggle({ value: !!RS.transparent, onChange: (v) => setR('transparent', v) }), 'Transparent background'),
+          button({ icon: 'aperture', label: 'Open the render window', title: 'F12', variant: 'primary', onClick: () => renderImage() }),
+          h('div.small.muted', 'The render window floats over the workspace and keeps refining while you work. It saves pictures, 16-bit pictures and passes for compositing.')); })()),
       sec('Animation video', h('div.small.muted', 'Films the animation on the timeline below, through a camera or from the view you see.'),
         button({ icon: 'clapperboard', label: 'Render animation…', variant: 'primary', onClick: () => E.renderAnimationDialog() }),
         h('div.row.wrap', button({ icon: 'camera', label: 'Camera to this view', size: 'sm', title: 'Puts the camera where your view is (a key at the playhead)', onClick: () => E.cameraFromView() }), button({ icon: 'scan-eye', label: 'Look through', size: 'sm', variant: 'ghost', onClick: () => E.toggleLookThrough() }))),
@@ -66,15 +69,8 @@ export default async function create(ctx) {
         button({ icon: 'presentation', label: 'Put this view on a slide', size: 'sm', onClick: async () => shell.send('presents', { kind: 'image', blob: await E.vp.renderImage({ width: 1920, height: 1080 }), name: E.doc.name }) })));
     return box;
   }
-  async function renderImage() {
-    const [w, hh] = R.size.split('x').map(Number); const done = toast('Rendering…', { ms: 0 });
-    try {
-      const blob = await E.vp.renderImage({ width: w, height: hh, transparent: R.transparent }); done(); learn.signal('3d.render');
-      const url = URL.createObjectURL(blob); const name = `${E.doc.name} render.png`;
-      modal({ title: 'Your render', width: 860, body: h('img', { src: url, style: `width:100%;border-radius:8px;${R.transparent ? 'background:repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 50%/20px 20px' : ''}` }), onClose: () => setTimeout(() => URL.revokeObjectURL(url), 500),
-        actions: [{ label: 'Save PNG', icon: 'download', onClick: () => { platform.download(blob, name); return false; } }, { label: 'Add to media library', icon: 'folder-plus', onClick: async () => { await project.assets.add(blob, { name }); toast('Added to the media library', { kind: 'ok' }); return false; } }, { label: 'Edit in Photo', icon: 'image', primary: true, onClick: () => shell.send('photo', { kind: 'image', blob, name }) }] });
-    } catch (e) { done(); toast('Render failed: ' + e.message, { kind: 'error' }); }
-  }
+  /** F12: opens the render window (or starts the render again when it is open). */
+  function renderImage() { rview.open(); }
   async function turntable() {
     const [w, hh] = R.video.split('x').map(Number); const p = progress({ title: 'Recording turntable…' });
     try {
@@ -129,6 +125,7 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
     onShow: () => E.onShow(), onHide: () => E.onHide(), onProject: () => E.onProject(),
     undo: () => E.undo(), redo: () => E.redo(), invertSelection: () => E.invertSelection(),
     editor: E, // the scene editor (selection, objects)
+    renderView: rview, // the render window
     acceptFiles: (files) => E.acceptFiles(files),
     receive: async (p) => {
       if (p.kind === 'texture' && p.assetId) await E.applyTexture(p.assetId);
@@ -164,7 +161,12 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
     aiGuide: 'You help build 3D scenes. Units are meters, y is up and the ground is y=0. Look at the scene with list_objects before changing things. Prefer a few well-placed objects over many. Rotations are in degrees. When the user describes something complex, build it from simple shapes and group-like naming (e.g. "Car body", "Car wheel 1"). To animate, use add_motion for ready-made motions (pop in, bounce, camera orbit…) or set_keyframe with times in seconds; objects move smoothly between keys. set_animation sets the length. Animate cameras the same way, and tell the user they can render the video with Render animation. For people, use add_character (a person, mannequin or robot) rather than building one from shapes: set_pose poses it (ready-made poses or joint angles, keyed at times to animate), add_motion gives it walks, waves, jumps and dances, and walk_path makes it walk or run through points with its feet planted. add_modifier rounds, mirrors, repeats or bends shapes and stays editable. set_render_quality turns on contact shadows and depth of field for renders, and render_animation renders the video.',
     getContext: () => E.sceneSummary(),
     aiTools: () => [...E.baseTools(),
-      T('render_image', 'Render an image', 'Render the current view and open it in Photo. size: e.g. 1920x1080.', { size: { type: 'string' } }, async ({ size }) => { if (size && /^\d+x\d+$/.test(size)) R.size = size; await renderImage(); return { ok: true }; }),
+      T('render_image', 'Render an image', 'Open the render window and render. engine: photoreal (light behaves as in real life: soft shadows, glass, light bouncing between surfaces; the picture refines over time) or fast (the editor look, in a moment). size: e.g. 1920x1080, 3840x2160, 2048x1080. samples (photoreal): 32 draft, 128 preview, 512 good, 1024 final. camera: a camera name, "view", or "360" for a 360° panorama.', { engine: { type: 'string' }, size: { type: 'string' }, samples: { type: 'number' }, camera: { type: 'string' } }, async (a) => {
+        const cur = renderSettings(E.doc); const next = { ...cur };
+        if (a.engine === 'photoreal' || a.engine === 'fast') next.engine = a.engine; if (a.size && /^\d+x\d+$/.test(a.size)) next.size = a.size; if (isFinite(+a.samples) && a.samples != null) next.samples = Math.max(0, Math.min(16384, Math.round(+a.samples)));
+        if (a.camera === 'view') next.camera = ''; else if (a.camera === '360') next.camera = '360'; else if (a.camera) { const c = E.findRec(a.camera); if (!c || c.type !== 'camera') return { error: `No camera named "${a.camera}".` }; next.camera = c.id; }
+        E.edit('AI: render settings', () => { E.doc.settings = { ...E.doc.settings, render: next }; }, { noUndo: true, soft: true }); rview.close(); rview.open();
+        return { ok: true, started: true, engine: next.engine, size: next.size, samples: next.engine === 'photoreal' ? next.samples : undefined, note: 'The render window is open and rendering. The person can save the picture from it.' }; }),
       T('set_render_quality', 'Render quality', 'How renders look (images, animation videos and turntables). contact_shadows: soft shadows in creases and where things touch (on by default); contact_strength 0-2. depth_of_field: keep one thing sharp and blur what is nearer or farther; focus: the object to keep sharp (default: what the middle of the picture shows); blur: 0-100.',
         { contact_shadows: { type: 'boolean' }, contact_strength: { type: 'number' }, depth_of_field: { type: 'boolean' }, focus: { type: 'string' }, blur: { type: 'number' } },
         async (a) => {
