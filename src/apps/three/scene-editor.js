@@ -13,7 +13,8 @@ import { attachNav, NAV_CSS, NAV_SCHEMES } from './nav.js';
 import { materialMaps, forgetTexture } from './build.js';
 import { kelvinColor, KELVIN_PRESETS } from './kelvin.js';
 import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, TONE_MAPPINGS, AUTO_HAZE, newRecord, newScene, recordMatrix, DEG, bakedGeometry, baseMesh, meshGeometry, finalMesh, poseAt } from './build.js';
-import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats } from './mesh.js';
+import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats, bounds as meshBounds } from './mesh.js';
+import { combineMeshes, looseParts } from './mesh-tools.js';
 import { createEditMode } from './edit-mode.js';
 import { createSculptMode } from './sculpt-mode.js';
 import { createPoseMode } from './pose-mode.js';
@@ -578,6 +579,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (many) return [{ header: `${n} objects selected` },
       { label: `Duplicate all ${n}`, icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(topSelected()) },
       { label: `Group all ${n}`, icon: 'boxes', onClick: groupSelected },
+      topSelected().filter((x) => rec(x)?.type === 'mesh').length > 1 ? { label: 'Combine into one shape', icon: 'squares-unite', title: 'Join the selected shapes into one editable shape, each staying where it is', onClick: () => combineSelected() } : null,
       { label: 'Hide them', icon: 'eye-off', onClick: () => { const ids = selIds(); edit('Hide', () => { for (const x of ids) rec(x).visible = false; }); select(null); } },
       '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', onClick: invertSelection },
       '-', { label: `Delete all ${n}`, icon: 'trash-2', danger: true, shortcut: 'Del', onClick: removeSelected }];
@@ -591,11 +593,52 @@ export function createSceneEditor(ctx, opts = {}) {
       r.type === 'mesh' ? '-' : null,
       { label: 'Rename…', icon: 'pencil', onClick: () => rename(r) }, { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', onClick: () => duplicate(r.id) }, { label: 'Focus', icon: 'focus', shortcut: 'F', onClick: () => vp.frame(r.id) },
       r.type === 'mesh' || r.type === 'model' || r.type === 'character' ? { label: 'Drop to ground', icon: 'arrow-down', onClick: () => dropToGround(r.id) } : null,
+      r.type === 'mesh' ? { label: 'Separate loose parts', icon: 'split', title: 'Each piece that does not touch the rest becomes its own shape', onClick: () => separateParts(r.id) } : null,
       r.type === 'mesh' && meshes.length ? { label: 'Combine with', icon: 'squares-unite', submenu: meshes.map((o) => ({ label: o.name, submenu: [{ label: `Merge (${r.name} + ${o.name})`, icon: 'squares-unite', onClick: () => boolean('union', r.id, o.id) }, { label: `Cut ${o.name} out of ${r.name}`, icon: 'squares-subtract', onClick: () => boolean('subtract', r.id, o.id) }, { label: 'Keep only the overlap', icon: 'squares-intersect', onClick: () => boolean('intersect', r.id, o.id) }] })) } : null,
       { label: 'Group', icon: 'boxes', onClick: groupSelected }, r.parent ? { label: 'Move out of group', icon: 'corner-up-right', onClick: () => setParent(r.id, null) } : null,
       mode === 'engine' ? { label: r.tags?.includes('template') ? 'Stop being a template' : 'Use as template (for spawning)', icon: 'boxes', onClick: () => edit('Template', () => { r.tags = r.tags || []; if (r.tags.includes('template')) r.tags = r.tags.filter((t) => t !== 'template'); else r.tags.push('template'); }) } : null,
       '-', { label: 'Select all', shortcut: 'Ctrl+A', onClick: selectAll }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+Shift+I', title: 'Select everything else', onClick: invertSelection },
       '-', { label: 'Delete', icon: 'trash-2', danger: true, shortcut: 'Del', onClick: () => removeObject(r.id) }];
+  }
+  /* ---------- Joining shapes into one, and splitting loose parts ---------- */
+  /** One editable shape from several (each keeps where it is; modifiers become part of it). Returns the new shape's id. */
+  function combineSelected(ids = topSelected()) {
+    const list = ids.map(rec).filter((r) => r?.type === 'mesh');
+    if (list.length < 2) { toast('Select two or more shapes to combine them.', { ms: 2200 }); return null; }
+    const byId = new Map(doc.objects.map((o) => [o.id, o]));
+    let m; try { m = combineMeshes(list.map((r) => ({ mesh: finalMesh(r), matrix: recordMatrix(r, byId).toArray() }))); } catch (e) { toast('Could not combine: ' + e.message, { kind: 'error' }); return null; }
+    const c = meshBounds(m).center; for (const p of m.v) { p[0] -= c[0]; p[1] -= c[1]; p[2] -= c[2]; }
+    const first = list[0]; const out = JSON.parse(JSON.stringify(first));
+    Object.assign(out, { id: 'obj_' + Math.random().toString(36).slice(2, 10), name: uniqueName(first.name.replace(/ \((combined|merged|cut|overlap)\)$/, '') + ' (combined)'), position: c.map(round), rotation: [0, 0, 0], scale: [1, 1, 1], geometry: meshGeometry(m, first.geometry?.kind === 'mesh' ? first.geometry : {}) });
+    delete out.parent; delete out.modifiers; delete out.keys;
+    const gone = new Set(list.map((r) => r.id)); const looks = new Set(list.map((r) => JSON.stringify(r.material || {}))).size;
+    edit('Combine shapes', () => {
+      for (const o of doc.objects) if (!gone.has(o.id) && gone.has(o.parent)) reparent(o, null, byId); // children stay where they are
+      doc.objects = doc.objects.filter((o) => !gone.has(o.id)); doc.objects.push(out);
+    });
+    select(out.id); toast(looks > 1 ? `Combined ${list.length} shapes. The new shape uses the look of “${first.name}”.` : `Combined ${list.length} shapes into one. Undo brings them back.`, { ms: 2800 });
+    return out.id;
+  }
+  /** Each piece of a shape that does not touch the rest becomes its own shape. Returns the ids. */
+  function separateParts(id) {
+    const r = rec(id); if (r?.type !== 'mesh') return null;
+    let parts; try { parts = looseParts(finalMesh(r)); } catch (e) { toast('Could not separate: ' + e.message, { kind: 'error' }); return null; }
+    if (parts.length < 2) { toast('This shape is already one piece.', { ms: 2000 }); return null; }
+    if (parts.length > 500) { toast(`That would make ${parts.length} shapes. Separate a smaller shape, or delete some pieces first.`, { kind: 'warn', ms: 3200 }); return null; }
+    parts.sort((a, b) => b.f.length - a.f.length); // the biggest piece stays this shape (with its animation and pivot)
+    const local = new THREE.Matrix4().compose(new THREE.Vector3().fromArray(r.position || [0, 0, 0]), new THREE.Quaternion().setFromEuler(new THREE.Euler(...(r.rotation || [0, 0, 0]).map((v) => v * DEG))), new THREE.Vector3().fromArray(r.scale || [1, 1, 1]));
+    const base = r.name.replace(/ part( \d+)?$/, ''); const ids = [r.id];
+    edit('Separate parts', () => {
+      const from = r.geometry?.kind === 'mesh' ? r.geometry : {}; r.geometry = meshGeometry(parts[0], from); delete r.modifiers;
+      for (const p of parts.slice(1)) {
+        const c = meshBounds(p).center; for (const v of p.v) { v[0] -= c[0]; v[1] -= c[1]; v[2] -= c[2]; } // each new piece turns around its own middle
+        const copy = JSON.parse(JSON.stringify(r)); copy.id = 'obj_' + Math.random().toString(36).slice(2, 10); copy.name = uniqueName(base + ' part'); delete copy.keys;
+        copy.geometry = meshGeometry(p, from); copy.position = new THREE.Vector3().fromArray(c).applyMatrix4(local).toArray().map(round);
+        doc.objects.push(copy); ids.push(copy.id);
+      }
+    });
+    toast(`Split into ${parts.length} shapes.`, { ms: 2000 });
+    return ids;
   }
   function boolean(op, aId, bId) {
     const A = rec(aId), B = rec(bId); if (!A || !B) return;
@@ -1224,7 +1267,7 @@ export function createSceneEditor(ctx, opts = {}) {
     el, vp, toolbar, toolbarRight,
     setSmooth: (mode, ids) => setSmooth((ids || selIds()).map(rec), mode),
     get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, get selectedIds() { return selIds(); }, rec, findRec,
-    setSelection, toggleSel, selectAll, invertSelection, removeSelected, groupSelected, setParent,
+    setSelection, toggleSel, selectAll, invertSelection, removeSelected, groupSelected, setParent, combineSelected, separateParts,
     select, edit, refresh, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,
     acceptFiles, applyTexture, addImagePlane, addModel, addModelFile, addClipFile, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,

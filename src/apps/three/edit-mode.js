@@ -6,6 +6,7 @@ import { h, clear, injectCSS, clamp, mod } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, segmented, slider, toast, contextMenu, num, field, toggle } from '../../core/ui.js';
 import * as M from './mesh.js';
+import * as T from './mesh-tools.js';
 import { baseMesh, meshGeometry, shownModifiers } from './build.js';
 
 const CSS = `
@@ -18,13 +19,15 @@ const CSS = `
 .em-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .em-tools .btn { justify-content: flex-start; }
 .em-tools .btn kbd { margin-left: auto; }
+.em-group-h { font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; margin: 6px 0 1px; }
+.em-group-h:first-child { margin-top: 0; }
 .em-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; text-align: center; }
 .em-stats b { display: block; font-size: 14px; } .em-stats span { font-size: 11px; opacity: .65; }
 .em-xyz { display: grid; grid-template-columns: 54px 1fr 1fr 1fr; gap: 4px; align-items: center; font-size: 12px; }
 .em-xyz input { width: 100% !important; }
 `;
 
-const SEL = new THREE.Color('#ffa03a'), DARK = new THREE.Color('#15171c'), WIRE_X = new THREE.Color('#9aa3b2'), HOVER = new THREE.Color('#ffffff'), CUT = new THREE.Color('#ffd84d');
+const SEL = new THREE.Color('#ffa03a'), DARK = new THREE.Color('#15171c'), WIRE_X = new THREE.Color('#9aa3b2'), HOVER = new THREE.Color('#ffffff'), CUT = new THREE.Color('#ffd84d'), BAD = new THREE.Color('#ff5a4f'), CREASE = new THREE.Color('#e254ff'), HARD = new THREE.Color('#3fa7ff');
 const emptySel = (mode) => ({ mode, verts: new Set(), edges: new Set(), faces: new Set() });
 const cloneSel = (s) => ({ mode: s.mode, verts: new Set(s.verts), edges: new Set(s.edges), faces: new Set(s.faces) });
 const count = (s) => (s.mode === 'vert' ? s.verts.size : s.mode === 'edge' ? s.edges.size : s.faces.size);
@@ -41,6 +44,11 @@ export function edgesOf(m, s) {
 }
 const avgEdge = (m, faces) => { let t = 0, n = 0; for (const fi of faces) { const f = m.f[fi]; for (let i = 0; i < f.length; i++) { t += M.vec.len(M.vec.sub(m.v[f[i]], m.v[f[(i + 1) % f.length]])); n++; } } return n ? t / n : 0.5; };
 const minEdge = (m, faces) => { let t = Infinity; for (const fi of faces) { const f = m.f[fi]; for (let i = 0; i < f.length; i++) t = Math.min(t, M.vec.len(M.vec.sub(m.v[f[i]], m.v[f[(i + 1) % f.length]]))); } return Number.isFinite(t) ? t : 0.5; };
+const avgEdgeAt = (m, verts) => { let t = 0, n = 0; const set = new Set(verts); for (const f of m.f) for (let i = 0; i < f.length; i++) { const a = f[i], b = f[(i + 1) % f.length]; if (set.has(a) || set.has(b)) { t += M.vec.len(M.vec.sub(m.v[a], m.v[b])); n++; } } return n ? t / (n) : 0.5; };
+const edgeSel = (m, s, edges) => M.convertSelection(m, { mode: 'edge', edges, verts: new Set(), faces: new Set() }, s.mode === 'face' ? 'edge' : s.mode);
+const AXES = [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }];
+const pct = (v) => Math.round(v * 100) + '%';
+const reach = (m) => { const b = M.bounds(m); return Math.max(0.5, ...b.min.map(Math.abs), ...b.max.map(Math.abs)) * 1.1; };
 const toMode = (m, s, faces) => M.convertSelection(m, { mode: 'face', faces, verts: new Set(), edges: new Set() }, s.mode);
 
 /**
@@ -130,6 +138,104 @@ export const OPS = {
     label: 'Separate', icon: 'split', key: 'P', desc: 'Move the selected faces into a new object.',
     run(m, s) { const faces = facesOf(m, s); if (!faces.size) return { error: 'Select faces to separate.' }; if (faces.size === m.f.length) return { error: 'That is the whole shape. Select only part of it.' }; const part = M.separateFaces(m, faces); return { sel: emptySel(s.mode), part }; },
   },
+  bridge: {
+    label: 'Bridge', icon: 'git-merge', desc: 'Join two openings, or two groups of faces, with a tube of new faces (handles, tunnels, joining parts).',
+    params: { divisions: { label: 'Rings in between', min: 0, max: 40, step: 1 }, curve: { label: 'Bend', min: 0, max: 1.5, step: 0.01 }, twist: { label: 'Twist', min: -16, max: 16, step: 1 } },
+    defaults: () => ({ divisions: 0, curve: 0, twist: 0 }),
+    run(m, s, p) { const r = T.bridge(m, s, p); return r.error ? r : { sel: toMode(m, s, r.faces) }; },
+  },
+  poke: {
+    label: 'Poke', icon: 'pyramid', desc: 'Put a point in the middle of each face, with triangles fanning out to it (spikes, studs, gems).',
+    params: { offset: { label: 'Push out', min: -2, max: 2, step: 0.005 } }, defaults: () => ({ offset: 0 }),
+    run(m, s, p) { const faces = facesOf(m, s); if (!faces.size) return { error: 'Select faces to poke.' }; return { sel: toMode(m, s, T.poke(m, faces, p.offset).faces) }; },
+  },
+  wedge: {
+    label: 'Wedge', icon: 'rotate-3d', desc: 'Swing faces out around one of their edges, like a bent arm, a curved pipe or a horn.',
+    params: { angle: { label: 'Angle', min: -360, max: 360, step: 1, unit: '°' }, divisions: { label: 'Steps', min: 1, max: 64, step: 1 }, hinge: { label: 'Turn around edge', min: 0, max: 15, step: 1 } },
+    defaults: (m, s) => ({ angle: 90, divisions: 8, hinge: T.wedgeHinge(m, facesOf(m, s)) }),
+    run(m, s, p) { const faces = facesOf(m, s); if (!faces.size) return { error: 'Select faces to wedge.' }; const r = T.wedge(m, faces, p); return r.error ? r : { sel: toMode(m, s, r.faces) }; },
+  },
+  chamfer: {
+    label: 'Chamfer points', icon: 'hexagon', desc: 'Cut off corners: each selected point becomes a small face.',
+    params: { width: { label: 'Size', min: 0.001, max: 2, step: 0.005 } },
+    defaults: (m, s) => ({ width: r3(Math.max(0.005, avgEdgeAt(m, M.selectedVerts(m, s)) * 0.2)) }),
+    run(m, s, p) { const verts = M.selectedVerts(m, s); if (!verts.size) return { error: 'Select points to chamfer.' }; return { sel: toMode(m, s, T.chamferVerts(m, verts, p.width).faces) }; },
+  },
+  knife: {
+    label: 'Multi-cut', icon: 'scissors', key: 'K', desc: 'Draw a cut across faces: click on edges, points or inside faces, then press Enter.',
+    run(m, s, p) {
+      if (!p.path || p.path.length < 2) return { error: 'Click two or more spots on the shape to cut between them.' };
+      const r = T.knife(m, p.path); if (!r.edges.size) return { error: 'Spots next to each other need to share a face. Click on each edge the cut crosses.' };
+      return { sel: M.convertSelection(m, { mode: 'edge', edges: r.edges, verts: new Set(), faces: new Set() }, s.mode === 'face' ? 'edge' : s.mode) };
+    },
+  },
+  connect: {
+    label: 'Connect', icon: 'link', key: 'J', desc: 'Split faces between selected points, or across selected edges (an edge ring becomes a new loop).',
+    run(m, s) {
+      if (s.mode === 'face') return { error: 'Select points or edges to connect.' };
+      const r = T.connect(m, s); if (!r.edges.size) return { error: s.mode === 'edge' ? 'Select edges on the same faces (an edge ring) to connect them.' : 'Select two points on the same face to connect them.' };
+      return { sel: edgeSel(m, s, r.edges) };
+    },
+  },
+  slice: {
+    label: 'Slice', icon: 'slice', desc: 'Cut straight across the shape all the way round, and remove one side if you like.',
+    params: { axis: { label: 'Across', type: 'choice', options: AXES }, pos: { label: 'Where', min: -10, max: 10, step: 0.005, range: (m) => { const r = reach(m); return [-r, r]; } }, keep: { label: 'Keep', type: 'choice', options: [{ value: 'both', label: 'Both' }, { value: 'above', label: '+ side' }, { value: 'below', label: '− side' }] } },
+    defaults: (m, s) => { const v = [...M.selectedVerts(m, s)]; const c = v.length ? v.reduce((acc, i) => acc + m.v[i][0], 0) / v.length : M.bounds(m).center[0]; return { axis: 'x', pos: r3(c), keep: 'both' }; },
+    run(m, s, p) { const faces = s.mode === 'face' && s.faces.size ? facesOf(m, s) : null; const r = T.slice(m, { ...p, faces }); if (!r.edges.size && p.keep === 'both') return { error: 'That cut does not cross the shape. Move it with Where.' }; return { sel: edgeSel(m, s, r.edges) }; },
+  },
+  collapse: {
+    label: 'Collapse', icon: 'shrink', desc: 'Shrink each selected edge, or each group of faces, to a single point.',
+    run(m, s) { if (!count(s)) return { error: 'Select edges or faces to collapse.' }; const r = T.collapse(m, s); return { sel: s.mode === 'vert' ? { mode: 'vert', verts: r.verts, edges: new Set(), faces: new Set() } : emptySel(s.mode) }; },
+  },
+  weld: {
+    label: 'Weld to target', icon: 'target', key: 'Shift+M', desc: 'Move one point onto another and join them: click the point to move, then the point to join it to.',
+    run(m, s, p) {
+      let { src, dst } = p;
+      if (src == null || dst == null) { const order = [...s.verts]; if (s.mode !== 'vert' || order.length !== 2) return { error: 'Click the point to move, then the point to join it to.' }; [src, dst] = order; }
+      const r = T.targetWeld(m, src, dst); return r.error ? r : { sel: M.convertSelection(m, { mode: 'vert', verts: r.verts, edges: new Set(), faces: new Set() }, s.mode) };
+    },
+  },
+  mirror: {
+    label: 'Mirror', icon: 'flip-horizontal-2', desc: 'Add a mirror image of the whole shape across its middle, joined where the halves meet.',
+    params: { axis: { label: 'Across', type: 'choice', options: AXES }, merge: { label: 'Join at the middle', type: 'bool' } }, defaults: () => ({ axis: 'x', merge: true }),
+    run(m, s, p) { T.mirrorMesh(m, p); return { sel: emptySel(s.mode) }; },
+  },
+  symmetrize: {
+    label: 'Symmetrize', icon: 'columns-2', desc: 'Make both sides match: one side is copied over the other.',
+    params: { axis: { label: 'Across', type: 'choice', options: AXES }, keep: { label: 'Copy from', type: 'choice', options: [{ value: '+', label: '+ side' }, { value: '-', label: '− side' }] } }, defaults: () => ({ axis: 'x', keep: '+' }),
+    run(m, s, p) { const r = T.symmetrize(m, p); return r.error ? r : { sel: emptySel(s.mode) }; },
+  },
+  reduce: {
+    label: 'Reduce', icon: 'minimize-2', desc: 'Use fewer faces while keeping the overall shape (for heavy scans and downloaded models).',
+    params: { keep: { label: 'Keep', min: 0.02, max: 1, step: 0.01, format: pct, live: false }, quads: { label: 'Prefer four-sided faces', type: 'bool' } }, defaults: () => ({ keep: 0.5, quads: true }),
+    run(m, s, p) { const r = T.reduce(m, p); return { sel: emptySel(s.mode), note: r.note }; },
+  },
+  crease: {
+    label: 'Crease', icon: 'gem', desc: 'Keep edges sharp when the shape is smoothed (hard-surface models with smooth preview or Smooth).',
+    params: { amount: { label: 'Sharpness', min: 0, max: 1, step: 0.01, format: pct } },
+    defaults: (m, s) => { let c = 0; for (const k of edgesOf(m, s)) c = Math.max(c, M.edgeInfo(m, k)?.c || 0); return { amount: c > 0 && c < 1 ? c : 1 }; },
+    run(m, s, p) { const edges = edgesOf(m, s); if (!edges.size) return { error: 'Select edges (or faces) to crease.' }; T.crease(m, edges, p.amount); return { sel: cloneSel(s) }; },
+  },
+  harden: {
+    label: 'Hard edges', icon: 'square', desc: 'Shade the selected edges sharp. With nothing selected: every edge.',
+    run(m, s) { const e = edgesOf(m, s); T.hardness(m, e.size ? e : new Set(M.edgeMap(m).keys()), 'hard'); return { sel: cloneSel(s) }; },
+  },
+  soften: {
+    label: 'Soft edges', icon: 'circle', desc: 'Shade the selected edges smooth. With nothing selected: every edge.',
+    run(m, s) { const e = edgesOf(m, s); T.hardness(m, e.size ? e : new Set(M.edgeMap(m).keys()), 'soft'); return { sel: cloneSel(s) }; },
+  },
+  autoedges: {
+    label: 'Shade by angle', icon: 'refresh-cw', desc: 'Forget hard and soft marks on the selected edges (nothing selected: every edge); the shape’s angle setting decides.',
+    run(m, s) { const e = edgesOf(m, s); T.hardness(m, e.size ? e : new Set(M.edgeMap(m).keys()), 'auto'); return { sel: cloneSel(s) }; },
+  },
+  detach: {
+    label: 'Detach', icon: 'unlink', desc: 'Split the selected faces off from the rest, keeping them in this shape.',
+    run(m, s) {
+      const faces = facesOf(m, s); if (!faces.size) return { error: 'Select faces to detach.' }; if (faces.size === m.f.length) return { error: 'That is the whole shape. Select only part of it.' };
+      const r = M.duplicateFaces(m, faces); const n = r.faces.size; m.f = m.f.filter((_, i) => !faces.has(i)); M.compact(m);
+      const out = new Set(); for (let i = m.f.length - n; i < m.f.length; i++) out.add(i); return { sel: toMode(m, s, out) };
+    },
+  },
 };
 function innerEdges(m, faces) { const em = M.edgeMap(m); const out = new Set(); for (const [k, e] of em) if (e.faces.length === 2 && faces.has(e.faces[0]) && faces.has(e.faces[1])) out.add(k); return out; }
 
@@ -154,6 +260,7 @@ export function createEditMode(E) {
   const vp = E.vp; const canvas = vp.renderer.domElement;
   let id = null, mesh = null, sel = emptySel('face'), heldRev = null;
   const opt = { xray: false, prop: false, propR: 1, mirror: false, orient: 'world' };
+  let knifeTool = null, weldTool = null;
   let last = null, loopTool = null, box = null, drag = null, hoverKey = '', armedBox = false, livePending = false, cageGeo = null;
   const rec = () => (id ? E.rec(id) : null);
   const obj = () => (id ? vp.objects.get(id) : null);
@@ -170,13 +277,17 @@ export function createEditMode(E) {
   const faceMat = new THREE.MeshBasicMaterial({ color: SEL, transparent: true, opacity: 0.36, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const hoverMat = fat(HOVER, 3, { depthTest: false, transparent: true });
   const hoverPtMat = new THREE.PointsMaterial({ size: 13, sizeAttenuation: false, color: HOVER, depthTest: false, transparent: true, alphaTest: 0.5 });
-  const cutMat = fat(CUT, 2.5, { depthTest: false, transparent: true });
-  let ptsObj = null, selPtsObj = null, lineObj = null, selLineObj = null, faceObj = null;
-  let edges = [], selEdgeList = [], selVertList = []; // edges: [a, b, key]
+  const cutMat = fat(CUT, 2.5, { depthTest: false, transparent: true }), badMat = fat(BAD, 2.5, { depthTest: false, transparent: true });
+  const creaseMat = fat(CREASE, 3), hardMat = fat(HARD, 2.2);
+  const cutPtMat = new THREE.PointsMaterial({ size: 9, sizeAttenuation: false, color: CUT, depthTest: false, transparent: true, alphaTest: 0.5 });
+  let ptsObj = null, selPtsObj = null, lineObj = null, selLineObj = null, faceObj = null, creaseObj = null, hardObj = null;
+  let edges = [], selEdgeList = [], selVertList = [], creaseList = [], hardList = []; // edges: [a, b, key]
   const hoverLine = segs(hoverMat, 20); hoverLine.name = '__hover';
   const hoverPt = new THREE.Points(new THREE.BufferGeometry(), hoverPtMat); hoverPt.renderOrder = 21;
   const cutLine = segs(cutMat, 22); cutLine.name = '__cut';
-  ov.add(hoverLine, hoverPt, cutLine);
+  const badLine = segs(badMat, 22); badLine.name = '__cut_bad';
+  const cutPts = new THREE.Points(new THREE.BufferGeometry(), cutPtMat); cutPts.renderOrder = 23;
+  ov.add(hoverLine, hoverPt, cutLine, badLine, cutPts);
   /** Put line segments (flat [x,y,z, x,y,z, …]) into a fat-line object; nothing to draw hides it. */
   function setSegs(o, flat) { o.geometry.dispose(); o.geometry = new LineSegmentsGeometry(); if (flat.length) o.geometry.setPositions(flat instanceof Float32Array ? flat : new Float32Array(flat)); o.visible = flat.length > 0; }
   /** Write current point positions into a fat-line object in place (no new buffers: used every frame while dragging). */
@@ -185,7 +296,7 @@ export function createEditMode(E) {
     const arr = a.data.array; list.forEach(([x, y], i) => { arr.set(mesh.v[x], i * 6); arr.set(mesh.v[y], i * 6 + 3); }); a.data.needsUpdate = true;
   }
 
-  function dropOverlay() { for (const o of [ptsObj, selPtsObj, lineObj, selLineObj, faceObj]) if (o) { ov.remove(o); o.geometry.dispose(); } ptsObj = selPtsObj = lineObj = selLineObj = faceObj = null; }
+  function dropOverlay() { for (const o of [ptsObj, selPtsObj, lineObj, selLineObj, faceObj, creaseObj, hardObj]) if (o) { ov.remove(o); o.geometry.dispose(); } ptsObj = selPtsObj = lineObj = selLineObj = faceObj = creaseObj = hardObj = null; }
   function buildOverlay() {
     dropOverlay(); if (!mesh) return;
     ptsMat.map = selPtsMat.map = hoverPtMat.map = dotTexture();
@@ -195,7 +306,10 @@ export function createEditMode(E) {
     lineObj = segs(lineMat, 11); setSegs(lineObj, new Float32Array(edges.length * 6));
     selLineObj = segs(selLineMat, 13);
     faceObj = new THREE.Mesh(new THREE.BufferGeometry(), faceMat); faceObj.renderOrder = 10;
-    ov.add(faceObj, lineObj, selLineObj, ptsObj, selPtsObj); cageGeo?.dispose(); cageGeo = null;
+    // creased edges (pink) and hard edges (blue)
+    const ed = mesh.ed; creaseList = ed?.size ? edges.filter(([, , k]) => ed.get(k)?.c > 0) : []; hardList = ed?.size ? edges.filter(([, , k]) => ed.get(k)?.h === 1) : [];
+    hardObj = segs(hardMat, 12); setSegs(hardObj, new Float32Array(hardList.length * 6)); creaseObj = segs(creaseMat, 12.5); setSegs(creaseObj, new Float32Array(creaseList.length * 6));
+    ov.add(faceObj, lineObj, hardObj, creaseObj, selLineObj, ptsObj, selPtsObj); cageGeo?.dispose(); cageGeo = null;
     paint();
   }
   /** Write point positions into the overlay (cheap: used while dragging). */
@@ -203,7 +317,7 @@ export function createEditMode(E) {
     if (!ptsObj) return;
     const P = ptsObj.geometry.attributes.position; mesh.v.forEach((p, i) => P.array.set(p, i * 3)); P.needsUpdate = true; ptsObj.geometry.computeBoundingSphere();
     const SP = selPtsObj.geometry.attributes.position; if (SP) { selVertList.forEach((i, j) => SP.array.set(mesh.v[i], j * 3)); SP.needsUpdate = true; selPtsObj.geometry.computeBoundingSphere(); }
-    writeSegs(lineObj, edges); writeSegs(selLineObj, selEdgeList);
+    writeSegs(lineObj, edges); writeSegs(selLineObj, selEdgeList); writeSegs(hardObj, hardList); writeSegs(creaseObj, creaseList);
     faceHighlight(); cageGeo = null; vp.request();
   }
   function faceHighlight() {
@@ -222,7 +336,7 @@ export function createEditMode(E) {
     selPtsObj.visible = selVertList.length > 0; ptsObj.visible = sel.mode === 'vert';
     setSegs(selLineObj, new Float32Array(selEdgeList.length * 6));
     lineMat.color.copy(opt.xray ? WIRE_X : DARK);
-    for (const m of [ptsMat, selPtsMat, lineMat, selLineMat]) m.depthTest = !opt.xray;
+    for (const m of [ptsMat, selPtsMat, lineMat, selLineMat, creaseMat, hardMat]) m.depthTest = !opt.xray;
     positions();
   }
   function setHover(kind, data) {
@@ -266,7 +380,7 @@ export function createEditMode(E) {
   function enter(objId, { mode } = {}) {
     const r = E.rec(objId); if (!r || r.type !== 'mesh') { toast('Select a shape to edit it.', { kind: 'warn' }); return false; }
     if (id) exit();
-    id = objId; drag = null; last = null; loopTool = null;
+    id = objId; drag = null; last = null; loopTool = null; knifeTool = null; weldTool = null;
     mesh = baseMesh(r.geometry || {}); heldRev = r.geometry?.kind === 'mesh' ? r.geometry.rev : null;
     if (r.geometry?.kind !== 'mesh') { // a built-in shape becomes an editable one (one undo step; modifiers stay)
       if (!mesh.f.length) { id = null; toast('This shape cannot be edited point by point.', { kind: 'warn' }); return false; }
@@ -280,7 +394,7 @@ export function createEditMode(E) {
   }
   function exit() {
     if (!id) return;
-    const was = id; id = null; drag = null; loopTool = null; armedBox = false; hideAdjust(); setCutPreview([]);
+    const was = id; id = null; drag = null; loopTool = null; knifeTool = null; weldTool = null; armedBox = false; hideAdjust(); clearCut();
     vp.gizmo.removeEventListener('dragging-changed', onDragChange); vp.gizmo.removeEventListener('objectChange', onObjChange);
     if (vp.gizmo.object === pivot) vp.gizmo.detach(); vp.setSpace(false);
     dropOverlay(); vp.helpers.remove(ov); hoverKey = ''; setHover('', null);
@@ -339,7 +453,21 @@ export function createEditMode(E) {
     const sp = screen(); const c = []; for (let i = 0; i < mesh.v.length; i++) { if (sp[i * 3 + 2] <= 0) continue; const d = Math.hypot(sp[i * 3] - e.clientX, sp[i * 3 + 1] - e.clientY); if (d < 14) c.push([d, i]); }
     c.sort((a, b) => a[0] - b[0]); const cg = cage(); for (const [, i] of c.slice(0, 12)) if (visible(mesh.v[i], cg)) return i; return null;
   }
-  function pickEdge(e) {
+  const pickEdge = (e) => pickEdgeHit(e)?.k ?? null;
+  /** The ray under the pointer, in shape space. */
+  function localRay(e) { ray.setFromCamera(vp.ndc(e), vp.camera); const inv = worldMatrix().clone().invert(); const o = ray.ray.origin.clone().applyMatrix4(inv); const d = ray.ray.direction.clone().transformDirection(inv); return { o: o.toArray(), d: d.toArray() }; }
+  /** Where along edge a-b the pointer's ray passes closest (0 at a, 1 at b). */
+  function edgeT(e, a, b, fallback) {
+    const { o, d } = localRay(e); const p = mesh.v[a], q = mesh.v[b]; const u = M.vec.sub(q, p), w = M.vec.sub(o, p);
+    const A = M.vec.dot(d, d), B = M.vec.dot(d, u), C = M.vec.dot(u, u), D = M.vec.dot(d, w), Ee = M.vec.dot(u, w); const den = A * C - B * B;
+    return Math.abs(den) < 1e-12 ? fallback : clamp((A * Ee - B * D) / den, 0, 1);
+  }
+  function pickFaceHit(e) {
+    ray.setFromCamera(vp.ndc(e), vp.camera); ray.near = 0; ray.far = Infinity; const cg = cage(); const hit = ray.intersectObject(cg, false)[0]; if (!hit) return null;
+    const p = hit.point.clone().applyMatrix4(worldMatrix().clone().invert()); return { fi: cg.geometry.userData.faceOfTri[hit.faceIndex], p: p.toArray() };
+  }
+  /** The edge under the pointer and where along it (t from its lower-numbered point). */
+  function pickEdgeHit(e) {
     const sp = screen(); const c = [];
     for (const [a, b, k] of edges) {
       if (sp[a * 3 + 2] <= 0 || sp[b * 3 + 2] <= 0) continue;
@@ -348,7 +476,7 @@ export function createEditMode(E) {
       if (d < 10) c.push([d, k, t, a, b]);
     }
     c.sort((x, y) => x[0] - y[0]); const cg = cage();
-    for (const [, k, t, a, b] of c.slice(0, 12)) if (visible(M.vec.lerp(mesh.v[a], mesh.v[b], t), cg)) return k;
+    for (const [, k, t, a, b] of c.slice(0, 12)) if (visible(M.vec.lerp(mesh.v[a], mesh.v[b], t), cg)) return { k, t: edgeT(e, a, b, t) };
     return null;
   }
   function pickFace(e) {
@@ -484,7 +612,8 @@ export function createEditMode(E) {
     const rows = Object.entries(op.params).map(([k, d]) => {
       if (d.type === 'bool') return h('label.row.small', toggle({ value: !!last.params[k], onChange: (v) => set(k, v) }), d.label);
       if (d.type === 'choice') return field(d.label, segmented({ options: d.options, value: last.params[k], onChange: (v) => set(k, v) }));
-      const s = slider({ label: d.label, min: d.min, max: d.max, step: d.step, value: last.params[k], onInput: (v) => set(k, d.step >= 1 ? Math.round(v) : v) });
+      const [min, max] = d.range ? d.range(last.before, last.selBefore) : [d.min, d.max]; const fix = (v) => (d.step >= 1 ? Math.round(v) : v);
+      const s = slider({ label: d.label, min, max, step: d.step, value: last.params[k], unit: d.unit, format: d.format, ...(d.live === false ? { onChange: (v) => set(k, fix(v)) } : { onInput: (v) => set(k, fix(v)) }) });
       return s.el;
     });
     adjustEl = h('div.em-adjust', h('div.em-adjust-h', icon(op.icon, 14), h('span.grow', op.label), iconBtn('x', 'Close', hideAdjust, { size: 'sm' })), ...rows);
@@ -496,7 +625,54 @@ export function createEditMode(E) {
     loopTool = { cuts: last?.name === 'loopcut' ? last.params.cuts : 1, edge: null }; setCutPreview([]); hideAdjust();
     E.hint('Point at an edge to cut across it · Scroll for more cuts · Click to cut · Esc to stop'); canvas.style.cursor = 'crosshair';
   }
-  function stopLoopCut() { loopTool = null; setCutPreview([]); canvas.style.cursor = ''; E.hint('Click to select · Shift+click to add · Shift+drag to box select · Alt+click for a loop · Tab when done'); }
+  function stopLoopCut() { loopTool = null; setCutPreview([]); canvas.style.cursor = ''; idleHint(); }
+  const idleHint = () => E.hint('Click to select · Shift+click to add · Shift+drag to box select · Alt+click for a loop · Tab when done');
+  function clearCut() { setCutPreview([]); setSegs(badLine, []); cutPts.geometry.dispose(); cutPts.geometry = new THREE.BufferGeometry(); vp.request(); }
+  function showCutPoints(list) { cutPts.geometry.dispose(); cutPts.geometry = new THREE.BufferGeometry(); cutPts.geometry.setAttribute('position', new THREE.Float32BufferAttribute(list.flat(), 3)); cutPtMat.map = dotTexture(); vp.request(); }
+
+  /* ---------- Multi-cut tool ---------- */
+  function startKnife() {
+    if (!mesh) return; stopLoopCut(); stopWeld(); hideAdjust();
+    const vf = new Map(); mesh.f.forEach((f, fi) => { for (const v of f) { let l = vf.get(v); if (!l) vf.set(v, (l = [])); l.push(fi); } });
+    knifeTool = { path: [], spot: null, vf, em: M.edgeMap(mesh) }; canvas.style.cursor = 'crosshair';
+    E.hint('Click on edges, points or inside faces to draw a cut · Shift snaps to the middle of an edge · Enter or right-click to cut · Backspace takes back a spot · Esc to stop');
+  }
+  function stopKnife() { if (!knifeTool) return; knifeTool = null; clearCut(); canvas.style.cursor = ''; idleHint(); }
+  function finishKnife() {
+    if (!knifeTool) return; const path = knifeTool.path.map((s) => ({ ...s, p: s.p.slice() })); stopKnife();
+    if (path.length >= 2) run('knife', { path }); else toast('Click two or more spots to cut between them.', { ms: 1800 });
+  }
+  function pickSpot(e, snapMid) {
+    const i = pickVert(e); if (i != null) return { kind: 'vert', i, p: mesh.v[i].slice() };
+    const pe = pickEdgeHit(e); if (pe) { const [a, b] = M.ekeyVerts(pe.k); const t = snapMid ? 0.5 : pe.t; if (t > 0.002 && t < 0.998) return { kind: 'edge', k: pe.k, t, p: M.vec.lerp(mesh.v[a], mesh.v[b], t) }; return { kind: 'vert', i: t <= 0.002 ? a : b, p: mesh.v[t <= 0.002 ? a : b].slice() }; }
+    const fh = pickFaceHit(e); if (fh && fh.fi != null) return { kind: 'face', fi: fh.fi, p: fh.p };
+    return null;
+  }
+  const sameSpot = (a, b) => a && b && a.kind === b.kind && (a.kind === 'vert' ? a.i === b.i : a.kind === 'edge' ? a.k === b.k && Math.abs(a.t - b.t) < 1e-3 : a.fi === b.fi && M.vec.len(M.vec.sub(a.p, b.p)) < 1e-6);
+  function spotFaces(s) { const kt = knifeTool; return s.kind === 'vert' ? kt.vf.get(s.i) || [] : s.kind === 'edge' ? kt.em.get(s.k)?.faces || [] : [s.fi]; }
+  function spotsShare(a, b) {
+    if ((a.kind === 'edge' && b.kind === 'edge' && a.k === b.k) || (a.kind === 'vert' && b.kind === 'vert' && a.i === b.i)) return false;
+    const fb = new Set(spotFaces(b)); return spotFaces(a).some((f) => fb.has(f));
+  }
+  function knifePreview() {
+    const kt = knifeTool; if (!kt) return; const spots = kt.spot && !sameSpot(kt.spot, kt.path[kt.path.length - 1]) ? [...kt.path, kt.spot] : kt.path;
+    const good = [], bad = []; for (let i = 0; i + 1 < spots.length; i++) (spotsShare(spots[i], spots[i + 1]) ? good : bad).push([spots[i].p, spots[i + 1].p]);
+    setCutPreview(good); setSegs(badLine, bad.flatMap(([a, b]) => [...a, ...b])); showCutPoints(spots.map((s) => s.p));
+  }
+
+  /* ---------- Weld to target tool ---------- */
+  function startWeld() {
+    if (!mesh) return;
+    if (sel.mode === 'vert' && sel.verts.size === 2) { run('weld'); return; }
+    stopLoopCut(); stopKnife(); hideAdjust(); weldTool = { src: null }; canvas.style.cursor = 'crosshair';
+    E.hint('Click the point to move · then the point to join it to · Esc to stop');
+  }
+  function stopWeld() { if (!weldTool) return; weldTool = null; clearCut(); setHover('', null); canvas.style.cursor = ''; idleHint(); }
+  function weldClick(e) {
+    const i = pickVert(e); if (i == null) return;
+    if (weldTool.src == null || weldTool.src === i) { weldTool.src = i; showCutPoints([mesh.v[i]]); E.hint('Now click the point to join it to · Esc to stop'); return; }
+    const src = weldTool.src; stopWeld(); run('weld', { src, dst: i });
+  }
 
   /* ---------- Viewport hooks ---------- */
   let boxEl = null;
@@ -504,6 +680,8 @@ export function createEditMode(E) {
     ownsGizmo: true,
     capture(e) {
       if (e.button !== 0) return false;
+      if (knifeTool) { const sp = pickSpot(e, e.shiftKey); if (sp && !sameSpot(sp, knifeTool.path[knifeTool.path.length - 1])) { knifeTool.path.push(sp); knifeTool.spot = null; knifePreview(); } return true; }
+      if (weldTool) { weldClick(e); return true; }
       if (loopTool) { if (loopTool.edge != null) { const k = loopTool.edge, cuts = loopTool.cuts; stopLoopCut(); run('loopcut', { edge: k, cuts }); } return true; }
       if (vp.gizmo.axis && vp.gizmo.object === pivot) return false;
       if (!(e.shiftKey || mod(e) || armedBox)) return false;
@@ -530,11 +708,13 @@ export function createEditMode(E) {
       else { const fi = pickFace(e); if (fi != null) toggleIn(s.faces, fi); else if (add) return; }
       setSel(s);
     },
-    dbl(e) { if (mesh) loopAt(e, e.shiftKey); },
-    context(e) { if (mesh) contextMenu(e, menu()); },
+    dbl(e) { if (knifeTool) { finishKnife(); return; } if (weldTool) return; if (mesh) loopAt(e, e.shiftKey); },
+    context(e) { if (knifeTool) { finishKnife(); return; } if (weldTool) { stopWeld(); return; } if (mesh) contextMenu(e, menu()); },
     hover(e) {
       if (!mesh || drag || box) return;
       if (mesh.f.length > 60000) return;
+      if (knifeTool) { knifeTool.spot = pickSpot(e, e.shiftKey); knifePreview(); return; }
+      if (weldTool) { const i = pickVert(e); setHover(i == null ? '' : 'vert', { i, key: i }); if (weldTool.src != null) setCutPreview(i == null || i === weldTool.src ? [] : [[mesh.v[weldTool.src], mesh.v[i]]]); return; }
       if (loopTool) { const k = pickEdge(e); loopTool.edge = k; setCutPreview(k == null ? [] : M.loopCutPreview(mesh, k, loopTool.cuts)); return; }
       if (sel.mode === 'vert') { const i = pickVert(e); setHover(i == null ? '' : 'vert', { i, key: i }); }
       else if (sel.mode === 'edge') { const k = pickEdge(e); setHover(k == null ? '' : 'edge', { key: k }); }
@@ -555,8 +735,12 @@ export function createEditMode(E) {
     if (!id) return false;
     const k = e.key.toLowerCase(); const c = mod(e);
     const go = (fn) => { e.preventDefault(); fn(); return true; };
+    if (knifeTool) {
+      if (e.key === 'Enter') return go(finishKnife);
+      if (e.key === 'Backspace' || e.key === 'Delete') return go(() => { knifeTool.path.pop(); knifePreview(); });
+    }
     if (e.key === 'Tab') return go(exit);
-    if (e.key === 'Escape') return go(() => { if (loopTool) stopLoopCut(); else if (armedBox) armedBox = false; else if (count(sel)) selectNone(); else exit(); });
+    if (e.key === 'Escape') return go(() => { if (knifeTool) stopKnife(); else if (weldTool) stopWeld(); else if (loopTool) stopLoopCut(); else if (armedBox) armedBox = false; else if (count(sel)) selectNone(); else exit(); });
     if (!c && !e.altKey && ['1', '2', '3'].includes(e.key)) return go(() => setMode({ 1: 'vert', 2: 'edge', 3: 'face' }[e.key]));
     if (c && k === 'e') return go(() => run('extrude'));
     if (c && k === 'b') return go(() => run('bevel'));
@@ -575,7 +759,10 @@ export function createEditMode(E) {
     if (e.shiftKey && k === 'f') return go(() => run('fill'));
     if (e.shiftKey && k === 'n') return go(() => run('recalc'));
     if (k === 'i') return go(() => run('inset'));
+    if (e.shiftKey && k === 'm') return go(startWeld);
     if (k === 'm') return go(() => run('merge'));
+    if (k === 'k') return go(startKnife);
+    if (k === 'j') return go(() => run('connect'));
     if (k === 'p') return go(() => run('separate'));
     if (k === 'l') return go(linked);
     if (k === 'a') return go(selectAll);
@@ -597,9 +784,12 @@ export function createEditMode(E) {
   function menu() {
     const n = count(sel);
     return [{ header: n ? `${n} ${NOUN[sel.mode][n === 1 ? 0 : 1]} selected` : 'Edit shape' },
-      opItem('extrude'), opItem('inset'), opItem('bevel'), { label: 'Loop cut', icon: 'scissors-line-dashed', shortcut: 'Ctrl+R', onClick: startLoopCut }, opItem('subdivide'), '-',
-      opItem('merge'), opItem('fill'), opItem('dissolve'), opItem('smooth'), '-',
-      opItem('duplicate'), opItem('separate'), opItem('flip'), opItem('recalc'), '-',
+      opItem('extrude'), opItem('inset'), opItem('bevel'), { label: 'Loop cut', icon: 'scissors-line-dashed', shortcut: 'Ctrl+R', onClick: startLoopCut }, { ...opItem('knife'), onClick: startKnife }, opItem('bridge'), opItem('subdivide'), '-',
+      { label: 'Cut and connect', icon: 'scissors', submenu: [opItem('connect'), opItem('slice'), opItem('chamfer'), opItem('poke'), opItem('wedge')] },
+      { label: 'Join and collapse', icon: 'merge', submenu: [opItem('merge'), { ...opItem('weld'), onClick: startWeld }, opItem('collapse'), opItem('dissolve'), opItem('fill')] },
+      { label: 'Whole shape', icon: 'box', submenu: [opItem('mirror'), opItem('symmetrize'), opItem('reduce'), opItem('smooth'), opItem('flip'), opItem('recalc')] },
+      { label: 'Edges', icon: 'gem', submenu: [opItem('crease'), opItem('crease', { amount: 0 }), '-', opItem('harden'), opItem('soften'), opItem('autoedges')].map((x, i) => (i === 1 ? { ...x, label: 'Remove crease', icon: 'eraser' } : x)) }, '-',
+      opItem('duplicate'), opItem('detach'), opItem('separate'), '-',
       { label: 'Delete', icon: 'trash-2', danger: true, submenu: [{ label: 'Points', onClick: () => run('delete', { what: 'verts' }) }, { label: 'Edges', onClick: () => run('delete', { what: 'edges' }) }, { label: 'Faces', onClick: () => run('delete', { what: 'faces' }) }] }, '-',
       { label: 'Select all', shortcut: 'A', onClick: selectAll }, { label: 'Select none', shortcut: 'Alt+A', onClick: selectNone }, { label: 'Invert selection', icon: 'contrast', shortcut: 'Ctrl+I', onClick: invert },
       { label: 'Select connected', shortcut: 'L', onClick: linked }, { label: 'Grow selection', shortcut: 'Ctrl+=', onClick: grow }, { label: 'Shrink selection', shortcut: 'Ctrl+-', onClick: shrink }, '-',
@@ -611,7 +801,7 @@ export function createEditMode(E) {
     const seg = segmented({ options: [{ value: 'vert', icon: 'dot', title: 'Points (1)' }, { value: 'edge', icon: 'minus', title: 'Edges (2)' }, { value: 'face', icon: 'square', title: 'Faces (3)' }], value: sel.mode, onChange: setMode });
     const tb = (name, onClick) => iconBtn(OPS[name]?.icon || name, `${OPS[name]?.label || ''}${OPS[name]?.key ? ' (' + OPS[name].key + ')' : ''} – ${OPS[name]?.desc || ''}`, onClick || (() => run(name)), { size: 'sm' });
     barEl = h('div.em-bar', h('span.em-title', 'Edit shape'), seg, h('div.sep'),
-      tb('extrude'), tb('inset'), tb('bevel'), iconBtn('scissors-line-dashed', 'Loop cut (Ctrl+R) – add a ring of edges', startLoopCut, { size: 'sm' }), tb('subdivide'), tb('merge'), tb('delete'), h('div.sep'),
+      tb('extrude'), tb('inset'), tb('bevel'), iconBtn('scissors-line-dashed', 'Loop cut (Ctrl+R) – add a ring of edges', startLoopCut, { size: 'sm' }), tb('knife', startKnife), tb('bridge'), tb('subdivide'), tb('merge'), tb('delete'), h('div.sep'),
       button({ icon: 'eye', title: 'See through the shape (Alt+Z)', size: 'sm', variant: 'ghost', active: opt.xray, onClick: () => setOpt('xray', !opt.xray) }),
       button({ icon: 'circle-dashed', title: 'Soft selection: nearby points follow (O). Scroll while dragging to change its size.', size: 'sm', variant: 'ghost', active: opt.prop, onClick: () => setOpt('prop', !opt.prop) }),
       button({ icon: 'flip-horizontal-2', title: 'Mirror editing: the other side (across X) moves too', size: 'sm', variant: 'ghost', active: opt.mirror, onClick: () => setOpt('mirror', !opt.mirror) }), h('div.sep'),
@@ -632,7 +822,13 @@ export function createEditMode(E) {
         h('div.row.wrap', h('span.small.muted', 'Arrows point'), segmented({ options: [{ value: 'world', label: 'With the world' }, { value: 'normal', label: 'Along the surface' }], value: opt.orient, onChange: (v) => setOpt('orient', v) }))));
     }
     const tb = (name, onClick) => button({ icon: OPS[name].icon, label: OPS[name].label, title: OPS[name].desc, size: 'sm', variant: 'subtle', kbd: OPS[name].key, onClick: onClick || (() => run(name)) });
-    out.push(sec('Tools', h('div.em-tools', tb('extrude'), tb('inset'), tb('bevel'), button({ icon: 'scissors-line-dashed', label: 'Loop cut', title: OPS.loopcut.desc, size: 'sm', variant: 'subtle', kbd: 'Ctrl+R', onClick: startLoopCut }), tb('subdivide'), tb('merge'), tb('fill'), tb('dissolve'), tb('smooth'), tb('duplicate'), tb('separate'), tb('flip'), tb('recalc'), tb('delete'))));
+    const grp = (title, ...btns) => [h('div.em-group-h', title), h('div.em-tools', ...btns)];
+    out.push(sec('Tools',
+      ...grp('Build', tb('extrude'), tb('inset'), tb('bevel'), button({ icon: 'scissors-line-dashed', label: 'Loop cut', title: OPS.loopcut.desc, size: 'sm', variant: 'subtle', kbd: 'Ctrl+R', onClick: startLoopCut }), tb('knife', startKnife), tb('bridge'), tb('poke'), tb('wedge'), tb('subdivide'), tb('fill'), tb('duplicate')),
+      ...grp('Cut and join', tb('connect'), tb('slice'), tb('chamfer'), tb('merge'), tb('weld', startWeld), tb('collapse'), tb('dissolve'), tb('detach'), tb('separate'), tb('delete')),
+      ...grp('Whole shape', tb('mirror'), tb('symmetrize'), tb('reduce'), tb('smooth'), tb('flip'), tb('recalc')),
+      ...grp('Edges', tb('crease'), tb('harden'), tb('soften'), tb('autoedges')),
+      h('div.small.muted', 'Creased edges show in pink, hard edges in blue. Creases keep edges sharp in the smooth preview and in Smooth.')));
     out.push(sec('Select', h('div.row.wrap', button({ label: 'All', size: 'sm', onClick: selectAll }), button({ label: 'None', size: 'sm', onClick: selectNone }), button({ label: 'Invert', icon: 'contrast', size: 'sm', onClick: invert }), button({ label: 'Connected', size: 'sm', onClick: linked }), button({ label: 'Grow', icon: 'plus', size: 'sm', onClick: grow }), button({ label: 'Shrink', icon: 'minus', size: 'sm', onClick: shrink })),
       h('div.small.muted', 'Alt+click or double-click an edge for a whole loop. Shift+drag draws a box; Ctrl+drag removes from the selection.')));
     out.push(sec('Options', h('label.row.small', toggle({ value: opt.xray, onChange: (v) => setOpt('xray', v) }), 'See through (select hidden parts too)'),
@@ -651,7 +847,7 @@ export function createEditMode(E) {
     const r = rec(); if (!r || r.type !== 'mesh') { exit(); return; }
     const rev = r.geometry?.kind === 'mesh' ? r.geometry.rev : null;
     if (rev !== heldRev || r.geometry?.kind !== 'mesh') {
-      mesh = baseMesh(r.geometry || {}); heldRev = rev; last = null; hideAdjust();
+      mesh = baseMesh(r.geometry || {}); heldRev = rev; last = null; hideAdjust(); if (knifeTool) stopKnife(); if (weldTool) stopWeld();
       const s = cloneSel(sel); s.verts = new Set([...s.verts].filter((i) => i < mesh.v.length)); s.faces = new Set([...s.faces].filter((i) => i < mesh.f.length));
       const em = M.edgeMap(mesh); s.edges = new Set([...s.edges].filter((k) => em.has(k))); sel = s; buildOverlay();
     }
@@ -661,7 +857,8 @@ export function createEditMode(E) {
   /* ---------- Public ---------- */
   const api = {
     get active() { return !!id; }, get id() { return id; }, get mode() { return sel.mode; }, get selection() { return cloneSel(sel); }, get mesh() { return mesh; }, get options() { return { ...opt }; },
-    name: 'edit', enter, exit, key, refresh, inspector, run, setMode, selectAll, selectNone, invertSelection: invert, selectLinked: linked, grow, shrink, startLoopCut, setOption: setOpt,
+    name: 'edit', enter, exit, key, refresh, inspector, run, setMode, selectAll, selectNone, invertSelection: invert, selectLinked: linked, grow, shrink, startLoopCut, startKnife, startWeld, setOption: setOpt,
+    get knifePath() { return knifeTool ? knifeTool.path.map((x) => ({ ...x })) : null; },
     /** Select by indices (used by tests and the AI). */
     setSelection(mode, list) { const s = emptySel(mode); for (const x of list) (mode === 'vert' ? s.verts : mode === 'edge' ? s.edges : s.faces).add(x); setSel(s); bar(); },
     /** Faces whose outward direction points along `dir` (shape space), e.g. [0, 1, 0] = the top. */

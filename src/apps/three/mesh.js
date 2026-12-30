@@ -19,7 +19,26 @@ export const vec = { sub, add, mul, dot, cross, len, norm, lerp };
 const EK = 4194304; // 2^22: edge keys stay exact for meshes under four million points
 export const ekey = (a, b) => (a < b ? a * EK + b : b * EK + a);
 export const ekeyVerts = (k) => [Math.floor(k / EK), k % EK];
-export const cloneMesh = (m) => ({ v: m.v.map((p) => p.slice()), f: m.f.map((f) => f.slice()) });
+export const cloneMesh = (m) => { const o = { v: m.v.map((p) => p.slice()), f: m.f.map((f) => f.slice()) }; if (m.ed?.size) o.ed = new Map([...m.ed].map(([k, d]) => [k, { ...d }])); return o; };
+
+/* ---------- Per-edge settings: creases (how sharp smoothing keeps an edge) and hard or soft shading ----------
+   m.ed: Map(edge key -> { c: crease 0..1 (1 = always sharp), h: 1 hard | -1 soft | 0 }). Optional; most meshes have none. */
+export function edgeInfo(m, k) { return m.ed?.get(k) || null; }
+/** Change the settings of some edges: patch { c } and/or { h }. Settings that end up empty are dropped. */
+export function setEdgeInfo(m, keys, patch) {
+  if (!m.ed) m.ed = new Map();
+  for (const k of keys) { const d = { c: 0, h: 0, ...(m.ed.get(k) || {}), ...patch }; if (d.c > 0 || d.h) m.ed.set(k, d); else m.ed.delete(k); }
+  if (!m.ed.size) delete m.ed;
+}
+/** Renumber edge settings after points move to new numbers: map(old point) -> new point (-1 or undefined = gone). */
+export function remapEdgeInfo(m, map) {
+  if (!m.ed?.size) return;
+  const get = typeof map === 'function' ? map : (i) => map[i]; const out = new Map();
+  for (const [k, d] of m.ed) { const [a, b] = ekeyVerts(k); const na = get(a), nb = get(b); if (na == null || nb == null || na < 0 || nb < 0 || na === nb) continue; const nk = ekey(na, nb); const was = out.get(nk); out.set(nk, was ? { c: Math.max(was.c || 0, d.c || 0), h: was.h || d.h || 0 } : d); }
+  if (out.size) m.ed = out; else delete m.ed;
+}
+/** An edge a-b was split at point mid: both halves keep its settings. */
+export function splitEdgeInfo(m, a, b, mid) { const d = m.ed?.get(ekey(a, b)); if (!d) return; m.ed.set(ekey(a, mid), { ...d }); m.ed.set(ekey(mid, b), { ...d }); m.ed.delete(ekey(a, b)); }
 
 /** Map edge key -> { a, b, faces: [face index] }. */
 export function edgeMap(m) {
@@ -68,7 +87,7 @@ export function compact(m) {
   const used = new Uint8Array(m.v.length); for (const f of m.f) for (const i of f) used[i] = 1;
   const remap = new Int32Array(m.v.length).fill(-1); const v = [];
   for (let i = 0; i < m.v.length; i++) if (used[i]) { remap[i] = v.length; v.push(m.v[i]); }
-  m.v = v; m.f = m.f.map((f) => f.map((i) => remap[i]));
+  m.v = v; m.f = m.f.map((f) => f.map((i) => remap[i])); remapEdgeInfo(m, remap);
   return remap;
 }
 
@@ -86,7 +105,11 @@ export function encodeMesh(m) {
   const pos = new Float32Array(m.v.length * 3); m.v.forEach((p, i) => pos.set(p, i * 3));
   let n = 0; for (const f of m.f) n += f.length + 1;
   const fs = new Uint32Array(n); let k = 0; for (const f of m.f) { fs[k++] = f.length; for (const i of f) fs[k++] = i; }
-  return { v: toB64(new Uint8Array(pos.buffer)), f: toB64(new Uint8Array(fs.buffer)) };
+  const out = { v: toB64(new Uint8Array(pos.buffer)), f: toB64(new Uint8Array(fs.buffer)) };
+  let list = m.ed?.size ? [...m.ed].filter(([, d]) => d.c > 0 || d.h) : [];
+  if (list.length) { const live = new Set(); for (const f of m.f) for (let i = 0; i < f.length; i++) live.add(ekey(f[i], f[(i + 1) % f.length])); list = list.filter(([key]) => live.has(key)); } // settings of edges that are gone
+  if (list.length) { const e = new Float32Array(list.length * 4); list.forEach(([key, d], i) => { const [a, b] = ekeyVerts(key); e.set([a, b, d.c || 0, d.h || 0], i * 4); }); out.e = toB64(new Uint8Array(e.buffer)); }
+  return out;
 }
 /** Just the points, from a flat Float32Array [x, y, z, …] (sculpting changes points but never faces). */
 export function encodePoints(pos) { const f = pos instanceof Float32Array ? pos : Float32Array.from(pos); return toB64(new Uint8Array(f.buffer, f.byteOffset, f.byteLength)); }
@@ -96,7 +119,9 @@ export function decodeMesh(g) {
   const pos = new Float32Array(pb.buffer, pb.byteOffset, pb.byteLength >> 2), fs = new Uint32Array(fb.buffer, fb.byteOffset, fb.byteLength >> 2);
   const v = []; for (let i = 0; i + 2 < pos.length; i += 3) v.push([pos[i], pos[i + 1], pos[i + 2]]);
   const f = []; for (let i = 0; i < fs.length;) { const n = fs[i++]; if (!n || i + n > fs.length) break; const face = []; for (let j = 0; j < n; j++) face.push(fs[i++]); if (n >= 3 && face.every((x) => x < v.length)) f.push(face); }
-  return { v, f };
+  const m = { v, f };
+  if (g.e) { try { const eb = fromB64(g.e); const e = new Float32Array(eb.buffer, eb.byteOffset, eb.byteLength >> 2); const ed = new Map(); for (let i = 0; i + 3 < e.length; i += 4) { const a = e[i], b = e[i + 1]; if (a < v.length && b < v.length && a !== b) ed.set(ekey(a, b), { c: e[i + 2], h: e[i + 3] }); } if (ed.size) m.ed = ed; } catch { /* old or damaged: no edge settings */ } }
+  return m;
 }
 
 /* ============================== Making meshes ============================== */
@@ -293,8 +318,30 @@ export function toGeometry(m, { shading = 'auto', angle = 35 } = {}) {
   let triCount = 0; const tris = m.f.map((f, fi) => { const t = triangulate(m, f, fn[fi]); triCount += t.length; return t; });
   const P = new Float32Array(triCount * 9), N = new Float32Array(triCount * 9), U = new Float32Array(triCount * 6); const faceOfTri = new Uint32Array(triCount);
   let o = 0, t = 0;
+  // Points on edges marked hard or soft: the faces around them form groups that meet at smooth edges, and each group shades on its own.
+  const marked = shading !== 'flat' && m.ed?.size ? new Uint8Array(m.v.length) : null;
+  if (marked) for (const [k, d] of m.ed) if (d.h) { const [a, b] = ekeyVerts(k); if (a < marked.length && b < marked.length) marked[a] = marked[b] = 1; }
+  const groupCache = new Map();
+  const groupNormal = (vi, fi) => {
+    let g = groupCache.get(vi);
+    if (!g) {
+      const fs = vf[vi]; const parent = new Map(fs.map((x) => [x, x])); const find = (x) => { while (parent.get(x) !== x) x = parent.get(x); return x; };
+      const byEdge = new Map();
+      for (const gi of fs) { const f = m.f[gi]; const k = f.indexOf(vi); for (const o of [f[(k - 1 + f.length) % f.length], f[(k + 1) % f.length]]) { let l = byEdge.get(o); if (!l) byEdge.set(o, (l = [])); if (!l.includes(gi)) l.push(gi); } }
+      for (const [o, l] of byEdge) {
+        if (l.length !== 2) continue; const h = m.ed.get(ekey(vi, o))?.h || 0;
+        const sharpHere = h === 1 ? true : h === -1 ? false : shading === 'auto' && dot(fn[l[0]], fn[l[1]]) < cosA;
+        if (!sharpHere) parent.set(find(l[0]), find(l[1]));
+      }
+      const sums = new Map(); for (const gi of fs) { const r = find(gi); const acc = sums.get(r) || [0, 0, 0]; const q = fnRaw[gi]; acc[0] += q[0]; acc[1] += q[1]; acc[2] += q[2]; sums.set(r, acc); }
+      g = new Map(fs.map((gi) => { const acc = sums.get(find(gi)); const l = len(acc); return [gi, l > 1e-12 ? mul(acc, 1 / l) : fn[gi]]; }));
+      groupCache.set(vi, g);
+    }
+    return g.get(fi) || fn[fi];
+  };
   const cornerNormal = (vi, fi) => {
     if (shading === 'flat') return fn[fi];
+    if (marked && marked[vi]) return groupNormal(vi, fi);
     const s = [0, 0, 0]; const own = fn[fi];
     for (const g of vf[vi]) { if (shading === 'auto' && g !== fi && dot(fn[g], own) < cosA) continue; const r = fnRaw[g]; s[0] += r[0]; s[1] += r[1]; s[2] += r[2]; }
     const l = len(s); return l > 1e-12 ? mul(s, 1 / l) : own;
@@ -443,7 +490,7 @@ function removeUnused(m) {
   if (used.every((x) => x)) return;
   const remap = new Int32Array(m.v.length).fill(-1); const v = [];
   for (let i = 0; i < m.v.length; i++) if (used[i]) { remap[i] = v.length; v.push(m.v[i]); }
-  m.v = v; m.f = m.f.map((f) => f.map((i) => remap[i]));
+  m.v = v; m.f = m.f.map((f) => f.map((i) => remap[i])); remapEdgeInfo(m, remap);
 }
 /** Pull open border edges outward into new faces. */
 export function extrudeEdges(m, edges, dist = 0.25) {
@@ -658,7 +705,7 @@ export function mergeVerts(m, verts, at = 'center') {
   const list = [...verts]; if (list.length < 2) return { verts: new Set(list) };
   const target = at === 'first' ? m.v[list[0]] : at === 'last' ? m.v[list[list.length - 1]] : mul(list.reduce((s, i) => add(s, m.v[i]), [0, 0, 0]), 1 / list.length);
   const keep = list[0]; m.v[keep] = target.slice(); const set = new Set(list);
-  m.f = m.f.map((f) => f.map((i) => (set.has(i) ? keep : i)));
+  m.f = m.f.map((f) => f.map((i) => (set.has(i) ? keep : i))); remapEdgeInfo(m, (i) => (set.has(i) ? keep : i));
   const remap = compact(m); return { verts: new Set([remap[keep]].filter((x) => x >= 0)) };
 }
 /** Merge points closer than dist (all of them, or only those in `only`). */
@@ -674,7 +721,7 @@ export function weld(m, dist = 1e-4, only = null) {
   }
   let merged = 0; for (let i = 0; i < rep.length; i++) if (rep[i] !== i) merged++;
   if (!merged) return 0;
-  m.f = m.f.map((f) => f.map((i) => rep[i])); compact(m); return merged;
+  m.f = m.f.map((f) => f.map((i) => rep[i])); remapEdgeInfo(m, rep); compact(m); return merged;
 }
 /** Make a face from points (in order around a border, or around their middle). viewDir helps choose which way it faces. */
 export function fillFace(m, verts, viewDir = null) {
@@ -758,28 +805,57 @@ export function mirrorMap(m, axis = 'x', tol = 1e-4) {
 }
 
 /* ============================== Smooth subdivision (Catmull-Clark) ============================== */
+/** Creased edges keep their shape for some levels of smoothing: crease 1 = always sharp, 0.5 = sharp for one and a half levels. */
+const creaseLevels = (c) => (c >= 0.999 ? Infinity : Math.max(0, c) * 3);
 export function catmullClark(m, levels = 1, { smooth = true } = {}) {
   let cur = m;
+  let sharp = new Map(), hard = new Map(); // edge key -> sharpness in levels; edge key -> hard (1) or soft (-1)
+  if (m.ed) for (const [k, d] of m.ed) { if (d.c > 0) sharp.set(k, creaseLevels(d.c)); if (d.h) hard.set(k, d.h); }
   for (let l = 0; l < levels; l++) {
     const V = cur.v, F = cur.f; const nv = V.length; const em = edgeMap(cur); const ek = [...em.keys()]; const eIndex = new Map(ek.map((k, i) => [k, nv + i]));
     const fp = F.map((f) => faceCenter(cur, f));
     const vfaces = vertexFaces(cur); const vedges = Array.from({ length: nv }, () => []);
     for (const [k, e] of em) { vedges[e.a].push(k); vedges[e.b].push(k); }
-    const ep = ek.map((k) => { const e = em.get(k); const mid = lerp(V[e.a], V[e.b], 0.5); if (!smooth || e.faces.length !== 2) return mid; return mul(add(add(V[e.a], V[e.b]), add(fp[e.faces[0]], fp[e.faces[1]])), 0.25); });
+    const sOf = (k) => { const e = em.get(k); return e.faces.length !== 2 ? Infinity : sharp.get(k) || 0; }; // open borders are always sharp
+    const ep = ek.map((k) => {
+      const e = em.get(k); const mid = lerp(V[e.a], V[e.b], 0.5); const s = sOf(k); if (!smooth || s >= 1) return mid;
+      const sm = mul(add(add(V[e.a], V[e.b]), add(fp[e.faces[0]], fp[e.faces[1]])), 0.25); return s > 0 ? lerp(sm, mid, s) : sm;
+    });
     const vp = V.map((p, i) => {
       if (!smooth || !vfaces[i].length) return p.slice();
-      const bnd = vedges[i].filter((k) => em.get(k).faces.length !== 2);
-      if (bnd.length) { if (bnd.length !== 2) return p.slice(); const o = bnd.map((k) => { const e = em.get(k); return V[e.a === i ? e.b : e.a]; }); return mul(add(mul(p, 6), add(o[0], o[1])), 1 / 8); }
-      const n = vedges[i].length; if (n < 3) return p.slice();
-      const Fa = mul(vfaces[i].reduce((s, fi) => add(s, fp[fi]), [0, 0, 0]), 1 / vfaces[i].length);
-      const Ra = mul(vedges[i].reduce((s, k) => { const e = em.get(k); return add(s, lerp(V[e.a], V[e.b], 0.5)); }, [0, 0, 0]), 1 / n);
-      return mul(add(add(Fa, mul(Ra, 2)), mul(p, n - 3)), 1 / n);
+      const n = vedges[i].length;
+      const smoothRule = () => {
+        if (n < 3) return p.slice();
+        const Fa = mul(vfaces[i].reduce((acc, fi) => add(acc, fp[fi]), [0, 0, 0]), 1 / vfaces[i].length);
+        const Ra = mul(vedges[i].reduce((acc, k) => { const e = em.get(k); return add(acc, lerp(V[e.a], V[e.b], 0.5)); }, [0, 0, 0]), 1 / n);
+        return mul(add(add(Fa, mul(Ra, 2)), mul(p, n - 3)), 1 / n);
+      };
+      const sh = []; let sum = 0, inf = false;
+      for (const k of vedges[i]) { const s = sOf(k); if (s > 0) { sh.push(k); if (s === Infinity) inf = true; else sum += s; } }
+      if (sh.length < 2) return smoothRule(); // no crease, or a crease that fades out here
+      let hardP;
+      if (sh.length === 2) { const o = sh.map((k) => { const e = em.get(k); return V[e.a === i ? e.b : e.a]; }); hardP = mul(add(mul(p, 6), add(o[0], o[1])), 1 / 8); } // along the crease
+      else hardP = p.slice(); // a corner
+      const vs = inf ? Infinity : sum / sh.length;
+      return vs >= 1 ? hardP : lerp(smoothRule(), hardP, vs);
     });
     const v = vp.concat(ep, fp); const f = []; const base = nv + ek.length;
     F.forEach((face, fi) => { const k = face.length; for (let i = 0; i < k; i++) f.push([face[i], eIndex.get(ekey(face[i], face[(i + 1) % k])), base + fi, eIndex.get(ekey(face[(i - 1 + k) % k], face[i]))]); });
+    const nsharp = new Map(), nhard = new Map(); // both halves of a split edge keep what is left of its crease, and its hardness
+    if (sharp.size || hard.size) for (const k of ek) {
+      const s = sharp.get(k), hf = hard.get(k); if (!s && !hf) continue; const e = em.get(k), mi = eIndex.get(k);
+      if (s) { const s2 = s === Infinity ? Infinity : s - 1; if (s2 > 0) { nsharp.set(ekey(e.a, mi), s2); nsharp.set(ekey(mi, e.b), s2); } }
+      if (hf) { nhard.set(ekey(e.a, mi), hf); nhard.set(ekey(mi, e.b), hf); }
+    }
+    sharp = nsharp; hard = nhard;
     cur = { v, f };
   }
-  return cur === m ? cloneMesh(m) : cur;
+  if (cur === m) return cloneMesh(m);
+  if (sharp.size || hard.size) {
+    cur.ed = new Map(); for (const [k, s] of sharp) cur.ed.set(k, { c: s === Infinity ? 1 : Math.min(0.99, s / 3), h: 0 });
+    for (const [k, hf] of hard) { const d = cur.ed.get(k); if (d) d.h = hf; else cur.ed.set(k, { c: 0, h: hf }); }
+  }
+  return cur;
 }
 /** Subdivide until the mesh has about `target` points (for sculpting). */
 export function addDetail(m, target = 20000, smooth = true) {
@@ -842,7 +918,9 @@ const MOD_FN = {
     for (let i = 0; i < n; i++) { if (p.merge !== false && Math.abs(m.v[i][a]) <= tol) { map[i] = i; v[i][a] = 0; } else { const q = m.v[i].slice(); q[a] = -q[a]; map[i] = v.length; v.push(q); } }
     const f = m.f.map((x) => x.slice());
     for (const face of m.f) { if (face.every((i) => map[i] === i)) continue; f.push(face.map((i) => map[i]).reverse()); }
-    return { v, f };
+    const out = { v, f };
+    if (m.ed?.size) { out.ed = new Map(); for (const [k, d] of m.ed) { const [x, y] = ekeyVerts(k); out.ed.set(k, { ...d }); out.ed.set(ekey(map[x], map[y]), { ...d }); } }
+    return out;
   },
   array(m, p) {
     const count = Math.max(1, Math.min(200, Math.round(p.count))); const a = AX[p.axis] ?? 0; const b = bounds(m); const step = b.size[a] + (+p.gap || 0);
