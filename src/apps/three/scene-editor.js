@@ -379,7 +379,7 @@ export function createSceneEditor(ctx, opts = {}) {
   /** The timeline moved: show the scene at time t. */
   const timeWatch = new Set(); // the graph editor and other views that show the playhead
   function onTime(t, playing) {
-    vp.setTime(t, playing); opts.onTime?.(t, playing); for (const fn of timeWatch) try { fn(t, playing); } catch (err) { console.error(err); } if (playing) return;
+    vp.setTime(t, playing, 150); opts.onTime?.(t, playing); // cloth: a far jump shows what is worked out within 150 ms and goes on in the background for (const fn of timeWatch) try { fn(t, playing); } catch (err) { console.error(err); } if (playing) return;
     bake(t); const r = rec(selId); if (!r || tool) return;
     updateTransformInputs(r); paintKeys();
     if (r.keys && Object.keys(r.keys).some((c) => !A.TRANSFORM.includes(c))) panelSoon();

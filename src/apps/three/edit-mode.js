@@ -724,6 +724,7 @@ export function createEditMode(E) {
   let boxEl = null;
   const tool = {
     ownsGizmo: true,
+    editing: (oid) => oid === id, // cloth shows the shape at rest while it is being edited
     capture(e) {
       if (e.button !== 0) return false;
       if (knifeTool) { const sp = pickSpot(e, e.shiftKey); if (sp && !sameSpot(sp, knifeTool.path[knifeTool.path.length - 1])) { knifeTool.path.push(sp); knifeTool.spot = null; knifePreview(); } return true; }

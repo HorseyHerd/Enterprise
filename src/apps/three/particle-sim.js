@@ -121,7 +121,7 @@ export function makeCollider(parts, kind = null) {
   for (let k = 0; k < hts.length; k++) if (hts[k] === -Infinity) hts[k] = NaN; // holes: nothing to land on there
   return { type, G, x0, z0, sx, sz, hts, depth: Math.max(1, size.y + 0.5) };
 }
-function heightAt(c, x, z) {
+export function heightAt(c, x, z) {
   const fx = (x - c.x0) / c.sx, fz = (z - c.z0) / c.sz; if (fx < 0 || fz < 0 || fx > c.G - 1 || fz > c.G - 1) return null;
   const i = Math.min(c.G - 2, Math.floor(fx)), j = Math.min(c.G - 2, Math.floor(fz)); const u = fx - i, v = fz - j; const G = c.G, H = c.hts;
   const a = H[j * G + i], b = H[j * G + i + 1], d = H[(j + 1) * G + i], e = H[(j + 1) * G + i + 1];

@@ -13,6 +13,7 @@ const CUSTOM = {
   // glyphs for Enterprise Character (drawn for Enterprise, 24×24 strokes)
   'paw-print': '<circle cx="6.5" cy="10" r="1.8"/><circle cx="10" cy="5.8" r="1.8"/><circle cx="14.5" cy="5.8" r="1.8"/><circle cx="18" cy="10" r="1.8"/><path d="M8.2 18.2c0-2.8 1.9-5.7 4-5.7s4 2.9 4 5.7c0 1.5-1.3 2.3-2.6 1.9-.9-.3-1.9-.3-2.8 0-1.3.4-2.6-.4-2.6-1.9z"/>',
   shirt: '<path d="M9 3.5 4 6l-1.5 5 3 1.2L7 10v10.5h10V10l1.5 2.2 3-1.2L20 6l-5-2.5a3 3 0 0 1-6 0z"/>',
+  pin: '<path d="M12 16.5V22"/><path d="M9 3h6l-1 6.2 3.4 3.3v2.3H6.6v-2.3L10 9.2z"/>', // a push pin (cloth held in place)
   character: '<circle cx="12" cy="7" r="3.6"/><path d="M5 21v-1.5A6.5 6.5 0 0 1 11.5 13h1A6.5 6.5 0 0 1 19 19.5V21"/><path d="M9.2 5.6c1.6.9 4 1 5.6 0"/>',
   scar: '<path d="M5 18 19 6"/><path d="m7.5 13.5 2.5 3"/><path d="m11 10.5 2.5 3"/><path d="m14.5 7.5 2.5 3"/>',
   // furniture and building glyphs for Enterprise Floor Plan (drawn for Enterprise, 24×24 strokes)

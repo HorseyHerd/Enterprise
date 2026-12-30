@@ -384,6 +384,7 @@ export function createRenderView(env) {
     rebuilding = true; needRebuild = false; const was = state; state = 'preparing'; paintProgress();
     try {
       const v = vp(); await v.envReady(); await new Promise((r) => requestAnimationFrame(() => r())); if (!pt) return;
+      v.finishSims?.(); // cloth worked out exactly for this frame before it is traced
       const s = E.doc.settings || {}; const R = S(); const fill = fillFromScene();
       const { render: _r, ...look } = s; const key = JSON.stringify({ look, fill: fill && [fill.ambient, fill.sky, fill.ground].map((c) => c.getHexString()) });
       if (key !== envKey) { envT?.dispose(); envT = await traceEnvironment(renderer, s, v.envCtx(), fill); envKey = key; if (!pt) return; }

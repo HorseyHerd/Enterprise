@@ -1,6 +1,7 @@
 // Enterprise 3D: assistant tools for the film effects. The on-device assistant (or any model the person chose) can spread
 // copies of objects over a surface, set up particle effects worked out along the timeline, add force fields that push
-// them, make objects fall and collide, break them apart, and bake it all to keys. Each call is one undoable change and
+// them, make objects fall and collide, break them apart, bake it all to keys, and make cloth (sheets, drapes, flags,
+// curtains). Each call is one undoable change and
 // says plainly what it did.
 import * as THREE from 'three';
 import { SCATTER_DEFAULTS, scatterInfo } from './scatter.js';
@@ -9,6 +10,7 @@ import { FIELD_KINDS, collideDefaults } from './particle-sim.js';
 import { newRecord } from './build.js';
 import { rotationFor, BLOW_TOWARD } from './effects-ui.js';
 import { simOf, rigidOf } from './rigid-sim.js';
+import { CLOTH_PRESETS, PIN_KINDS } from './cloth-sim.js';
 
 /** A rotation (degrees) that turns an object's up (+Y) along d. */
 function rotationUp(d) {
@@ -180,6 +182,41 @@ export function fxTools(E, T, { findRec, fx }) {
       if (res.error) return res;
       const st = E.vp.rigidState;
       return { ok: true, objects: res.objects, role: role === 'active' ? 'falls' : 'collider', ...(res.ground ? { also_a_collider: res.ground } : {}), simulation: simOf(E.doc), ...(st === 'loading' ? { note: 'The physics engine is loading; the view shows the result in a moment.' } : {}) };
+    }, []));
+  if (E.vp.opts.film) tools.push(T('cloth', 'Make shapes cloth: sheets, drapes, flags and curtains', `Cloth for film: shapes that hang, drape, flap and fold. It is worked out along the timeline the same way every time, so renders match; it lands on the floor and on solid objects near it (moving ones and falling rigid bodies too), slides or holds by its friction, catches the air and is blown by force fields. action: add (default: the named or selected shapes become cloth; a floor plane becomes a fine grid, other shapes are split for more points), change (settings of shapes that are cloth already), remove (it stops being cloth and goes back to the shape it was made), drape (a new cloth falls over the named object: a sheet over a table, a cover over a car or a sofa), flag (a flag on a pole; a wind is added when the scene has none), curtain (a curtain with soft folds hanging from a rail), keep_shape (the cloth keeps the shape it has at the current time as its own and stops being cloth: for a draped cloth that should stay still). preset (the fabric): cotton (default), silk, denim, wool, velvet, leather, flag, rubber, paper. Any of its values can be set: weight (grams a square metre), stretch (0-1: how well it holds its length; 1 does not stretch), stiffness (0-1: how much it resists bending), settles (0-1: how soon it stops moving), friction (0-1.5), air (0-3: how much it catches the air), thickness (millimetres). pin (what holds still): none (it falls freely), top, top-corners, left, right, corners, border (its edge all around), middle; pin_to: an object the pinned points follow (a cape on a character, a flag on a moving car; default: the cloth's own keys and parent). ground (lands on the floor at height 0; default true), collide_with: all (every solid object it can reach; default) or none, self (keeps from passing through itself; default true), accuracy (small steps a second: 300, 600 or 1200; more is firmer and slower). detail: squares along a plane's longer side when it becomes cloth (8-128, default 48: more folds finer but takes longer). For flag and curtain: position [x, y, z] (where it stands on the ground), width and height in metres, color.`,
+    { action: { type: 'string', enum: ['add', 'change', 'remove', 'drape', 'flag', 'curtain', 'keep_shape'] }, objects: { type: 'array', items: { type: 'string' }, description: 'object names (default: the selected objects); for drape: the object to drape over' }, preset: { type: 'string', enum: Object.keys(CLOTH_PRESETS) }, weight: { type: 'number' }, stretch: { type: 'number' }, stiffness: { type: 'number' }, settles: { type: 'number' }, friction: { type: 'number' }, air: { type: 'number' }, thickness: { type: 'number', description: 'millimetres' }, pin: { type: 'string', enum: Object.keys(PIN_KINDS).filter((k) => k !== 'points') }, pin_to: { type: 'string' }, ground: { type: 'boolean' }, collide_with: { type: 'string', enum: ['all', 'none'] }, self: { type: 'boolean' }, accuracy: { type: 'number' }, detail: { type: 'number' }, position: { type: 'array', items: { type: 'number' } }, width: { type: 'number' }, height: { type: 'number' }, color: { type: 'string' } },
+    async (a) => {
+      const action = a.action || 'add';
+      const o = {}; const put = (k, v) => { if (v !== undefined) o[k] = v; };
+      if (a.preset != null) { if (!CLOTH_PRESETS[a.preset]) return { error: `There is no "${a.preset}" fabric. Choose one of: ${Object.keys(CLOTH_PRESETS).join(', ')}.` }; o.preset = a.preset; }
+      put('weight', num(a.weight, 20, 3000)); put('stretch', num(a.stretch, 0, 1)); put('bend', num(a.stiffness, 0, 1)); put('damping', num(a.settles, 0, 1)); put('friction', num(a.friction, 0, 1.5)); put('air', num(a.air, 0, 3));
+      const mm = num(a.thickness, 0.5, 100); if (mm !== undefined) o.thickness = mm / 1000;
+      if (a.pin != null) { if (!PIN_KINDS[a.pin] || a.pin === 'points') return { error: `pin is one of: ${Object.keys(PIN_KINDS).filter((k) => k !== 'points').join(', ')}.` }; o.pin = a.pin; }
+      if (a.pin_to !== undefined) { if (a.pin_to == null || a.pin_to === '') o.pinTo = null; else { const t = findRec(a.pin_to); if (!t) return { error: `There is no object called "${a.pin_to}".` }; o.pinTo = t.id; } }
+      if (a.ground != null) o.ground = !!a.ground; if (a.collide_with != null) o.colliders = a.collide_with === 'none' ? 'none' : 'auto'; if (a.self != null) o.self = !!a.self;
+      if (a.accuracy != null && isFinite(+a.accuracy)) o.steps = [300, 600, 1200].reduce((b, x) => (Math.abs(x - +a.accuracy) < Math.abs(b - +a.accuracy) ? x : b), 600);
+      const detail = num(a.detail, 8, 128); const play = 'Play the timeline to see it.';
+      const shown = (id) => { const i = E.vp.cloths?.get(id)?.info?.(); return i?.points ? { points: i.points } : {}; };
+      if (action === 'flag' || action === 'curtain') {
+        const pos = a.position != null ? vec3(a.position) : undefined; if (a.position != null && !pos) return { error: 'position is [x, y, z] in metres.' };
+        const args = { ...o, position: pos, width: num(a.width, 0.1, 30), height: num(a.height, 0.1, 30), color: typeof a.color === 'string' ? a.color : undefined, detail, label: action === 'flag' ? 'AI: add a flag' : 'AI: add a curtain' };
+        for (const k of Object.keys(args)) if (args[k] === undefined) delete args[k];
+        const res = action === 'flag' ? fx.addFlag(args) : fx.addCurtain(args); if (res.error) return res;
+        return action === 'flag' ? { ok: true, flag: res.name, ...(res.wind ? { added: 'a wind to blow it' } : {}), note: play } : { ok: true, curtain: res.name, ...(res.rail ? { rail: 'a rail along its top' } : {}), note: play };
+      }
+      const recs = a.objects != null ? objsOf(a.objects) : E.selIds().map((id) => E.rec(id));
+      const missing = a.objects != null ? names(a.objects).filter((n, i) => !recs[i]) : [];
+      if (missing.length) return { error: `There is no object called ${missing.map((n) => `"${n}"`).join(', ')}.` };
+      const ok = recs.filter(Boolean); if (!ok.length) return { error: action === 'drape' ? 'Name the object to drape a cloth over, or select it first.' : 'Name the shapes, or select them first.' };
+      if (action === 'drape') { const res = fx.drapeOver(ok[0].id, { ...o, detail, color: typeof a.color === 'string' ? a.color : undefined, label: 'AI: drape a cloth' }); if (res.error) return res; return { ok: true, cloth: res.name, over: res.over, size_m: res.size, ...shown(res.id), note: play }; }
+      if (action === 'keep_shape') {
+        const out = []; for (const r of ok) { const res = fx.keepClothShape(r.id, 'AI: keep the cloth shape'); if (res.error) return res; out.push(res.name); }
+        return { ok: true, kept: out, note: 'They keep the shape they had at this time and are no longer cloth.' };
+      }
+      if (action === 'remove') { const res = fx.setCloth(ok.map((r) => r.id), false, { label: 'AI: stop being cloth' }); return res.error ? res : { ok: true, no_longer_cloth: res.objects }; }
+      if (action === 'change') { const off = ok.filter((r) => !r.cloth); if (off.length) return { error: `${off.map((r) => r.name).join(', ')} ${off.length === 1 ? 'is' : 'are'} not cloth yet: use action add.` }; }
+      const res = fx.setCloth(ok.map((r) => r.id), true, { ...o, detail, label: action === 'change' ? 'AI: change cloth' : 'AI: make it cloth' }); if (res.error) return res;
+      return { ok: true, cloth: res.objects, ...(res.notes.length ? { shape: res.notes } : {}), points: res.points, note: play };
     }, []));
   if (E.vp.opts.film) tools.push(T('break_apart', 'Break an object into pieces that fall', `Breaks one shape into pieces (each a falling rigid body, in a group named after it; the shape is hidden but kept). Until the first piece breaks off, the object shows whole, exactly as it was made. hold: hit (default: it holds together until something hits it hard enough, then the pieces near the hit break off), time (all pieces let go at "at" seconds), none (it falls apart at once). strength: how hard a hit must be, in times its own weight (default 3). reach: how much one hit breaks off, as a share of its size (0.05-1, default 0.3). blast: speed in m/s the pieces fly out with when they let go. stays_put: the rest stands still until pieces break off (a wall fixed to the ground). pieces: how many (2-300, default 20). near: [x, y, z] or an object name: more, smaller pieces there (where it will be hit). action: break (default) or undo (put it back together: the pieces go and the object shows again). Only a closed shape can break; combine parts first, and give flat planes thickness.`,
     { action: { type: 'string', enum: ['break', 'undo'] }, object: { type: 'string', description: 'the object (default: the selected one)' }, pieces: { type: 'number' }, near: { description: '[x, y, z] in the scene, or an object name' }, hold: { type: 'string', enum: ['hit', 'time', 'none'] }, strength: { type: 'number' }, reach: { type: 'number' }, at: { type: 'number' }, blast: { type: 'number' }, stays_put: { type: 'boolean' }, seed: { type: 'number' } },

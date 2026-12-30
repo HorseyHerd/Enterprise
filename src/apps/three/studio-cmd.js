@@ -21,7 +21,7 @@ function parseArgs(words) {
   }
   return { pos, flags, nums: pos.map(Number).filter((n) => Number.isFinite(n)) };
 }
-const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor', 'spacing', 'slope', 'seed', 'radius', 'strength', 'hold', 'blast', 'reach', 'mass', 'bounce', 'shape']);
+const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor', 'spacing', 'slope', 'seed', 'radius', 'strength', 'hold', 'blast', 'reach', 'mass', 'bounce', 'shape', 'pin', 'weight', 'stiff', 'detail', 'overhang']);
 
 /** env: { E, studio }. Returns { run(line) -> { ok, result } | { error }, list, help(name) }. */
 export function createCommands(env) {
@@ -181,8 +181,27 @@ export function createCommands(env) {
         const ids = E.selIds().filter((id) => E.vp.rigid?.has?.(id) || E.rec(id)?.breakable);
         const res = fx.bakeRigid(ids); if (res.error) throw new Error(res.error); return `Baked ${res.objects} object${res.objects === 1 ? '' : 's'} to ${res.keys} keys`;
       } },
+      cloth: { args: '[fabric] [-pin none|top|top-corners|left|right|corners|border|middle] [-weight g/m²] [-stiff 0-1] [-detail squares] [-off]', desc: 'The selected shapes become cloth that hangs, drapes and folds (cotton, silk, denim, wool, velvet, leather, flag, rubber, paper); -off: they stop being cloth', run: ({ pos, flags }) => {
+        const ids = E.selIds(); if (flags.off) { const res = fx.setCloth(ids, false); if (res.error) throw new Error(res.error); return `${res.objects.join(', ')}: no longer cloth`; }
+        const res = fx.setCloth(ids, true, clothFlags(pos, flags)); if (res.error) throw new Error(res.error);
+        return `${res.objects.join(', ')} ${res.objects.length === 1 ? 'is' : 'are'} cloth${res.notes.length ? ` (${fx.clothNotes(res)})` : ''}`;
+      } },
+      drape: { args: '[fabric] [-overhang m] [-detail squares]', desc: 'A cloth falls over the selected object (a sheet over a table, a cover over a car)', run: ({ pos, flags }) => {
+        const o = clothFlags(pos, flags); if (flags.overhang != null && Number.isFinite(+flags.overhang)) o.overhang = Math.max(0, Math.min(20, +flags.overhang));
+        const res = fx.drapeOver(E.selectedId, o); if (res.error) throw new Error(res.error); return `${res.name} (${res.size[0]} × ${res.size[1]} m) falls over ${res.over}`;
+      } },
+      keepshape: { args: '', desc: 'The selected cloth keeps the shape it has on this frame and stops being cloth', run: () => {
+        const res = fx.keepClothShape(E.selectedId); if (res.error) throw new Error(res.error); return `${res.name} keeps this shape`;
+      } },
     } : {}),
   });
+  function clothFlags(pos, flags) {
+    const o = {}; const word = pos.find((w) => !Number.isFinite(+w)); if (word) o.preset = String(word).toLowerCase();
+    const n = (k, lo, hi) => (flags[k] != null && Number.isFinite(+flags[k]) ? Math.max(lo, Math.min(hi, +flags[k])) : undefined);
+    if (flags.pin != null) o.pin = String(flags.pin).toLowerCase(); if (n('weight', 20, 3000) !== undefined) o.weight = n('weight', 20, 3000);
+    if (n('stiff', 0, 1) !== undefined) o.bend = n('stiff', 0, 1); if (n('detail', 8, 128) !== undefined) o.detail = n('detail', 8, 128);
+    return o;
+  }
   function rigidFlags(flags, collider) {
     const o = {}; const n = (k, lo, hi) => (flags[k] != null && Number.isFinite(+flags[k]) ? Math.max(lo, Math.min(hi, +flags[k])) : undefined);
     if (n('mass', 0.001, 1e6) !== undefined) o.mass = n('mass', 0.001, 1e6); if (n('bounce', 0, 1) !== undefined) o.bounce = n('bounce', 0, 1);

@@ -1,19 +1,21 @@
 // Enterprise 3D: effects for film work (the Effects menus, the shelf and the Attributes panel). Scatter: copies of objects
 // over a surface. Particles worked out along the timeline, force fields that push them, and what they bump into.
-// Rigid bodies: things that fall, tumble and collide, objects broken into pieces, and baking it all to keys.
+// Rigid bodies: things that fall, tumble and collide, objects broken into pieces, and baking it all to keys. Cloth: shapes
+// that hang, drape, flap and fold (sheets over furniture, flags, curtains), and keeping the shape a cloth ends up in.
 // Each effect is one undoable change, and every effect gives the same picture each time it is rendered.
 import * as THREE from 'three';
 import { h, injectCSS } from '../../core/dom.js';
 import { button, iconBtn, select, slider, toggle, num, field, toast, confirmDialog } from '../../core/ui.js';
-import { newRecord } from './build.js';
+import { newRecord, finalMesh, shownModifiers, PRIMITIVES } from './build.js';
 import { SCATTER_DEFAULTS, MAX_COPIES, scatterInfo, copyPlacements } from './scatter.js';
 import { FIELD_KINDS, COLLIDE_DEFAULTS, collideDefaults, simSettings } from './particle-sim.js';
 import { animSettings, nearAngles } from './anim.js';
 import { meshGeometry } from './build.js';
 import { fracture } from './csg.js';
-import { ekey } from './mesh.js';
+import { ekey, grid, catmullClark, convertSelection } from './mesh.js';
 import { worldAt } from './particle-sim.js';
 import { RIGID_DEFAULTS, BREAK_DEFAULTS, RIGID_SHAPES, HOLD_KINDS, canBeRigid, rigidOf, breakOf, simOf } from './rigid-sim.js';
+import { CLOTH_PRESETS, CLOTH_MATERIAL_KEYS, PIN_KINDS, STEP_CHOICES, canBeCloth, clothOf } from './cloth-sim.js';
 
 /** A rotation (degrees) that turns an object's +Z arrow to point along d ([x, y, z]). */
 export function rotationFor(d) {
@@ -357,11 +359,11 @@ export function createEffects(E) {
     const s = rigidOf(r), sim = simOf(E.doc), fps = animSettings(E.doc).fps || 30;
     const set = (patch, soft = true, label = 'Rigid body') => edit(label, () => { r.rigid = { ...(r.rigid || {}), ...patch }; }, { merge: true, soft });
     const setSim = (patch, label = 'Simulation') => edit(label, () => { E.doc.rigidSim = { ...(E.doc.rigidSim || {}), ...patch }; }, { merge: true, soft: true });
-    const role = field('Takes part', select({ options: [{ value: '', label: 'No' }, { value: 'active', label: 'Falls and tumbles' }, { value: 'passive', label: 'Collider (stays put or follows its keys)' }], value: s?.role || '', onChange: (v) => report(setRigid([r.id], v || null), (x) => (x.ground ? `${x.ground} is a collider too, so things land on it.` : null)) }));
+    const role = roleField(r);
     let pieces = 20;
     const breakRow = r.type === 'mesh' && vp.objects.get(r.id)?.isMesh ? h('div.fx-pair', button({ icon: 'hammer', label: 'Break apart', size: 'sm', variant: 'subtle', title: 'Break it into pieces that fall', onClick: () => report(breakApart(r.id, { pieces, seed: Math.floor(Math.random() * 1e6) }), (x) => `${x.pieces} pieces. They hold together until something hits them hard.`) }),
       h('span', 'into'), num({ value: pieces, min: 2, max: 300, step: 1, width: 56, onChange: (v) => { pieces = v; } }), h('span', 'pieces')) : null;
-    if (!s) return [sec('Rigid body', role, h('div.fx-note', 'Make it fall, bounce and tumble, or let falling things land on it.'), breakRow)];
+    if (!s) return [sec('Simulation', role, h('div.fx-note', canBeCloth(r) ? 'Make it fall, bounce and tumble, let falling things land on it, or make it cloth.' : 'Make it fall, bounce and tumble, or let falling things land on it.'), breakRow)];
     const active = s.role === 'active' && !s.baked;
     return [sec('Rigid body', role,
       field('Collision shape', select({ options: Object.entries(RIGID_SHAPES).filter(([k]) => !(active && k === 'mesh')).map(([k, l]) => ({ value: k, label: l })), value: active && s.shape === 'mesh' ? 'hull' : s.shape, onChange: (v) => set({ shape: v }, false) }), { hint: active ? 'Falling things collide as simple shapes; Wrapped fits most.' : 'Exact follows every face (best for floors, stairs and landscapes).' }),
@@ -400,8 +402,182 @@ export function createEffects(E) {
         button({ icon: 'diamond', label: 'Bake to keys', size: 'sm', variant: 'ghost', onClick: () => report(bakeRigid([r.id]), (x) => `Baked ${x.objects} pieces to ${x.keys} keys.`) })))];
   }
 
+  /* ================= Cloth: hangs, drapes, flaps and folds ================= */
+  const CLOTH_KEYS = ['preset', ...CLOTH_MATERIAL_KEYS, 'pin', 'points', 'pinTo', 'ground', 'colliders', 'self', 'steps'];
+  const pickCloth = (o) => { const out = {}; for (const k of CLOTH_KEYS) if (o[k] !== undefined) out[k] = o[k]; return out; };
+  const clothFilm = () => (vp.opts.film ? null : { error: 'Cloth is for 3D scenes; games do not simulate cloth.' });
+  const CLOTH_COLOR = '#ece7dc';
+  /** How many points a shape is drawn with (what the cloth would move). */
+  const pointsShown = (id) => { const g = vp.objects.get(id)?.geometry; if (!g?.attributes?.position) return 0; const vo = g.userData?.vertOf; if (vo?.length) { let m = -1; for (let i = 0; i < vo.length; i++) if (vo[i] > m) m = vo[i]; return m + 1; } return g.attributes.position.count; };
+  /** A flat grid w × d (meters, lying in X and Z) with n squares along its longer side and UVs like a floor plane's. */
+  const clothGrid = (w, d, n, ww = w, dd = d) => {
+    const k = Math.max(4, Math.min(128, Math.round(n))); const sx = ww >= dd ? k : Math.max(2, Math.round((k * ww) / dd)), sz = ww >= dd ? Math.max(2, Math.round((k * dd) / ww)) : k;
+    const m = grid(w, d, sx, sz); m.uv = m.v.map(([x, , z]) => [0.5 + x / w, 0.5 - z / d]); m.fu = m.f.map((f) => f.slice()); m.sx = sx; m.sz = sz; return m;
+  };
+  /**
+   * The shape a cloth needs: a mesh of its own with enough points to fold. A plain floor plane becomes a fine grid; other
+   * shapes get their modifiers applied and are split (keeping their shape) until they have a few hundred points. Null: as it is.
+   */
+  function clothShape(r, detail = 48) {
+    const g = r.geometry || {}; const sc = (r.scale || [1, 1, 1]).map((x) => Math.abs(+x || 1));
+    if (g.kind === 'plane' && !shownModifiers(r).length) {
+      const p = { ...PRIMITIVES.plane.params, ...(g.params || {}) }; const W = +p.width || 10, D = +p.depth || 10;
+      const m = clothGrid(W, D, detail, W * sc[0], D * sc[2]); return { m, note: `a grid of ${m.sx} × ${m.sz} squares` };
+    }
+    const baked = g.kind !== 'mesh' || shownModifiers(r).length > 0;
+    let m = finalMesh(r, {}, { preview: true }); let levels = 0;
+    while (m.v.length < 400 && levels < 3) { m = catmullClark(m, 1, { smooth: false }); levels++; }
+    if (!baked && !levels) return null;
+    return { m, note: levels ? `split ${levels === 1 ? 'once' : levels + ' times'} for more points to fold` : baked && shownModifiers(r).length ? 'its modifiers applied' : null };
+  }
+  const asCloth = (r, geo, o = {}) => {
+    if (geo) { r.geometry = meshGeometry(geo.m, { shading: 'smooth' }); r.modifiers = (r.modifiers || []).filter((x) => x?.enabled === false); if (r.smooth?.on) r.smooth = { ...r.smooth, on: false }; }
+    r.cloth = { ...(r.cloth || {}), ...pickCloth(o) }; if (!CLOTH_PRESETS[r.cloth.preset]) r.cloth.preset = 'cotton';
+    r.material = { ...(r.material || {}), doubleSided: true }; delete r.rigid;
+  };
+  /**
+   * Makes the shapes cloth, or (on: false) stops them being cloth. o: preset (a fabric), weight, stretch, bend, damping,
+   * friction, air, thickness, pin, points, pinTo, ground, colliders, self, steps, and detail (squares along a plane's longer side).
+   * Returns { ok, objects, points, notes } or { error }.
+   */
+  function setCloth(ids = E.selIds(), on = true, o = {}) {
+    const no = clothFilm(); if (no) return no;
+    const recs = ids.map((x) => E.rec(x)).filter(Boolean);
+    if (!on) {
+      const cl = recs.filter((r) => r.cloth); if (!cl.length) return { error: recs.length ? `${recs[0].name} is not cloth.` : 'Select the cloth first.' };
+      E.edit(o.label || 'Stop being cloth', () => { for (const r of cl) delete r.cloth; }); return { ok: true, objects: cl.map((r) => r.name), on: false };
+    }
+    const ok = recs.filter(canBeCloth);
+    if (!ok.length) return { error: recs.length ? `${recs[0].name} cannot be cloth: only a shape of its own can (not text, a landscape, a model file, a character or a skinned shape).` : 'Select a shape to make cloth first (a floor plane makes a good sheet).' };
+    if (o.preset && !CLOTH_PRESETS[o.preset]) return { error: `There is no "${o.preset}" fabric. Choose one of: ${Object.keys(CLOTH_PRESETS).join(', ')}.` };
+    if (o.pin && !PIN_KINDS[o.pin]) return { error: `Pin "${o.pin}" is not a choice. Choose one of: ${Object.keys(PIN_KINDS).join(', ')}.` };
+    const shapes = ok.map((r) => [r, r.cloth ? null : clothShape(r, o.detail)]);
+    E.edit(o.label || (ok.every((r) => r.cloth) ? 'Cloth settings' : 'Make it cloth'), () => {
+      for (const [r, geo] of shapes) { asCloth(r, geo, o); if (o.preset) for (const k of CLOTH_MATERIAL_KEYS) if (o[k] === undefined) delete r.cloth[k]; } // a new fabric: its own values, unless given
+    });
+    return { ok: true, objects: ok.map((r) => r.name), points: ok.map((r) => pointsShown(r.id)), notes: shapes.filter(([, g]) => g?.note).map(([r, g]) => `${r.name}: ${g.note}`) };
+  }
+  /** What making them cloth did to their shapes, in words (without the name when there is one shape). */
+  const clothNotes = (x) => (x.objects.length === 1 ? x.notes.map((n) => n.slice(n.indexOf(': ') + 2)) : x.notes).join('; ');
+  /** A cloth that falls over an object (a sheet over a table, a cover over a car). o: preset, overhang, height, detail, color. */
+  function drapeOver(id = E.selectedId, o = {}) {
+    const no = clothFilm(); if (no) return no;
+    const t = E.rec(id); if (!t) return { error: 'Select the object to drape a cloth over.' };
+    if (t.cloth) return { error: `${t.name} is cloth itself. Select the object it should fall over.` };
+    const b = worldBox(t.id); if (b.isEmpty()) return { error: `${t.name} has nothing to drape over.` };
+    const sz = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
+    const over = o.overhang != null ? Math.max(0, +o.overhang) : Math.max(0.15, Math.min(1.2, Math.max(sz.x, sz.z) * 0.35, sz.y * 0.9));
+    const W = round2(sz.x + 2 * over), D = round2(sz.z + 2 * over);
+    const r = newRecord('plane', { name: E.uniqueName(o.name || 'Cloth'), params: { width: W, depth: D }, position: [round2(c.x), round2(b.max.y + (o.height ?? 0.25)), round2(c.z)], color: o.color || CLOTH_COLOR });
+    r.castShadow = true; r.material = { ...r.material, preset: 'matte', roughness: 0.85 };
+    asCloth(r, clothShape(r, o.detail ?? 48), { preset: 'cotton', ...o });
+    E.edit(o.label || `Drape a cloth over ${t.name}`, () => { E.doc.objects.push(r); }); if (o.select !== false) { E.select(r.id); E.showDock?.('attributes'); }
+    return { ok: true, id: r.id, name: r.name, over: t.name, size: [W, D], points: pointsShown(r.id) };
+  }
+  const windRecord = (at, o = {}) => newRecord('field', { name: E.uniqueName('Wind'), field: { kind: 'wind', ...FIELD_KINDS.wind.params, strength: o.wind ?? 6, gust: 0.45 }, position: at, rotation: rotationFor(BLOW_TOWARD[o.toward] || BLOW_TOWARD.right) });
+  /** A flag on a pole, held along the pole and blowing in the wind (a wind is added when the scene has none). */
+  function addFlag(o = {}) {
+    const no = clothFilm(); if (no) return no;
+    const at = o.position || [0, 0, 0]; const H = o.poleHeight ?? 3, W = o.width ?? 1.5, D = o.height ?? 1;
+    const pole = newRecord('cylinder', { name: E.uniqueName('Flag pole'), params: { radiusTop: 0.025, radiusBottom: 0.035, height: H, detail: 16 }, position: [at[0], round2(at[1] + H / 2), at[2]], color: '#cfd3d8' });
+    pole.material = { ...pole.material, metalness: 0.85, roughness: 0.3 };
+    const flag = newRecord('plane', { name: E.uniqueName('Flag'), parent: pole.id, params: { width: W, depth: D }, position: [round2(0.035 + W / 2), round2(H / 2 - 0.06 - D / 2), 0], rotation: [90, 0, 0], color: o.color || '#c8102e' });
+    flag.castShadow = true; flag.material = { ...flag.material, preset: 'matte', roughness: 0.7 };
+    asCloth(flag, clothShape(flag, o.detail ?? 36), { preset: 'flag', pin: 'left', ...pickCloth(o) });
+    const wind = E.doc.objects.some((x) => x.type === 'field' && x.field?.kind === 'wind' && x.visible !== false) ? null : windRecord([round2(at[0] - 2), round2(at[1] + H - 0.5), at[2]], o);
+    E.edit(o.label || 'Add a flag', () => { E.doc.objects.push(pole, flag); if (wind) E.doc.objects.push(wind); });
+    E.select(flag.id); E.showDock?.('attributes');
+    return { ok: true, id: flag.id, pole: pole.id, wind: wind?.id || null, name: flag.name };
+  }
+  /** A curtain with soft folds, held along its top (and a rail to hang from). o: width, height, top (height of its top), folds, preset. */
+  function addCurtain(o = {}) {
+    const no = clothFilm(); if (no) return no;
+    const at = o.position || [0, 0, 0]; const W = o.width ?? 2.4, H = o.height ?? 2.2, top = o.top ?? round2(at[1] + H + 0.15); const fold = Math.max(0.08, o.folds ?? 0.26);
+    const r = newRecord('plane', { name: E.uniqueName(o.name || 'Curtain'), params: { width: W, depth: H }, position: [at[0], round2(top - H / 2), at[2]], rotation: [90, 0, 0], color: o.color || '#6d1f2a' });
+    r.castShadow = true; r.material = { ...r.material, preset: 'velvet', roughness: 0.9 };
+    const m = clothGrid(W, H, o.detail ?? 48); const amp = Math.min(0.06, fold * 0.14);
+    for (const v of m.v) v[1] = amp * Math.sin((2 * Math.PI * (v[0] + W / 2)) / fold); // soft folds across its width (toward and away from the room)
+    asCloth(r, { m }, { preset: 'velvet', pin: 'top', ...pickCloth(o) });
+    const rail = o.rail === false ? null : newRecord('cylinder', { name: E.uniqueName('Curtain rail'), params: { radiusTop: 0.015, radiusBottom: 0.015, height: round2(W + 0.3), detail: 12 }, position: [at[0], round2(top + 0.03), at[2]], rotation: [0, 0, 90], color: '#3a3a3a' });
+    E.edit(o.label || 'Add a curtain', () => { E.doc.objects.push(r); if (rail) E.doc.objects.push(rail); });
+    E.select(r.id); E.showDock?.('attributes');
+    return { ok: true, id: r.id, name: r.name, rail: rail?.id || null };
+  }
+  /** The cloth keeps the shape it has now (on this frame) as its own, and stops being cloth. */
+  function keepClothShape(id = E.selectedId, label = 'Keep the cloth shape') {
+    const r = E.rec(id); if (!r?.cloth) return { error: r ? `${r.name} is not cloth.` : 'Select the cloth first.' };
+    const sim = vp.cloths?.get(r.id); const shape = sim?.shapeNow?.();
+    if (!shape?.length) return { error: 'Move the timeline to where the cloth looks right (after it starts falling), then keep that shape.' };
+    if (shape.some(([mi]) => mi < 0)) return { error: `${r.name} cannot keep its shape: make it cloth again (it becomes a mesh), then try.` };
+    const m = finalMesh(r, {}, { preview: true }); let moved = 0;
+    for (const [mi, x, y, z] of shape) if (m.v[mi]) { m.v[mi] = [x, y, z]; moved++; }
+    E.edit(label, () => { r.geometry = meshGeometry(m, r.geometry); r.modifiers = (r.modifiers || []).filter((x) => x?.enabled === false); if (r.smooth?.on) r.smooth = { ...r.smooth, on: false }; delete r.cloth; });
+    return { ok: true, name: r.name, points: moved };
+  }
+  /** Pins the points chosen in Edit mode on this cloth (they hold still, or follow what it is pinned to). */
+  function pinChosen(id = E.selectedId) {
+    const r = E.rec(id); if (!r?.cloth) return { error: 'Select the cloth first.' };
+    const em = E.editMode; if (!em?.active || em.id !== r.id) return { error: `Go into Edit mode on ${r.name} (Tab), choose the points to hold, then pin them.` };
+    const pts = [...convertSelection(em.mesh, em.selection, 'vert').verts].sort((a, b) => a - b); if (!pts.length) return { error: 'Choose some points first (or edges or faces: their points are pinned).' };
+    E.edit('Pin the chosen points', () => { r.cloth = { ...r.cloth, pin: 'points', points: pts }; }); return { ok: true, points: pts.length };
+  }
+  function clothStatus(r) {
+    const sim = vp.cloths?.get(r.id); const i = sim?.info?.();
+    if (!sim || !i?.points) return 'Play or move the timeline to see it fall.';
+    if (i.error) return 'The cloth stopped: ' + i.error;
+    return `${i.points} points, worked out to ${i.upTo.toFixed(2)} s (${(i.ms / 1000).toFixed(1)} s of work). It lands on ${i.colliders ? `${i.colliders} object${i.colliders === 1 ? '' : 's'}` : 'nothing but the ground'}${i.pins ? `, held at ${i.pins} point${i.pins === 1 ? '' : 's'}` : ''}. Every frame comes out the same each time, so renders match.`;
+  }
+  let statusEl = null;
+  vp.opts.onCloth = (id) => { if (statusEl && statusEl.id === id && statusEl.el.isConnected) statusEl.el.textContent = clothStatus(E.rec(id) || { id }); };
+  /** "Takes part" for a shape in a film scene: not simulated, falls, a collider, or cloth. */
+  function roleField(r) {
+    const s = rigidOf(r); const value = r.cloth ? 'cloth' : s?.role || '';
+    const opts = [{ value: '', label: 'No' }, { value: 'active', label: 'Falls and tumbles' }, { value: 'passive', label: 'Collider (stays put or follows its keys)' }];
+    if (canBeCloth(r)) opts.push({ value: 'cloth', label: 'Cloth (hangs, drapes and folds)' });
+    return field('Takes part', select({ options: opts, value, onChange: (v) => {
+      if (v === 'cloth') { report(setCloth([r.id], true), clothMade); return; }
+      if (r.cloth) setCloth([r.id], false, { label: 'Stop being cloth' });
+      report(setRigid([r.id], v || null), (x) => (x.ground ? `${x.ground} is a collider too, so things land on it.` : null));
+    } }));
+  }
+  function clothSection(r, { sec, edit }) {
+    if (!vp.opts.film) return [];
+    const c = clothOf(r); const pre = CLOTH_PRESETS[c.preset] || CLOTH_PRESETS.cotton; const fps = animSettings(E.doc).fps || 30;
+    const set = (patch, soft = true, label = 'Cloth') => edit(label, () => { r.cloth = { ...r.cloth, ...patch }; }, { merge: true, soft });
+    const changed = CLOTH_MATERIAL_KEYS.some((k) => r.cloth[k] !== undefined && Math.abs(r.cloth[k] - pre[k]) > 1e-9);
+    const fabric = field('Fabric', select({ options: Object.entries(CLOTH_PRESETS).map(([k, x]) => ({ value: k, label: x.label + (k === c.preset && changed ? ' (changed)' : '') })), value: c.preset, onChange: (v) => edit('Cloth: fabric', () => { const keep = Object.fromEntries(Object.entries(r.cloth).filter(([k]) => !CLOTH_MATERIAL_KEYS.includes(k))); r.cloth = { ...keep, preset: v }; }) }));
+    const others = E.doc.objects.filter((x) => x.id !== r.id && ['mesh', 'model', 'character', 'empty', 'group', 'joint', 'control'].includes(x.type));
+    const npts = (c.points || []).length;
+    statusEl = { id: r.id, el: h('div.fx-note', clothStatus(r)) };
+    return [sec('Cloth', roleField(r), fabric,
+      slider({ label: 'Weight', min: 20, max: 1500, step: 5, value: c.weight, unit: ' g/m²', onInput: (v) => set({ weight: v }) }).el,
+      slider({ label: 'Holds its length', min: 0, max: 1, step: 0.01, value: c.stretch, format: (v) => (v > 0.985 ? 'does not stretch' : v < 0.4 ? `stretchy (${pct(v)})` : pct(v)), onInput: (v) => set({ stretch: v }) }).el,
+      slider({ label: 'Stiffness', min: 0, max: 1, step: 0.01, value: c.bend, format: (v) => (v < 0.1 ? `limp (${pct(v)})` : v > 0.8 ? `stiff (${pct(v)})` : pct(v)), onInput: (v) => set({ bend: v }) }).el,
+      slider({ label: 'Settles', min: 0, max: 1, step: 0.01, value: c.damping, format: (v) => (v < 0.15 ? `keeps moving (${pct(v)})` : v > 0.7 ? `soon (${pct(v)})` : pct(v)), onInput: (v) => set({ damping: v }) }).el,
+      slider({ label: 'Catches the air', min: 0, max: 3, step: 0.05, value: c.air, format: pct, onInput: (v) => set({ air: v }) }).el,
+      slider({ label: 'Friction', min: 0, max: 1.5, step: 0.01, value: c.friction, onInput: (v) => set({ friction: v }) }).el,
+      slider({ label: 'Thickness', min: 1, max: 40, step: 0.5, value: round2(c.thickness * 1000), unit: ' mm', onInput: (v) => set({ thickness: v / 1000 }) }).el,
+      statusEl.el,
+      h('div.row.wrap',
+        button({ icon: 'stamp', label: 'Keep this shape', size: 'sm', variant: 'subtle', title: 'The cloth keeps the shape it has on this frame, as its own, and stops being cloth (for a cloth that stays put)', onClick: () => report(keepClothShape(r.id), (x) => `${x.name} keeps this shape.`) }),
+        button({ icon: 'x', label: 'Stop being cloth', size: 'sm', variant: 'ghost', onClick: () => report(setCloth([r.id], false)) }))),
+    sec('Held',
+      field('Pinned', select({ options: Object.entries(PIN_KINDS).map(([k, l]) => ({ value: k, label: l })), value: c.pin || 'none', onChange: (v) => set({ pin: v }, false, 'Cloth: pinned') })),
+      c.pin === 'points' ? h('div.fx-note' + (npts ? '' : '.warn'), npts ? `${npts} point${npts === 1 ? '' : 's'} pinned.` : 'No points pinned yet: choose them in Edit mode (Tab), then press Pin the chosen points.') : null,
+      h('div.row.wrap', button({ icon: 'pin', label: 'Pin the chosen points', size: 'sm', variant: 'subtle', title: 'In Edit mode, the points (or edges or faces) chosen now hold still', onClick: () => report(pinChosen(r.id), (x) => `${x.points} point${x.points === 1 ? '' : 's'} pinned.`) }),
+        c.pin && c.pin !== 'none' ? button({ icon: 'x', label: 'Unpin', size: 'sm', variant: 'ghost', onClick: () => set({ pin: 'none' }, false, 'Cloth: unpin') }) : null),
+      c.pin && c.pin !== 'none' ? field('Pins follow', select({ options: [{ value: '', label: 'Its own keys and parent' }, ...others.map((x) => ({ value: x.id, label: x.name }))], value: c.pinTo || '', onChange: (v) => set({ pinTo: v || null }, false, 'Cloth: pins follow') }), { hint: 'Pinned points move with this (a cape on a character, a flag on a moving car).' }) : null),
+    sec('Collisions',
+      h('label.row.small', toggle({ value: c.ground !== false, onChange: (v) => set({ ground: v }, false) }), 'Lands on the ground (height 0)'),
+      field('Objects', select({ options: [{ value: 'auto', label: 'Every solid object it can reach' }, { value: 'none', label: 'None' }], value: Array.isArray(c.colliders) ? 'auto' : c.colliders || 'auto', onChange: (v) => set({ colliders: v }, false, 'Cloth: collisions') })),
+      h('label.row.small', toggle({ value: !!c.self, onChange: (v) => set({ self: v }, false) }), 'Keeps from passing through itself'),
+      field('Steps a second', select({ options: Object.entries(STEP_CHOICES).map(([k, l]) => ({ value: k, label: l })), value: String(c.steps), onChange: (v) => set({ steps: +v }, false, 'Cloth: steps') }), { hint: 'More steps: firmer cloth and fewer misses on fast things, but slower to work out.' }),
+      h('div.fx-pair', field('Starts at', num({ value: simOf(E.doc).start, min: 0, max: 36000, step: 1 / fps, width: 70, title: 'Seconds on the timeline: before this, cloth and falling things are where you put them (the whole scene)', onChange: (v) => setRigidSim({ start: v }, 'Simulation start') })), h('span', 's')))];
+  }
+
   /* ================= Menus, shelf and panels ================= */
   function report(res, msg) { if (res?.error) toast(res.error, { kind: 'warn', ms: 4500 }); else if (msg) toast(typeof msg === 'function' ? msg(res) : msg, { kind: 'ok' }); return res; }
+  const clothMade = (x) => `${x.objects.join(', ')} ${x.objects.length === 1 ? 'is' : 'are'} cloth now${x.notes?.length ? ` (${clothNotes(x)})` : ''}. Play to see it fall.`;
   function items() {
     return [
       { header: 'Scatter', fx: true },
@@ -413,6 +589,13 @@ export function createEffects(E) {
         { label: 'Break apart', icon: 'hammer', fx: true, title: 'Break the selected shape into 20 pieces that hold together until something hits them hard', onClick: () => report(breakApart(E.selectedId, { seed: Math.floor(Math.random() * 1e6) }), (x) => `${x.pieces} pieces. They hold together until something hits them hard.`) },
         { label: 'Bake to keys', icon: 'diamond', fx: true, title: 'Turn the simulation into keys (the selected objects, or all when nothing simulated is selected)', onClick: () => { const sel = E.selIds().filter((id) => vp.rigid?.has?.(id) || E.rec(id)?.breakable); report(bakeRigid(sel), (x) => `Baked ${x.objects} object${x.objects === 1 ? '' : 's'} to ${x.keys} keys.`); } },
         { label: 'Stop simulating', icon: 'x', fx: true, title: 'The selected objects no longer fall or collide', onClick: () => report(setRigid(E.selIds(), null)) }] : []),
+      ...(vp.opts.film ? [{ header: 'Cloth', fx: true },
+        { label: 'Make it cloth', icon: 'shirt', fx: true, title: 'The selected shapes hang, drape and fold (a floor plane makes a good sheet)', onClick: () => report(setCloth(E.selIds(), true), clothMade) },
+        { label: 'Drape over', icon: 'tent', fx: true, title: 'A cloth falls over the selected object (a sheet over a table, a cover over a car)', onClick: () => report(drapeOver(E.selectedId), (x) => `A cloth falls over ${x.over}. Play to see it.`) },
+        { label: 'Flag', icon: 'flag', fx: true, title: 'A flag on a pole, blowing in the wind', onClick: () => report(addFlag(), (x) => `A flag on a pole${x.wind ? ', and a wind to blow it' : ''}. Play to see it fly.`) },
+        { label: 'Curtain', icon: 'blinds', fx: true, title: 'A curtain with soft folds, hanging from a rail', onClick: () => report(addCurtain(), 'A curtain. Play to see it hang and settle.') },
+        { label: 'Keep the cloth shape', icon: 'stamp', fx: true, title: 'The selected cloth keeps the shape it has on this frame and stops being cloth', onClick: () => report(keepClothShape(E.selectedId), (x) => `${x.name} keeps this shape.`) },
+        { label: 'Stop being cloth', icon: 'x', fx: true, title: 'The selected cloth stays the shape it was made', onClick: () => report(setCloth(E.selIds(), false)) }] : []),
     ];
   }
   function shelf(item) {
@@ -420,14 +603,17 @@ export function createEffects(E) {
       ...(vp.opts.film ? ['wind', 'turbulence', 'vortex', 'attract'].map((k) => item('fx.' + k, FIELD_KINDS[k].icon, FIELD_KINDS[k].label + ' force field: ' + FIELD_KINDS[k].desc, () => report(addField(k)))) : []),
       ...(vp.opts.film ? [item('fx.fall', 'arrow-down-to-line', 'Falls and tumbles: the selected objects fall, bounce and stack', () => report(setRigid(E.selIds(), 'active'), (x) => `${x.objects.join(', ')} ${x.objects.length === 1 ? 'falls' : 'fall'}. Play to see it.`)),
         item('fx.collider', 'brick-wall', 'Collider: falling things land on the selected objects', () => report(setRigid(E.selIds(), 'passive'), (x) => `Falling things hit ${x.objects.join(', ')} now.`)),
-        item('fx.break', 'hammer', 'Break apart: the selected shape into pieces that fall', () => report(breakApart(E.selectedId, { seed: Math.floor(Math.random() * 1e6) }), (x) => `${x.pieces} pieces.`))] : [])];
+        item('fx.break', 'hammer', 'Break apart: the selected shape into pieces that fall', () => report(breakApart(E.selectedId, { seed: Math.floor(Math.random() * 1e6) }), (x) => `${x.pieces} pieces.`)),
+        item('fx.cloth', 'shirt', 'Cloth: the selected shapes hang, drape and fold', () => report(setCloth(E.selIds(), true), clothMade)),
+        item('fx.drape', 'tent', 'Drape over: a cloth falls over the selected object', () => report(drapeOver(E.selectedId), (x) => `A cloth falls over ${x.over}. Play to see it.`))] : [])];
   }
   function sections(r, env) {
     if (r.type === 'scatter') return scatterSection(r, env);
     if (r.type === 'field') return fieldSection(r, env);
     if (r.type === 'particles') return simSections(r, env);
     if (r.breakable) return breakSection(r, env);
+    if (r.cloth) return clothSection(r, env);
     return rigidSection(r, env);
   }
-  return { addScatter, scatterToObjects, addField, setRigid, setRigidSim, breakApart, unbreak, bakeRigid, items, shelf, sections };
+  return { addScatter, scatterToObjects, addField, setRigid, setRigidSim, breakApart, unbreak, bakeRigid, setCloth, clothNotes, drapeOver, addFlag, addCurtain, keepClothShape, pinChosen, items, shelf, sections };
 }

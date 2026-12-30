@@ -13,6 +13,7 @@ import { RigDisplay, linkSkins, evaluateRig, hasRig, RIG_TYPES } from './rig.js'
 import { syncScatters, followScatters } from './scatter.js';
 import { ParticleSim, syncSims, makeFieldHelper } from './particle-sim.js';
 import { syncRigid, rigidReady } from './rigid-sim.js';
+import { syncCloth, applyCloth, finishCloth } from './cloth-sim.js';
 
 /** Distance from the camera along its view, for depth passes (handles skinned, morphing and instanced meshes like three.js's own depth material). */
 const DEPTH_VERT = `
@@ -289,6 +290,7 @@ export class Viewport {
     syncScatters(this); // copies of objects over surfaces, after everything they copy is built and placed
     syncSims(this); // film particles: worked out along the timeline, pushed by force fields
     syncRigid(this); // film rigid bodies: falling, colliding and breaking, worked out along the timeline
+    syncCloth(this); // film cloth: hanging, draping and flapping, worked out along the timeline
     applyTimeOfDay(this.content, this.env);
     this.emitters = [...this.objects.values()].filter((o) => o.isEmitter); for (const em of this.emitters) em.showStill(); // particles: a still picture until selected or played
     if (reselect) this.select(this.selected);
@@ -300,7 +302,7 @@ export class Viewport {
   get motionViz() { return (this._mv ||= createMotionViz(this)); }
   /* ---------------- Animation time ---------------- */
   /** Pose every animated object for time t (loops such as spin only while playing). */
-  poseAll(t, loops = false) {
+  poseAll(t, loops = false, budget = Infinity) {
     if (!this.doc) return;
     for (const rec of this.doc.objects) {
       const o = this.objects.get(rec.id); if (!o || (!rec.keys && !rec.anim?.length && !o.userData.animated && !o.userData.looped)) continue;
@@ -311,6 +313,7 @@ export class Viewport {
     if (this.rigOn) this.evalRig(this.gizmo.dragging ? this.gizmo.object?.userData.id : null);
     if (this.scatters?.length) followScatters(this);
     if (this.sims?.length) for (const sim of this.sims) { if (!sim.visible) continue; try { sim.setTime(t); } catch (e) { console.error('Particles', e); } } // film particles: exactly as they are at this time (hidden ones wait)
+    if (this.cloths?.size) applyCloth(this, t, budget); // cloth, last: it follows whatever holds it (a far jump with a budget shows what is worked out so far)
   }
   /** IK, constraints and driven keys, after keys have posed everything (skip: an object being dragged). */
   evalRig(skip = null) {
@@ -318,9 +321,11 @@ export class Viewport {
     evaluateRig(this.objects, this.doc, (o, r) => poseAt(o, r, this.time, this.playing), { skip, pausedDriven: this.drivenPaused || null });
     for (const o of this.objects.values()) if (o.isSkinnedMesh) { o.boundingBox = null; o.boundingSphere = null; } // posed skins: boxes and picking measure them again
   }
+  /** Before a picture: simulations that may lag behind a far jump (cloth) worked out exactly for the current time. */
+  finishSims() { finishCloth(this); }
   /** Show the scene at time t (seconds). */
-  setTime(t, playing = false) {
-    this.time = Math.max(0, t); this.playing = playing; this.poseAll(this.time, playing); setWaterTime(this.time);
+  setTime(t, playing = false, budget = Infinity) {
+    this.time = Math.max(0, t); this.playing = playing; this.poseAll(this.time, playing, budget); setWaterTime(this.time);
     this.selBox?.update(); for (const b of this.extraBoxes.values()) b.update(); this._mv?.onTime(this.time, playing);
     if (this.lookThrough) this.applyLookThrough(); this.request();
   }
@@ -785,7 +790,7 @@ export class Viewport {
    * the camera, normal maps included), id (one flat color per object; the file lists which color is which).
    */
   async renderPass(kind, { width = 1920, height = 1080, nearBlack = false, cam: useCam = null } = {}) {
-    await rigidReady(this);
+    await rigidReady(this); finishCloth(this);
     await this.envReady();
     const r = new THREE.WebGLRenderer({ antialias: kind === 'matte' || kind === 'normal', preserveDrawingBuffer: true, alpha: true }); r.setPixelRatio(1); r.setSize(width, height, false);
     r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.NoToneMapping; r.setClearColor(0x000000, kind === 'matte' ? 1 : 0);
@@ -851,7 +856,7 @@ export class Viewport {
     cam.aspect = width / height; cam.updateProjectionMatrix(); return cam;
   }
   async renderImage({ width = 1920, height = 1080, transparent = false, cam: useCam = null } = {}) {
-    await rigidReady(this);
+    await rigidReady(this); finishCloth(this); // cloth exactly as it is now, never half worked out
     await this.envReady();
     const r = this.offscreen(width, height); const cam = useCam || this.renderCam(width, height);
     for (const l of this.content.children) l.traverse((x) => { if (x.isLight && x.shadow) { x.userData.ms = x.shadow.mapSize.x; x.shadow.mapSize.set(4096, 4096); x.shadow.map?.dispose(); x.shadow.map = null; } });
