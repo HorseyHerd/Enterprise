@@ -350,7 +350,8 @@ let tipEl, tipTimer, tipTarget;
 function showTip(target) {
   const text = target.dataset.tip; if (!text) return;
   if (!tipEl) { tipEl = h('div.tooltip'); document.body.appendChild(tipEl); }
-  tipEl.textContent = text; tipEl.classList.add('show');
+  // Measured at the top left, so its last place (say, near the right edge) does not squeeze it; long tips wrap.
+  tipEl.style.left = '0px'; tipEl.style.top = '0px'; tipEl.textContent = text; tipEl.classList.add('show');
   const r = target.getBoundingClientRect(), tr = tipEl.getBoundingClientRect();
   let top = r.bottom + 6, left = r.left + r.width / 2 - tr.width / 2;
   if (target.closest('.dock')) { left = r.right + 8; top = r.top + r.height / 2 - tr.height / 2; }

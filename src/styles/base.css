@@ -249,7 +249,7 @@ html.soft-gpu * { backdrop-filter: none !important; }
 .toast-msg { flex: 1; }
 .toast.ok > .ico { color: var(--ok); } .toast.warn > .ico { color: var(--warn); } .toast.error > .ico { color: var(--danger); } .toast.info > .ico { color: var(--info); }
 @keyframes slidein { from { opacity: 0; transform: translateY(8px); } }
-.tooltip { position: fixed; z-index: 1200; padding: 5px 8px; border-radius: 6px; background: #000c; color: #fff; font-size: 11.5px; pointer-events: none; opacity: 0; transition: opacity .1s; white-space: pre; max-width: 360px; }
+.tooltip { position: fixed; z-index: 1200; padding: 5px 8px; border-radius: 6px; background: #000c; color: #fff; font-size: 11.5px; line-height: 1.35; pointer-events: none; opacity: 0; transition: opacity .1s; white-space: pre-wrap; overflow-wrap: break-word; max-width: min(360px, calc(100vw - 8px)); }
 :root[data-theme="light"] .tooltip { background: #15171bdd; }
 .tooltip.show { opacity: 1; }
 

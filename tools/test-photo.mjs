@@ -1102,6 +1102,12 @@ await sdoc((d) => { const m = new Float32Array(d.w * d.h); for (let y = 60; y < 
 await page.waitForTimeout(150);
 let b1 = await bar(); const sb = await selBottom();
 ok(!b0.shown && b1.shown && b1.top > sb && b1.top < sb + 30 && b1.btns.includes('Remove'), 'generate bar: appears under a new selection; with no words its button says Remove', { b0, b1, sb });
+// A long tooltip (the Remove button's) wraps inside its box and stays on screen.
+await page.hover('.photo-genbar .btn-primary'); await page.waitForTimeout(650);
+const tip = await E(() => { const t = document.querySelector('.tooltip.show'); if (!t) return null; const r = t.getBoundingClientRect();
+  return { text: t.textContent, sw: t.scrollWidth, cw: t.clientWidth, sh: t.scrollHeight, ch: t.clientHeight, left: Math.round(r.left), right: Math.round(r.right), lines: Math.round(r.height / 15), vw: innerWidth }; });
+await page.mouse.move(5, 5); await page.waitForTimeout(50);
+ok(tip && tip.text.length > 60 && tip.sw <= tip.cw + 1 && tip.sh <= tip.ch + 1 && tip.left >= 0 && tip.right <= tip.vw, 'tooltips: a long tip wraps inside its box and stays on screen', tip);
 // Dragging on the picture hides it; letting go brings it back.
 const cv = await E(async () => { const { shell } = await import('/src/core/shell.js'); const r = shell.instance('photo').view.canvas.getBoundingClientRect(); return { x: r.left + 40, y: r.top + 40 }; });
 await E(async () => { const { shell } = await import('/src/core/shell.js'); shell.instance('photo').view.canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 9, button: 2, buttons: 2 })); });
