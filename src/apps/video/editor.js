@@ -296,6 +296,22 @@ export async function createEditor(ctx, mode) {
   }
   async function saveFrame() { const b = await frameBlob(); await project.assets.add(b, { name: `Frame ${fmtTime(engine.time).replace(/[:.]/g, '-')}.png` }); toast('Frame saved to the media library', { kind: 'ok' }); renderMedia(); }
   async function editFrameInPhoto() { const t = engine.time; const b = await frameBlob(t); const c = E.primary(); shell.send('photo', { kind: 'video-frame', blob: b, name: 'Frame at ' + fmtTime(t), source: { app: mode === 'effects' ? 'effects' : 'video', time: t, clipId: c?.id || null } }); }
+  /** A frame edited in Photo comes back, in whichever app sent it: as a 2-second freeze (the video splits at the frame)
+   *  or as an overlay on that frame. */
+  function receiveFrame(p) {
+    const s = E.seq; const t = p.source?.time ?? E.engine.time; const frame = 1 / s.fps;
+    if (p.mode === 'freeze') {
+      const base = s.clips.find((c) => c.id === p.source?.clipId) || s.clips.find((c) => c.type === 'video' && t >= c.start && t < clipEnd(c));
+      E.edit('Insert edited frame', (sq) => {
+        const tr = base ? base.track : sq.tracks.find((x) => x.kind === 'video').id; const dur = 2;
+        if (base) { const right = splitClip(sq, base, t); for (const c of sq.clips) if (c.track === tr && c.start >= t - 1e-6 && c !== base) c.start += dur; void right; }
+        const c = makeClip('image', { track: tr, start: t, dur, assetId: p.assetId, name: 'Edited frame', fit: 'contain' }); sq.clips.push(c); sq.selection = [c.id];
+      });
+    } else {
+      E.edit('Overlay edited frame', (sq) => { const tr = sq.tracks.find((x) => x.id === 'v2') || sq.tracks.find((x) => x.kind === 'video'); const c = makeClip('image', { track: tr.id, start: findGap(sq, tr.id, t, frame), dur: Math.max(frame, 1 / 30), assetId: p.assetId, name: 'Edited frame', fit: 'contain' }); sq.clips.push(c); sq.selection = [c.id]; });
+    }
+    toast('Edited frame added to the timeline', { kind: 'ok' }); E.engine.seek(t + 0.001);
+  }
 
   function clipMenu(c) {
     const items = [
@@ -445,7 +461,7 @@ export async function createEditor(ctx, mode) {
   }
 
   const api = {
-    E, el, toolbar, left, right, previewArea, timeline, tlWrap, mediaHost, empty, renderMedia, renderInspector, fitPreview, overlayDraw, clipMenu, importMedia, editFrameInPhoto,
+    E, el, toolbar, left, right, previewArea, timeline, tlWrap, mediaHost, empty, renderMedia, renderInspector, fitPreview, overlayDraw, clipMenu, importMedia, editFrameInPhoto, receiveFrame,
     show() { seqCtx = sequenceContext(project); fitPreview(); timeline.render(); renderMedia(); renderInspector(); updateEmpty(); showDur(); engine.seek(seqCtx.seq.playhead || 0); },
     hide() { engine.pause(); },
     undo() { const l = seqCtx.history.undo(); if (l) toast('Undid ' + l, { ms: 1200 }); },

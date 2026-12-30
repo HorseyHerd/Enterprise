@@ -15,7 +15,7 @@ import { createMixer, evenOutLoudness, MIXER_CSS } from './mixer.js';
 import { detachAudio } from './audio-tools.js';
 import { openSyncDialog, syncSection, syncAiTool, listenBoth, syncedSound } from './sound-sync.js';
 import { proxyAiTool } from './proxies.js';
-import { clipEnd, makeClip, findGap, splitClip, DUCK, linkGroup } from './sequence.js';
+import { DUCK, linkGroup } from './sequence.js';
 import { ai } from '../../ai/ai.js';
 import { learn } from '../../core/learn.js';
 
@@ -173,21 +173,8 @@ export default async function create(ctx) {
   /* ---------- Receive from other apps ---------- */
   async function receive(p) {
     if (p.kind === 'asset') await E.addAsset(p.assetId);
-    else if (p.kind === 'frame-return') {
-      const s = E.seq; const t = p.source?.time ?? E.engine.time; const frame = 1 / s.fps;
-      if (p.mode === 'freeze') {
-        // Split the video at the frame and insert the edited frame as a 2-second freeze.
-        const base = s.clips.find((c) => c.id === p.source?.clipId) || s.clips.find((c) => c.type === 'video' && t >= c.start && t < clipEnd(c));
-        E.edit('Insert edited frame', (sq) => {
-          const tr = base ? base.track : sq.tracks.find((x) => x.kind === 'video').id; const dur = 2;
-          if (base) { const right = splitClip(sq, base, t); for (const c of sq.clips) if (c.track === tr && c.start >= t - 1e-6 && c !== base) c.start += dur; void right; }
-          const c = makeClip('image', { track: tr, start: t, dur, assetId: p.assetId, name: 'Edited frame', fit: 'contain' }); sq.clips.push(c); sq.selection = [c.id];
-        });
-      } else {
-        E.edit('Overlay edited frame', (sq) => { const tr = sq.tracks.find((x) => x.id === 'v2') || sq.tracks.find((x) => x.kind === 'video'); const c = makeClip('image', { track: tr.id, start: findGap(sq, tr.id, t, frame), dur: Math.max(frame, 1 / 30), assetId: p.assetId, name: 'Edited frame', fit: 'contain' }); sq.clips.push(c); sq.selection = [c.id]; });
-      }
-      toast('Edited frame added to the timeline', { kind: 'ok' }); E.engine.seek(t + 0.001);
-    } else if (p.kind === 'audio') { const a = await project.assets.add(p.blob, { name: p.name || 'Audio', type: 'audio' }); const tr = E.seq.tracks.find((x) => x.kind === 'audio'); await E.addAsset(a.id, { track: tr.id }); }
+    else if (p.kind === 'frame-return') ed.receiveFrame(p);
+    else if (p.kind === 'audio') { const a = await project.assets.add(p.blob, { name: p.name || 'Audio', type: 'audio' }); const tr = E.seq.tracks.find((x) => x.kind === 'audio'); await E.addAsset(a.id, { track: tr.id }); }
   }
 
   renderLeft();

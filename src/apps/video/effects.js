@@ -389,7 +389,7 @@ export default async function create(ctx) {
     onProject: () => ed.onProject(),
     undo: () => ed.undo(), redo: () => ed.redo(), invertSelection,
     startAISelect,
-    receive: async (p) => { if (p.kind === 'asset') await E.addAsset(p.assetId); },
+    receive: async (p) => { if (p.kind === 'asset') await E.addAsset(p.assetId); else if (p.kind === 'frame-return') ed.receiveFrame(p); },
     sendTargets: () => [{ app: 'video', label: 'Back to cutting in Video', run: () => shell.open('video') }, { app: 'photo', label: 'Edit the current frame in Photo', run: () => ed.editFrameInPhoto() }],
     menus: () => [
       { label: 'File', items: [{ label: 'Import media…', icon: 'upload', onClick: ed.importMedia }, { label: 'Export video…', icon: 'download', onClick: () => exportDialog(E) }] },

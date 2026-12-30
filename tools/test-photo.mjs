@@ -28,7 +28,8 @@
 //     selection, Auto contrast, matting, Navigator, Info and Channels,
 //  9. the app: the AI tools for filters, filter layers, selections, Stroke, content-aware resize, Auto tone and crop,
 // 10. the app: the generate bar by the selection (with a stand-in image AI): placing, words or Remove, progress and
-//     Stop, the result as a masked layer, tries, Done, Undo, the area filled from its surroundings, narrow screens.
+//     Stop, the result as a masked layer, tries, Done, Undo, the area filled from its surroundings, narrow screens,
+// 11. the app: a frame sent from Effects or Video to Photo goes back to the app it came from (overlay or freeze frame).
 // Run: npm run test:photo
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -1153,6 +1154,42 @@ ok(bOpen.shown && bOpen.focused && !bEsc.shown && bStop.input && !bStop.progress
 await page.setViewportSize({ width: 520, height: 820 }); await page.waitForTimeout(300); const bNarrow = await bar();
 await page.setViewportSize({ width: 1440, height: 900 }); await page.waitForTimeout(300);
 ok(bNarrow.docked, 'generate bar: docks at the bottom on a narrow screen', bNarrow);
+}
+
+/* ---------- 11. A frame from Effects or Video comes back to the app that sent it ---------- */
+{
+  const active = () => E(() => document.querySelector('.app-view.active')?.dataset.app);
+  const banner = () => E(() => document.querySelector('.app-view[data-app="photo"] .handoff-banner')?.textContent || '');
+  await E(() => (location.hash = 'effects'));
+  await page.waitForSelector('.app-view[data-app="effects"].active > :not(.loading-block)', { timeout: 30000 }); await page.waitForTimeout(400);
+  await E(async () => {
+    const { project } = await import('/src/core/project.js'); const { shell } = await import('/src/core/shell.js');
+    const cv = new OffscreenCanvas(320, 180); const g = cv.getContext('2d'); g.fillStyle = '#c83232'; g.fillRect(0, 0, 320, 180);
+    const a = await project.assets.add(new File([await cv.convertToBlob({ type: 'image/png' })], 'red-shot.png', { type: 'image/png' }));
+    const E1 = shell.instance('effects').editor; E1.edit('Reset', (sq) => { sq.clips = []; }); await E1.addAsset(a?.id || a, { start: 0 }); await new Promise((r) => setTimeout(r, 300));
+    E1.engine.seek(1);
+    shell.instance('effects').sendTargets().find((t) => t.app === 'photo').run();
+  });
+  await page.waitForFunction(() => !!document.querySelector('.app-view[data-app="photo"].active .handoff-banner'), null, { timeout: 20000 });
+  const fxBanner = await banner();
+  await page.locator('.handoff-banner button', { hasText: 'Overlay on this frame' }).click();
+  await page.waitForFunction(() => document.querySelector('.app-view.active')?.dataset.app !== 'photo', null, { timeout: 20000 }); await page.waitForTimeout(300);
+  const fxBack = await active();
+  const fxClips = await E(async () => { const { shell } = await import('/src/core/shell.js'); return shell.instance('effects').editor.seq.clips.map((c) => c.name); });
+  ok(/Enterprise Effects/.test(fxBanner) && fxBack === 'effects' && fxClips.filter((n) => n === 'Edited frame').length === 1,
+    'a frame sent from Effects to Photo comes back to Effects as an overlay (the banner names Effects)', { fxBanner, fxBack, fxClips });
+  // From Video: back to Video, as a 2-second freeze frame.
+  await E(() => (location.hash = 'video'));
+  await page.waitForSelector('.app-view[data-app="video"].active > :not(.loading-block)', { timeout: 30000 }); await page.waitForTimeout(400);
+  await E(async () => { const { shell } = await import('/src/core/shell.js'); const v = shell.instance('video'); v.editor.engine.seek(0.5); v.sendTargets().find((t) => t.app === 'photo').run(); });
+  await page.waitForFunction(() => /Enterprise Video/.test(document.querySelector('.app-view[data-app="photo"].active .handoff-banner')?.textContent || ''), null, { timeout: 20000 });
+  const vBanner = await banner();
+  await page.locator('.handoff-banner button', { hasText: 'Apply as freeze frame' }).click();
+  await page.waitForFunction(() => document.querySelector('.app-view.active')?.dataset.app !== 'photo', null, { timeout: 20000 }); await page.waitForTimeout(300);
+  const vBack = await active();
+  const vClips = await E(async () => { const { shell } = await import('/src/core/shell.js'); return shell.instance('video').editor.seq.clips.filter((c) => c.name === 'Edited frame').map((c) => +c.dur.toFixed(2)); });
+  ok(/Enterprise Video/.test(vBanner) && vBack === 'video' && vClips.length === 2 && vClips.includes(2),
+    'a frame sent from Video comes back to Video as a 2-second freeze frame', { vBanner, vBack, vClips });
 }
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));

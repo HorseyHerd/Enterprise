@@ -2562,12 +2562,12 @@ export default async function create(ctx) {
   let banner = null;
   function showReturnBanner(d, src) {
     banner?.remove();
-    banner = h('div.handoff-banner', icon('clapperboard', 16), h('span.grow', 'Editing a frame from Enterprise Video. When you are done, send it back.'),
+    banner = h('div.handoff-banner', icon('clapperboard', 16), h('span.grow', `Editing a frame from Enterprise ${src.app === 'effects' ? 'Effects' : 'Video'}. When you are done, send it back.`),
       button({ label: 'Apply as freeze frame', icon: 'check', size: 'sm', variant: 'primary', onClick: () => sendBack('freeze') }),
       button({ label: 'Overlay on this frame', size: 'sm', onClick: () => sendBack('overlay') }),
       iconBtn('x', 'Dismiss', () => { banner.remove(); banner = null; }, { size: 'sm' }));
     el.insertBefore(banner, el.children[1]);
-    async function sendBack(mode) { const blob = await d.toBlob(); const rec = await project.assets.add(blob, { name: d.name + '.png' }); banner?.remove(); banner = null; shell.send('video', { kind: 'frame-return', assetId: rec.id, mode, source: src }); }
+    async function sendBack(mode) { const blob = await d.toBlob(); const rec = await project.assets.add(blob, { name: d.name + '.png' }); banner?.remove(); banner = null; shell.send(src.app === 'effects' ? 'effects' : 'video', { kind: 'frame-return', assetId: rec.id, mode, source: src }); }
   }
 
   // Undo/redo that knows about an unfinished Transform/Warp session: the first undo
