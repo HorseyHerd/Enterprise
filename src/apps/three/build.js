@@ -13,6 +13,7 @@ import { fitClips, keepInPlace, nameClips, restPose, fileTitle } from './clips.j
 import { buildSprite, BUILTIN_ART } from './sprites.js';
 import { buildTilemap } from './tiles.js';
 import { sampleCurve, surfaceMesh, tubeMesh } from './curves.js';
+import { buildRigObject, rigGeometry, makeSkinned, RIG_TYPES, KEEPS_POINTS } from './rig.js';
 
 export const DEG = Math.PI / 180;
 const rid = () => 'obj_' + Math.random().toString(36).slice(2, 10);
@@ -123,6 +124,24 @@ export function recordGeometry(rec, ctx = {}) {
   const geo = toGeometry(finalMesh(rec, ctx, { preview: true }), { shading: g.shading || 'auto', angle: g.angle ?? 35 });
   recGeoCache.set(key, geo); if (recGeoCache.size > 24) { const old = recGeoCache.keys().next().value; recGeoCache.get(old).dispose(); recGeoCache.delete(old); }
   return geo.clone();
+}
+/** Does a shape follow joints (a skin) or have blend shapes? Those are built with weights and morph targets. */
+export const isRigged = (rec) => rec?.type === 'mesh' && rec.geometry?.kind !== 'csg' && !!(rec.skin?.joints?.length || rec.shapes?.length);
+/** The modifiers a skinned or blend-shaped shape can keep: ones that move points without adding or joining any. */
+export const riggedModifiers = (rec) => shownModifiers(rec).filter((x) => x.type === 'subdivide' || KEEPS_POINTS.has(x.type));
+const rigGeoCache = new Map();
+export function riggedGeometry(rec, ctx = {}) {
+  const g = rec.geometry || {}; const mods = riggedModifiers(rec);
+  const key = geometryKey(g) + '|' + JSON.stringify(mods) + '|' + (rec.skin?.rev || '') + (rec.skin?.joints?.length || 0) + '|' + (rec.shapes || []).map((x) => x.name + ':' + (x.rev || '')).join(',');
+  const hit = rigGeoCache.get(key); if (hit) { rigGeoCache.delete(key); rigGeoCache.set(key, hit); return hit.clone(); }
+  const geo = rigGeometry(rec, baseMesh(g, ctx), mods, { shading: g.shading || 'auto', angle: g.angle ?? 35, ctx });
+  rigGeoCache.set(key, geo); if (rigGeoCache.size > 12) { const old = rigGeoCache.keys().next().value; rigGeoCache.get(old).dispose(); rigGeoCache.delete(old); }
+  return geo.clone();
+}
+/** Blend shape amounts from the record (keys, when there are any, replace them in applyAnimated). */
+export function applyShapeWeights(o, rec) {
+  const d = o.morphTargetDictionary; if (!d) return; const w = rec.shapeW || {};
+  for (const [name, i] of Object.entries(d)) o.morphTargetInfluences[i] = +w[name] || 0;
 }
 /** The same shape with its modifiers made permanent (for combining shapes or before editing every detail). */
 export function bakedGeometry(rec, ctx = {}) { return meshGeometry(finalMesh(rec, ctx), rec.geometry?.kind === 'mesh' ? rec.geometry : {}); }
@@ -335,10 +354,12 @@ function cageLines(rec, ctx) {
 export function buildObject(rec, ctx = {}) {
   let o;
   if (rec.type === 'mesh') {
-    const geo = recordGeometry(rec, ctx);
-    o = new THREE.Mesh(geo, makeMaterial(rec.material, ctx, { vertexColors: !!geo.attributes.color }));
+    const rigged = isRigged(rec); const geo = rigged ? riggedGeometry(rec, ctx) : recordGeometry(rec, ctx);
+    const mat = makeMaterial(rec.material, ctx, { vertexColors: !!geo.attributes.color });
+    o = rigged && rec.skin?.joints?.length && geo.attributes.skinIndex ? makeSkinned(geo, mat, rec) : new THREE.Mesh(geo, mat);
+    if (geo.morphAttributes.position?.length) { o.updateMorphTargets(); applyShapeWeights(o, rec); }
     o.castShadow = rec.castShadow !== false; o.receiveShadow = rec.receiveShadow !== false;
-    if (smoothPreview(rec)?.cage && ctx.cages !== false) o.add(cageLines(rec, ctx));
+    if (smoothPreview(rec)?.cage && ctx.cages !== false && !o.isSkinnedMesh) o.add(cageLines(rec, ctx));
   } else if (rec.type === 'curve') o = buildCurve(rec, ctx);
   else if (rec.type === 'light') o = makeLight(rec.light, ctx);
   else if (rec.type === 'camera') { o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000); if (rec.camera?.focus != null) o.userData.focus = rec.camera.focus; }
@@ -346,6 +367,7 @@ export function buildObject(rec, ctx = {}) {
   else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
   else if (rec.type === 'sprite') o = buildSprite(rec, ctx);
   else if (rec.type === 'tilemap') o = buildTilemap(rec, ctx);
+  else if (RIG_TYPES.has(rec.type)) o = buildRigObject(rec);
   else if (rec.type === 'model') {
     o = new THREE.Group();
     loadModel(rec.model || {}, ctx).then(async (m) => {
@@ -738,7 +760,7 @@ export const ANIMATIONS = {
  * its looping animations (spin, float, …). Loops only show while playing, rendering and in games.
  */
 export function poseAt(o, rec, t, loops = true) {
-  applyTransform(o, rec);
+  applyTransform(o, rec); if (o.morphTargetDictionary) applyShapeWeights(o, rec);
   if (rec.type === 'character') applyPose(o, rec.pose); // keys (below) replace it while it has pose keys
   if (rec.keys || o.userData.animated) applyAnimated(o, rec, t);
   if (loops && rec.anim?.length) addLoops(o, rec, t);
@@ -787,6 +809,9 @@ export function newRecord(kind, o = {}) {
     return base;
   }
   if (kind === 'curve') return Object.assign(base, { type: 'curve', name: base.name || 'Curve', curve: { points: (o.points || [[0, 0, 0], [1, 0, 0]]).map((p) => p.slice()), closed: !!o.closed, smooth: o.smooth !== false, tube: o.tube || 0, sides: o.sides || 8 }, material: o.material || { preset: 'plastic', color: '#c9ced6', metalness: 0, roughness: 0.5 } });
+  if (kind === 'joint') return Object.assign(base, { type: 'joint', name: base.name || 'Joint', joint: { size: o.size || 1 }, castShadow: false, receiveShadow: false });
+  if (kind === 'control') return Object.assign(base, { type: 'control', name: base.name || 'Control', control: { shape: o.shape || 'circle', size: o.size || 0.5, color: o.color || '#f5c242' }, castShadow: false, receiveShadow: false });
+  if (kind === 'ik') return Object.assign(base, { type: 'ik', name: base.name || 'IK handle', ik: { start: o.start || null, end: o.end || null, poleId: o.poleId || null, twist: 0, on: true, ...(o.ik || {}) }, castShadow: false, receiveShadow: false });
   if (kind === 'camera') return Object.assign(base, { type: 'camera', name: base.name || 'Camera', camera: { fov: 60, main: true }, position: o.position || [0, 3, 8], castShadow: false });
   if (kind === 'character') { const c = newCharacter(o.style, o.body, o.character || {}); return Object.assign(base, { type: 'character', name: base.name || (c.body !== 'adult' ? BODIES[c.body].label : STYLES[c.style].label), character: c, pose: o.pose || {}, ...(o.posePreset ? { posePreset: o.posePreset } : {}) }); }
   if (kind === 'particles' || PARTICLE_PRESETS[kind]) {

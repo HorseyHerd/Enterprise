@@ -188,11 +188,11 @@ export function compact(m) {
 }
 
 /* ============================== Storing meshes in scene records ============================== */
-function toB64(u8) {
+export function toB64(u8) {
   if (typeof Buffer !== 'undefined' && typeof btoa === 'undefined') return Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString('base64');
   let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s);
 }
-function fromB64(s) {
+export function fromB64(s) {
   if (typeof Buffer !== 'undefined' && typeof atob === 'undefined') { const b = Buffer.from(s, 'base64'); const out = new Uint8Array(b.length); out.set(b); return out; }
   const bin = atob(s); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out;
 }
@@ -432,6 +432,7 @@ export function toGeometry(m, { shading = 'auto', angle = 35 } = {}) {
   const vf = shading === 'flat' ? null : vertexFaces(m); const cosA = Math.cos((Math.min(180, Math.max(0, angle)) * Math.PI) / 180);
   let triCount = 0; const tris = m.f.map((f, fi) => { const t = triangulate(m, f, fn[fi]); triCount += t.length; return t; });
   const P = new Float32Array(triCount * 9), N = new Float32Array(triCount * 9), U = new Float32Array(triCount * 6); const faceOfTri = new Uint32Array(triCount);
+  const vertOf = new Uint32Array(triCount * 3); // which mesh point each drawn corner is (skins and blend shapes follow the points)
   let o = 0, t = 0;
   // Points on edges marked hard or soft: the faces around them form groups that meet at smooth edges, and each group shades on its own.
   const marked = shading !== 'flat' && m.ed?.size ? new Uint8Array(m.v.length) : null;
@@ -468,7 +469,7 @@ export function toGeometry(m, { shading = 'auto', angle = 35 } = {}) {
     const cache = new Map();
     for (const tri of tris[fi]) {
       for (const vi of tri) {
-        const p = m.v[vi]; P[o] = p[0]; P[o + 1] = p[1]; P[o + 2] = p[2];
+        const p = m.v[vi]; P[o] = p[0]; P[o + 1] = p[1]; P[o + 2] = p[2]; vertOf[o / 3] = vi;
         let cn = cache.get(vi); if (!cn) cache.set(vi, (cn = cornerNormal(vi, fi)));
         N[o] = cn[0]; N[o + 1] = cn[1]; N[o + 2] = cn[2];
         const uo = (o / 3) * 2;
@@ -481,7 +482,7 @@ export function toGeometry(m, { shading = 'auto', angle = 35 } = {}) {
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(N, 3)); g.setAttribute('uv', new THREE.BufferAttribute(U, 2));
-  g.userData.faceOfTri = faceOfTri; g.computeBoundingSphere(); g.computeBoundingBox();
+  g.userData.faceOfTri = faceOfTri; g.userData.vertOf = vertOf; g.computeBoundingSphere(); g.computeBoundingBox();
   return g;
 }
 /** Geometry that shares points between faces (one buffer point per mesh point), for sculpting and editing. */

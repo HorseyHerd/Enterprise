@@ -12,6 +12,7 @@ import { setupMenu } from './menu.js';
 import { FAMILIES, padFamily, padName, actionsInUse } from './gamepad.js';
 import { GAME_BEHAVIORS, TRIGGER_BEHAVIORS, makeGameBehavior, resetSystems, applyGameSettings, updateSystems, setHealth, damage, heal, playerDown, respawn, invincible, hurtPlayer, give, has, take, activate, teleport, explosion, boost, isPlayer } from './systems.js';
 import { applyAnimated, animSettings, evalChannel } from './anim.js';
+import { linkSkins, evaluateRig, hasRig } from './rig.js';
 import { guessClip, startClip } from './clips.js';
 import { Flipbook, startAnim } from './sprites.js';
 import { tileIndex, tileName, isSolidTile } from './tiles.js';
@@ -569,6 +570,7 @@ export class Game {
     };
     for (const rec of recs) { if (rec.type === 'camera') continue; make(rec); }
     this.scene.updateMatrixWorld(true);
+    linkSkins(made); this.rigObjects = made; this.rigOn = hasRig(doc); // skins follow their joints; IK and constraints work every frame
     for (const rec of recs) { const o = made.get(rec.id); if (!o || rec.tags?.includes('template')) { if (o) o.visible = false; continue; } this.addEntity(o, rec); }
     for (const e of this.entities) if (e.rec.physics?.joint && e.body) this.jointFromRecord(e, e.rec.physics.joint);
     this.instanceScenery();
@@ -598,6 +600,7 @@ export class Game {
   addBody(e, rec) {
     if (rec.type !== 'mesh' && rec.type !== 'model' && rec.type !== 'character' && rec.type !== 'sprite' && rec.type !== 'tilemap') return;
     if (rec.type === 'sprite' && rec.sprite?.parallax != null && (rec.physics?.body || 'auto') === 'auto') return; // scenery that drifts with the view
+    if (rec.skin?.joints?.length && (rec.physics?.body || 'auto') === 'auto') return; // a skin bends with its joints: give the character's root a body instead
     let body = rec.physics?.body || 'auto';
     const hasPlayer = (rec.behaviors || []).some((b) => b.type === 'player' || b.type === 'topdown' || b.type === 'player2d' || b.type === 'chase' || b.type === 'enemy');
     const isCar = (rec.behaviors || []).some((b) => b.type === 'car');
@@ -876,7 +879,7 @@ export class Game {
     const groups = new Map();
     for (const e of this.entities) {
       const r = e.rec, o = e.object;
-      if (r.type !== 'mesh' || !o.isMesh || r.geometry?.kind === 'text' || r.behaviors?.length || r.graphCode || r.keys || r.anim?.length || isWaterRecord(r)) continue;
+      if (r.type !== 'mesh' || !o.isMesh || o.isSkinnedMesh || o.morphTargetInfluences?.length || r.geometry?.kind === 'text' || r.behaviors?.length || r.graphCode || r.keys || r.anim?.length || isWaterRecord(r)) continue;
       if ((r.scripts || []).some((x) => x.code?.trim() && x.enabled !== false)) continue;
       if (e.body && (e.body.type !== 'static' || e.body.trigger)) continue;
       const mat = o.material; if (!mat || Array.isArray(mat) || mat.transparent || mat.transmission > 0) continue;
@@ -1088,6 +1091,7 @@ export class Game {
         if (e.rec.keys && e.keysOn !== false) applyAnimated(e.object, e.rec, kt);
         if (e.rec.anim?.length) applyAnimDelta(e, this.time.elapsed - dt, this.time.elapsed, e.keysOn !== false ? e.rec.keys : null);
       }
+      if (this.rigOn) try { evaluateRig(this.rigObjects, this.doc, (o, r) => { const e = this.byId.get(r.id); if (r.keys && (!e || e.keysOn !== false)) applyAnimated(o, r, kt); }); } catch (err) { this.rigOn = false; this.reportError(err, 'rig'); }
       if (this.camRec?.keys && !this.camKeysOff && !this.camCtl) applyAnimated(this.camera, this.camRec, kt);
       for (const fn of this.extraUpdates) try { fn(dt); } catch (err) { this.reportError(err, 'update'); }
       if (this.waters.length) this.applyWater(dt);

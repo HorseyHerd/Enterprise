@@ -210,7 +210,8 @@ export function createStudio(env) {
       item('uv.cut', 'scissors', 'Cut the texture layout along the selected edges', () => uvAct('cut')), item('uv.sew', 'link-2', 'Sew the selected edges together', () => uvAct('sew', false)), item('uv.unfold', 'expand', 'Unfold with the least stretching', () => uvAct('unfold')), item('uv.pack', 'layout-dashboard', 'Pack the pieces into the square', () => uvAct('layout'))] },
     sculpt: { label: 'Sculpt', items: () => Object.entries(BRUSHES).map(([k, b]) => item('brush.' + k, b.icon, `${b.label}: ${b.desc}`, () => enterSculpt(k))) },
     rig: { label: 'Rigging', items: () => [item('rig.person', 'person-standing', 'Add a person', () => clickAdd('Character', 0)), item('rig.pose', 'hand', 'Pose the selected character (Tab)', () => { const r = E.selected; if (r?.type === 'character') E.poseMode.enter(r.id); else toast('Select a character to pose it.'); }), '-',
-      item('rig.group', 'boxes', 'Group: parts move with their group', () => E.groupSelected()), item('rig.unparent', 'corner-up-right', 'Take the selection out of its group', () => { for (const id of E.selIds()) E.setParent(id, null); })] },
+      item('rig.group', 'boxes', 'Group: parts move with their group', () => E.groupSelected()), item('rig.unparent', 'corner-up-right', 'Take the selection out of its group', () => { for (const id of E.selIds()) E.setParent(id, null); }), '-',
+      ...(E.rig?.shelf ? E.rig.shelf(item) : [])] },
     anim: { label: 'Animation', items: () => [item('anim.key', 'diamond', 'Key the selection at the playhead (S)', () => E.keySelected()), item('anim.auto', 'circle-dot', 'Auto key: every change becomes a key', () => { E.timeline.auto = !E.timeline.auto; paintRange(); }), '-',
       item('anim.motion', 'sparkles', 'Ready-made motions for the selection', (e) => { const r = E.selected; if (!r) { toast('Select an object first.'); return; } dropdown(e.currentTarget, E.timeline.motionItems(r), { minWidth: 230 }); }),
       item('anim.cam', 'camera', 'Put the camera where your view is (a key at the playhead)', () => E.cameraFromView()), item('anim.look', 'scan-eye', 'Look through the scene camera', () => E.toggleLookThrough()), '-',
@@ -669,7 +670,7 @@ export function createStudio(env) {
           { header: 'Make a texture layout' }, { label: 'Unwrap', icon: 'scan', hint: 'seams, unfold and pack', onClick: () => uvAct('unwrap') }, { label: 'Automatic', icon: 'box', hint: 'from six sides', onClick: () => uvAct('auto') }, { label: 'Flat', icon: 'square', onClick: () => uvAct('planar', 'best') }, { label: 'Cylinder', icon: 'cylinder', onClick: () => uvAct('cylinder', 'best') }, { label: 'Ball', icon: 'globe', onClick: () => uvAct('sphere', 'y') }, { label: 'Box', icon: 'package', onClick: () => uvAct('box') }, '-',
           { label: 'Cut along the selected edges', icon: 'scissors', onClick: () => uvAct('cut') }, { label: 'Sew the selected edges', icon: 'link-2', onClick: () => uvAct('sew', false) }, { label: 'Unfold', icon: 'expand', onClick: () => uvAct('unfold') }, { label: 'Pack pieces into the square', icon: 'layout-dashboard', onClick: () => uvAct('layout') }, '-',
           { label: 'Test grid on shapes', icon: 'grid-3x3', checked: !!E.vp.uvChecker, onClick: () => E.vp.setUVChecker(!E.vp.uvChecker) }, ...(E.editMode?.active ? [{ label: 'Show UV seams', checked: E.editMode.options.seams !== false, onClick: () => E.editMode.setOption('seams', E.editMode.options.seams === false) }] : [])] }],
-      rig: [{ label: 'Character', items: () => [...(E.addMenu().find((x) => x?.label === 'Character')?.submenu || []), '-', { label: 'Pose the selected character', icon: 'hand', shortcut: 'Tab', disabled: r?.type !== 'character', onClick: () => E.poseMode.enter(r.id) }] }],
+      rig: [{ label: 'Character', items: () => [...(E.addMenu().find((x) => x?.label === 'Character')?.submenu || []), '-', { label: 'Pose the selected character', icon: 'hand', shortcut: 'Tab', disabled: r?.type !== 'character', onClick: () => E.poseMode.enter(r.id) }] }, ...(E.rig?.menus ? E.rig.menus() : [])],
       animate: [{ label: 'Key', items: () => [{ label: 'Key the selection', icon: 'diamond', shortcut: 'S', onClick: () => E.keySelected() }, { label: 'Key only where it is', shortcut: 'Shift+W', onClick: () => keyOnly('position') }, { label: 'Key only how it is turned', shortcut: 'Shift+E', onClick: () => keyOnly('rotation') }, { label: 'Key only its size', shortcut: 'Shift+R', onClick: () => keyOnly('scale') }, '-',
         { label: 'Auto key', icon: 'circle-dot', checked: !!E.timeline.auto, onClick: () => { E.timeline.auto = !E.timeline.auto; paintRange(); } }, { label: 'Ready-made motions', icon: 'sparkles', disabled: !r, submenu: () => (r ? E.timeline.motionItems(r) : []) }, '-',
         { label: 'Remove the selection’s keys', icon: 'trash-2', disabled: !sel.length, onClick: () => E.edit('Remove keys', () => { for (const id of sel) A.clearKeys(E.rec(id), null, E.timeline.time); }) }, '-',
@@ -696,7 +697,13 @@ export function createStudio(env) {
     if (!mounted) return; drawTime(); paintPlay();
     if (playing) { if (!chTimer) chTimer = setTimeout(() => { chTimer = 0; channels.values(); }, 120); } else channels.values();
   }
-  function onStatus() { if (!mounted) return; paintStatus(); if (dockTab === 'channels') channels.refresh(); if (dockTab === 'tools') renderToolSettings(); drawTime(); panes.refreshHUD(); paintRange(); paintPlay(); }
+  let toolDock = null; // the side panel shown before a rigging tool needed the attributes (its settings and joint list)
+  function followTool() {
+    const t = E.tool; const wants = !!(t?.inspector && ['weights', 'joints'].includes(t.name));
+    if (wants && dockTab !== 'attributes') { toolDock = dockTab; showDock('attributes'); }
+    else if (!wants && toolDock) { const d = toolDock; toolDock = null; if (dockTab === 'attributes') showDock(d); }
+  }
+  function onStatus() { if (!mounted) return; followTool(); paintStatus(); if (dockTab === 'channels') channels.refresh(); if (dockTab === 'tools') renderToolSettings(); drawTime(); panes.refreshHUD(); paintRange(); paintPlay(); }
   function onEdit() { if (!mounted) return; if (dockTab === 'channels') channels.values(); drawTime(); paintRange(); panes.refreshHUD(); panes.paintAll(); }
   function onValues() { if (mounted && dockTab === 'channels') channels.values(); }
 

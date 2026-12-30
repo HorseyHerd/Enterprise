@@ -25,6 +25,8 @@ import * as UV from './uv.js';
 import { SURFACE_OPS, SURFACE_LABELS, planeOf, surfaceMesh } from './curves.js';
 import { createSculptMode } from './sculpt-mode.js';
 import { createPoseMode } from './pose-mode.js';
+import { createRigTools } from './rig-ui.js';
+import { createWeightPaint } from './weight-paint.js';
 import { characterSections } from './character-ui.js';
 import { STYLES as CHAR_STYLES, BODIES as CHAR_BODIES, POSES, OUTFIT, JOINTS, newCharacter, presetPose, poseName, motionName, mirrorPose, cleanPose, clonePose } from './character.js';
 import * as A from './anim.js';
@@ -149,6 +151,7 @@ export function createSceneEditor(ctx, opts = {}) {
   let doc = null, selId = null, visible = false, dirty = false, rightTab = 'object';
   const extra = new Set(); // other selected objects (Shift or Ctrl+click); selId is the one with the gizmo and the inspector
   let multi = null; // while several selected objects move together
+  let rig = null; // the rigging tools (made once the editor exists)
   let tl = null, dragBefore = null, keyTipShown = false; const keyBtns = []; // the timeline; animated values before a drag; the inspector's key buttons
   const S = shared(project); const history = () => shared(project).history;
 
@@ -516,7 +519,7 @@ export function createSceneEditor(ctx, opts = {}) {
     const roots = (Array.isArray(idOrIds) ? idOrIds : [idOrIds]).filter((x) => rec(x)); if (!roots.length) return;
     const ids = roots.flatMap((x) => [x, ...descendants(x)]); const map = new Map(ids.map((x) => [x, 'obj_' + Math.random().toString(36).slice(2, 10)]));
     const copies = [];
-    edit(roots.length > 1 ? `Duplicate ${roots.length} objects` : 'Duplicate ' + rec(roots[0]).name, () => { for (const x of ids) { const c = JSON.parse(JSON.stringify(rec(x))); c.id = map.get(x); if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent); if (roots.includes(x)) { c.name = uniqueName(rec(x).name); c.position = [c.position[0] + 1, c.position[1], c.position[2] + 0.5]; copies.push(c.id); } doc.objects.push(c); } });
+    edit(roots.length > 1 ? `Duplicate ${roots.length} objects` : 'Duplicate ' + rec(roots[0]).name, () => { for (const x of ids) { const c = JSON.parse(JSON.stringify(rec(x))); c.id = map.get(x); if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent); if (roots.includes(x)) { c.name = uniqueName(rec(x).name); c.position = [c.position[0] + 1, c.position[1], c.position[2] + 0.5]; copies.push(c.id); } doc.objects.push(c); } rig?.ops.remapRefs(doc.objects.filter((o) => [...map.values()].includes(o.id)), map); });
     if (copies.length > 1) setSelection(copies, map.get(selId) || copies[copies.length - 1]); else select(copies[0]);
   }
   function setParent(id, parentId) {
@@ -552,6 +555,7 @@ export function createSceneEditor(ctx, opts = {}) {
         { label: 'Water', icon: 'waves', onClick: () => addObject(newRecord('water', { position: [0, 0.05, 0] }), { ground: false }) }] },
       { label: 'Character', icon: 'person-standing', submenu: [...Object.entries(CHAR_STYLES).map(([k, st]) => ({ label: st.label, icon: st.icon, onClick: () => addCharacter(k) })), '-',
         ...['child', 'cartoon', 'tall', 'strong'].map((b) => ({ label: CHAR_BODIES[b].label, icon: b === 'child' ? 'baby' : 'user-round', onClick: () => addCharacter('person', b) }))] },
+      ...(mode === 'engine' ? [] : [{ label: 'Rigging', icon: 'git-commit-horizontal', submenu: () => rig?.addItems() || [] }]),
       { label: 'Camera', icon: 'camera', onClick: () => { const c = newRecord('camera'); const cs = vp.cameraState(); c.position = cs.position; const lk = new THREE.Object3D(); lk.position.fromArray(cs.position); lk.lookAt(new THREE.Vector3().fromArray(cs.target)); c.rotation = [lk.rotation.x, lk.rotation.y, lk.rotation.z].map((v) => round(v / DEG)); addObject(c, { ground: false }); } },
       { label: 'Empty group', icon: 'boxes', onClick: () => addObject(newRecord('empty'), { ground: false }) },
       ...(vp.is2D ? [] : sprites),
@@ -644,7 +648,8 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Outliner ---------- */
-  const typeIcon = (r) => r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'sprite' ? (r.anims?.length ? 'film' : 'image') : r.type === 'tilemap' ? 'grid-2x2' : r.type === 'group' ? 'boxes' : r.type === 'curve' ? 'spline' : r.geometry?.kind === 'surface' ? SURFACE_OPS[r.geometry.op]?.icon || 'spline' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
+  const RIG_ICON = { joint: 'git-commit-horizontal', control: 'circle-dot', ik: 'target' };
+  const typeIcon = (r) => RIG_ICON[r.type] || (r.skin ? 'person-standing' : null) || (r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'sprite' ? (r.anims?.length ? 'film' : 'image') : r.type === 'tilemap' ? 'grid-2x2' : r.type === 'group' ? 'boxes' : r.type === 'curve' ? 'spline' : r.geometry?.kind === 'surface' ? SURFACE_OPS[r.geometry.op]?.icon || 'spline' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box'));
   function renderTree() {
     clear(tree); if (!doc) return;
     const kids = new Map(); for (const o of doc.objects) { const p = o.parent && rec(o.parent) ? o.parent : null; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(o); }
@@ -793,6 +798,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'tilemap') out.push(...tilemapSections(r, { edit, sec, project, tileMode }));
     out.push(animSection(r));
     if (r.type === 'mesh' || r.type === 'model' || r.type === 'character' || (r.type === 'curve' && r.curve?.tube > 0)) out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
+    if (rig) out.push(...rig.sections(r, { sec, edit, keyBtn }));
     out.push(...(opts.objectSections?.(r, { edit, sec, rec, refresh }) || []));
     return out;
   }
@@ -1502,6 +1508,8 @@ Optional: channel (position, rotation, scale, opacity, color, intensity… defau
   const sculptMode = createSculptMode(E);
   const tileMode = createTileMode(E);
   const curveMode = createCurveMode(E);
+  rig = mode === 'engine' ? null : createRigTools(E, { settings: ctx.settings }); E.rig = rig || {};
+  if (rig) rig.paint = createWeightPaint(E, rig.ops);
   // The UV editor is made the first time it is wanted (Studio view or floating window).
   let uvEditor = null; const uvEd = () => (uvEditor ||= createUVEditor(E, { settings: ctx.settings }));
   Object.defineProperty(E, 'uvEditor', { get: uvEd, configurable: true });

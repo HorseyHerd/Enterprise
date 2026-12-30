@@ -105,7 +105,7 @@ export function createMotionViz(vp) {
       colorTrail(tr, t);
     }
     // ghosts
-    const gwant = opts.ghosts ? list.filter((r) => GHOST_TYPES.has(r.type)).slice(0, MAX_GHOSTED) : []; const gids = new Set(gwant.map((r) => r.id));
+    const gwant = opts.ghosts ? list.filter((r) => GHOST_TYPES.has(r.type) && !r.skin && !r.shapes?.length).slice(0, MAX_GHOSTED) : []; // bending shapes can't be copied as they are at another time const gids = new Set(gwant.map((r) => r.id));
     for (const [id, g] of ghosts) if (!gids.has(id)) { disposeGhost(g); ghosts.delete(id); }
     for (const rec of gwant) {
       const sig = (vp.sigs.get(rec.id) || '') + '|' + opts.mode; let g = ghosts.get(rec.id);

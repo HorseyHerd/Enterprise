@@ -9,6 +9,7 @@ import { setWaterTime } from './fx.js';
 import { Flipbook } from './sprites.js';
 import { encodePNG } from '../../core/png.js';
 import { createMotionViz } from './motion-viz.js';
+import { RigDisplay, linkSkins, evaluateRig, hasRig, RIG_TYPES } from './rig.js';
 
 /** Distance from the camera along its view, for depth passes (handles skinned, morphing and instanced meshes like three.js's own depth material). */
 const DEPTH_VERT = `
@@ -28,11 +29,13 @@ void main() {
   vDepth = -mvPosition.z;
 }`;
 
-const SIG_KEYS = ['type', 'geometry', 'modifiers', 'smooth', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap', 'curve'];
+const SIG_KEYS = ['type', 'geometry', 'modifiers', 'smooth', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap', 'curve', 'skin', 'shapes', 'joint', 'control'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
 const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], kelvin: ['light', 'kelvin'], fov: ['camera', 'fov'], focus: ['camera', 'focus'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
   if (k === 'geometry') return geometryKey(r.geometry);
+  if (k === 'skin') return r.skin ? [r.skin.rev || '', (r.skin.joints || []).join(',')] : null; // weights are long: their revision says when they change
+  if (k === 'shapes') return r.shapes?.length ? r.shapes.map((x) => x.name + ':' + (x.rev || '')) : null;
   if (k === 'clips') return r.clips ? [(r.clips.extra || []).map((x) => x.assetId), r.clips.inPlace !== false, r.clips.names || null] : null; // which clip plays, its speed and looping need no rebuild
   let v = r[k]; if (r.keys && v && typeof v === 'object') for (const [ch, [obj, f]] of Object.entries(KEYED_FIELDS)) if (obj === k && r.keys[ch]?.length) v = { ...v, [f]: k === 'material' && f === 'opacity' ? (v.opacity ?? 1) < 1 || r.keys.opacity.some((x) => x.v < 1) : 0 };
   return v;
@@ -68,7 +71,7 @@ export class Viewport {
     this.gizmo = new TransformControls(this.camera, r.domElement); this.gizmo.setSize(0.9);
     this.gizmoHelper = this.gizmo.getHelper ? this.gizmo.getHelper() : this.gizmo; this.helpers.add(this.gizmoHelper);
     this.gizmo.addEventListener('dragging-changed', (e) => { this.orbit.enabled = !e.value; const id = this.gizmo.object?.userData.id; if (!id) return; if (e.value) opts.onTransformStart?.(id); else opts.onTransformEnd?.(id); });
-    this.gizmo.addEventListener('objectChange', () => { const o = this.gizmo.object; if (!o) return; const id = o.userData.proxyFor || o.userData.id; const target = this.objects.get(id); if (o.userData.proxyFor && target) { target.position.copy(o.position); target.quaternion.copy(o.quaternion); } this.selBox?.update(); opts.onTransform?.(id, poseOf(o)); this.request(); });
+    this.gizmo.addEventListener('objectChange', () => { const o = this.gizmo.object; if (!o) return; const id = o.userData.proxyFor || o.userData.id; const target = this.objects.get(id); if (o.userData.proxyFor && target) { target.position.copy(o.position); target.quaternion.copy(o.quaternion); } this.selBox?.update(); opts.onTransform?.(id, poseOf(o)); if (this.rigOn) this.evalRig(id); this.request(); });
     this.gizmo.addEventListener('change', () => this.request());
     this.selBox = null; this.extraBoxes = new Map(); this.extraIds = [];
     // Picking: a click without dragging selects.
@@ -199,6 +202,7 @@ export class Viewport {
     if (!this.needs && !changed) return; this.needs = Math.max(0, this.needs - 1);
     if (!this.container.isConnected || !this.container.clientWidth) return;
     for (const b of this.extraBoxes.values()) b.update();
+    if (this.rigDisplay) this.rigDisplay.update();
     for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o?.isRectAreaLight) aimAreaLight(o, o.userData.rec); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = (o.visible || this.selected === id) && id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(p.userData.kind)); if (p.userData.line && (o.target || o.isRectAreaLight)) { p.updateMatrixWorld(); const l = p.userData.line; const L = o.userData.rec?.light; const to = o.target ? o.target.position.clone() : L?.aim !== false && L?.target ? new THREE.Vector3().fromArray(L.target) : null; l.geometry.setFromPoints([new THREE.Vector3(), to ? p.worldToLocal(to) : new THREE.Vector3(0, 0, -1.5)]); l.computeLineDistances(); } } }
     if (this.panes && !this.is2D) { this.renderPanes(); return; }
     if (this.uvChecker && !this.is2D) { this.drawChecker(this.camera); return; }
@@ -276,6 +280,8 @@ export class Viewport {
     }
     // Parenting
     for (const rec of doc.objects) { const o = this.objects.get(rec.id); const parent = rec.parent ? this.objects.get(rec.parent) : this.content; if (o && parent && o.parent !== parent) parent.add(o); }
+    linkSkins(this.objects); this.rigOn = hasRig(doc); this.rigShown = doc.objects.some((r) => RIG_TYPES.has(r.type)); if (this.rigOn) this.evalRig(this.gizmo.dragging ? this.gizmo.object?.userData.id : null);
+    if (this.rigShown && !this.rigDisplay) this.rigDisplay = new RigDisplay(this);
     applyTimeOfDay(this.content, this.env);
     this.emitters = [...this.objects.values()].filter((o) => o.isEmitter); for (const em of this.emitters) em.showStill(); // particles: a still picture until selected or played
     if (reselect) this.select(this.selected);
@@ -294,6 +300,13 @@ export class Viewport {
       if (o === this.gizmo.object && this.gizmo.dragging) continue;
       poseAt(o, rec, t, loops); o.userData.looped = loops && !!rec.anim?.length;
     }
+    if (this.rigOn) this.evalRig(this.gizmo.dragging ? this.gizmo.object?.userData.id : null);
+  }
+  /** IK, constraints and driven keys, after keys have posed everything (skip: an object being dragged). */
+  evalRig(skip = null) {
+    if (!this.doc) return; this.content.updateMatrixWorld(true);
+    evaluateRig(this.objects, this.doc, (o, r) => poseAt(o, r, this.time, this.playing), { skip, pausedDriven: this.drivenPaused || null });
+    for (const o of this.objects.values()) if (o.isSkinnedMesh) { o.boundingBox = null; o.boundingSphere = null; } // posed skins: boxes and picking measure them again
   }
   /** Show the scene at time t (seconds). */
   setTime(t, playing = false) {
@@ -384,6 +397,7 @@ export class Viewport {
     const rect = this.renderer.domElement.getBoundingClientRect(); const p = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera);
     const targets = [...this.content.children, ...this.proxies.values()]; ray.params.Line.threshold = Math.max(0.01, this.camera.position.distanceTo(this.orbit?.target || new THREE.Vector3()) * 0.012); // curves can be clicked near their line
+    const rigId = this.rigDisplay?.pick(ray); if (rigId && !this.unpickable(rigId)) return rigId; // joints and handles are drawn on top, so they win
     let hits = ray.intersectObjects(targets, true).filter((h) => h.object.visible && (!(h.object.isLine || h.object.isPoints) || h.object.userData.pickable));
     const line = hits.find((h) => h.object.isLine); // a curve wins over the ground or a shape it lies on
     if (line && hits[0] !== line && line.distance - hits[0].distance < ray.params.Line.threshold * 3) hits = [line, ...hits.filter((h) => h !== line)];

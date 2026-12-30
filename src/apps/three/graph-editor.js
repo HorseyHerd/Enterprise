@@ -81,7 +81,7 @@ export function createGraphEditor(E, { settings } = {}) {
   /** Every curve of the shown objects (switched-off ones too), in list order. */
   function allCurves() {
     const out = [];
-    for (const r of objectsShown()) for (const ch of Object.keys(A.CHANNELS)) {
+    for (const r of objectsShown()) for (const ch of A.keyedChannels(r)) {
       const list = r.keys?.[ch], type = A.CHANNELS[ch].type; if (!list?.length || !TYPES.has(type)) continue; const dims = type === 'vec3' ? 3 : 1;
       for (let c = 0; c < dims; c++) out.push({ cid: `${r.id}|${ch}|${c}`, id: r.id, rec: r, ch, c, type, list, dims, color: dims === 3 ? AXIS[c] : CH_COLOR[ch] || '#d5dae3', name: A.CHANNELS[ch].label + (dims === 3 ? ' ' + 'XYZ'[c] : '') });
     }

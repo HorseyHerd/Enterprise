@@ -16,7 +16,7 @@ const clamp01 = (u) => (u < 0 ? 0 : u > 1 ? 1 : u);
 const copy = (v) => (Array.isArray(v) ? v.slice() : v && typeof v === 'object' ? clonePose(v) : v);
 
 /** Everything that can have keys. get(rec): the value without animation. */
-export const CHANNELS = {
+const OWN_CHANNELS = {
   position: { label: 'Position', type: 'vec3', get: (r) => r.position || [0, 0, 0], set: (r, v) => { r.position = v.slice(); } },
   rotation: { label: 'Rotation', type: 'vec3', get: (r) => r.rotation || [0, 0, 0], set: (r, v) => { r.rotation = v.slice(); } },
   scale: { label: 'Scale', type: 'vec3', get: (r) => r.scale || [1, 1, 1], set: (r, v) => { r.scale = v.slice(); } },
@@ -30,8 +30,26 @@ export const CHANNELS = {
   visible: { label: 'Visible', type: 'bool', get: (r) => r.visible !== false, set: (r, v) => { r.visible = !!v; } },
   pose: { label: 'Pose', type: 'pose', when: (r) => r.type === 'character', get: (r) => r.pose || {}, set: (r, v) => { r.pose = cleanPose(v); } },
 };
+// Blend shapes are channels too: 'shape:<name>' (0 = not at all, 1 = fully), made when first asked for.
+const shapeChannels = new Map();
+const shapeChannel = (name) => ({ label: 'Shape: ' + name, type: 'number', min: 0, max: 1, shape: name, when: (r) => !!r.shapes?.some((x) => x.name === name),
+  get: (r) => r.shapeW?.[name] ?? 0, set: (r, v) => { r.shapeW = { ...(r.shapeW || {}), [name]: v }; } });
+export const isShapeChannel = (ch) => typeof ch === 'string' && ch.startsWith('shape:');
+export const CHANNELS = new Proxy(OWN_CHANNELS, {
+  get(t, k) { if (isShapeChannel(k)) { let c = shapeChannels.get(k); if (!c) shapeChannels.set(k, (c = shapeChannel(k.slice(6)))); return c; } return t[k]; },
+  has(t, k) { return isShapeChannel(k) || k in t; },
+});
 export const TRANSFORM = ['position', 'rotation', 'scale'];
-export const channelsFor = (rec) => Object.keys(CHANNELS).filter((c) => !CHANNELS[c].when || CHANNELS[c].when(rec));
+export const channelsFor = (rec) => [...Object.keys(OWN_CHANNELS).filter((c) => !CHANNELS[c].when || CHANNELS[c].when(rec)), ...(rec?.shapes || []).filter((x) => x?.name).map((x) => 'shape:' + x.name)];
+/** Every channel of a record that has keys, in the order panels list them. */
+export const keyedChannels = (rec) => [...new Set([...Object.keys(OWN_CHANNELS), ...(rec?.shapes || []).map((x) => 'shape:' + x?.name), ...Object.keys(rec?.keys || {})])].filter((ch) => rec?.keys?.[ch]?.length && (OWN_CHANNELS[ch] || isShapeChannel(ch)));
+/** Move a blend shape's keys (and amount) to a new name. */
+export function renameShapeChannel(rec, from, to) {
+  const a = 'shape:' + from, b = 'shape:' + to;
+  if (rec.keys?.[a]) { rec.keys[b] = rec.keys[a]; delete rec.keys[a]; }
+  if (rec.inf?.[a]) { rec.inf[b] = rec.inf[a]; delete rec.inf[a]; }
+  if (rec.shapeW && from in rec.shapeW) { rec.shapeW[to] = rec.shapeW[from]; delete rec.shapeW[from]; }
+}
 
 /** How a key moves on to the next one. */
 export const EASINGS = {
@@ -324,6 +342,8 @@ export function applyAnimated(o, rec, t) {
     if (K.scale?.length) o.scale.fromArray(evalChannel('scale', K.scale, t, I.scale));
     if (K.visible?.length) o.visible = !!evalChannel('visible', K.visible, t, I.visible); // keys decide (the record holds the value at the playhead)
     if (K.pose?.length && o.userData.joints) applyPose(o, evalChannel('pose', K.pose, t, I.pose));
+    const md = o.morphTargetDictionary;
+    if (md) for (const ch in K) { if (!isShapeChannel(ch) || !K[ch]?.length) continue; const i = md[ch.slice(6)]; if (i != null) o.morphTargetInfluences[i] = evalChannel(ch, K[ch], t, I[ch]); }
   }
   for (const ch of PROPS) {
     const list = K?.[ch];

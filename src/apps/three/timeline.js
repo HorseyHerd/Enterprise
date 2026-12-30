@@ -121,7 +121,7 @@ export function createTimeline(E, { embedded = false } = {}) {
     for (const r of doc.objects) {
       const keyed = A.hasKeys(r); if (!keyed && !chosen.has(r.id)) continue;
       out.push({ kind: 'obj', id: r.id, rec: r, keyed });
-      if (keyed && expanded.has(r.id)) for (const ch of Object.keys(A.CHANNELS)) if (r.keys[ch]?.length) out.push({ kind: 'ch', id: r.id, rec: r, ch });
+      if (keyed && expanded.has(r.id)) for (const ch of A.keyedChannels(r)) out.push({ kind: 'ch', id: r.id, rec: r, ch });
     }
     return out;
   }
