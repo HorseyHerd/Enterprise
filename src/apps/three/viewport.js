@@ -27,7 +27,7 @@ void main() {
   vDepth = -mvPosition.z;
 }`;
 
-const SIG_KEYS = ['type', 'geometry', 'modifiers', 'smooth', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap'];
+const SIG_KEYS = ['type', 'geometry', 'modifiers', 'smooth', 'material', 'light', 'model', 'clips', 'camera', 'character', 'castShadow', 'receiveShadow', 'sprite', 'tilemap', 'curve'];
 // Animated values (keyed color, brightness, field of view…) change every frame: they are set on the live object, never rebuilt
 const KEYED_FIELDS = { color: ['material', 'color'], opacity: ['material', 'opacity'], intensity: ['light', 'intensity'], lightColor: ['light', 'color'], kelvin: ['light', 'kelvin'], fov: ['camera', 'fov'], focus: ['camera', 'focus'] };
 const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
@@ -363,8 +363,10 @@ export class Viewport {
   pick(e) {
     const rect = this.renderer.domElement.getBoundingClientRect(); const p = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera);
-    const targets = [...this.content.children, ...this.proxies.values()];
-    const hits = ray.intersectObjects(targets, true).filter((h) => h.object.visible && !(h.object.isLine || h.object.isPoints));
+    const targets = [...this.content.children, ...this.proxies.values()]; ray.params.Line.threshold = Math.max(0.01, this.camera.position.distanceTo(this.orbit?.target || new THREE.Vector3()) * 0.012); // curves can be clicked near their line
+    let hits = ray.intersectObjects(targets, true).filter((h) => h.object.visible && (!(h.object.isLine || h.object.isPoints) || h.object.userData.pickable));
+    const line = hits.find((h) => h.object.isLine); // a curve wins over the ground or a shape it lies on
+    if (line && hits[0] !== line && line.distance - hits[0].distance < ray.params.Line.threshold * 3) hits = [line, ...hits.filter((h) => h !== line)];
     for (const h of hits) { let o = h.object; while (o && !o.userData.id) o = o.parent; if (!o) continue; const id = o.userData.proxyFor || o.userData.id; if (this.unpickable(id)) continue; return id; }
     return null;
   }
@@ -729,7 +731,7 @@ export class Viewport {
   }
   withHelpersHidden(fn) {
     const g = this.helpers.visible; const sel = this.selBox?.visible; this.helpers.visible = false;
-    const cages = []; this.content.traverse((m) => { if (m.userData.cage && m.visible) { m.visible = false; cages.push(m); } }); // smooth-preview cages are for the editor only
+    const cages = []; this.content.traverse((m) => { if ((m.userData.cage || m.userData.editorOnly) && m.visible) { m.visible = false; cages.push(m); } }); // smooth-preview cages and curve lines are for the editor only
     try { return fn(); } finally { this.helpers.visible = g; if (this.selBox) this.selBox.visible = sel; cages.forEach((m) => { m.visible = true; }); this.request(); }
   }
   /**

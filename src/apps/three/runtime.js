@@ -556,7 +556,7 @@ export class Game {
     else { this.camera.position.fromArray(doc.camera?.position || [6, 5, 8]); this.camera.lookAt(new THREE.Vector3().fromArray(doc.camera?.target || [0, 0, 0])); }
     this.camCtl = null; this.shake = { amount: 0, time: 0 };
     // Build objects in parent order.
-    const ctx = { getAssetURL: (id) => this.data.assets?.[id]?.url, onAsync: (o) => {
+    const ctx = { cages: false, getAssetURL: (id) => this.data.assets?.[id]?.url, onAsync: (o) => { // cages: no editor-only lines (smooth-preview cages, curves) in games
       if (!o) return; o.updateMatrixWorld(true); o.userData.body?.rebuild(); // pictures report in too (no object)
       const e = o.userData.modelLoaded && this.byId.get(o.userData.id); if (e?._queued) { const [w, opts] = e._queued; e._queued = null; e.playAnimation(w, opts); }
     } };
@@ -780,7 +780,7 @@ export class Game {
     return this.instantiate(rec, opts);
   }
   instantiate(rec, opts) {
-    const o = buildObject(rec, { getAssetURL: (id) => this.data.assets?.[id]?.url }); this.scene.add(o); o.updateMatrixWorld(true);
+    const o = buildObject(rec, { cages: false, getAssetURL: (id) => this.data.assets?.[id]?.url }); this.scene.add(o); o.updateMatrixWorld(true);
     if (o.isMesh && rec.type === 'mesh' && rec.geometry?.kind !== 'text') { // copies share their shape and look (no new upload per bullet)
       const gk = geometryCacheKey(rec), mk = JSON.stringify(rec.material || {});
       const g = this.spawnGeo.get(gk); if (g) { o.geometry.dispose(); o.geometry = g; } else this.spawnGeo.set(gk, o.geometry); o.userData.sharedGeo = true;

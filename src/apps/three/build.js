@@ -12,6 +12,7 @@ import { makeWater, Emitter, PARTICLE_PRESETS } from './fx.js';
 import { fitClips, keepInPlace, nameClips, restPose, fileTitle } from './clips.js';
 import { buildSprite, BUILTIN_ART } from './sprites.js';
 import { buildTilemap } from './tiles.js';
+import { sampleCurve, surfaceMesh, tubeMesh } from './curves.js';
 
 export const DEG = Math.PI / 180;
 const rid = () => 'obj_' + Math.random().toString(36).slice(2, 10);
@@ -65,6 +66,7 @@ export function makeGeometry(g = {}, ctx = {}) {
     case 'text': return textGeometry(p);
     case 'terrain': return terrainGeometry(p);
     case 'mesh': return toGeometry(decodeMesh(g), { shading: g.shading || 'auto', angle: g.angle ?? 35 });
+    case 'surface': return toGeometry(surfaceMesh(g), { shading: g.shading || 'auto', angle: g.angle ?? 35 });
     case 'csg': {
       const key = JSON.stringify(g); if (csgCache.has(key)) return csgCache.get(key).clone();
       const a = { geometry: makeGeometry(g.a.geometry, ctx), matrix: new THREE.Matrix4().fromArray(g.a.matrix) };
@@ -88,6 +90,7 @@ export function geometryKey(g) {
 /** The editable polygon mesh behind a shape, before modifiers. */
 export function baseMesh(g = {}, ctx = {}) {
   if (g.kind === 'mesh') return decodeMesh(g);
+  if (g.kind === 'surface') return surfaceMesh(g);
   const p = { ...(PRIMITIVES[g.kind]?.params || {}), ...(g.params || {}) };
   return meshFromPrimitive(g.kind, p) || meshFromGeometry(makeGeometry(g, ctx));
 }
@@ -336,7 +339,8 @@ export function buildObject(rec, ctx = {}) {
     o = new THREE.Mesh(geo, makeMaterial(rec.material, ctx, { vertexColors: !!geo.attributes.color }));
     o.castShadow = rec.castShadow !== false; o.receiveShadow = rec.receiveShadow !== false;
     if (smoothPreview(rec)?.cage && ctx.cages !== false) o.add(cageLines(rec, ctx));
-  } else if (rec.type === 'light') o = makeLight(rec.light, ctx);
+  } else if (rec.type === 'curve') o = buildCurve(rec, ctx);
+  else if (rec.type === 'light') o = makeLight(rec.light, ctx);
   else if (rec.type === 'camera') { o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000); if (rec.camera?.focus != null) o.userData.focus = rec.camera.focus; }
   else if (rec.type === 'character') o = buildCharacter(rec);
   else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
@@ -755,6 +759,20 @@ function addLoops(o, rec, t) {
 const PALETTE = ['#4f86ff', '#e5484d', '#30a46c', '#f5a524', '#8e4ec6', '#12a594', '#e93d82', '#ff7a45'];
 let paletteI = 0;
 /** New scene object record. kind: a primitive name, 'sun' | 'point' | 'spot' | 'hemisphere' | 'camera' | 'empty' | 'model' | 'character' (o.style, o.body). */
+/** A curve: a thin line in the editor (never in pictures or games), and a round tube when it has a thickness. */
+function buildCurve(rec, ctx = {}) {
+  const c = rec.curve || {}; const g = new THREE.Group();
+  if (ctx.cages !== false) {
+    const pts = sampleCurve(c, 12); if (c.closed && pts.length > 2) pts.push(pts[0]);
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pts.flat(), 3));
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: c.color || '#45c2ff' })); line.userData.editorOnly = true; line.userData.pickable = true; line.renderOrder = 2; g.add(line);
+  }
+  if (c.tube > 0) {
+    const tube = new THREE.Mesh(toGeometry(tubeMesh(c, c.tube, c.sides || 8), { shading: 'smooth' }), makeMaterial(rec.material, ctx));
+    tube.castShadow = rec.castShadow !== false; tube.receiveShadow = rec.receiveShadow !== false; g.add(tube);
+  }
+  return g;
+}
 export function newRecord(kind, o = {}) {
   const base = { id: o.id || rid(), name: o.name, type: 'mesh', parent: o.parent ?? null, position: o.position || [0, 0, 0], rotation: o.rotation || [0, 0, 0], scale: o.scale || [1, 1, 1], visible: true, castShadow: true, receiveShadow: true, anim: [], behaviors: [], scripts: [], graph: null, tags: o.tags || [], physics: o.physics || { body: 'auto' } };
   if (PRIMITIVES[kind]) {
@@ -768,6 +786,7 @@ export function newRecord(kind, o = {}) {
     if (!o.position) base.position = kind === 'sun' ? [6, 10, 4] : kind === 'spot' ? [3, 5, 3] : kind === 'area' ? [2.5, 3, 2.5] : [0, 3, 0];
     return base;
   }
+  if (kind === 'curve') return Object.assign(base, { type: 'curve', name: base.name || 'Curve', curve: { points: (o.points || [[0, 0, 0], [1, 0, 0]]).map((p) => p.slice()), closed: !!o.closed, smooth: o.smooth !== false, tube: o.tube || 0, sides: o.sides || 8 }, material: o.material || { preset: 'plastic', color: '#c9ced6', metalness: 0, roughness: 0.5 } });
   if (kind === 'camera') return Object.assign(base, { type: 'camera', name: base.name || 'Camera', camera: { fov: 60, main: true }, position: o.position || [0, 3, 8], castShadow: false });
   if (kind === 'character') { const c = newCharacter(o.style, o.body, o.character || {}); return Object.assign(base, { type: 'character', name: base.name || (c.body !== 'adult' ? BODIES[c.body].label : STYLES[c.style].label), character: c, pose: o.pose || {}, ...(o.posePreset ? { posePreset: o.posePreset } : {}) }); }
   if (kind === 'particles' || PARTICLE_PRESETS[kind]) {

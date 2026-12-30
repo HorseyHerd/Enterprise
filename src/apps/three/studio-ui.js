@@ -12,6 +12,7 @@ import { device } from '../../core/device.js';
 import * as A from './anim.js';
 import { newRecord, PRIMITIVES } from './build.js';
 import { OPS } from './edit-mode.js';
+import { SURFACE_OPS } from './curves.js';
 import { BRUSHES } from './sculpt-mode.js';
 import { NAV_SCHEMES } from './nav.js';
 import { createPanes, PANE_LAYOUTS, SHADING } from './studio-panes.js';
@@ -43,7 +44,10 @@ const KEYS = [
   ['1  2  3', 'The selected shapes as they are, smooth with their cage, or smooth'],
   ['F8', 'Object mode'], ['F9  F10  F11', 'Points, edges, faces'], ['F2 … F6', 'Modeling, Rigging, Animation, Effects, Rendering menus'],
   ['S', 'Key the selection'], ['Shift + W / E / R', 'Key only where it is, how it is turned, or its size'], ['Alt + V', 'Play or stop'], ['Esc', 'Stop playing'], [',  /  .', 'Previous / next key'], ['Alt + ,  /  Alt + .', 'Previous / next frame'], ['Home  /  End', 'First / last frame'],
-  ['Ctrl + G', 'Group the selection'], ['Ctrl + D', 'Duplicate'], ['Tab', 'Edit the shape (or pose the character)'], ['Ctrl + Space', 'Views only (hide the panels)'], ['F12', 'Render the view'],
+  ['K  /  J  /  Shift + M', 'Multi-cut, connect, weld to a target (while editing a shape)'],
+  ['Drawing a curve', 'Click to place points · click the first point to close · Enter, double-click or right-click to finish · Backspace takes one back · C closes'],
+  ['Tab on a curve', 'Move its points · double-click the line to add one · Delete removes · A selects all'],
+  ['Ctrl + G', 'Group the selection'], ['Ctrl + D', 'Duplicate'], ['Tab', 'Edit the shape or curve (or pose the character)'], ['Ctrl + Space', 'Views only (hide the panels)'], ['F12', 'Render the view'],
 ];
 
 const CSS = `
@@ -193,6 +197,10 @@ export function createStudio(env) {
     model: { label: 'Modeling', items: () => [item('edit.enter', 'pen-tool', 'Edit the selected shape point by point (Tab)', () => enterEdit()), item('sculpt.enter', 'brush', 'Sculpt the selected shape', () => enterSculpt()), '-',
       ...EDIT_OPS.map((k) => item('op.' + k, OP_ICON[k] || 'settings', `${OPS[k]?.label || k}${OPS[k]?.desc ? ': ' + OPS[k].desc : ''} (in Points, Edges or Faces)`, () => runOp(k))), '-',
       item('mod.group', 'boxes', 'Group the selection (Ctrl+G)', () => E.groupSelected()), item('mod.dup', 'copy', 'Duplicate (Ctrl+D)', () => E.duplicate(E.topSelected())), item('mod.ground', 'arrow-down-to-line', 'Drop to the ground', () => { for (const id of E.selIds()) E.dropToGround(id); })] },
+    curves: { label: 'Curves', items: () => [item('curve.draw', 'pen-line', 'Draw a curve on the ground', () => E.curveMode.startDraw({ on: 'ground' })), item('curve.up', 'pencil', 'Draw an upright curve, facing the view (a profile to revolve)', () => E.curveMode.startDraw({ on: 'view' })), item('curve.on', 'magnet', 'Draw a curve on shapes', () => E.curveMode.startDraw({ on: 'surface' })), '-',
+      item('curve.circle', 'circle', 'Add a circle curve', () => E.addCurve('circle')), item('curve.square', 'square', 'Add a square curve', () => E.addCurve('square')), item('curve.spiral', 'spline', 'Add a spiral curve (give it a thickness for a spring)', () => E.addCurve('spiral')), '-',
+      ...Object.entries(SURFACE_OPS).map(([k, o]) => item('surf.' + k, o.icon, `${o.label}: ${o.desc}`, () => E.makeSurface(k))), '-',
+      item('curve.edit', 'pen-tool', 'Edit the selected curve’s points (Tab)', () => { const r = E.selected; if (r?.type === 'curve') E.curveMode.enter(r.id); else toast('Select a curve first.'); })] },
     sculpt: { label: 'Sculpt', items: () => Object.entries(BRUSHES).map(([k, b]) => item('brush.' + k, b.icon, `${b.label}: ${b.desc}`, () => enterSculpt(k))) },
     rig: { label: 'Rigging', items: () => [item('rig.person', 'person-standing', 'Add a person', () => clickAdd('Character', 0)), item('rig.pose', 'hand', 'Pose the selected character (Tab)', () => { const r = E.selected; if (r?.type === 'character') E.poseMode.enter(r.id); else toast('Select a character to pose it.'); }), '-',
       item('rig.group', 'boxes', 'Group: parts move with their group', () => E.groupSelected()), item('rig.unparent', 'corner-up-right', 'Take the selection out of its group', () => { for (const id of E.selIds()) E.setParent(id, null); })] },
@@ -520,7 +528,15 @@ export function createStudio(env) {
     if (hitId && !E.selIds().includes(hitId)) E.select(hitId);
     const r = tool ? E.selected : hitId ? E.selected : null; // over empty space: the Create ring
     let ring, list;
-    if (tool?.name === 'edit') {
+    const surf = (k) => ({ label: SURFACE_OPS[k].label, icon: SURFACE_OPS[k].icon, run: () => E.makeSurface(k) });
+    if (tool?.name === 'curve') {
+      if (tool.drawing) return null; // a right-click finishes the curve
+      ring = [{ label: 'Done', icon: 'check', key: 'Tab', run: () => tool.exit() }, null, { label: 'Select all points', icon: 'scan', key: 'A', run: () => tool.setSelection(tool.points.map((_, i) => i)) }, null, { label: 'Delete points', icon: 'trash-2', key: 'Del', run: () => tool.deleteSelected() }, null, null, null];
+      list = [{ header: 'Curve points' }, { label: 'Done', icon: 'check', shortcut: 'Tab', run: () => tool.exit() }];
+    } else if (r && r.type === 'curve' && !tool) {
+      ring = [{ label: 'Edit points', icon: 'pen-tool', key: 'Tab', run: () => E.curveMode.enter(r.id) }, surf('revolve'), surf('extrude'), { label: 'Frame', icon: 'focus', key: 'F', run: () => panes.frameSel() }, { label: 'Delete', icon: 'trash-2', run: () => E.removeSelected() }, surf('fill'), { label: 'Duplicate', icon: 'copy', run: () => E.duplicate(E.topSelected()) }, E.selIds().length > 1 ? surf('loft') : null];
+      list = [{ header: 'Make a surface' }, ...Object.keys(SURFACE_OPS).map(surf), '-', ...objectList()];
+    } else if (tool?.name === 'edit') {
       ring = [{ label: 'Object mode', icon: 'box', key: 'F8', run: () => setComponent('object') }, { label: 'Extrude', icon: OP_ICON.extrude, run: () => runOp('extrude') }, { label: 'Edges', icon: 'slash', key: 'F10', run: () => setComponent('edge') }, { label: 'Bevel', icon: OP_ICON.bevel, run: () => runOp('bevel') },
         { label: 'Faces', icon: 'square', key: 'F11', run: () => setComponent('face') }, { label: 'Inset', icon: OP_ICON.inset, run: () => runOp('inset') }, { label: 'Points', icon: 'dot', key: 'F9', run: () => setComponent('vert') }, { label: 'Loop cut', icon: OP_ICON.loopcut, run: () => runOp('loopcut') }];
       list = [{ header: 'Edit' }, ...['knife', 'bridge', 'connect', 'merge', 'weld', 'collapse', 'fill', 'subdivide', 'smooth', 'crease', 'dissolve', 'delete', 'separate'].map((k) => ({ label: OPS[k]?.label || k, icon: OP_ICON[k], run: () => runOp(k) })), '-', { label: 'Select all', icon: 'square-dashed-mouse-pointer', run: () => E.editMode.selectAll() }, { label: 'Grow the selection', icon: 'expand', run: () => E.editMode.grow() }];
@@ -627,7 +643,11 @@ export function createStudio(env) {
     const TASK_MENUS = {
       model: [{ label: 'Shape', items: () => [{ label: 'Edit points, edges and faces', icon: 'pen-tool', shortcut: 'Tab', onClick: () => enterEdit() }, { label: 'Sculpt', icon: 'brush', onClick: () => enterSculpt() }, '-',
         { label: 'Combine into one shape', icon: 'squares-unite', hint: 'two or more shapes', onClick: () => E.combineSelected() }, { label: 'Separate loose parts', icon: 'split', onClick: () => (E.selected?.type === 'mesh' ? E.separateParts(E.selected.id) : toast('Select a shape first.')) }, '-', ...Object.entries(BRUSHES).map(([k, b]) => ({ label: 'Sculpt: ' + b.label, icon: b.icon, onClick: () => enterSculpt(k) }))] },
-        { label: 'Edit shape', items: () => EDIT_OPS.map((k) => ({ label: OPS[k]?.label || k, icon: OP_ICON[k], hint: E.tool?.name === 'edit' ? '' : 'in Points, Edges or Faces', onClick: () => runOp(k) })) }],
+        { label: 'Edit shape', items: () => EDIT_OPS.map((k) => ({ label: OPS[k]?.label || k, icon: OP_ICON[k], hint: E.tool?.name === 'edit' ? '' : 'in Points, Edges or Faces', onClick: () => runOp(k) })) },
+        { label: 'Curves', items: () => [{ label: 'Draw on the ground', icon: 'pen-line', onClick: () => E.curveMode.startDraw({ on: 'ground' }) }, { label: 'Draw upright (to revolve)', icon: 'pencil', onClick: () => E.curveMode.startDraw({ on: 'view' }) }, { label: 'Draw on shapes', icon: 'magnet', onClick: () => E.curveMode.startDraw({ on: 'surface' }) },
+          { label: 'Ready-made curves', icon: 'spline', submenu: [{ label: 'Circle', icon: 'circle', onClick: () => E.addCurve('circle') }, { label: 'Square', icon: 'square', onClick: () => E.addCurve('square') }, { label: 'Spiral', icon: 'spline', onClick: () => E.addCurve('spiral') }, { label: 'Vase profile', icon: 'spline', onClick: () => E.addCurve('profile') }] }, '-',
+          { header: 'Make a surface' }, ...Object.entries(SURFACE_OPS).map(([k, o]) => ({ label: o.label, icon: o.icon, hint: k === 'loft' ? 'two or more curves' : k === 'sweep' ? 'profile, then path' : 'a curve', onClick: () => E.makeSurface(k) })), '-',
+          { label: 'Edit points', icon: 'pen-tool', shortcut: 'Tab', disabled: E.selected?.type !== 'curve', onClick: () => E.curveMode.enter(E.selected.id) }] }],
       rig: [{ label: 'Character', items: () => [...(E.addMenu().find((x) => x?.label === 'Character')?.submenu || []), '-', { label: 'Pose the selected character', icon: 'hand', shortcut: 'Tab', disabled: r?.type !== 'character', onClick: () => E.poseMode.enter(r.id) }] }],
       animate: [{ label: 'Key', items: () => [{ label: 'Key the selection', icon: 'diamond', shortcut: 'S', onClick: () => E.keySelected() }, { label: 'Key only where it is', shortcut: 'Shift+W', onClick: () => keyOnly('position') }, { label: 'Key only how it is turned', shortcut: 'Shift+E', onClick: () => keyOnly('rotation') }, { label: 'Key only its size', shortcut: 'Shift+R', onClick: () => keyOnly('scale') }, '-',
         { label: 'Auto key', icon: 'circle-dot', checked: !!E.timeline.auto, onClick: () => { E.timeline.auto = !E.timeline.auto; paintRange(); } }, { label: 'Ready-made motions', icon: 'sparkles', disabled: !r, submenu: () => (r ? E.timeline.motionItems(r) : []) }, '-',

@@ -16,6 +16,8 @@ import { PRIMITIVES, PARAM_LABELS, MATERIAL_PRESETS, ENV_PRESETS, ANIMATIONS, TO
 import { MODIFIERS, MOD_PARAM_LABELS, applyModifiers, stats as meshStats, bounds as meshBounds } from './mesh.js';
 import { combineMeshes, looseParts } from './mesh-tools.js';
 import { createEditMode } from './edit-mode.js';
+import { createCurveMode } from './curve-mode.js';
+import { SURFACE_OPS, SURFACE_LABELS, planeOf, surfaceMesh } from './curves.js';
 import { createSculptMode } from './sculpt-mode.js';
 import { createPoseMode } from './pose-mode.js';
 import { characterSections } from './character-ui.js';
@@ -252,10 +254,88 @@ export function createSceneEditor(ctx, opts = {}) {
   function edit(label, fn, { merge = false, soft = false, noUndo = false, unwrap = false } = {}) {
     if (!doc) return; if (tl?.playing) tl.pause();
     if (!noUndo) history().checkpoint(label, { merge });
-    const before = keyState(); fn(); if (keyChanges(before, { unwrap })) tl?.fitLength(true); bake();
+    const before = keyState(); fn(); if (keyChanges(before, { unwrap })) tl?.fitLength(true); bake(); syncSurfaces();
     touch(); bus.emit('scene:changed', { source: me });
     if (soft) { vp.sync(doc); renderTree(); paintKeys(); tl?.draw(); } else refresh();
     opts.onEdit?.(label);
+  }
+  /* ---------- Surfaces made from curves ----------
+     A surface keeps copies of its curves (in world space, less its own origin) and reads them again after every change,
+     so it follows them. Made editable, it becomes an ordinary shape. */
+  const r4 = (v) => Math.round(v * 10000) / 10000;
+  function surfaceInputs(curves, g, byId) {
+    const at = g.at || [0, 0, 0]; const v = new THREE.Vector3();
+    const out = curves.map((c) => { const m = recordMatrix(c, byId); return { points: c.curve.points.map((p) => v.fromArray(p).applyMatrix4(m).toArray().map((x, k) => r4(x - at[k]))), closed: !!c.curve.closed, smooth: c.curve.smooth !== false }; });
+    let axis = g.axis;
+    if (g.op === 'revolve' && curves[0]) { // the curve's own axis, through its pivot
+      const m = recordMatrix(curves[0], byId); const o = new THREE.Vector3().setFromMatrixPosition(m); const d = new THREE.Vector3(...({ x: [1, 0, 0], z: [0, 0, 1] }[g.params?.axis] || [0, 1, 0])).transformDirection(m);
+      axis = { o: [o.x - at[0], o.y - at[1], o.z - at[2]].map(r4), d: d.toArray().map(r4) };
+    }
+    return { curves: out, axis };
+  }
+  /** Read every surface's curves again. Returns [record, geometry before] for the ones that changed. */
+  function syncSurfaces() {
+    if (!doc) return []; const list = doc.objects.filter((r) => r.type === 'mesh' && r.geometry?.kind === 'surface' && r.geometry.src?.length); if (!list.length) return [];
+    const byId = new Map(doc.objects.map((r) => [r.id, r])); const changed = [];
+    for (const r of list) {
+      const g = r.geometry; const src = g.src.map((id) => byId.get(id)); if (src.some((c) => c?.type !== 'curve')) continue; // a curve was deleted: the shape stays as it was
+      const next = surfaceInputs(src, g, byId); if (JSON.stringify(next.curves) === JSON.stringify(g.curves) && JSON.stringify(next.axis ?? null) === JSON.stringify(g.axis ?? null)) continue;
+      changed.push([r, g]); r.geometry = { ...g, ...next };
+    }
+    return changed;
+  }
+  const SURFACE_NAMES = { revolve: 'Revolved shape', extrude: 'Extruded shape', fill: 'Flat fill', loft: 'Lofted shape', sweep: 'Swept shape' };
+  /** Make a surface from curves: revolve, extrude or fill one curve, loft through several (in the order they were selected), sweep the first along the second. */
+  function makeSurface(op, ids = selOrder()) {
+    const def = SURFACE_OPS[op]; if (!def || !doc) return null; const curves = ids.map(rec).filter((r) => r?.type === 'curve');
+    if (curves.length < def.curves) { toast(op === 'sweep' ? 'Select the profile curve, then Shift+click the path curve.' : op === 'loft' ? 'Select two or more curves, in order (Shift+click).' : 'Select a curve first.', { kind: 'warn' }); return null; }
+    const use = op === 'loft' ? curves : curves.slice(0, def.curves);
+    if (op === 'fill' && !use[0].curve.closed) { toast('Fill needs a closed curve: turn on Closed for it first.', { kind: 'warn' }); return null; }
+    const byId = new Map(doc.objects.map((r) => [r.id, r]));
+    const g = { kind: 'surface', op, params: { ...def.params }, src: use.map((c) => c.id), at: [0, 0, 0] };
+    if (op === 'revolve') { const pl = planeOf(surfaceInputs(use, g, byId).curves[0].points); g.params.axis = pl.n && Math.abs(pl.n[1]) > 0.9 ? 'x' : 'y'; } // a flat curve on the ground turns around X
+    const first = { ...g, ...surfaceInputs(use, g, byId) }; const mesh = surfaceMesh(first);
+    if (!mesh.f.length) { toast('These curves cannot make that surface. Try more points, or another kind.', { kind: 'warn' }); return null; }
+    const b = meshBounds(mesh); g.at = b.center.map(r4); Object.assign(g, surfaceInputs(use, g, byId)); // its pivot in the middle
+    const r = newRecord('box', { name: uniqueName(SURFACE_NAMES[op]), position: g.at.slice(), ...(mode === 'engine' ? { physics: { body: 'auto' } } : {}) }); r.geometry = g;
+    edit('Make ' + def.label.toLowerCase(), () => { doc.objects.push(r); }); select(r.id);
+    toast(`${SURFACE_NAMES[op]} made. It follows its curve${use.length > 1 ? 's' : ''}: change ${use.length > 1 ? 'them' : 'it'} and it changes too.`, { ms: 2800 });
+    return r;
+  }
+  const CURVE_PRESETS = {
+    circle: () => ({ name: 'Circle curve', closed: true, points: Array.from({ length: 8 }, (_, i) => { const a = (i / 8) * Math.PI * 2; return [r4(Math.cos(a) * 0.5), 0, r4(Math.sin(a) * 0.5)]; }) }),
+    square: () => ({ name: 'Square curve', closed: true, smooth: false, points: [[-0.5, 0, -0.5], [0.5, 0, -0.5], [0.5, 0, 0.5], [-0.5, 0, 0.5]] }),
+    spiral: () => ({ name: 'Spiral curve', points: Array.from({ length: 33 }, (_, i) => { const a = (i / 8) * Math.PI * 2; return [r4(Math.cos(a) * 0.4), r4(i * 0.04), r4(Math.sin(a) * 0.4)]; }) }),
+    profile: () => ({ name: 'Vase profile', points: [[0, 0, 0], [0.32, 0, 0], [0.42, 0.25, 0], [0.24, 0.62, 0], [0.17, 0.82, 0], [0.25, 1.02, 0]] }),
+  };
+  function addCurve(kind) { const pr = CURVE_PRESETS[kind]?.(); if (!pr) return null; const r = newRecord('curve', { ...pr, name: uniqueName(pr.name) }); addObject(r, { ground: false }); return r; }
+  function curveSection(r) {
+    const c = r.curve; const set = (label, patch, o) => edit(label, () => { r.curve = { ...r.curve, ...patch }; }, o);
+    const selCurves = selOrder().map(rec).filter((x) => x?.type === 'curve'); const users = doc.objects.filter((x) => x.geometry?.kind === 'surface' && x.geometry.src?.includes(r.id));
+    const opBtn = (op, ids) => button({ icon: SURFACE_OPS[op].icon, label: SURFACE_OPS[op].label, title: SURFACE_OPS[op].desc, size: 'sm', onClick: () => makeSurface(op, ids) });
+    return sec('Curve', h('div.small.muted', `${c.points.length} points${users.length ? ` · shapes ${users.map((u) => u.name).join(', ')}` : ''}`),
+      h('div.row.wrap', h('label.row.small', toggle({ value: !!c.closed, onChange: (v) => set('Close curve', { closed: v && c.points.length >= 3 }) }), 'Closed'), h('label.row.small', toggle({ value: c.smooth !== false, onChange: (v) => set('Smooth curve', { smooth: v }) }), 'Smooth')),
+      field('Thickness', num({ value: c.tube || 0, min: 0, max: 50, step: 0.01, title: 'A round body along the curve that shows in pictures and games, like a pipe or a cable. 0: only a line while editing', onChange: (v) => set('Curve thickness', { tube: Math.max(0, v) }, { merge: true }) })),
+      c.tube > 0 ? field('Sides', num({ value: c.sides || 8, min: 3, max: 64, step: 1, title: 'How round the tube is', onChange: (v) => set('Tube sides', { sides: clamp(Math.round(v), 3, 64) }, { merge: true }) })) : null,
+      h('div.row.wrap', button({ icon: 'pen-tool', label: 'Edit points', title: 'Move, add and delete the curve’s points (Tab)', size: 'sm', variant: 'subtle', onClick: () => curveMode.enter(r.id) })),
+      h('div.small.dim', 'Make a surface from it'), h('div.row.wrap', ...['revolve', 'extrude', 'fill'].map((op) => opBtn(op, [r.id]))),
+      selCurves.length >= 2 ? h('div.row.wrap', opBtn('loft', selCurves.map((x) => x.id)), opBtn('sweep', selCurves.map((x) => x.id))) : h('div.small.muted', 'Shift+click a second curve to loft through them, or to sweep the first along the second.'));
+  }
+  function surfaceSection(r) {
+    const g = r.geometry; const def = SURFACE_OPS[g.op] || SURFACE_OPS.revolve; const p = { ...def.params, ...(g.params || {}) };
+    const set = (k, v) => edit(def.label, () => { r.geometry = { ...r.geometry, params: { ...r.geometry.params, [k]: v } }; }, { merge: true, soft: typeof v === 'number' });
+    const INT = new Set(['segments', 'detail', 'steps', 'pathDetail']);
+    const rows = Object.keys(def.params).map((k) => typeof def.params[k] === 'boolean' ? h('label.row.small', toggle({ value: !!p[k], onChange: (v) => set(k, v) }), SURFACE_LABELS[k] || k)
+      : field(SURFACE_LABELS[k] || k, num({ value: p[k], step: INT.has(k) ? 1 : k === 'angle' || k === 'twist' ? 5 : 0.05, min: INT.has(k) ? 1 : k === 'angle' ? 1 : k === 'twist' ? -3600 : k === 'depth' ? -100 : 0, max: k === 'angle' ? 360 : INT.has(k) ? 256 : 10000, onChange: (v) => set(k, v) })));
+    if (g.op === 'revolve') rows.unshift(field('Axis', segmented({ options: ['x', 'y', 'z'].map((a) => ({ value: a, label: a.toUpperCase(), title: `Turn around the curve’s ${a.toUpperCase()} axis, through its pivot` })), value: p.axis || 'y', onChange: (v) => set('axis', v) })));
+    const src = (g.src || []).map(rec).filter((x) => x?.type === 'curve');
+    return sec(h('span.grow', h('span.row', icon(def.icon, 14), ` ${def.label} surface`)),
+      h('div.small.muted', src.length === (g.src || []).length && src.length ? `Follows ${src.map((x) => x.name).join(' and ')}: change ${src.length > 1 ? 'them' : 'it'} and this shape changes too.` : 'Its curves are gone, so the shape stays as it is.'),
+      h('div.se-grid2', ...rows),
+      h('div.row.wrap', src.length ? button({ icon: 'spline', label: src.length > 1 ? 'Select the curves' : 'Select the curve', size: 'sm', variant: 'subtle', onClick: () => setSelection(src.map((x) => x.id), src[0].id) }) : null,
+        button({ icon: 'pen-tool', label: 'Make editable', title: 'Turn it into a shape you edit point by point (Tab). It stops following its curves.', size: 'sm', variant: 'subtle', onClick: () => editMode.enter(r.id) }),
+        button({ icon: 'brush', label: 'Sculpt', title: 'Shape it with brushes. It stops following its curves.', size: 'sm', variant: 'subtle', onClick: () => sculptMode.enter(r.id) })),
+      ...smoothRows(r));
   }
   /* ---------- Keyframes ----------
      The record always holds the values shown at the playhead ("baked"). A property with keys gets a key when it changes,
@@ -363,12 +443,15 @@ export function createSceneEditor(ctx, opts = {}) {
     if (vp.lookThrough && !rec(vp.lookThrough)) toggleLookThrough(false);
   }
   function status() { const s = rec(selId); editBtn.disabled = sculptBtn.disabled = !tool && s?.type !== 'mesh'; const posing = tool?.name === 'pose' || (!tool && s?.type === 'character'); poseBtn.style.display = posing ? '' : 'none'; editBtn.style.display = sculptBtn.style.display = posing ? 'none' : ''; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`);  opts.onStatus?.(); }
-  function select(id) { if (tool && id !== tool.id) tool.exit(); extra.clear(); selId = id && rec(id) ? id : null; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
+  function select(id) { if (tool && id !== tool.id) tool.exit(); extra.clear(); selId = id && rec(id) ? id : null; picked = selId ? [selId] : []; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
   /* ---------- Several selected objects ---------- */
   const selIds = () => [selId, ...extra].filter((x) => x && rec(x));
+  let picked = []; // the order things were selected in (lofting and sweeping use it)
+  const selOrder = () => { const ids = selIds(); return [...picked.filter((x) => ids.includes(x)), ...ids.filter((x) => !picked.includes(x))]; };
   function setSelection(ids, primary) {
     if (tool) tool.exit();
     const ok = [...new Set(ids)].filter((x) => rec(x)); selId = primary && ok.includes(primary) ? primary : ok[ok.length - 1] || null;
+    picked = [...picked.filter((x) => ok.includes(x)), ...ok.filter((x) => !picked.includes(x))];
     extra.clear(); for (const x of ok) if (x !== selId) extra.add(x);
     vp.select(selId); vp.setExtra([...extra]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId));
   }
@@ -456,6 +539,8 @@ export function createSceneEditor(ctx, opts = {}) {
       { label: 'Tile map', icon: 'grid-2x2', submenu: [{ label: 'Starter tiles (grass, stone, bricks…)', icon: 'grid-2x2', onClick: () => addTilemap() }, { label: 'From a tileset picture…', icon: 'upload', onClick: pickTileset }] }] : [];
     return [...(vp.is2D ? [{ header: '2D' }, ...sprites] : []), { header: 'Shapes' }, ...['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'roundedBox', 'icosahedron', 'torusKnot', 'teapot', 'plane'].map(prim),
       { label: 'Text & landscape', icon: 'type', submenu: [prim('text'), prim('terrain')] },
+      { label: 'Curve', icon: 'spline', submenu: [{ label: 'Draw on the ground', icon: 'pen-line', onClick: () => curveMode.startDraw({ on: 'ground' }) }, { label: 'Draw upright (to revolve)', icon: 'pen-line', onClick: () => curveMode.startDraw({ on: 'view' }) }, { label: 'Draw on shapes', icon: 'magnet', onClick: () => curveMode.startDraw({ on: 'surface' }) }, '-',
+        { label: 'Circle', icon: 'circle', onClick: () => addCurve('circle') }, { label: 'Square', icon: 'square', onClick: () => addCurve('square') }, { label: 'Spiral', icon: 'spline', onClick: () => addCurve('spiral') }, { label: 'Vase profile (to revolve)', icon: 'spline', onClick: () => addCurve('profile') }] },
       { label: 'Lights', icon: 'lightbulb', submenu: [{ label: 'Sun', icon: 'sun', onClick: () => addObject(newRecord('sun')) }, { label: 'Light bulb', icon: 'lightbulb', onClick: () => addObject(newRecord('point')) }, { label: 'Spotlight', icon: 'flashlight', onClick: () => addObject(newRecord('spot')) }, { label: 'Soft box (area light)', icon: 'rectangle-horizontal', onClick: () => addObject(newRecord('area'), { ground: false }) }, { label: 'Sky light', icon: 'cloud-sun', onClick: () => addObject(newRecord('hemisphere')) }] },
       { label: 'Effects & water', icon: 'sparkles', submenu: [...LOOPING_EFFECTS.map((k) => ({ label: PARTICLE_PRESETS[k].label, icon: PARTICLE_PRESETS[k].icon, onClick: () => addObject(newRecord(k), { ground: false }) })), '-',
         { label: 'Water', icon: 'waves', onClick: () => addObject(newRecord('water', { position: [0, 0.05, 0] }), { ground: false }) }] },
@@ -553,7 +638,7 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Outliner ---------- */
-  const typeIcon = (r) => r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'sprite' ? (r.anims?.length ? 'film' : 'image') : r.type === 'tilemap' ? 'grid-2x2' : r.type === 'group' ? 'boxes' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
+  const typeIcon = (r) => r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'sprite' ? (r.anims?.length ? 'film' : 'image') : r.type === 'tilemap' ? 'grid-2x2' : r.type === 'group' ? 'boxes' : r.type === 'curve' ? 'spline' : r.geometry?.kind === 'surface' ? SURFACE_OPS[r.geometry.op]?.icon || 'spline' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box');
   function renderTree() {
     clear(tree); if (!doc) return;
     const kids = new Map(); for (const o of doc.objects) { const p = o.parent && rec(o.parent) ? o.parent : null; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(o); }
@@ -676,7 +761,7 @@ export function createSceneEditor(ctx, opts = {}) {
   function objectSections(r) {
     const out = [];
     const nameIn = textInput({ value: r.name, onChange: (v) => v.trim() && edit('Rename', () => { r.name = v.trim(); }, { soft: true }) });
-    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? (r.geometry?.kind === 'mesh' ? 'Editable shape' : PRIMITIVES[r.geometry?.kind]?.label || 'Shape') : ({ tilemap: 'Tile map' }[r.type] || r.type[0].toUpperCase() + r.type.slice(1)))), nameIn,
+    out.push(sec(h('span.grow', h('span.row', icon(typeIcon(r), 14), ' ', r.type === 'mesh' ? (r.geometry?.kind === 'mesh' ? 'Editable shape' : r.geometry?.kind === 'surface' ? 'Surface' : PRIMITIVES[r.geometry?.kind]?.label || 'Shape') : ({ tilemap: 'Tile map' }[r.type] || r.type[0].toUpperCase() + r.type.slice(1)))), nameIn,
       h('div.row', iconBtn('copy', 'Duplicate', () => duplicate(r.id), { size: 'sm' }), iconBtn('focus', 'Focus', () => vp.frame(r.id), { size: 'sm' }), iconBtn('arrow-down', 'Drop to ground', () => dropToGround(r.id), { size: 'sm' }), h('div.spacer'), iconBtn('trash-2', 'Delete', () => removeObject(r.id), { size: 'sm' }))));
     const P = vecRow('Position', r, 'position', 0.1), R = vecRow('Rotation', r, 'rotation', 5, 1), Sc = vecRow('Scale', r, 'scale', 0.1);
     xyzInputs = { position: P.ins, rotation: R.ins, scale: Sc.ins };
@@ -686,7 +771,8 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'mesh' && r.geometry?.kind !== 'csg') out.push(shapeSection(r));
     if (r.type === 'mesh' && r.geometry?.kind === 'csg') out.push(sec('Shape', h('div.small.muted', 'Made by combining shapes.'), h('div.row.wrap', button({ label: 'Undo the combine', size: 'sm', onClick: () => undo() }), button({ icon: 'pen-tool', label: 'Edit shape', size: 'sm', onClick: () => editMode.enter(r.id) }))));
     if (r.type === 'mesh') out.push(modifierSection(r));
-    if (r.type === 'mesh' || (r.type === 'model' && r.material)) out.push(materialSection(r));
+    if (r.type === 'curve') out.push(curveSection(r));
+    if (r.type === 'mesh' || (r.type === 'model' && r.material) || (r.type === 'curve' && r.curve?.tube > 0)) out.push(materialSection(r));
     if (r.type === 'mesh') out.push(...materialExtraSections(r, matEnv));
     if (r.type === 'light') out.push(lightSection(r));
     if (r.type === 'particles') out.push(particlesSection(r));
@@ -699,12 +785,12 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'sprite') out.push(...spriteSections(r, { edit, sec, project, vp, scene: doc }));
     if (r.type === 'tilemap') out.push(...tilemapSections(r, { edit, sec, project, tileMode }));
     out.push(animSection(r));
-    if (r.type === 'mesh' || r.type === 'model' || r.type === 'character') out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
+    if (r.type === 'mesh' || r.type === 'model' || r.type === 'character' || (r.type === 'curve' && r.curve?.tube > 0)) out.push(h('div.se-sec', h('div.se-sec-h', h('span.grow', 'Shadows')), h('div.row', h('label.row.small', toggle({ value: r.castShadow !== false, onChange: (v) => edit('Shadows', () => { r.castShadow = v; }) }), 'Casts'), h('label.row.small', toggle({ value: r.receiveShadow !== false, onChange: (v) => edit('Shadows', () => { r.receiveShadow = v; }) }), 'Receives'))));
     out.push(...(opts.objectSections?.(r, { edit, sec, rec, refresh }) || []));
     return out;
   }
   function shapeSection(r) {
-    const kind = r.geometry.kind;
+    const kind = r.geometry.kind; if (kind === 'surface') return surfaceSection(r);
     if (kind === 'mesh') {
       const st = meshStats(baseMesh(r.geometry));
       return sec('Shape', h('div.small.muted', `${st.verts} points · ${st.faces} faces · ${st.tris} triangles${r.modifiers?.some((m) => m.enabled !== false) ? ' (before modifiers)' : ''}`),
@@ -1024,6 +1110,8 @@ export function createSceneEditor(ctx, opts = {}) {
   async function exportModel(fmt, onlySelected) {
     const root = vp.exportRoot(onlySelected ? selId : null); if (!root) return;
     const name = (onlySelected ? rec(selId)?.name : doc.name) || 'model';
+    const stash = []; root.traverse((o) => { if (o !== root && (o.userData.cage || o.userData.editorOnly)) stash.push([o, o.parent]); }); // curve lines and smooth-preview cages stay out of files
+    for (const [o] of stash) o.parent.remove(o);
     try {
       if (fmt === 'glb') {
         // keyframes and loops go along as one animation clip (games and other apps play it)
@@ -1037,8 +1125,9 @@ export function createSceneEditor(ctx, opts = {}) {
       else if (fmt === 'stl') await platform.download(new Blob([new STLExporter().parse(root, { binary: true })], { type: 'model/stl' }), name + '.stl');
       toast('Exported ' + name + '.' + fmt, { kind: 'ok' });
     } catch (e) { toast('Export failed: ' + e.message, { kind: 'error' }); }
+    finally { for (const [o, p] of stash) p.add(o); vp.request(); }
   }
-  const exportMenu = () => [{ header: 'Export 3D model' }, { label: 'GLB (games, web, Blender)', icon: 'package', onClick: () => exportModel('glb') }, { label: 'OBJ', icon: 'file', onClick: () => exportModel('obj') }, { label: 'STL (3D printing)', icon: 'printer', onClick: () => exportModel('stl') }, selId ? { label: 'Only the selected object (GLB)', icon: 'box', onClick: () => exportModel('glb', true) } : null];
+  const exportMenu = () => [{ header: 'Export 3D model' }, { label: 'GLB (games, the web, other 3D apps)', icon: 'package', onClick: () => exportModel('glb') }, { label: 'OBJ', icon: 'file', onClick: () => exportModel('obj') }, { label: 'STL (3D printing)', icon: 'printer', onClick: () => exportModel('stl') }, selId ? { label: 'Only the selected object (GLB)', icon: 'box', onClick: () => exportModel('glb', true) } : null];
 
   /* ---------- Animation video ---------- */
   const VIDEO_SIZES = [['1280x720', '720p HD'], ['1920x1080', '1080p Full HD'], ['3840x2160', '4K Ultra HD'], ['1080x1080', 'Square 1080'], ['1080x1920', 'Vertical for phones 1080 × 1920']];
@@ -1087,7 +1176,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (e.defaultPrevented || (tool && tool.key?.(e))) return; // a suite shortcut already handled it (e.g. Ctrl+Shift+I)
     if ((!tool || tool.timelineKeys) && tl?.active && tl.key(e)) return; // Space plays, arrows step, K keys (also while posing)
     const k = e.key.toLowerCase();
-    if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); const t = rec(selId)?.type; if (t === 'mesh') editMode.enter(selId); else if (t === 'character') poseMode.enter(selId); else if (t === 'tilemap') tileMode.enter(selId); else toast('Select a shape (to edit it point by point) or a character (to pose it), then press Tab.', { ms: 2400 }); return; }
+    if (e.key === 'Tab' && !mod(e) && !e.altKey && !e.shiftKey) { e.preventDefault(); const t = rec(selId)?.type; if (t === 'mesh') editMode.enter(selId); else if (t === 'curve') curveMode.enter(selId); else if (t === 'character') poseMode.enter(selId); else if (t === 'tilemap') tileMode.enter(selId); else toast('Select a shape (to edit it point by point) or a character (to pose it), then press Tab.', { ms: 2400 }); return; }
     if (mod(e) && k === 'd' && selId) { e.preventDefault(); duplicate(topSelected()); }
     else if (mod(e) && k === 'a' && !e.shiftKey) { e.preventDefault(); selectAll(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selId) { e.preventDefault(); removeSelected(); }
@@ -1267,7 +1356,8 @@ export function createSceneEditor(ctx, opts = {}) {
     el, vp, toolbar, toolbarRight,
     setSmooth: (mode, ids) => setSmooth((ids || selIds()).map(rec), mode),
     get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, get selectedIds() { return selIds(); }, rec, findRec,
-    setSelection, toggleSel, selectAll, invertSelection, removeSelected, groupSelected, setParent, combineSelected, separateParts,
+    setSelection, toggleSel, selectAll, invertSelection, removeSelected, groupSelected, setParent, combineSelected, separateParts, selOrder,
+    makeSurface, syncSurfaces, addCurve, CURVE_PRESETS, get curveMode() { return curveMode; },
     select, edit, refresh, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,
     acceptFiles, applyTexture, addImagePlane, addModel, addModelFile, addClipFile, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
@@ -1285,6 +1375,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const poseMode = createPoseMode(E);
   const sculptMode = createSculptMode(E);
   const tileMode = createTileMode(E);
+  const curveMode = createCurveMode(E);
   tl = createTimeline(E, { embedded: !!opts.bottom });
   if (!opts.bottom) center.append(tl.el);
   return E;
