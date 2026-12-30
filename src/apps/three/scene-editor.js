@@ -28,7 +28,10 @@ import { createPoseMode } from './pose-mode.js';
 import { createRigTools } from './rig-ui.js';
 import { createWeightPaint } from './weight-paint.js';
 import { createDeformers } from './deform-ui.js';
+import { createEffects } from './effects-ui.js';
 import { rigTools } from './rig-ai.js';
+import { fxTools } from './fx-ai.js';
+import { expandInstances } from './scatter.js';
 import { characterSections } from './character-ui.js';
 import { STYLES as CHAR_STYLES, BODIES as CHAR_BODIES, POSES, OUTFIT, JOINTS, newCharacter, presetPose, poseName, motionName, mirrorPose, cleanPose, clonePose } from './character.js';
 import * as A from './anim.js';
@@ -68,8 +71,8 @@ const CSS = `
 .se-tree { flex: 1; overflow-y: auto; padding: 4px 6px 30px; }
 .se-row { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--text-2); user-select: none; }
 .se-row:hover { background: var(--bg-3); } .se-row.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); } .se-row.on2 { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); }
-.se-row .nm { flex: 1; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .se-row.hidden .nm { opacity: .45; }
-.se-row .eye { opacity: 0; } .se-row:hover .eye, .se-row.hidden .eye { opacity: .8; }
+.se-row .nm { flex: 1; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .se-row.off .nm { opacity: .45; }
+.se-row .eye { opacity: 0; } .se-row:hover .eye, .se-row.off .eye { opacity: .8; }
 .se-row.drop { outline: 2px dashed var(--accent); }
 .se-row .tagpill { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--bg-3); color: var(--text-3); min-width: 0; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .se-sec { border-bottom: 1px solid var(--line); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -153,7 +156,7 @@ export function createSceneEditor(ctx, opts = {}) {
   let doc = null, selId = null, visible = false, dirty = false, rightTab = 'object';
   const extra = new Set(); // other selected objects (Shift or Ctrl+click); selId is the one with the gizmo and the inspector
   let multi = null; // while several selected objects move together
-  let rig = null, deform = null; // the rigging tools and deformers (made once the editor exists)
+  let rig = null, deform = null, fx = null; // the rigging tools, deformers and film effects (made once the editor exists)
   let tl = null, dragBefore = null, keyTipShown = false; const keyBtns = []; // the timeline; animated values before a drag; the inspector's key buttons
   const S = shared(project); const history = () => shared(project).history;
 
@@ -562,7 +565,7 @@ export function createSceneEditor(ctx, opts = {}) {
         { label: 'Circle', icon: 'circle', onClick: () => addCurve('circle') }, { label: 'Square', icon: 'square', onClick: () => addCurve('square') }, { label: 'Spiral', icon: 'spline', onClick: () => addCurve('spiral') }, { label: 'Vase profile (to revolve)', icon: 'spline', onClick: () => addCurve('profile') }] },
       { label: 'Lights', icon: 'lightbulb', submenu: [{ label: 'Sun', icon: 'sun', onClick: () => addObject(newRecord('sun')) }, { label: 'Light bulb', icon: 'lightbulb', onClick: () => addObject(newRecord('point')) }, { label: 'Spotlight', icon: 'flashlight', onClick: () => addObject(newRecord('spot')) }, { label: 'Soft box (area light)', icon: 'rectangle-horizontal', onClick: () => addObject(newRecord('area'), { ground: false }) }, { label: 'Sky light', icon: 'cloud-sun', onClick: () => addObject(newRecord('hemisphere')) }] },
       { label: 'Effects & water', icon: 'sparkles', submenu: [...LOOPING_EFFECTS.map((k) => ({ label: PARTICLE_PRESETS[k].label, icon: PARTICLE_PRESETS[k].icon, onClick: () => addObject(newRecord(k), { ground: false }) })), '-',
-        { label: 'Water', icon: 'waves', onClick: () => addObject(newRecord('water', { position: [0, 0.05, 0] }), { ground: false }) }] },
+        { label: 'Water', icon: 'waves', onClick: () => addObject(newRecord('water', { position: [0, 0.05, 0] }), { ground: false }) }, ...(fx ? ['-', ...fx.items()] : [])] },
       { label: 'Character', icon: 'person-standing', submenu: [...Object.entries(CHAR_STYLES).map(([k, st]) => ({ label: st.label, icon: st.icon, onClick: () => addCharacter(k) })), '-',
         ...['child', 'cartoon', 'tall', 'strong'].map((b) => ({ label: CHAR_BODIES[b].label, icon: b === 'child' ? 'baby' : 'user-round', onClick: () => addCharacter('person', b) }))] },
       ...(mode === 'engine' ? [] : [{ label: 'Rigging', icon: 'git-commit-horizontal', submenu: () => rig?.addItems() || [] }]),
@@ -658,7 +661,7 @@ export function createSceneEditor(ctx, opts = {}) {
   }
 
   /* ---------- Outliner ---------- */
-  const RIG_ICON = { joint: 'git-commit-horizontal', control: 'circle-dot', ik: 'target' };
+  const RIG_ICON = { joint: 'git-commit-horizontal', control: 'circle-dot', ik: 'target', scatter: 'trees' };
   const typeIcon = (r) => RIG_ICON[r.type] || (r.skin ? 'person-standing' : null) || (r.type === 'character' ? CHAR_STYLES[r.character?.style]?.icon || 'person-standing' : r.type === 'light' ? ({ directional: 'sun', point: 'lightbulb', spot: 'flashlight', hemisphere: 'cloud-sun', ambient: 'sun-medium' }[r.light?.kind] || 'lightbulb') : r.type === 'camera' ? 'camera' : r.type === 'particles' ? PARTICLE_PRESETS[r.particles?.preset]?.icon || 'sparkles' : r.type === 'model' ? 'package' : r.type === 'sprite' ? (r.anims?.length ? 'film' : 'image') : r.type === 'tilemap' ? 'grid-2x2' : r.type === 'group' ? 'boxes' : r.type === 'curve' ? 'spline' : r.geometry?.kind === 'surface' ? SURFACE_OPS[r.geometry.op]?.icon || 'spline' : PRIMITIVES[r.geometry?.kind]?.icon || (r.geometry?.kind === 'csg' ? 'squares-unite' : 'box'));
   function renderTree() {
     clear(tree); if (!doc) return;
@@ -666,7 +669,7 @@ export function createSceneEditor(ctx, opts = {}) {
     const row = (r, depth) => {
       const badges = mode === 'engine' ? [...(r.behaviors || []).map((b) => BEHAVIORS[b.type] && (BEHAVIORS[b.type].badge || BEHAVIORS[b.type].label.split(/[:(]/)[0].trim())), (r.scripts || []).length ? 'script' : null, r.graph?.nodes?.length ? 'visual' : null, r.tags?.includes('template') ? 'template' : null].filter(Boolean).slice(0, 2) : [];
       const eye = iconBtn(r.visible === false ? 'eye-off' : 'eye', r.visible === false ? 'Show' : 'Hide', (e) => { e.stopPropagation(); edit(r.visible === false ? 'Show' : 'Hide', () => { r.visible = r.visible === false; }); }, { size: 'sm', cls: 'eye' });
-      const el2 = h('div', { class: 'se-row' + (r.id === selId ? ' on' : extra.has(r.id) ? ' on2' : '') + (r.visible === false ? ' hidden' : ''), style: { paddingLeft: 6 + depth * 14 + 'px' }, draggable: true, dataset: { tip: 'Shift or Ctrl+click to select several' },
+      const el2 = h('div', { class: 'se-row' + (r.id === selId ? ' on' : extra.has(r.id) ? ' on2' : '') + (r.visible === false ? ' off' : ''), style: { paddingLeft: 6 + depth * 14 + 'px' }, draggable: true, dataset: { tip: 'Shift or Ctrl+click to select several' },
         onclick: (e) => (e.shiftKey || mod(e) ? toggleSel(r.id) : select(r.id)), ondblclick: () => rename(r), oncontextmenu: (e) => { if (!selIds().includes(r.id)) select(r.id); contextMenu(e, objectMenu(rec(selId) || r)); },
         ondragstart: (e) => { e.dataTransfer.setData('text/scene-obj', r.id); e.dataTransfer.effectAllowed = 'move'; },
         ondragover: (e) => { e.preventDefault(); el2.classList.add('drop'); }, ondragleave: () => el2.classList.remove('drop'),
@@ -787,7 +790,7 @@ export function createSceneEditor(ctx, opts = {}) {
       h('div.row', iconBtn('copy', 'Duplicate', () => duplicate(r.id), { size: 'sm' }), iconBtn('focus', 'Focus', () => vp.frame(r.id), { size: 'sm' }), iconBtn('arrow-down', 'Drop to ground', () => dropToGround(r.id), { size: 'sm' }), h('div.spacer'), iconBtn('trash-2', 'Delete', () => removeObject(r.id), { size: 'sm' }))));
     const P = vecRow('Position', r, 'position', 0.1), R = vecRow('Rotation', r, 'rotation', 5, 1), Sc = vecRow('Scale', r, 'scale', 0.1);
     xyzInputs = { position: P.ins, rotation: R.ins, scale: Sc.ins };
-    out.push(sec('Transform', h('div.se-xyz', h('span'), h('span.small.dim', { style: 'text-align:center' }, 'X'), h('span.small.dim', { style: 'text-align:center' }, 'Y'), h('span.small.dim', { style: 'text-align:center' }, 'Z')), P.el, R.el, Sc.el,
+    if (r.type !== 'scatter') out.push(sec('Transform', h('div.se-xyz', h('span'), h('span.small.dim', { style: 'text-align:center' }, 'X'), h('span.small.dim', { style: 'text-align:center' }, 'Y'), h('span.small.dim', { style: 'text-align:center' }, 'Z')), P.el, R.el, Sc.el,
       h('div.row', button({ label: 'Reset', size: 'sm', variant: 'ghost', onClick: () => edit('Reset transform', () => { r.rotation = [0, 0, 0]; r.scale = [1, 1, 1]; }) }), button({ label: 'Uniform scale ×2', size: 'sm', variant: 'ghost', onClick: () => edit('Scale', () => { r.scale = r.scale.map((v) => round(v * 2)); }) }), button({ label: '÷2', size: 'sm', variant: 'ghost', onClick: () => edit('Scale', () => { r.scale = r.scale.map((v) => round(v / 2)); }) }))));
     if (r.type === 'character') out.push(...characterSections(r, { edit, sec, keyBtn, poseMode, mode, uniqueName }));
     if (r.type === 'mesh' && r.geometry?.kind !== 'csg') out.push(shapeSection(r));
@@ -798,6 +801,7 @@ export function createSceneEditor(ctx, opts = {}) {
     if (r.type === 'mesh') out.push(...materialExtraSections(r, matEnv));
     if (r.type === 'light') out.push(lightSection(r));
     if (r.type === 'particles') out.push(particlesSection(r));
+    if (fx) out.push(...fx.sections(r, { sec, edit, keyBtn }));
     if (r.type === 'camera') out.push(...cameraSections(r, { edit, sec, keyBtn, vp, doc, aspect: renderAspect, objects: () => doc.objects,
       focusNow: (c) => { const o = vp.objects.get(c.id); return o?.isCamera ? vp.focusDepth(o, null) : 5; },
       setMain: (c, v) => edit('Game camera', () => { c.camera = { ...c.camera, main: v }; }),
@@ -1170,8 +1174,13 @@ export function createSceneEditor(ctx, opts = {}) {
         try { const out = await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations }); await platform.download(new Blob([out], { type: 'model/gltf-binary' }), name + '.glb'); }
         finally { restore(); vp.setTime(tl.time, false); }
       }
-      else if (fmt === 'obj') await platform.download(new Blob([new OBJExporter().parse(root)], { type: 'text/plain' }), name + '.obj');
-      else if (fmt === 'stl') await platform.download(new Blob([new STLExporter().parse(root, { binary: true })], { type: 'model/stl' }), name + '.stl');
+      else if (fmt === 'obj' || fmt === 'stl') { // these files have no copies-of-a-shape: scattered copies go in as shapes of their own
+        const ex = expandInstances(root, { maxTriangles: Infinity, detach: true });
+        try {
+          if (fmt === 'obj') await platform.download(new Blob([new OBJExporter().parse(root)], { type: 'text/plain' }), name + '.obj');
+          else await platform.download(new Blob([new STLExporter().parse(root, { binary: true })], { type: 'model/stl' }), name + '.stl');
+        } finally { ex.restore(); }
+      }
       toast('Exported ' + name + '.' + fmt, { kind: 'ok' });
     } catch (e) { toast('Export failed: ' + e.message, { kind: 'error' }); }
     finally { for (const [o, p] of stash) p.add(o); vp.request(); }
@@ -1505,6 +1514,7 @@ Optional: channel (position, rotation, scale, opacity, color, intensity… defau
           return { error: 'Unknown action. Use one of: trail, ghosts, graph_editor, preview_video.' };
         }, ['action']), mutates: false, summarize: (a) => [a.action, a.on === false ? 'off' : ''].filter(Boolean).join(' · ') },
       ...rigTools(E, T, { findRec, rig, deform }),
+      ...fxTools(E, T, { findRec, fx }),
     ];
   }
   function animNote() {
@@ -1550,6 +1560,7 @@ Optional: channel (position, rotation, scale, opacity, color, intensity… defau
   const curveMode = createCurveMode(E);
   rig = mode === 'engine' ? null : createRigTools(E, { settings: ctx.settings }); E.rig = rig || {};
   deform = createDeformers(E); E.deform = deform; if (rig) rig.deformItems = () => deform.items();
+  fx = createEffects(E); E.fx = fx;
   if (rig) rig.paint = createWeightPaint(E, rig.ops);
   // The UV editor is made the first time it is wanted (Studio view or floating window).
   let uvEditor = null; const uvEd = () => (uvEditor ||= createUVEditor(E, { settings: ctx.settings }));

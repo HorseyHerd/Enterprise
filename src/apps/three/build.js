@@ -365,6 +365,7 @@ export function buildObject(rec, ctx = {}) {
   else if (rec.type === 'camera') { o = new THREE.PerspectiveCamera(rec.camera?.fov || 60, 16 / 9, 0.1, 2000); if (rec.camera?.focus != null) o.userData.focus = rec.camera.focus; }
   else if (rec.type === 'character') o = buildCharacter(rec);
   else if (rec.type === 'particles') o = new Emitter(rec.particles || {});
+  else if (rec.type === 'scatter') o = new THREE.Group(); // its copies are made by syncScatters (scatter.js), once the surface and sources are built
   else if (rec.type === 'sprite') o = buildSprite(rec, ctx);
   else if (rec.type === 'tilemap') o = buildTilemap(rec, ctx);
   else if (RIG_TYPES.has(rec.type)) o = buildRigObject(rec);
@@ -831,6 +832,10 @@ export function newRecord(kind, o = {}) {
     const anims = o.anims || (art?.anims || []).map((a) => ({ ...a, frames: [...a.frames] }));
     return Object.assign(base, { type: 'sprite', name: base.name || art?.label || 'Sprite', sprite, anims, ...(o.play || art?.play ? { play: o.play || art.play } : {}), castShadow: false, receiveShadow: false,
       behaviors: o.behaviors || (art?.does || []).map((b) => ({ ...b })), physics: o.physics || (sc ? { body: 'none' } : art?.body ? { body: art.body } : base.physics), ...(sc && !o.position ? { position: [0, art.size[1] / 2 - 1, sc.z] } : {}) });
+  }
+  if (kind === 'scatter') { // copies of o.sources ([{ id, weight }]) spread over o.surface (see scatter.js for the settings)
+    const { surface = null, sources = [], ...rest } = o.scatter || {};
+    return Object.assign(base, { type: 'scatter', name: base.name || 'Scatter', scatter: { surface, sources: sources.map((x) => ({ id: x.id, weight: x.weight ?? 1 })), ...rest }, position: [0, 0, 0], castShadow: true, receiveShadow: true });
   }
   if (kind === 'model') return Object.assign(base, { type: 'model', name: base.name || 'Model', model: { assetId: o.assetId, format: o.format || 'glb', ...(o.fileName ? { name: o.fileName } : {}) }, material: o.material || { override: false, color: '#cccccc' } });
   return Object.assign(base, { type: 'group', name: base.name || 'Group' });

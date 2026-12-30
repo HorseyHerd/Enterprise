@@ -11,6 +11,7 @@ import { bus } from '../../core/bus.js';
 import { encodePNG } from '../../core/png.js';
 import { zip } from '../../core/zip.js';
 import { traceEnvironment } from './build.js';
+import { expandInstances } from './scatter.js';
 
 export const RENDER_SIZES = [
   ['1280x720', 'HD 720p', '1280 × 720'], ['1920x1080', 'Full HD 1080p', '1920 × 1080'], ['2560x1440', 'QHD 1440p', '2560 × 1440'], ['3840x2160', '4K UHD', '3840 × 2160'],
@@ -147,6 +148,7 @@ export function createRenderView(env) {
   // Photoreal state
   let THREEPT = null, renderer = null, pt = null, ptCamera = null, tearing = false, camKey = '', pcam = null, ocam = null, panoCam = null, disp = null, den = null, mid = null, fogRT = null, quad = null, quadCam = null;
   let envT = null, envKey = '', fogInfo = null, fogMats = new Map(), toneKey = null, sceneExposure = 1;
+  let lastDropped = 0;
   let state = 'idle', errMsg = '', needRebuild = true, rebuilding = false, lastCamSig = '', activeMs = 0, restartTimer = 0, fastTimer = 0, viewEV = 0;
   // Fast state
   let fastBlob = null, fastURL = '', fastBusy = false, fastMs = 0;
@@ -400,7 +402,12 @@ export function createRenderView(env) {
       try {
         pt.textureSize.set(R.textures, R.textures); pt.bounces = R.bounces; pt.transmissiveBounces = R.glass; pt.filterGlossyFactor = R.sparkles ? 0.5 : 0;
         const [w, hh] = dims(); pt.tiles.setScalar(w * hh > 4.5e6 ? 3 : w * hh > 2.2e6 ? 2 : 1);
-        ptCamera ||= pcam; v.withHelpersHidden(() => pt.setScene(sc, ptCamera));
+        ptCamera ||= pcam;
+        // scattered copies are instances, which the photoreal renderer cannot draw: it gets them as plain shapes (the nearest first, while they fit)
+        const cam = camFor(...dims()); const ex = expandInstances(v.content, { near: cam?.getWorldPosition?.(new THREE.Vector3()) || null });
+        try { v.withHelpersHidden(() => pt.setScene(sc, ptCamera)); } finally { ex.restore(); }
+        if (ex.dropped && ex.dropped !== lastDropped) toast(`${ex.dropped} scattered copies far from the camera are left out of Photoreal: there are too many to fit. Fast shows them all.`, { kind: 'warn', ms: 6000 });
+        lastDropped = ex.dropped;
       } finally {
         Object.assign(sc, { background: saved.bg, environment: saved.env, environmentIntensity: saved.ei, backgroundIntensity: saved.bi, backgroundBlurriness: saved.bb });
         sc.environmentRotation.copy(saved.er); sc.backgroundRotation.copy(saved.br); back.forEach((o) => { o.visible = true; });

@@ -10,6 +10,7 @@ import { Flipbook } from './sprites.js';
 import { encodePNG } from '../../core/png.js';
 import { createMotionViz } from './motion-viz.js';
 import { RigDisplay, linkSkins, evaluateRig, hasRig, RIG_TYPES } from './rig.js';
+import { syncScatters, followScatters } from './scatter.js';
 
 /** Distance from the camera along its view, for depth passes (handles skinned, morphing and instanced meshes like three.js's own depth material). */
 const DEPTH_VERT = `
@@ -282,6 +283,7 @@ export class Viewport {
     for (const rec of doc.objects) { const o = this.objects.get(rec.id); const parent = rec.parent ? this.objects.get(rec.parent) : this.content; if (o && parent && o.parent !== parent) parent.add(o); }
     linkSkins(this.objects); this.rigOn = hasRig(doc); this.rigShown = doc.objects.some((r) => RIG_TYPES.has(r.type)); if (this.rigOn) this.evalRig(this.gizmo.dragging ? this.gizmo.object?.userData.id : null);
     if (this.rigShown && !this.rigDisplay) this.rigDisplay = new RigDisplay(this);
+    syncScatters(this); // copies of objects over surfaces, after everything they copy is built and placed
     applyTimeOfDay(this.content, this.env);
     this.emitters = [...this.objects.values()].filter((o) => o.isEmitter); for (const em of this.emitters) em.showStill(); // particles: a still picture until selected or played
     if (reselect) this.select(this.selected);
@@ -301,6 +303,7 @@ export class Viewport {
       poseAt(o, rec, t, loops); o.userData.looped = loops && !!rec.anim?.length;
     }
     if (this.rigOn) this.evalRig(this.gizmo.dragging ? this.gizmo.object?.userData.id : null);
+    if (this.scatters?.length) followScatters(this);
   }
   /** IK, constraints and driven keys, after keys have posed everything (skip: an object being dragged). */
   evalRig(skip = null) {
@@ -425,7 +428,7 @@ export class Viewport {
     if (id && this.objects.has(id) && !this.tool?.ownsGizmo) {
       const o = this.objects.get(id); const rec = this.doc?.objects.find((r) => r.id === id);
       if ((rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group' || rec?.type === 'character' || rec?.type === 'sprite' || rec?.type === 'tilemap') && !(this.selectionStyle === 'wire' && this.panes && rec.type !== 'sprite' && rec.type !== 'tilemap')) { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
-      this.attach(id);
+      if (rec?.type !== 'scatter') this.attach(id); // a scatter's copies sit on their surface: nothing to move by hand
     }
     this.applyHighlight(); this._mv?.refresh(); this.request();
   }

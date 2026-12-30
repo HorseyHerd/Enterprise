@@ -21,7 +21,7 @@ function parseArgs(words) {
   }
   return { pos, flags, nums: pos.map(Number).filter((n) => Number.isFinite(n)) };
 }
-const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor']);
+const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor', 'spacing', 'slope', 'seed']);
 
 /** env: { E, studio }. Returns { run(line) -> { ok, result } | { error }, list, help(name) }. */
 export function createCommands(env) {
@@ -142,6 +142,16 @@ export function createCommands(env) {
     lattice: { args: '[across up deep]', desc: 'Put a lattice of points around the selected shapes (2-10 a side) and edit it', run: ({ nums }) => { const m = sel().filter((r) => r.type === 'mesh'); if (!m.length) throw new Error('Select one or more shapes.'); const res = deform.addLattice(m.map((r) => r.id), { div: nums.length >= 3 ? nums.slice(0, 3) : nums.length === 1 ? [nums[0], nums[0], nums[0]] : undefined }); if (res?.error) throw new Error(res.error); return `Lattice ${res.div.join(' × ')}`; } },
     deform: { args: 'bend|twist|taper|flare|squash|wave', desc: 'Add a deformer to the selected shapes (its settings are in Attributes)', run: ({ pos }) => { const m = sel().filter((r) => r.type === 'mesh'); if (!m.length) throw new Error('Select one or more shapes.'); const res = deform.addDeformer((pos[0] || '').toLowerCase(), m.map((r) => r.id)); if (res?.error) throw new Error(res.error); return res.shapes?.join(', ') || 'Added'; } },
     follow: { args: '', desc: 'The selected shapes bend along the selected curve (select the curve last)', run: () => { const res = deform.followCurve(); if (res?.error) throw new Error(res.error); return `${res.shapes.join(', ')} ${res.shapes.length === 1 ? 'follows' : 'follow'} ${res.curve}`; } },
+  });
+
+  // Film effects
+  const fx = E.fx;
+  if (fx) Object.assign(C, {
+    scatter: { args: '[copies] [-spacing m] [-slope degrees] [-seed n]', desc: 'Spread copies of the selected objects over the surface selected last', run: ({ nums, flags }) => {
+      const settings = {}; if (flags.slope != null) settings.slope = +flags.slope; if (flags.seed != null) settings.seed = +flags.seed;
+      const res = fx.addScatter(E.selOrder(), { ...(Number.isFinite(nums[0]) ? { count: nums[0] } : {}), ...(flags.spacing != null ? { spacing: +flags.spacing } : {}), settings });
+      if (res.error) throw new Error(res.error); return `${res.copies} copies of ${res.sources.join(', ')} over ${res.surface}`;
+    } },
   });
 
   function help(name) { const c = C[name]; return c ? `${name} ${c.args} — ${c.desc}` : `There is no command “${name}”. Type help for the list.`; }
