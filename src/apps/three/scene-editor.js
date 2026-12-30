@@ -20,6 +20,7 @@ import { createEditMode } from './edit-mode.js';
 import { createCurveMode } from './curve-mode.js';
 import { createUVEditor } from './uv-editor.js';
 import { createGraphEditor } from './graph-editor.js';
+import { createScriptEditor } from './script-editor.js';
 import { VIZ_DEFAULTS } from './motion-viz.js';
 import * as UV from './uv.js';
 import { SURFACE_OPS, SURFACE_LABELS, planeOf, surfaceMesh } from './curves.js';
@@ -37,8 +38,9 @@ import { STYLES as CHAR_STYLES, BODIES as CHAR_BODIES, POSES, OUTFIT, JOINTS, ne
 import * as A from './anim.js';
 import { createTimeline } from './timeline.js';
 import { BEHAVIORS } from './runtime.js';
-import { importModelFile as importModelAsset, isModelFile, MODEL_ACCEPT, ANIM_ACCEPT, animationFiles } from './model-import.js';
+import { importModelFile as importModelAsset, isModelFile, MODEL_PICK_ACCEPT, ANIM_ACCEPT, animationFiles, gatherModelFiles } from './model-import.js';
 import { fitClips, guessClip, startClip, fileTitle } from './clips.js';
+import { writeSceneFile, readSceneFile, addSceneAssets, sceneFromFile, objectsFromFile, countScripts, isSceneFile } from './scene-file.js';
 import { clipFile } from './build.js';
 import { PARTICLE_PRESETS, LOOPING_EFFECTS, BURST_EFFECTS } from './fx.js';
 import { rigidDrag } from './rigid-sim.js';
@@ -127,7 +129,9 @@ const SH = { pid: null, history: null, doc: null };
 function shared(project) {
   if (SH.pid !== project.current?.id) {
     SH.pid = project.current?.id; SH.doc = null;
-    SH.history = new JsonHistory(() => SH.doc, (s) => { if (!SH.doc) return; for (const k of Object.keys(SH.doc)) delete SH.doc[k]; Object.assign(SH.doc, s); project.touch('scenes'); bus.emit('scene:changed', { source: 'history' }); });
+    // The scene's scripts are text the person is writing, not part of what Undo takes back (undoing a script's run must
+    // not also undo the edits made to the script since).
+    SH.history = new JsonHistory(() => SH.doc, (s) => { if (!SH.doc) return; const scripts = SH.doc.editorScripts; for (const k of Object.keys(SH.doc)) delete SH.doc[k]; Object.assign(SH.doc, s); if (scripts) SH.doc.editorScripts = scripts; else delete SH.doc.editorScripts; project.touch('scenes'); bus.emit('scene:changed', { source: 'history' }); });
   }
   return SH;
 }
@@ -241,7 +245,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const touch = () => { project.touch('scenes'); saveThumb(); };
   const saveThumb = debounce(() => { if (doc && visible) try { doc.thumb = vp.thumbnail(200); } catch { } }, 2500);
   function openScene(id, { quiet } = {}) {
-    tool?.exit();
+    stopScripts?.(); tool?.exit();
     if (doc) doc.camera = vp.cameraState();
     doc = st.scenes.find((s) => s.id === id) || st.scenes[0] || null;
     if (!doc) { doc = newScene('My scene'); st.scenes.unshift(doc); }
@@ -258,7 +262,8 @@ export function createSceneEditor(ctx, opts = {}) {
       { label: 'New scene…', icon: 'plus', onClick: templatePicker },
       { label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename scene', value: doc.name }); if (n?.trim()) edit('Rename scene', () => { doc.name = n.trim(); }); } },
       { label: 'Duplicate scene', icon: 'copy', onClick: () => { const c = JSON.parse(JSON.stringify(doc)); c.id = 'scn_' + Math.random().toString(36).slice(2, 10); c.name += ' copy'; st.scenes.unshift(c); openScene(c.id); } },
-      { label: 'Delete scene', icon: 'trash-2', danger: true, disabled: st.scenes.length < 2, onClick: async () => { if (await confirmDialog({ title: `Delete “${doc.name}”?`, message: 'This removes the scene from this project.', okLabel: 'Delete', danger: true })) { const prev = st.scenes.find((s) => s !== doc && s.settings?.next === doc.id); if (prev) { if (doc.settings?.next && doc.settings.next !== prev.id) prev.settings.next = doc.settings.next; else delete prev.settings.next; } st.scenes = st.scenes.filter((s) => s !== doc); project.touch('scenes'); doc = null; openScene(st.scenes[0]?.id); } } }];
+      { label: 'Delete scene', icon: 'trash-2', danger: true, disabled: st.scenes.length < 2, onClick: async () => { if (await confirmDialog({ title: `Delete “${doc.name}”?`, message: 'This removes the scene from this project.', okLabel: 'Delete', danger: true })) { const prev = st.scenes.find((s) => s !== doc && s.settings?.next === doc.id); if (prev) { if (doc.settings?.next && doc.settings.next !== prev.id) prev.settings.next = doc.settings.next; else delete prev.settings.next; } st.scenes = st.scenes.filter((s) => s !== doc); project.touch('scenes'); doc = null; openScene(st.scenes[0]?.id); } } },
+      ...(mode === 'engine' ? [] : ['-', ...sceneFileMenu(), { label: 'Script editor', icon: 'square-terminal', onClick: () => E.openScriptEditor() }])];
   }
   function templatePicker() {
     const primary = mode === 'engine' ? GAME_TEMPLATES : SCENE_TEMPLATES, other = mode === 'engine' ? SCENE_TEMPLATES : GAME_TEMPLATES;
@@ -447,8 +452,9 @@ export function createSceneEditor(ctx, opts = {}) {
     vp.renderAspect = renderAspect(); vp.setLookThrough(id);
     setHint(id ? `Looking through “${rec(id).name}” · Drag to move the camera · Esc to leave` : null);
   }
-  function undo() { if (history().undo()) refresh(); }
-  function redo() { if (history().redo()) refresh(); }
+  let stopScripts = null; // a running script stops before an undo, a redo or another scene (they would change the scene under it)
+  function undo() { stopScripts?.(); if (history().undo()) refresh(); }
+  function redo() { stopScripts?.(); if (history().redo()) refresh(); }
   function refresh() {
     if (!doc) return; dirty = false; bake();
     if (selId && !rec(selId)) selId = null;
@@ -458,6 +464,11 @@ export function createSceneEditor(ctx, opts = {}) {
     clear(sceneBtn).append(icon(mode === 'engine' ? 'gamepad-2' : 'box', 14), h('span', doc.name), icon('chevron-down', 12));
     renderTree(); renderRight(); status(); tool?.refresh?.(); tl?.refresh();
     if (vp.lookThrough && !rec(vp.lookThrough)) toggleLookThrough(false);
+  }
+  /** Shows the scene as it is now, without setting animated values from their keys (scripts use this while they run). */
+  function showNow() {
+    if (!doc) return; if (selId && !rec(selId)) selId = null; for (const x of [...extra]) if (!rec(x)) extra.delete(x);
+    vp.sync(doc).then(() => { if (vp.selected !== selId) vp.select(selId); vp.setExtra([...extra]); }); renderTree();
   }
   function status() { const s = rec(selId); editBtn.disabled = sculptBtn.disabled = !tool && s?.type !== 'mesh'; const posing = tool?.name === 'pose' || (!tool && s?.type === 'character'); poseBtn.style.display = posing ? '' : 'none'; editBtn.style.display = sculptBtn.style.display = posing ? 'none' : ''; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`);  opts.onStatus?.(); }
   function select(id) { if (tool && id !== tool.id) tool.exit(); extra.clear(); selId = id && rec(id) ? id : null; picked = selId ? [selId] : []; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
@@ -555,6 +566,61 @@ export function createSceneEditor(ctx, opts = {}) {
     const g = newRecord('empty', { name: uniqueName('Group'), position: c.toArray().map(round) });
     edit(ids.length > 1 ? `Group ${ids.length} objects` : 'Group', () => { doc.objects.push(g); const m = new Map(doc.objects.map((o) => [o.id, o])); for (const x of ids) reparent(m.get(x), g.id, m); }); select(g.id);
   }
+  /* ---------- Scene files (.e3d) ---------- */
+  /** Saves the open scene, with every picture, model and sound it uses, as one .e3d file. */
+  async function saveSceneFile() {
+    if (!doc) return { error: 'There is no scene open.' };
+    doc.camera = vp.cameraState(); try { doc.thumb = vp.thumbnail(200); } catch { }
+    const busy = toast('Packing the scene…', { ms: 0 });
+    try {
+      const { blob, assets } = await writeSceneFile(doc, project); const file = (doc.name || 'Scene').replace(/[\\/:*?"<>|]+/g, ' ').trim() + '.e3d';
+      busy(); await platform.download(blob, file, { filters: [{ name: 'Enterprise 3D scene', extensions: ['e3d'] }] });
+      toast(`Saved “${file}”${assets ? ` with ${assets} file${assets === 1 ? '' : 's'} it uses` : ''}.`, { kind: 'ok' }); return { ok: true, file, assets };
+    } catch (e) { busy(); toast('Could not save the scene file: ' + e.message, { kind: 'error' }); return { error: e.message }; }
+  }
+  const pickSceneFile = async () => (await platform.openFiles({ accept: '.e3d', multiple: false }))?.[0] || null;
+  const sceneNotes = (r, scene) => {
+    const n = countScripts(scene), out = [];
+    if (r.newer) out.push('It was made by a newer Enterprise: anything this version does not know is left out.');
+    if (n) out.push(`It holds ${n} script${n === 1 ? '' : 's'}: they run only when you press Play or Run, never on their own.`);
+    return out.join(' ');
+  };
+  /** Opens a .e3d file as a scene of its own in this project. */
+  async function openSceneFile(file) {
+    file ||= await pickSceneFile(); if (!file) return null;
+    try {
+      const r = await readSceneFile(file); const { map, added } = await addSceneAssets(r.head, r.entries, project);
+      const s = sceneFromFile(r.head, map); if (st.scenes.some((x) => x.name === s.name)) s.name += ' (imported)';
+      opts.prepareScene?.(s); st.scenes.unshift(s); openScene(s.id);
+      const note = sceneNotes(r, s); toast(`Opened “${s.name}”${added ? ` (${added} file${added === 1 ? '' : 's'} added to the project)` : ''}.${note ? ' ' + note : ''}`, { kind: note ? 'warn' : 'ok', ms: note ? 8000 : 3000 });
+      return { ok: true, scene: s.name, objects: s.objects.length, assets: added };
+    } catch (e) { toast(e.message, { kind: 'error' }); return { error: e.message }; }
+  }
+  /** Brings a .e3d file's objects into the open scene, in a group named after the file, as one step to undo. */
+  async function importSceneFile(file) {
+    file ||= await pickSceneFile(); if (!file) return null;
+    if (!doc) return openSceneFile(file);
+    try {
+      const r = await readSceneFile(file); const { map, added } = await addSceneAssets(r.head, r.entries, project);
+      const objs = objectsFromFile(r.head, map, new Set(doc.objects.map((o) => o.name)));
+      if (!objs.length) { toast(`“${file.name}” has no objects.`, { kind: 'warn' }); return { error: 'The scene file has no objects.' }; }
+      const g = newRecord('empty', { name: uniqueName(fileTitle(file.name) || 'Imported scene') });
+      for (const o of objs) if (!o.parent) o.parent = g.id;
+      const scripts = Array.isArray(r.head.scene.editorScripts) ? sceneFromFile(r.head, map).editorScripts || [] : [];
+      edit(`Import ${file.name}`, () => {
+        doc.objects.push(g, ...objs);
+        if (scripts.length) { doc.editorScripts ||= []; const names = new Set(doc.editorScripts.map((x) => x.name)); for (const sc of scripts) { if (names.has(sc.name)) sc.name += ' (imported)'; sc.id = 'esc_' + Math.random().toString(36).slice(2, 10); doc.editorScripts.push(sc); } }
+      });
+      select(g.id);
+      const note = sceneNotes(r, { objects: objs, editorScripts: scripts });
+      toast(`Imported ${objs.length} object${objs.length === 1 ? '' : 's'} from “${file.name}” into the group “${g.name}”${added ? ` (${added} file${added === 1 ? '' : 's'} added to the project)` : ''}.${note ? ' ' + note : ''}`, { kind: note ? 'warn' : 'ok', ms: note ? 8000 : 3500 });
+      return { ok: true, group: g.name, objects: objs.length, assets: added };
+    } catch (e) { toast(e.message, { kind: 'error' }); return { error: e.message }; }
+  }
+  const sceneFileMenu = () => [{ header: 'Scene files (.e3d)' },
+    { label: 'Save scene as file…', icon: 'file-box', onClick: () => saveSceneFile() },
+    { label: 'Open scene file…', icon: 'folder-open', onClick: () => openSceneFile() },
+    { label: 'Import scene file into this scene…', icon: 'folder-input', onClick: () => importSceneFile() }];
   function dropToGround(id) { const r = rec(id); const b = vp.bounds(id); if (!r || !b) return; edit('Drop to ground', () => { r.position[1] = round(r.position[1] - b.min.y); }); }
 
   /* ---------- Add menu ---------- */
@@ -618,14 +684,40 @@ export function createSceneEditor(ctx, opts = {}) {
     edit('Generate ' + g.name, () => { group.name = uniqueName(group.name); for (const r of recs) doc.objects.push(r); });
     select(group.id); vp.frame(group.id); toast(`Added ${g.name.toLowerCase()} — every piece is editable`, { ms: 2200 });
   }
-  /** A model file into the project (FBX becomes GLB on the way); a file that only holds animations is offered to the selected model. */
-  async function addModelFile(f) {
-    const dismiss = /\.fbx$/i.test(f.name) ? toast(`Reading “${f.name}”…`, { ms: 0 }) : null;
-    try { return await importModelAsset(project, f); }
-    catch (e) { toast(e.message || String(e), { kind: 'error', ms: 6000 }); return null; }
+  /** A size in the unit that reads best: 1.8 × 0.5 × 0.3 m, 42 × 18 × 6 cm or 4 × 2 × 2 mm. */
+  const sizeText = (sz) => {
+    const big = Math.max(...sz); const [k, unit] = big >= 1 ? [1, 'm'] : big >= 0.01 ? [100, 'cm'] : [1000, 'mm'];
+    return sz.map((v) => { const x = v * k; return x >= 10 ? Math.round(x) : Math.round(x * 100) / 100; }).join(' × ') + ' ' + unit;
+  };
+  /**
+   * A model file into the project (FBX and the other formats become GLB on the way, with the pictures and side files
+   * that came with it); a file that only holds animations is offered to the selected model.
+   */
+  async function addModelFile(f, sides = []) {
+    const dismiss = !/\.(glb|stl)$/i.test(f.name) ? toast(`Reading “${f.name}”…`, { ms: 0 }) : null;
+    try {
+      const a = await importModelAsset(project, f, sides);
+      const sz = a?.meta?.size; const size = sz && sz.some((v) => v > 0) ? ` (${sizeText(sz)})` : '';
+      const big = sz ? Math.max(...sz) : 0;
+      if (a && big > 0 && (big < 0.01 || big > 2000)) (a.notes ||= []).push(big < 0.01 ? 'It is very small: if it should be bigger, raise Scale in its Model settings.' : 'It is very large: if it should be smaller, lower Scale in its Model settings.');
+      if (a?.notes?.length) toast(`Imported “${f.name}”${size}. ${a.notes.join(' ')}`, { kind: 'warn', ms: 9000 });
+      else if (a?.meta?.from && a.meta.from !== 'fbx') toast(`Imported “${f.name}”${size}.`, { kind: 'ok', ms: 2600 });
+      return a;
+    }
+    catch (e) { toast(e.message || String(e), { kind: 'error', ms: 7000 }); return null; }
     finally { dismiss?.(); }
   }
-  async function importModelFile() { const files = await platform.openFiles({ accept: MODEL_ACCEPT, multiple: true }); for (const f of files) { const a = await addModelFile(f); if (a) addModel(a); } }
+  /** Picked or dropped files: models with the files that came with them (or in their zip). Returns the assets made and the files left over. */
+  async function importModelFiles(files) {
+    const g = await gatherModelFiles([...files]); const assets = [];
+    for (const m of g.models) { const a = await addModelFile(m.file, m.sides); if (a) assets.push(a); }
+    return { assets, others: g.others, found: g.models.length };
+  }
+  async function importModelFile() {
+    const files = await platform.openFiles({ accept: MODEL_PICK_ACCEPT, multiple: true }); if (!files?.length) return;
+    const r = await importModelFiles(files); for (const a of r.assets) addModel(a);
+    if (!r.found) toast('No 3D model was found in what you picked.', { kind: 'warn' });
+  }
   function addModel(a) {
     if (a.meta?.animationOnly) { // nothing to see: its animations go on a model instead
       const target = rec(selId);
@@ -1036,7 +1128,7 @@ export function createSceneEditor(ctx, opts = {}) {
       mode === 'engine' ? { label: 'Copy the script line', icon: 'copy', onClick: () => { navigator.clipboard?.writeText(`self.playAnimation(${JSON.stringify(clip.name)});`); toast('Copied. Paste it into a script.'); } } : null,
     ].filter(Boolean);
   }
-  async function pickClipFiles(r) { const files = await platform.openFiles({ accept: ANIM_ACCEPT, multiple: true }); for (const f of files) { const a = await addModelFile(f); if (a) await addClipFile(r, a); } }
+  async function pickClipFiles(r) { const files = await platform.openFiles({ accept: ANIM_ACCEPT + ',.zip', multiple: true }); if (!files?.length) return; const g = await importModelFiles(files); for (const a of g.assets) await addClipFile(r, a); }
   /** Idle, walk, run, jump and fall chosen by how the model moves, with clips guessed from their names. */
   function addAnimator(r, clips) {
     const had = (r.behaviors || []).find((b) => b.type === 'animator');
@@ -1111,15 +1203,21 @@ export function createSceneEditor(ctx, opts = {}) {
   /* ---------- Files, export ---------- */
   async function acceptFiles(files) {
     let used = false;
+    const scenes = [...files].filter(isSceneFile); // a dropped scene file comes into this scene (File ▸ Open scene file opens one by itself)
+    if (scenes.length) { for (const f of scenes) used = !!(await importSceneFile(f)) || used; files = [...files].filter((f) => !scenes.includes(f)); if (!files.length) return used; }
+    if ([...files].some((f) => isModelFile(f) || /\.zip$/i.test(f.name))) { // models, with the pictures and side files dropped with them
+      const r = await importModelFiles(files); for (const a of r.assets) addModel(a);
+      used = r.found > 0; files = r.others;
+    }
     if (mode === 'engine' && vp.is2D) { const pics = [...files].filter((f) => f.type.startsWith('image/')); if (pics.length) { used = await addSpriteFiles(pics); files = [...files].filter((f) => !pics.includes(f)); } } // 2D: pictures become sprites
     const light = [...files].find((f) => /\.(hdr|exr)$/i.test(f.name)); // a lighting picture lights the whole scene
     if (light) { used = await chooseHdri(hdrEnv, light); files = [...files].filter((f) => f !== light); toast(`The scene is now lit by “${light.name}”. Turn it in the Scene panel.`, { ms: 3500 }); }
     const sel = rec(selId); const pics = [...files].filter((f) => f.type.startsWith('image/'));
     if (sel?.type === 'mesh' && pics.length > 1 && Object.keys(classifyTextureFiles(pics).maps).length > 1) { used = (await loadTextureSet(sel, matEnv, pics)) || used; files = [...files].filter((f) => !pics.includes(f)); } // a texture set onto the selected shape
     for (const f of files) {
-      const type = isModelFile(f) ? 'model' : f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') ? 'audio' : null; if (!type) continue;
-      const a = type === 'model' ? await addModelFile(f) : await project.assets.add(f, { type }); used = true; if (!a) continue;
-      if (type === 'model') addModel(a); else if (type === 'image') await applyTexture(a.id); else toast(`Added sound “${a.name}”. Scripts can play it with audio.play("${a.name.replace(/\.\w+$/, '')}").`, { ms: 4000 });
+      const type = f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') ? 'audio' : null; if (!type) continue;
+      const a = await project.assets.add(f, { type }); used = true; if (!a) continue;
+      if (type === 'image') await applyTexture(a.id); else toast(`Added sound “${a.name}”. Scripts can play it with audio.play("${a.name.replace(/\.\w+$/, '')}").`, { ms: 4000 });
     }
     return used;
   }
@@ -1164,31 +1262,39 @@ export function createSceneEditor(ctx, opts = {}) {
     return new THREE.AnimationClip(name, length, tracks);
   }
   async function exportModel(fmt, onlySelected) {
-    const root = vp.exportRoot(onlySelected ? selId : null); if (!root) return;
+    const root = vp.exportRoot(onlySelected ? selId : null); if (!root) return { error: onlySelected ? 'Select an object first.' : 'There is nothing to export.' };
     const name = (onlySelected ? rec(selId)?.name : doc.name) || 'model';
     const stash = []; root.traverse((o) => { if (o !== root && (o.userData.cage || o.userData.editorOnly || o.userData.noExport || (o.isPoints && o.parent?.isEmitter))) stash.push([o, o.parent]); }); // curve lines, smooth-preview cages and particles stay out of files
     for (const [o] of stash) o.parent.remove(o);
     try {
-      if (fmt === 'glb') {
+      if (fmt === 'glb' || fmt === 'gltf') {
         // keyframes and loops go along as one animation clip (games and other apps play it)
         const entries = doc.objects.filter((r) => (r.keys || r.anim?.length) && (!onlySelected || r.id === selId)).map((r) => ({ node: vp.objects.get(r.id), rec: r })).filter((e) => e.node);
         const st = A.animSettings(doc); const animations = vp.rigOn ? [rigClip(root, { fps: st.fps, length: st.length, name: doc.name || 'Animation' })].filter(Boolean) : entries.some((e) => A.hasKeys(e.rec) || e.rec.anim?.length) ? [A.sampleClip(entries, { fps: st.fps, length: st.length, name: doc.name || 'Animation', pose: (o, r, t) => poseAt(o, r, t, true) })] : [];
         const restore = lightsForExport(root);
-        try { const out = await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations }); await platform.download(new Blob([out], { type: 'model/gltf-binary' }), name + '.glb'); }
+        try {
+          const out = await new GLTFExporter().parseAsync(root, { binary: fmt === 'glb', onlyVisible: true, animations });
+          await platform.download(fmt === 'glb' ? new Blob([out], { type: 'model/gltf-binary' }) : new Blob([JSON.stringify(out)], { type: 'model/gltf+json' }), name + '.' + fmt);
+        }
         finally { restore(); vp.setTime(tl.time, false); }
       }
-      else if (fmt === 'obj' || fmt === 'stl') { // these files have no copies-of-a-shape: scattered copies go in as shapes of their own
+      else if (['obj', 'stl', 'ply', 'usdz'].includes(fmt)) { // these files have no copies-of-a-shape: scattered copies go in as shapes of their own
         const ex = expandInstances(root, { maxTriangles: Infinity, detach: true });
         try {
           if (fmt === 'obj') await platform.download(new Blob([new OBJExporter().parse(root)], { type: 'text/plain' }), name + '.obj');
-          else await platform.download(new Blob([new STLExporter().parse(root, { binary: true })], { type: 'model/stl' }), name + '.stl');
+          else if (fmt === 'stl') await platform.download(new Blob([new STLExporter().parse(root, { binary: true })], { type: 'model/stl' }), name + '.stl');
+          else { const F = await import('./formats.js'); await platform.download(fmt === 'ply' ? await F.exportPLY(root) : await F.exportUSDZ(root), name + '.' + fmt); }
         } finally { ex.restore(); }
       }
-      toast('Exported ' + name + '.' + fmt, { kind: 'ok' });
-    } catch (e) { toast('Export failed: ' + e.message, { kind: 'error' }); }
+      else throw new Error(`Enterprise cannot write “.${fmt}” files.`);
+      toast('Exported ' + name + '.' + fmt, { kind: 'ok' }); return { ok: true, file: name + '.' + fmt };
+    } catch (e) { toast('Export failed: ' + e.message, { kind: 'error' }); return { error: e.message }; }
     finally { for (const [o, p] of stash) p.add(o); vp.request(); }
   }
-  const exportMenu = () => [{ header: 'Export 3D model' }, { label: 'GLB (games, the web, other 3D apps)', icon: 'package', onClick: () => exportModel('glb') }, { label: 'OBJ', icon: 'file', onClick: () => exportModel('obj') }, { label: 'STL (3D printing)', icon: 'printer', onClick: () => exportModel('stl') }, selId ? { label: 'Only the selected object (GLB)', icon: 'box', onClick: () => exportModel('glb', true) } : null];
+  const EXPORT_FORMATS = [['glb', 'GLB (games, the web, other 3D apps)', 'package'], ['gltf', 'glTF (text, with pictures inside)', 'file-braces'], ['usdz', 'USDZ (USD pipelines, Apple devices)', 'layers'], ['obj', 'OBJ', 'file'], ['ply', 'PLY (scans, point clouds, vertex colors)', 'scan'], ['stl', 'STL (3D printing)', 'printer']];
+  const exportMenu = () => [{ header: 'Export 3D model' }, ...EXPORT_FORMATS.map(([f, label, ic]) => ({ label, icon: ic, onClick: () => exportModel(f) })),
+    selId ? { label: 'Only the selected object', icon: 'box', submenu: EXPORT_FORMATS.map(([f, label, ic]) => ({ label: label.replace(/ \(.*\)$/, ''), icon: ic, onClick: () => exportModel(f, true) })) } : null,
+    '-', ...sceneFileMenu()].filter(Boolean);
 
   /* ---------- Animation video ---------- */
   const VIDEO_SIZES = [['1280x720', '720p HD'], ['1920x1080', '1080p Full HD'], ['3840x2160', '4K Ultra HD'], ['1080x1080', 'Square 1080'], ['1080x1920', 'Vertical for phones 1080 × 1920']];
@@ -1543,8 +1649,8 @@ Optional: channel (position, rotation, scale, opacity, color, intensity… defau
     get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, get selectedIds() { return selIds(); }, rec, findRec,
     setSelection, toggleSel, selectAll, invertSelection, removeSelected, groupSelected, setParent, combineSelected, separateParts, selOrder,
     makeSurface, syncSurfaces, addCurve, CURVE_PRESETS, get curveMode() { return curveMode; },
-    select, edit, refresh, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,
-    acceptFiles, applyTexture, addImagePlane, addModel, addModelFile, addClipFile, exportMenu, exportModel, paramFields, uniqueName,
+    select, edit, refresh, showNow, setScriptStopper: (fn) => { stopScripts = fn; }, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,
+    acceptFiles, applyTexture, addImagePlane, addModel, addModelFile, importModelFiles, addClipFile, exportMenu, exportModel, saveSceneFile, openSceneFile, importSceneFile, sceneFileMenu, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
     get scenes() { return st.scenes; }, history,
     setTool, hint: setHint, setDefaultHint, setMode, setSnap, setLocal, topSelected, get localSpace() { return localSpace; }, dropToGround, nav, refreshPanel: () => renderRight(),
@@ -1573,6 +1679,10 @@ Optional: channel (position, rotation, scale, opacity, color, intensity… defau
   let graphEditor = null; const grEd = () => (graphEditor ||= createGraphEditor(E, { settings: ctx.settings }));
   Object.defineProperty(E, 'graphEditor', { get: grEd, configurable: true });
   E.openGraphEditor = () => { if (E.graphHost?.()) return; grEd().open(); };
+  // The script editor: scripts kept with the scene, run in a sandbox, a Studio view or a floating window.
+  let scriptEditor = null; const scEd = () => (scriptEditor ||= createScriptEditor(E, { settings: ctx.settings }));
+  Object.defineProperty(E, 'scriptEditor', { get: scEd, configurable: true });
+  E.openScriptEditor = () => { if (E.scriptHost?.()) return; scEd().open(); };
   // Ghosts and motion trails of the selection. How they look is remembered; whether they show starts off each time.
   const VIZ_KEY = '3d.motionViz'; let vizSaved = {}; try { vizSaved = ctx.settings?.get?.(VIZ_KEY, {}) || {}; } catch { vizSaved = {}; }
   const vizOpts = () => (vp._mv ? vp.motionViz.options : { ...VIZ_DEFAULTS, ...vizSaved, trail: false, ghosts: false });

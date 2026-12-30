@@ -6,7 +6,7 @@ import { icon } from '../../core/icons.js';
 import { button, iconBtn, contextMenu, ask, confirmDialog, toast } from '../../core/ui.js';
 import { bus } from '../../core/bus.js';
 import { newRecord } from './build.js';
-import { isModelFile, MODEL_ACCEPT } from './model-import.js';
+import { isModelFile, MODEL_PICK_ACCEPT, FORMATS_TEXT } from './model-import.js';
 import { spriteFromAsset, pictureOf } from './sprite-editor.js';
 import { guessTilePixels } from './tiles.js';
 
@@ -71,7 +71,7 @@ export function createAssetsPanel(ctx, E, env = {}) {
   const openDirs = new Set(['scenes', 'scripts', 'models', 'animations', 'sprites', 'tilesets', 'images', 'sounds']);
   const search = h('input.input.eas-search', { type: 'search', placeholder: 'Search assets', 'aria-label': 'Search assets', oninput: () => { query = search.value.trim().toLowerCase(); render(); } });
   search.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { search.value = ''; query = ''; render(); search.blur(); } });
-  const fileInput = h('input', { type: 'file', multiple: true, accept: MODEL_ACCEPT + ',image/*,audio/*', style: 'display:none', onchange: async () => { await importFiles([...fileInput.files]); fileInput.value = ''; } });
+  const fileInput = h('input', { type: 'file', multiple: true, accept: MODEL_PICK_ACCEPT + ',.e3d,image/*,audio/*', style: 'display:none', onchange: async () => { await importFiles([...fileInput.files]); fileInput.value = ''; } });
   const importBtn = button({ icon: 'upload', label: 'Import', size: 'sm', variant: 'subtle', title: 'Add models (GLB, glTF, FBX, OBJ, STL), animations, images and sounds to this project (or drop files here)', onClick: () => fileInput.click() });
   const head = h('div.eas-head', importBtn, search, fileInput);
   const side = h('div.eas-side'); const body = h('div.eas-body');
@@ -82,8 +82,13 @@ export function createAssetsPanel(ctx, E, env = {}) {
 
   async function importFiles(files) {
     let n = 0, last = null;
-    for (const f of files) { const type = typeOf(f); if (!type) continue; const a = type === 'model' ? await E.addModelFile(f) : await project.assets.add(f, { type }); if (a) { last = a; n++; } }
-    if (!n) { if (!files.some((f) => typeOf(f))) toast('Enterprise Engine can import 3D models (GLB, glTF, FBX, OBJ, STL), images and sounds.', { kind: 'warn' }); return; }
+    const scenes = files.filter((f) => /\.e3d$/i.test(f.name)); // scene files open as scenes (levels) of their own
+    if (scenes.length) { for (const f of scenes) await E.openSceneFile(f); files = files.filter((f) => !scenes.includes(f)); if (!files.length) return; }
+    if (files.some((f) => isModelFile(f) || /\.zip$/i.test(f.name))) { // models, with the pictures and side files picked with them (or in their zip)
+      const r = await E.importModelFiles(files); for (const a of r.assets) { last = a; n++; } files = r.others;
+    }
+    for (const f of files) { const type = typeOf(f); if (!type || type === 'model') continue; const a = await project.assets.add(f, { type }); if (a) { last = a; n++; } }
+    if (!n) { if (!files.some((f) => typeOf(f))) toast(`Enterprise Engine can import 3D models (${FORMATS_TEXT}), images and sounds.`, { kind: 'warn', ms: 6000 }); return; }
     folder = folderOf(last); openDirs.add(folder);
     toast(n === 1 ? `Imported “${last.name}”. Drag it into the scene to use it.` : `Imported ${n} files. Drag them into the scene to use them.`, { kind: 'ok' }); render();
   }

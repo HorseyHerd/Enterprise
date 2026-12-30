@@ -71,6 +71,39 @@ await build({
   plugins: [{ name: 'three-external', setup(b) { b.onResolve({ filter: /^three$/ }, () => ({ path: 'three', external: true })); } }],
 });
 fs.unlinkSync(ptEntry);
+// More 3D file formats for importing and exporting in Enterprise 3D and Engine, loaded only when such a file is used.
+// Every format is turned into GLB when it is imported, so games never need these.
+const fmtEntry = path.join(root, 'tools', '.formats-entry.mjs');
+fs.writeFileSync(fmtEntry, `export { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
+export { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
+export { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
+export { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+export { USDZLoader } from 'three/examples/jsm/loaders/USDZLoader.js';
+export { VOXLoader, VOXMesh } from 'three/examples/jsm/loaders/VOXLoader.js';
+export { BVHLoader } from 'three/examples/jsm/loaders/BVHLoader.js';
+export { LWOLoader } from 'three/examples/jsm/loaders/LWOLoader.js';
+export { AMFLoader } from 'three/examples/jsm/loaders/AMFLoader.js';
+export { PCDLoader } from 'three/examples/jsm/loaders/PCDLoader.js';
+export { VRMLLoader } from 'three/examples/jsm/loaders/VRMLLoader.js';
+export { KMZLoader } from 'three/examples/jsm/loaders/KMZLoader.js';
+export { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
+export { TGALoader } from 'three/examples/jsm/loaders/TGALoader.js';
+export { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+export { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+export { PLYExporter } from 'three/examples/jsm/exporters/PLYExporter.js';
+export { USDZExporter } from 'three/examples/jsm/exporters/USDZExporter.js';
+export { unzipSync, zipSync, strToU8, strFromU8 } from 'three/examples/jsm/libs/fflate.module.js';
+`);
+await build({
+  entryPoints: [fmtEntry], bundle: true, format: 'esm', minify: true, outfile: out('three/formats.js'), legalComments: 'eof',
+  nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning', banner: { js: '/* three.js loaders and exporters (MIT License, Copyright 2010-2024 three.js authors), with fflate (MIT), chevrotain (Apache-2.0) and the meshoptimizer decoder (MIT) */' },
+  plugins: [{ name: 'three-external', setup(b) { b.onResolve({ filter: /^three$/ }, () => ({ path: 'three', external: true })); } }],
+});
+fs.unlinkSync(fmtEntry);
+// The Draco decoder (compressed glTF meshes) as WebAssembly, read from this folder by DRACOLoader.
+fs.mkdirSync(out('three/draco'), { recursive: true });
+for (const f of ['draco_decoder.wasm', 'draco_wasm_wrapper.js']) fs.copyFileSync(nm('three/examples/jsm/libs/draco/gltf/' + f), out('three/draco/' + f));
+
 // HDR and EXR images (image-based lighting) and soft rectangular lights, also loaded only when a scene uses them.
 const hdrEntry = path.join(root, 'tools', '.hdr-entry.mjs');
 fs.writeFileSync(hdrEntry, `export { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
@@ -263,6 +296,9 @@ const lic = [
   ['three-gpu-pathtracer (MIT) - the photoreal renderer in Enterprise 3D. Source: https://github.com/gkjohnson/three-gpu-pathtracer', 'three-gpu-pathtracer/LICENSE'],
   ['three-mesh-bvh (MIT) - fast ray tests for the photoreal renderer. Source: https://github.com/gkjohnson/three-mesh-bvh', 'three-mesh-bvh/LICENSE'],
   ['CodeMirror (MIT)', '@codemirror/view/LICENSE'],
+  ['Draco 3D data compression decoder (Apache-2.0) - reads compressed glTF meshes on import. Copyright Google LLC. Source: https://github.com/google/draco', 'file:tools/licenses/apache-2.0.txt'],
+  ['meshoptimizer decoder (MIT) - reads compressed glTF meshes on import. Copyright (C) 2016-2022, Arseny Kapoulkine. Source: https://github.com/zeux/meshoptimizer', 'text:MIT License\n\nCopyright (c) 2016-2022 Arseny Kapoulkine\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.'],
+  ['Chevrotain (Apache-2.0) - the parser the three.js VRML loader uses, bundled in vendor/three/formats.js. Source: https://github.com/Chevrotain/chevrotain', 'file:tools/licenses/apache-2.0.txt'],
   ['Anthropic TypeScript SDK (MIT)', '@anthropic-ai/sdk/LICENSE'],
   ['Lucide icons (ISC)', 'lucide/LICENSE'],
   ['Inter font (OFL-1.1)', '@fontsource-variable/inter/LICENSE'],
@@ -289,7 +325,7 @@ const lic = [
   ['PDF.js qcms build (Apache-2.0)', 'pdfjs-dist/wasm/LICENSE_PDFJS_QCMS'],
   ['PDF.js color profile', 'pdfjs-dist/iccs/LICENSE'],
   ['@cantoo/pdf-lib (MIT) - saves changes into PDF files. Source: https://github.com/cantoo-scribe/pdf-lib', '@cantoo/pdf-lib/LICENSE.md'],
-  ['fflate (MIT), bundled in @cantoo/pdf-lib and in the three.js FBX and EXR loaders', 'fflate/LICENSE'],
+  ['fflate (MIT), bundled in @cantoo/pdf-lib and in the three.js FBX, EXR, 3MF, USDZ and KMZ loaders', 'fflate/LICENSE'],
   ['culori (MIT), bundled in @cantoo/pdf-lib', 'culori/LICENSE'],
   ['node-html-better-parser (MIT), bundled in @cantoo/pdf-lib', 'node-html-better-parser/LICENSE'],
   ['html-entities (MIT), bundled in @cantoo/pdf-lib', 'html-entities/LICENSE'],

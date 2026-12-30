@@ -21,6 +21,7 @@ export class JsonHistory {
   }
   /** Call BEFORE mutating the state. Rapid repeated checkpoints with the same label merge (e.g. slider drags). */
   checkpoint(label = 'Edit', { merge = true } = {}) {
+    if (this.group) return; // inside begin()…end(): the whole group is one step
     const snap = JSON.stringify(this.get());
     const now = performance.now();
     if (merge && label === this.lastLabel && now - this.lastTime < 900 && this.undoStack.length) { this.lastTime = now; return; }
@@ -29,18 +30,34 @@ export class JsonHistory {
     this.redoStack.length = 0; this.lastLabel = label; this.lastTime = now; this.trim(); this.onChange?.();
   }
   undo() {
+    if (this.group) this.end();
     const e = this.undoStack.pop(); if (!e) return false;
     this.redoStack.push({ snap: JSON.stringify(this.get()), label: e.label });
     this.set(JSON.parse(e.snap)); this.lastLabel = ''; this.trim(); this.onChange?.(); return e.label;
   }
   redo() {
+    if (this.group) this.end();
     const e = this.redoStack.pop(); if (!e) return false;
     this.undoStack.push({ snap: JSON.stringify(this.get()), label: e.label });
     this.set(JSON.parse(e.snap)); this.lastLabel = ''; this.trim(); this.onChange?.(); return e.label;
   }
+  /** Starts a group: every change until end() is one step to undo (a script run, say). */
+  begin(label = 'Edit') {
+    if (this.group) return;
+    const n = this.undoStack.length; this.checkpoint(label, { merge: false });
+    this.group = { label, pushed: this.undoStack.length > n };
+  }
+  /** Ends the group; a group that changed nothing leaves no step behind. */
+  end() {
+    const g = this.group; this.group = null; if (!g) return;
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (g.pushed && top && top.snap === JSON.stringify(this.get())) { this.undoStack.pop(); this.onChange?.(); }
+    this.lastLabel = ''; // the next change starts a step of its own
+  }
+  get grouping() { return !!this.group; }
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
-  clear() { this.undoStack = []; this.redoStack = []; this.bytes = 0; this.onChange?.(); }
+  clear() { this.group = null; this.undoStack = []; this.redoStack = []; this.bytes = 0; this.onChange?.(); }
   labels() { return this.undoStack.map((e) => e.label); }
 }
 

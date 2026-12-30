@@ -35,6 +35,7 @@ briefcase graduation-cap party-popper megaphone alarm-clock hourglass paperclip 
 arrow-down-wide-narrow flag-triangle-right cake ticket utensils hammer code-xml newspaper sprout piggy-bank store calendar-sync
 user-round armchair arrow-down-right person-arms-spread person-walking person-running person-sitting person-ellipse baby building
 venetian-mask
+file-box file-braces file-axis-3d file-stack package-open scroll-text square-terminal folder-input file-play file-terminal square-code book-open-text circle-stop
 `.split(/\s+/).filter(Boolean);
 const iconDir = path.join(root, 'node_modules', 'lucide/dist/esm/icons');
 const data = {}; const missing = [];

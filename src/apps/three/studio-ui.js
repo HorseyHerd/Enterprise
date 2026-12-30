@@ -315,11 +315,13 @@ export function createStudio(env) {
         unmount() { const tl = E.timeline; if (dopeWas != null) tl.setCollapsed(dopeWas); dopeWas = null; tl.el.remove(); } },
       uv: { label: 'UV editor', icon: 'layout-grid', mount(body) { E.uvEditor.mount(body); }, unmount() { E.uvEditor.unmount(); } },
       graph: { label: 'Graph editor', icon: 'spline', mount(body) { E.graphEditor.mount(body); }, unmount() { E.graphEditor.unmount(); } },
+      script: { label: 'Script editor', icon: 'square-terminal', mount(body) { E.scriptEditor.mount(body); }, unmount() { E.scriptEditor.unmount(); } },
     },
   });
   // In Studio the UV editor opens in a view beside the 3D view (elsewhere it floats).
   E.uvHost = () => { if (!active) return false; if (!panes.hasEditor('uv')) setLayout('viewUV'); return true; };
   E.graphHost = () => { if (!active) return false; if (!panes.hasEditor('graph')) setLayout('viewGraph'); return true; };
+  E.scriptHost = () => { if (!active) return false; if (!panes.hasEditor('script')) setLayout('viewScript'); return true; };
   /** Tool bars (Edit shape, Sculpt, Pose) sit at the top of the active view, below its header. */
   function placeBars() {
     if (!mounted) return; const c = panes.activeCell; const vr = P.view.getBoundingClientRect(); const r = c && !c.editor ? c.el.getBoundingClientRect() : vr;
@@ -634,7 +636,8 @@ export function createStudio(env) {
     const sel = E.selIds(); const r = E.selected;
     const byType = (label, test, ic) => ({ label, icon: ic, onClick: () => { const ids = E.doc.objects.filter(test).map((o) => o.id); if (ids.length) E.setSelection(ids, ids[0]); else toast('There are none in this scene.'); } });
     const common = [
-      { label: 'File', items: () => [{ label: 'New scene…', icon: 'plus', onClick: () => E.templatePicker() }, { label: 'Scenes', icon: 'box', submenu: () => E.sceneMenu() }, { label: 'Import 3D model…', icon: 'upload', onClick: () => E.addMenu().find((x) => x?.label === 'Import 3D model…')?.onClick() }, '-', { label: 'Export', icon: 'download', submenu: () => E.exportMenu() }, '-',
+      { label: 'File', items: () => [{ label: 'New scene…', icon: 'plus', onClick: () => E.templatePicker() }, { label: 'Scenes', icon: 'box', submenu: () => E.sceneMenu() }, '-', { label: 'Open scene file…', icon: 'folder-open', onClick: () => E.openSceneFile() }, { label: 'Save scene as file…', icon: 'file-box', onClick: () => E.saveSceneFile() }, { label: 'Import scene file…', icon: 'folder-input', onClick: () => E.importSceneFile() }, '-',
+        { label: 'Import 3D model…', icon: 'upload', onClick: () => E.addMenu().find((x) => x?.label === 'Import 3D model…')?.onClick() }, { label: 'Export', icon: 'download', submenu: () => E.exportMenu() }, '-',
         { label: 'Render image', icon: 'aperture', shortcut: 'F12', onClick: () => env.renderImage() }, { label: 'Render animation…', icon: 'clapperboard', shortcut: 'Ctrl+F12', onClick: () => E.renderAnimationDialog() }, { label: 'Record turntable', icon: 'video', onClick: () => env.turntable() }] },
       { label: 'Edit', items: () => [{ label: 'Undo', icon: 'undo-2', shortcut: 'Ctrl+Z', onClick: () => E.undo() }, { label: 'Redo', icon: 'redo-2', shortcut: 'Ctrl+Shift+Z', onClick: () => E.redo() }, '-',
         { label: 'Duplicate', icon: 'copy', shortcut: 'Ctrl+D', disabled: !sel.length, onClick: () => E.duplicate(E.topSelected()) }, { label: 'Delete', icon: 'trash-2', shortcut: 'Del', disabled: !sel.length, onClick: () => E.removeSelected() }, '-',
@@ -659,7 +662,7 @@ export function createStudio(env) {
       { label: 'Windows', items: () => [{ label: 'Workspace', icon: 'layout-dashboard', submenu: workspaceMenu() }, { label: 'Views', icon: 'layout-grid', submenu: layoutMenu() }, '-',
         { label: 'Outliner', icon: 'list-tree', checked: on('out'), onClick: () => togglePanel('out') }, { label: 'Channels', icon: 'sliders-vertical', onClick: () => showDock('channels') }, { label: 'Attributes', icon: 'sliders-horizontal', onClick: () => showDock('attributes') }, { label: 'Tool settings', icon: 'settings', onClick: () => showDock('tools') },
         { label: 'Shelf', icon: 'panels-top-left', checked: on('shelf'), onClick: () => togglePanel('shelf') }, { label: 'Time and range bars', icon: 'film', checked: on('time'), onClick: () => togglePanel('time') }, { label: 'Command line', icon: 'terminal', checked: on('cmd'), onClick: () => togglePanel('cmd') }, '-',
-        { label: 'Dope sheet', icon: 'list-video', onClick: () => setLayout('viewDope') }, { label: 'Graph editor', icon: 'spline', onClick: () => E.openGraphEditor() }, '-', { label: 'Keyboard shortcuts', icon: 'keyboard', onClick: () => showKeys() }] },
+        { label: 'Dope sheet', icon: 'list-video', onClick: () => setLayout('viewDope') }, { label: 'Graph editor', icon: 'spline', onClick: () => E.openGraphEditor() }, { label: 'Script editor', icon: 'square-terminal', onClick: () => E.openScriptEditor() }, '-', { label: 'Keyboard shortcuts', icon: 'keyboard', onClick: () => showKeys() }] },
     ];
     const TASK_MENUS = {
       model: [{ label: 'Shape', items: () => [{ label: 'Edit points, edges and faces', icon: 'pen-tool', shortcut: 'Tab', onClick: () => enterEdit() }, { label: 'Sculpt', icon: 'brush', onClick: () => enterSculpt() }, '-',

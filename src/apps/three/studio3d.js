@@ -10,6 +10,10 @@ import { newRecord, PRIMITIVES, MATERIAL_PRESETS } from './build.js';
 import { GENERATORS } from './templates.js';
 import { createStudio } from './studio-ui.js';
 import { createRenderView, renderSettings, RENDER_SIZES } from './render-view.js';
+import { SCRIPT_REFERENCE } from './script-editor.js';
+
+/** The script API as one line per call, for the AI. */
+const scriptApiText = () => SCRIPT_REFERENCE.flatMap(([, rows]) => rows.map(([sig, what]) => `${sig} — ${what}`)).join('; ');
 
 export default async function create(ctx) {
   const { project, shell, platform } = ctx;
@@ -155,6 +159,8 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
       { id: '3d.camera', title: 'Move the camera to this view', icon: 'camera', run: () => E.cameraFromView() },
       { id: '3d.ai', title: 'Build a 3D scene from a description', icon: 'wand-sparkles', run: aiScene },
       { id: '3d.glb', title: 'Export scene as GLB', icon: 'package', run: () => E.exportModel('glb') },
+      { id: '3d.scripts', title: 'Script editor', icon: 'square-terminal', run: () => E.openScriptEditor() },
+      { id: '3d.scenefile', title: 'Save scene as file (.e3d)', icon: 'file-box', run: () => E.saveSceneFile() },
       { id: '3d.studio', title: 'Studio workspace (more panels and tools)', icon: 'layout-dashboard', run: () => studio.enable() },
       { id: '3d.simple', title: 'Simple 3D layout', icon: 'layout-template', run: () => studio.setWorkspace('simple') },
     ],
@@ -175,6 +181,21 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
           const target = a.focus ? E.findRec(a.focus) : null; if (a.focus && !target) return { error: `No object named "${a.focus}". Use list_objects to see names.` };
           E.edit('AI: render quality', () => { const st = { ...E.doc.settings }; if (a.contact_shadows != null) st.ao = !!a.contact_shadows; if (isFinite(+a.contact_strength) && a.contact_strength != null) st.aoStrength = Math.min(2, Math.max(0, +a.contact_strength)); if (a.depth_of_field != null) st.dof = !!a.depth_of_field; if (target) { st.dofFocus = target.id; if (a.depth_of_field == null) st.dof = true; } if (isFinite(+a.blur) && a.blur != null) st.dofBlur = Math.min(1, Math.max(0, +a.blur / 100)); E.doc.settings = st; });
           const st = E.doc.settings; return { ok: true, contact_shadows: st.ao !== false, contact_strength: st.aoStrength ?? 1, depth_of_field: !!st.dof, focus: st.dof ? (E.rec(st.dofFocus)?.name || 'middle of the picture') : undefined, blur: st.dof ? Math.round((st.dofBlur ?? 0.5) * 100) : undefined };
+        }),
+      T('write_script', 'Write a scene script', `Write a JavaScript scene script for the person: it is saved with the scene and shown in the script editor, where they can read it, change it and press Run. Use it when the person asks for a script, or for something repetitive that is clearer as a few lines of code (rows, grids, spirals, renaming, coloring by rule). Nothing runs until they press Run or you call run_script. The script API (every scene call needs await): ${scriptApiText()}`,
+        { name: { type: 'string' }, code: { type: 'string' } },
+        async (a) => {
+          const code = String(a.code || ''); if (!code.trim()) return { error: 'The script is empty.' }; if (code.length > 100000) return { error: 'The script is too long.' };
+          const S = E.scriptEditor; E.openScriptEditor(); const name = String(a.name || 'Script').slice(0, 80);
+          const same = S.openScript(name); if (same) S.setCode(code); else S.add(name, code);
+          return { ok: true, name: S.current?.name, lines: code.split('\n').length, note: 'The script editor shows it. It has not run: the person presses Run (or ask to run it).' };
+        }, ['code']),
+      T('run_script', 'Run a scene script', 'Run one of the scene’s scripts by name (or code given directly) in its sandbox, and get back what it printed or the error with its line. The whole run is one step to undo. Scripts can only change the scene: they cannot open files or use the network.',
+        { name: { type: 'string' }, code: { type: 'string' } },
+        async (a) => {
+          const S = E.scriptEditor; let code = a.code, name = 'AI script';
+          if (!code) { const s = a.name ? S.openScript(a.name) : S.current; if (!s) return { error: a.name ? `No script named “${a.name}”.` : 'Name a script, or give its code.' }; code = s.code; name = s.name; }
+          const r = await S.run(String(code), { name }); return r.ok ? { ok: true, output: r.output } : { error: r.line ? `Line ${r.line}: ${r.error}` : r.error, output: r.output };
         }),
       T('render_animation', 'Render the animation', 'Render the timeline animation to a video, through the scene camera (or camera: a camera name; "view" for the current view). size: 1920x1080, 1280x720, 1080x1080 or 1080x1920. format: mp4 or webm. The video opens when it is done; this returns right away.',
         { size: { type: 'string' }, camera: { type: 'string' }, format: { type: 'string' } },

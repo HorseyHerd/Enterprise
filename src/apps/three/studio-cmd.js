@@ -95,6 +95,29 @@ export function createCommands(env) {
     fps: { args: 'rate', desc: 'Frame rate: ' + A.FRAME_RATES.map(([v]) => v).join(', '), run: ({ nums }) => { if (!nums.length) return `${fps()} frames a second`; E.timeline.setSetting({ fps: nums[0] }, 'Frame rate'); return `${nums[0]} frames a second`; } },
     length: { args: 'seconds', desc: 'How long the animation is', run: ({ nums }) => { if (!nums.length) return `${A.animSettings(E.doc).length} s`; E.timeline.setSetting({ length: Math.max(0.1, nums[0]) }, 'Animation length'); return `${nums[0]} s`; } },
     render: { args: '', desc: 'Render the current view', run: () => { env.render?.(); return 'Rendering'; } },
+    export: { args: 'glb|gltf|usdz|obj|ply|stl [-selected]', desc: 'Export the scene (or the selected object) as a 3D model file', run: async ({ pos, flags }) => {
+      const fmt = String(pos[0] || 'glb').toLowerCase().replace(/^\./, '');
+      if (!['glb', 'gltf', 'usdz', 'obj', 'ply', 'stl'].includes(fmt)) throw new Error('Formats: glb, gltf, usdz, obj, ply, stl.');
+      const r = await E.exportModel(fmt, !!(flags.selected || flags.s)); if (r?.error) throw new Error(r.error); return r?.file || 'Exported';
+    } },
+    script: { args: 'list | open [name] | run [name] | new [name]', desc: 'The scene’s scripts: list them, open the script editor, run one (in its sandbox) or start a new one', run: async ({ pos }) => {
+      const what = String(pos[0] || 'open').toLowerCase(), name = pos.slice(1).join(' ').trim(); const S = E.scriptEditor;
+      if (what === 'list') { const l = S.list(); return l.length ? l.map((s) => `${s.name} (${s.lines} lines)`).join(', ') : 'This scene has no scripts yet'; }
+      if (what === 'new') { E.openScriptEditor(); return S.add(name || 'Script', '// Write your script here, then press Run.\n').name; }
+      if (what === 'open') { E.openScriptEditor(); if (name && !S.openScript(name)) throw new Error(`No script named “${name}”.`); return S.current?.name || 'Script editor'; }
+      if (what === 'run') {
+        if (name && !S.openScript(name)) throw new Error(`No script named “${name}”.`); if (!S.current) throw new Error('This scene has no scripts yet.');
+        const r = await S.run(S.current.code, { name: S.current.name }); if (!r.ok) throw new Error(r.line ? `Line ${r.line}: ${r.error}` : r.error);
+        return r.output.length ? r.output.slice(-3).join(' · ') : `Ran ${S.current.name}`;
+      }
+      throw new Error('Use script list, script open, script run or script new.');
+    } },
+    scenefile: { args: 'save | open | import', desc: 'Save the scene with everything it uses as an .e3d file, open one as its own scene, or bring one into this scene', run: async ({ pos }) => {
+      const what = String(pos[0] || 'save').toLowerCase();
+      const r = what === 'save' ? await E.saveSceneFile() : what === 'open' ? await E.openSceneFile() : what === 'import' ? await E.importSceneFile() : null;
+      if (r === null) { if (!['save', 'open', 'import'].includes(what)) throw new Error('Use scenefile save, scenefile open or scenefile import.'); return 'Nothing picked'; }
+      if (r?.error) throw new Error(r.error); return r.file || r.scene || (r.group ? `${r.objects} objects in “${r.group}”` : 'Done');
+    } },
     layout: { args: 'single|four|twoH|twoV|threeL|threeT|viewDope', desc: 'Arrange the views', run: ({ pos }) => { env.studio.setLayout(pos[0]); return env.studio.layout; } },
     workspace: { args: 'name', desc: 'Switch workspace (general, modeling, sculpting, animation, rigging, rendering, simple)', run: ({ pos }) => { env.studio.setWorkspace(pos[0]); return pos[0]; } },
     task: { args: 'model|rig|animate|effects|render', desc: 'Switch the task menus', run: ({ pos }) => { env.studio.setTask(pos[0]); return pos[0]; } },

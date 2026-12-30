@@ -409,6 +409,7 @@ export async function loadModel(model, ctx) {
   if (fmt === 'stl') { const geo = new STLLoader().parse(buf); geo.computeVertexNormals(); geo.center(); return new THREE.Mesh(geo, fallback()); }
   // Parse fresh each time (instead of cloning) so skinned characters keep working skeletons.
   const gltf = await new Promise((res, rej) => new GLTFLoader().parse(buf.slice(0), '', res, rej));
+  gltf.scene.traverse((o) => { if (o.isPoints && o.material?.size === 1) o.material.size = 2; }); // point clouds (scans): glTF draws single pixels, two read better
   gltf.scene.userData.animations = gltf.animations || []; return gltf.scene;
 }
 /** A file whose animations a model borrows (same skeleton): read once, shared by every model that uses it. */
