@@ -110,6 +110,14 @@ function build(a) {
   // Visual C++'s usual flags plus /bigobj. /EHs, not /EHsc: ggml's C functions can pass C++ exceptions on (as
   // stable-diffusion.cpp sets for its own library). Setting CMAKE_CXX_FLAGS replaces the defaults, so all are given.
   if (win) cfg.push('-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /GR /EHs /bigobj');
+  // stable-diffusion.cpp's own Vulkan kernels link its library straight to the Vulkan loader (vulkan-1.dll). On a
+  // computer without a Vulkan driver the engine would then not start at all, so the loader is loaded only when
+  // first used: those kernels run only with a Vulkan graphics card, and without one the engine uses the processor.
+  // (Not the module linker flags: ggml's Vulkan part must keep failing to load when there is no loader.)
+  if (win && backend === 'vulkan') {
+    const delay = `/machine:${arch === 'arm64' ? 'ARM64' : 'x64'} /DELAYLOAD:vulkan-1.dll delayimp.lib`;
+    cfg.push(`-DCMAKE_SHARED_LINKER_FLAGS=${delay}`, `-DCMAKE_EXE_LINKER_FLAGS=${delay}`);
+  }
   if (linux && a === 'arm64') armSmeVariants();
   if (backend === 'vulkan') cfg.push('-DSD_VULKAN=ON');
   if (backend === 'metal') cfg.push('-DSD_METAL=ON');
@@ -218,6 +226,32 @@ function check() {
   if (r.status !== 0) fail(`The engine did not start (exit ${r.status ?? r.signal}).\n${(r.stderr || '').slice(-2000)}${r.error ? '\n' + r.error.message : ''}`);
   const devices = (r.stdout || '').trim().split('\n').filter((l) => l.includes('\t')).map((l) => l.split('\t')[1] || l);
   console.log(`Engine starts. Devices: ${devices.join('; ') || 'processor'}`);
+  // The computer that builds the engine has the Vulkan SDK, so starting proves little about computers without a
+  // Vulkan driver: also make sure no file the engine needs at start asks for the Vulkan loader (only ggml's Vulkan
+  // part may, which is loaded later and only if it can be).
+  if (win) {
+    const bad = fs.readdirSync(out).filter((f) => /\.(exe|dll)$/i.test(f) && !/^ggml-vulkan\.dll$/i.test(f))
+      .filter((f) => peImports(path.join(out, f)).includes('vulkan-1.dll'));
+    if (bad.length) fail(`${bad.join(', ')} would stop the engine starting on computers without a Vulkan driver (vulkan-1.dll must be delay-loaded).`);
+  }
+}
+
+/** The DLLs a Windows program or DLL loads when it starts (its import table; delay-loaded ones are not in it). */
+function peImports(file) {
+  const b = fs.readFileSync(file);
+  const pe = b.readUInt32LE(0x3c); if (b.readUInt32LE(pe) !== 0x4550) return [];
+  const nSec = b.readUInt16LE(pe + 6), optSize = b.readUInt16LE(pe + 20), opt = pe + 24;
+  const dirs = opt + (b.readUInt16LE(opt) === 0x20b ? 112 : 96); // PE32+ or PE32
+  const importRva = b.readUInt32LE(dirs + 8); if (!importRva) return [];
+  const secs = []; for (let i = 0, s = opt + optSize; i < nSec; i++, s += 40) secs.push({ va: b.readUInt32LE(s + 12), size: Math.max(b.readUInt32LE(s + 8), b.readUInt32LE(s + 16)), raw: b.readUInt32LE(s + 20) });
+  const off = (rva) => { const s = secs.find((x) => rva >= x.va && rva < x.va + x.size); return s ? rva - s.va + s.raw : -1; };
+  const names = [];
+  for (let d = off(importRva); d >= 0 && d + 20 <= b.length; d += 20) {
+    const nameRva = b.readUInt32LE(d + 12); if (!nameRva) break;
+    const n = off(nameRva); if (n < 0) break;
+    names.push(b.toString('latin1', n, b.indexOf(0, n)).toLowerCase());
+  }
+  return names;
 }
 
 function hasVulkanSdk() {
