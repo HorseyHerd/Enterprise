@@ -46,7 +46,7 @@ export async function generateLocal({ model, prompt, negative, width = 1024, hei
       const inPass = j.steps ? (j.step || 0) / j.steps : 0;
       const frac = j.status === 'completed' ? 1 : Math.min(0.98, 0.05 + 0.93 * (((Math.min(pass, total) - 1) + (j.stage === 'sampling' ? inPass : j.stage === 'vae_decode' || j.stage === 'encoding' ? 1 : 0)) / total));
       const what = STAGES[j.stage] || 'Working…';
-      const label = j.stage === 'sampling' && j.steps ? `${total > 1 ? `Picture ${Math.min(pass, total)} of ${total}: ` : ''}drawing, step ${j.step || 0} of ${j.steps}` : what;
+      const label = j.stage === 'sampling' && j.steps ? `${total > 1 ? `Picture ${Math.min(pass, total)} of ${total}: drawing` : 'Drawing'}, step ${j.step || 0} of ${j.steps}` : what;
       onProgress?.({ fraction: frac, label, preview: lastPreview, step: j.step, steps: j.steps, seed: started.seed });
       if (j.status === 'completed') return Promise.all((j.images || []).map((b) => dataURLToBlob('data:image/png;base64,' + b)));
       if (j.status === 'failed' || j.status === 'cancelled') {

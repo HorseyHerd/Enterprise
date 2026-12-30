@@ -37,6 +37,14 @@ export const IMAGE_ASPECTS = [
 ];
 const QUALITY = { fast: { name: 'Fast', scale: 0.6 }, balanced: { name: 'Balanced', scale: 1 }, best: { name: 'Best', scale: 1.6 } };
 
+/** The choices people made in this window (quality, how many pictures, words to leave out, which image AI), for tools
+    that make pictures without opening it, such as Photo's generate bar. */
+export function imagePrefs() {
+  const p = settings.get('ai.imagegen') || {};
+  const engine = ai.engines('image').some((e) => `${e.provider}:${e.model}` === p.engine) ? p.engine : undefined;
+  return { quality: (QUALITY[p.quality] || QUALITY.balanced).scale, count: [1, 2, 4].includes(p.count) ? p.count : 1, negative: p.negative || '', engine };
+}
+
 /** The aspect nearest to w:h. */
 export function nearestAspect(w, hh) {
   const r = w / hh; let best = IMAGE_ASPECTS[0];
@@ -54,7 +62,9 @@ export function sizeFor(w, hh, mp = 1) {
  * Open the window. Resolves to {blobs:[Blob], chosen: Blob, prompt, seed, width, height} when people press the
  * main button, or null if they close it.
  * opts: {title, prompt, aspect ('16:9' or {w,h}), lockAspect, image (Blob: restyle/variations of it), strength,
- *        mask (Blob, transparent = change), mode ('edit' for edit models), useLabel, style, styleHint, note}
+ *        mask (Blob, transparent = change), mode ('edit' for edit models), useLabel, style, styleHint, note,
+ *        beforeMake({prompt}) -> {prompt?, image?, strength?, negative?} (a tool's last word on what is sent)}
+ * With a mask, the description may be empty: the tool says what that means (Photo's fill removes what is there).
  */
 export function imageDialog(opts = {}) {
   return new Promise((resolve) => {
@@ -226,14 +236,16 @@ export function imageDialog(opts = {}) {
 
     async function make() {
       if (st.running) return;
-      if (!st.prompt.trim() && !restyle) { toast('Describe the picture first.', { kind: 'warn' }); promptBox.focus(); return; }
+      if (!st.prompt.trim() && !restyle && !opts.mask) { toast('Describe the picture first.', { kind: 'warn' }); promptBox.focus(); return; }
       const sz = size(); const ctrl = new AbortController(); st.running = ctrl; setBusy(true);
       bar.style.width = '2%'; barLabel.textContent = 'Starting…';
       try {
+        const extra = (await opts.beforeMake?.({ prompt: st.prompt.trim() })) || {};
+        if (ctrl.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
         const blobs = await ai.image({
-          prompt: fullPrompt() || 'the same picture', engine: st.engine || undefined, size: `${sz.w}x${sz.h}`, n: st.count,
-          image: opts.image, mask: opts.mask, mode: opts.mode, strength: restyle ? st.strength : undefined,
-          negative: st.negative, seed: st.seed >= 0 ? st.seed : undefined, quality: QUALITY[st.quality]?.scale, signal: ctrl.signal,
+          prompt: extra.prompt || fullPrompt() || 'the same picture', engine: st.engine || undefined, size: `${sz.w}x${sz.h}`, n: st.count,
+          image: extra.image || opts.image, mask: opts.mask, mode: opts.mode, strength: extra.strength ?? (restyle ? st.strength : undefined),
+          negative: [st.negative, extra.negative].filter(Boolean).join(', '), seed: st.seed >= 0 ? st.seed : undefined, quality: QUALITY[st.quality]?.scale, signal: ctrl.signal,
           onProgress: (p) => {
             bar.style.width = Math.round((p.fraction || 0) * 100) + '%'; barLabel.textContent = p.label || '';
             if (p.seed != null) st.lastSeed = p.seed;

@@ -30,6 +30,7 @@ import { maskTint, outlinePath } from '../../vision/outline.js';
 import { learn } from '../../core/learn.js';
 import { ai } from '../../ai/ai.js';
 import { createAIImageTools } from './ai-image.js';
+import { createGenBar } from './genbar.js';
 import { CSS } from './photo-css.js';
 
 const TOOL_ORDER = ['move', 'transform', 'warp', 'aiselect', 'selbrush', 'marquee', 'ellipse', 'lasso', 'wand', 'crop', '-', 'brush', 'eraser', 'clone', 'heal', 'tone', 'smudge', 'liquify', 'fill', 'gradient', '-', 'text', 'shape', 'pen', 'eyedropper', 'hand', 'zoom'];
@@ -54,6 +55,7 @@ export default async function create(ctx) {
   // the last filter used (Repeat) and what the last filter or adjustment changed (Fade).
   let filterQuery = ''; let filterSliders = {}; let pendingFilter = null; let fpSrc = null; let lastFilter = null; let lastFade = null; let centerDrag = false; let centerCursor = false; let centerArm = null; let boxCache = null;
   let adjKind = 'adjust'; const opParams = {}; let histView = null; let lookName = ''; let adjEd = null;
+  let genbar = null; // the generate bar by the selection (genbar.js), made once the picture tools exist
 
   /* ---------- Layout ---------- */
   const optionsBar = h('div.app-toolbar.photo-options');
@@ -589,6 +591,7 @@ export default async function create(ctx) {
       }
       default: optionsBar.append(h('span.opt-hint', t.tip));
     }
+    genbar?.update();
   }
   /** "People" / "Animals" buttons once Smart Select has found some in this picture. */
   function smartKindButtons() {
@@ -607,7 +610,7 @@ export default async function create(ctx) {
       button({ label: 'Refine', icon: 'sliders-horizontal', size: 'sm', onClick: (e) => refineMenu(e.currentTarget) }),
       button({ label: 'Remove background', icon: 'eraser', size: 'sm', onClick: () => keepSelectionOnly() }),
       button({ label: 'New layer', icon: 'layers', size: 'sm', title: 'Copy selection to a new layer (Ctrl+J)', onClick: () => layerFromSelection() }),
-      ai.canMakeImages() ? button({ label: 'Generative fill', icon: 'sparkles', size: 'sm', onClick: () => generativeFill() }) : null,
+      ai.canMakeImages() ? button({ label: 'Generative fill', icon: 'sparkles', size: 'sm', title: 'Describe what should be in the selected area, or leave it empty to remove what is there', onClick: () => generativeFill() }) : null,
       iconBtn('x', 'Deselect (Ctrl+D)', () => { doc.setSelection(null, 'Deselect'); renderOptions(); view.draw(); }, { size: 'sm' })].filter(Boolean);
   }
 
@@ -1660,7 +1663,8 @@ export default async function create(ctx) {
     const commit = doc.beginEdit(l, 'Red eye'); x.putImageData(res.img, res.c.x, res.c.y); commit(); view.draw();
   }
   async function contentAwareFill() { await withDoc(async () => { if (!doc.selection) { toast('Select the area to remove first (try AI Select).', { kind: 'warn' }); return; } const mc = selectionCanvas(doc); await healWith(mc); doc.setSelection(null, 'Deselect'); renderOptions(); }); }
-  async function generativeFill() { return aiImg.generativeFill(); }
+  /** Generative fill opens the bar by the selection (the full window is under its More button). */
+  async function generativeFill() { return genbar ? genbar.open() : aiImg.generativeFill(); }
   async function describeImage() {
     await withDoc(async () => {
       if (!ai.hasAny('vision')) { toast('Add a vision-capable model (Claude, GPT, Gemini or an Ollama vision model) in Settings.', { kind: 'warn' }); return; }
@@ -2498,6 +2502,10 @@ export default async function create(ctx) {
   }
   // Generate image, Generative fill, Restyle, Edit with words and Generative expand (ai-image.js).
   const aiImg = createAIImageTools({ getDoc: () => doc, withDoc, view, openDoc, newDoc: (blob, name) => PhotoDoc.fromImage(blob, name), cropDocTo, renderPanel: () => renderPanel() });
+  // The generate bar: select an area, describe what goes there, Generate. It follows the selection as the view moves.
+  genbar = createGenBar({ wrap: stageWrap, stage, view, getDoc: () => doc, getTool: () => tool, aiImg });
+  { const prevOver = view.overlay; view.overlay = (c, v) => { prevOver?.(c, v); genbar.drawOverlay(c, v); }; }
+  { const prevDraw = view.onDraw; view.onDraw = () => { prevDraw?.(); genbar.update(); }; }
   function aiPanel() {
     const act = (ic, label, desc, fn, local = true) => h('button.ai-action', { type: 'button', onclick: fn }, h('div.ai-action-icon', icon(ic, 18)), h('div', h('div.ai-action-title', label, local ? h('span.badge.ok', { style: 'margin-left:6px' }, 'on device') : null), h('div.small.muted', desc)));
     const hasImg = ai.canMakeImages(), hasVis = ai.hasAny('vision');

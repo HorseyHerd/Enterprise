@@ -97,6 +97,20 @@ export const CSS = `
 .photo-fwhere { display: flex; align-items: center; gap: 6px; color: var(--accent); }
 .photo-nav, .photo-info { position: absolute; right: 12px; z-index: 3; background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-2, 0 6px 24px rgba(0,0,0,.25)); padding: 6px 8px 8px; }
 .photo-nav { bottom: 12px; }
+.photo-genbar { position: absolute; left: 0; top: 0; z-index: 4; display: flex; align-items: center; gap: 4px; padding: 4px 4px 4px 10px; max-width: min(560px, calc(100% - 16px));
+  background: var(--bg-1); border: 1px solid var(--line-2, var(--line)); border-radius: 12px; box-shadow: var(--shadow-2, 0 6px 24px rgba(0,0,0,.25)); }
+.photo-genbar[hidden] { display: none; }
+.photo-genbar.docked { left: 8px; right: 8px; top: auto; bottom: 8px; max-width: none; }
+.photo-genbar > * { flex: none; }
+.genbar-icon { display: inline-flex; color: var(--accent); }
+.photo-genbar .genbar-input { flex: 1 1 auto; width: 300px; min-width: 120px; height: 30px; border: none; background: transparent; box-shadow: none; padding: 0 6px; }
+.photo-genbar .genbar-input:focus { outline: none; box-shadow: none; }
+.genbar-progress { flex: 1 1 auto; width: 300px; min-width: 120px; display: flex; flex-direction: column; gap: 3px; padding: 0 6px; }
+.genbar-progress .progress { height: 4px; }
+.genbar-status { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.genbar-tries { display: flex; align-items: center; gap: 0; }
+.genbar-count { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); min-width: 34px; text-align: center; }
+.photo-genbar [hidden] { display: none !important; }
 .photo-info { top: 12px; min-width: 190px; }
 .photo-stage-wrap.rulers-on .photo-info { top: 32px; }
 .photo-float-head { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; margin-bottom: 4px; }

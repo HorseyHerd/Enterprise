@@ -10,7 +10,8 @@
 //  3c. guides, guide layouts, snapping (points, boxes, grid) and guides following crops,
 //  3d. perspective maths (corner mapping, perspective crop), turning by any angle, the magnetic lasso's edge
 //     following, and paths (curves, selection masks, outlines from selections, undo, saving),
-//  3e. retouching maths: red eye (finds the pupil, keeps the catch light, leaves skin and lips alone) and
+//  3e. retouching maths: red eye (finds the pupil, keeps the catch light, leaves skin and lips alone), blending an
+//     image AI's fill into the picture (the seam and the model's drift go, what it drew stays, nothing bleeds in) and
 //     seamless pasting (the seam disappears, the texture stays),
 //  3f. filter maths: known answers for the filter library (blurs, smart sharpen, distortions, stylize, render,
 //     dehaze), solid edges after blurs that move pixels, and every filter in the menu running,
@@ -25,7 +26,9 @@
 //  7. the app: selection tools (Modify with a live preview, Reselect, Grow, Similar, Color range, saved selections),
 //  8. the app: copy and paste (in place, into a selection), Stroke, content-aware resize, Duplicate, Trim, Crop to
 //     selection, Auto contrast, matting, Navigator, Info and Channels,
-//  9. the app: the AI tools for filters, filter layers, selections, Stroke, content-aware resize, Auto tone and crop.
+//  9. the app: the AI tools for filters, filter layers, selections, Stroke, content-aware resize, Auto tone and crop,
+// 10. the app: the generate bar by the selection (with a stand-in image AI): placing, words or Remove, progress and
+//     Stop, the result as a masked layer, tries, Done, Undo, the area filled from its surroundings, narrow screens.
 // Run: npm run test:photo
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -444,7 +447,7 @@ ok(geo.saved.join() === '1,p1,60' && geo.mapped === '5,5', 'paths are saved with
 
 /* ---------- 3e. Retouching maths ---------- */
 const rt = await E(async () => {
-  const { fixRedEye, seamlessPaste, shiftMask, clipBox } = await import('/src/apps/photo/retouch.js');
+  const { fixRedEye, seamlessPaste, shiftMask, clipBox, blendFill } = await import('/src/apps/photo/retouch.js');
   const out = {};
   const img = (w, h, f) => { const d = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const [r, g, b] = f(x, y); const o = (y * w + x) * 4; d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255; } return new ImageData(d, w, h); };
   const W = 80, H = 60;
@@ -467,6 +470,64 @@ const rt = await E(async () => {
   const keep = new ImageData(new Uint8ClampedArray(dst.data), S, S); seamlessPaste(keep, src, mask, { adapt: 0.3 });
   out.paste = { naive: seam(naive), blended: seam(outI), texture: e / k, keepMid: Math.abs(keep.data[(60 * S + 60) * 4] - src.data[(60 * S + 60) * 4]), keepSeam: seam(keep) };
   out.helpers = [JSON.stringify(clipBox({ x: -5, y: 3, w: 20, h: 100 }, 10, 50)), shiftMask(new Float32Array([1, 0, 0, 0]), 2, 2, 1, 1).join()];
+  // Blending a fill: an orange sky with a dark wall along the bottom; the area (40..120 x 30..96) sits on the wall.
+  // The model's fill is too pale (more so further in) and has a red disc in the middle; outside it matches.
+  {
+    const FW = 160, FH = 120, x0 = 40, x1 = 120, y0 = 30, y1 = 96;
+    const sky = (x, y) => [230 - y * 0.3 + noise(x, y) * 8, 140 + y * 0.5 + noise(x + 3, y) * 8, 90 + y * 0.6 + noise(x, y + 5) * 8];
+    const wall = [90, 100, 120];
+    const orig = img(FW, FH, (x, y) => (y >= y1 ? wall : sky(x, y)));
+    const inA = (x, y) => x >= x0 && x < x1 && y >= y0 && y < y1;
+    const disc = (x, y) => Math.hypot(x - 80, y - 62) < 12;
+    // Models also change a few pixels past the area: there it is pale too (the layer's mask shows a little of it).
+    const out3 = (x, y) => !inA(x, y) && y < y1 && Math.max(x0 - x, x - (x1 - 1), y0 - y, 0) <= 3;
+    const gen = img(FW, FH, (x, y) => {
+      if (out3(x, y)) { const s0 = sky(x, y); return [s0[0], s0[1] + 18, s0[2] + 25]; }
+      if (!inA(x, y)) return y >= y1 ? wall : sky(x, y);
+      if (disc(x, y)) return [220, 30, 30];
+      const d = Math.min(x - x0, x1 - 1 - x, y - y0, y1 - 1 - y), s0 = sky(x, y), k = 18 + Math.min(30, d * 1.2);
+      return [s0[0], s0[1] + k, s0[2] + k * 1.4];
+    });
+    const m = new Float32Array(FW * FH); for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) m[y * FW + x] = inA(x, y) ? 1 : 0;
+    const res = new ImageData(new Uint8ClampedArray(gen.data), FW, FH);
+    blendFill(orig, res, m, { ref: orig, edge: 6 });
+    const meanDiff = (im, cells) => { let t = 0, k = 0; for (const [x, y] of cells) for (let c = 0; c < 3; c++) { t += Math.abs(im.data[(y * FW + x) * 4 + c] - orig.data[(y * FW + x) * 4 + c]); k++; } return t / k; };
+    const edgeCells = [], bandCells = [], bottomCells = [], discCells = [];
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const d = Math.min(x - x0, x1 - 1 - x, y - y0); if (disc(x, y)) { discCells.push([x, y]); continue; }
+      if (y < y1 - 8 && d < 2) edgeCells.push([x, y]); else if (y < y1 - 8 && d < 10) bandCells.push([x, y]);
+      if (y >= y1 - 6) bottomCells.push([x, y]);
+    }
+    const discMean = [0, 1, 2].map((c) => discCells.reduce((t, [x, y]) => t + res.data[(y * FW + x) * 4 + c], 0) / discCells.length);
+    let outsideSame = true; for (let i = 0; i < FW * FH; i++) if (!m[i]) for (let c = 0; c < 3; c++) if (res.data[i * 4 + c] !== gen.data[i * 4 + c]) outsideSame = false;
+    // With outside, those pixels get the change too; far away nothing changes.
+    const res2 = blendFill(orig, new ImageData(new Uint8ClampedArray(gen.data), FW, FH), m, { ref: orig, edge: 6, outside: true });
+    const ringCells = [], farCells = [];
+    for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) {
+      if (out3(x, y) && y > y0 + 4 && y < y1 - 8) ringCells.push([x, y]);
+      if (Math.max(x0 - x, x - (x1 - 1), y0 - y, y - (y1 - 1)) >= 24) farCells.push([x, y]);
+    }
+    const farSame = farCells.every(([x, y]) => [0, 1, 2].every((c) => res2.data[(y * FW + x) * 4 + c] === gen.data[(y * FW + x) * 4 + c]));
+    out.blend = { edgeBefore: meanDiff(gen, edgeCells), edgeAfter: meanDiff(res, edgeCells), bandBefore: meanDiff(gen, bandCells), bandAfter: meanDiff(res, bandCells),
+      bottomBefore: meanDiff(gen, bottomCells), bottomAfter: meanDiff(res, bottomCells), disc: discMean.map(Math.round), outsideSame,
+      ringBefore: meanDiff(gen, ringCells), ringAfter: meanDiff(res2, ringCells), farSame };
+  }
+  // keep (fills with words): the top of the area came out pale; the rest is what was there, with a red disc drawn in it.
+  // The old colors hold where the model kept them, so the top's change does not spread down; the disc is not pulled.
+  {
+    const KW = 160, KH = 120, x0 = 30, x1 = 130, y0 = 20, y1 = 100;
+    const sky = (x, y) => [235 - y * 0.2 + noise(x, y) * 6, 150 + y * 0.4 + noise(x + 3, y) * 6, 95 + y * 0.5 + noise(x, y + 5) * 6];
+    const orig = img(KW, KH, sky);
+    const inA = (x, y) => x >= x0 && x < x1 && y >= y0 && y < y1, r = (x, y) => Math.hypot(x - 80, y - 76);
+    const gen = img(KW, KH, (x, y) => { const s0 = sky(x, y); if (!inA(x, y)) return s0; if (r(x, y) < 9) return [200, 30, 30]; return y < 50 ? [s0[0], s0[1] + 30, s0[2] + 40] : s0; });
+    const m = new Float32Array(KW * KH); for (let y = 0; y < KH; y++) for (let x = 0; x < KW; x++) m[y * KW + x] = inA(x, y) ? 1 : 0;
+    const run = (keep) => blendFill(orig, new ImageData(new Uint8ClampedArray(gen.data), KW, KH), m, { ref: orig, edge: 6, keep });
+    const diff = (im, test) => { let t = 0, k = 0; for (let y = 0; y < KH; y++) for (let x = 0; x < KW; x++) if (test(x, y)) { for (let c = 0; c < 3; c++) t += Math.abs(im.data[(y * KW + x) * 4 + c] - orig.data[(y * KW + x) * 4 + c]); k += 3; } return t / k; };
+    const low = (x, y) => x >= 45 && x < 115 && y >= 60 && y < 88 && r(x, y) >= 14, rim = (x, y) => r(x, y) >= 10 && r(x, y) < 14, top = (x, y) => x >= 45 && x < 115 && y >= 24 && y < 40;
+    const a = run(0), b = run(28);
+    let red = [0, 0, 0], kd = 0; for (let y = 0; y < KH; y++) for (let x = 0; x < KW; x++) if (r(x, y) < 7) { kd++; for (let c = 0; c < 3; c++) red[c] += b.data[(y * KW + x) * 4 + c]; }
+    out.keep = { without: diff(a, low), with: diff(b, low), rim: diff(b, rim), topBefore: diff(gen, top), topAfter: diff(b, top), disc: red.map((v) => Math.round(v / kd)) };
+  }
   return out;
 });
 ok(rt.eye.n > 250 && rt.eye.red <= 2 && rt.eye.skin === 0 && rt.eye.catch, 'red eye: the pupil turns dark and neutral; the catch light, iris and skin stay', rt.eye);
@@ -474,6 +535,14 @@ ok(rt.skinOnly === 0 && rt.lips.n === 0 && rt.lips.notRound, 'red eye leaves ski
 ok(rt.paste.naive > 30 && rt.paste.blended < 12 && rt.paste.texture < 1, `seamless paste: the seam drops from ${rt.paste.naive.toFixed(1)} to ${rt.paste.blended.toFixed(1)} and the texture is kept`, rt.paste);
 ok(rt.paste.keepMid < 8 && rt.paste.keepSeam < 12, 'with less color blending, a moved thing keeps its own colors in the middle and still blends at the edge', rt.paste);
 ok(rt.helpers[0] === '{"x":0,"y":3,"w":10,"h":47}' && rt.helpers[1] === '0,0,0,1', 'boxes are clipped to the picture and masks move', rt.helpers);
+ok(rt.blend.edgeBefore > 12 && rt.blend.edgeAfter < 4 && rt.blend.bandAfter < rt.blend.bandBefore * 0.35,
+  `blending a fill: the step at the edge drops from ${rt.blend.edgeBefore.toFixed(1)} to ${rt.blend.edgeAfter.toFixed(1)}, the model's drift near it from ${rt.blend.bandBefore.toFixed(1)} to ${rt.blend.bandAfter.toFixed(1)}`, rt.blend);
+ok(rt.blend.bottomAfter <= rt.blend.bottomBefore + 2 && rt.blend.disc[0] > 190 && rt.blend.disc[1] < 70 && rt.blend.disc[2] < 70 && rt.blend.outsideSame,
+  'blending a fill: a wall along the edge does not bleed in, the red disc the model drew stays red, and nothing outside changes', rt.blend);
+ok(rt.keep.without > 2 && rt.keep.with < rt.keep.without / 3 && rt.keep.rim < 3 && rt.keep.topAfter < rt.keep.topBefore * 0.5 && rt.keep.disc[0] > 185 && rt.keep.disc[1] < 45,
+  `blending a fill with words: where the model kept what was there it stays (${rt.keep.without.toFixed(1)} off without that, ${rt.keep.with.toFixed(1)} with it), the pale part is still fixed, and the drawn disc stays red with no rim`, rt.keep);
+ok(rt.blend.ringBefore > 10 && rt.blend.ringAfter < 4 && rt.blend.farSame,
+  `blending a fill: the pixels just past the edge that the layer shows get the change too (${rt.blend.ringBefore.toFixed(1)} to ${rt.blend.ringAfter.toFixed(1)}); far away nothing changes`, rt.blend);
 
 /* ---------- 3f. Filter maths ---------- */
 const fm = await E(async () => {
@@ -981,6 +1050,103 @@ await sdoc((d) => { d.removeLayers([d.layers[d.layers.length - 1].id]); d.active
 const at = await ai('auto_tone', { kind: 'contrast' }); const atL = await last();
 const ca = await ai('content_aware_resize', { width: 560 }); const caInfo = await sdoc((d) => ({ w: d.w, h: d.h, label: d.history.undoStack.at(-1)?.label }));
 ok(at.ok && atL === 'Auto contrast' && ca.ok && caInfo.w === 560 && caInfo.h === 500 && caInfo.label === 'Content-aware resize', 'AI: auto_tone and content_aware_resize', { at, atL, ca, caInfo });
+}
+
+/* ---------- 10. The app: the generate bar by the selection ---------- */
+{
+const sdoc = (fn, a) => E(async ([src, a]) => { const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo'); return (0, eval)(src)(inst.doc, a, inst); }, [fn.toString(), a]);
+// Pure parts: the bounds of a selection and where the bar goes (under, above, or at the bottom when neither fits).
+const pure = await E(async () => {
+  const { selectionBounds, barPosition } = await import('/src/apps/photo/genbar.js');
+  const m = new Float32Array(100 * 80); for (let y = 20; y < 40; y++) for (let x = 10; x < 70; x++) m[y * 100 + x] = 1;
+  return { b: selectionBounds(m, 100, 80), none: selectionBounds(new Float32Array(16), 4, 4),
+    under: barPosition({ x: 100, y: 100 }, { x: 300, y: 200 }, 200, 40, 800, 600), above: barPosition({ x: 100, y: 400 }, { x: 300, y: 580 }, 200, 40, 800, 600),
+    neither: barPosition({ x: 0, y: 5 }, { x: 800, y: 595 }, 200, 40, 800, 600), edge: barPosition({ x: 700, y: 100 }, { x: 790, y: 200 }, 200, 40, 800, 600) };
+});
+ok(JSON.stringify(pure.b) === '{"x":10,"y":20,"w":60,"h":20}' && pure.none === null && pure.under.x === 100 && pure.under.y === 212 && pure.above.y === 348 && pure.neither.y === 544 && pure.edge.x === 592,
+  'generate bar: selection bounds and placing (under, above, at the bottom, kept inside)', pure);
+// A stand-in image AI: progress with a preview, then the area with a colored ellipse in the middle (or, for Remove,
+// the picture it was given, which is the area filled from what is around it).
+await E(async () => {
+  const { ai } = await import('/src/ai/ai.js'); const hasAny = ai.hasAny.bind(ai);
+  ai.canMakeImages = () => true; ai.hasAny = (k) => (k === 'image' ? true : hasAny(k));
+  window.__calls = []; window.__color = '#dd2222'; window.__slow = 120;
+  ai.image = async (o) => {
+    window.__calls.push({ prompt: o.prompt, strength: o.strength, negative: o.negative, mask: !!o.mask, size: o.size });
+    const bmp = await createImageBitmap(o.image); const [w, h] = o.size.split('x').map(Number);
+    const c = new OffscreenCanvas(w, h); const x = c.getContext('2d'); x.drawImage(bmp, 0, 0, w, h);
+    for (let i = 1; i <= 3; i++) { if (o.signal?.aborted) throw new DOMException('Cancelled', 'AbortError'); o.onProgress?.({ fraction: i / 4, label: `Drawing, step ${i} of 3` }); await new Promise((r) => setTimeout(r, window.__slow)); }
+    if (!/background/.test(o.prompt)) { x.fillStyle = window.__color; x.beginPath(); x.ellipse(w / 2, h / 2, w * 0.2, h * 0.2, 0, 0, 7); x.fill(); }
+    return [await c.convertToBlob({ type: 'image/png' })];
+  };
+  const { shell } = await import('/src/core/shell.js'); const inst = shell.instance('photo');
+  const c = document.createElement('canvas'); c.width = 900; c.height = 600; const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, 600); g.addColorStop(0, '#3a6fc4'); g.addColorStop(1, '#9cc4ee'); x.fillStyle = g; x.fillRect(0, 0, 900, 600);
+  x.fillStyle = '#4b7d3a'; x.fillRect(0, 470, 900, 130); x.fillStyle = '#c0392b'; x.fillRect(620, 300, 80, 80);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  await inst.receive({ kind: 'image', blob, name: 'Generate bar' }); await new Promise((r) => setTimeout(r, 300)); inst.view.fit();
+});
+await page.waitForTimeout(200);
+const bar = () => E(async () => {
+  const b = document.querySelector('.photo-genbar'); const r = b.getBoundingClientRect(); const vis = (sel) => { const e = b.querySelector(sel); return !!e && !e.hidden && e.offsetParent !== null; };
+  const { shell } = await import('/src/core/shell.js'); const d = shell.instance('photo').doc;
+  return { shown: !b.hidden, top: Math.round(r.top), docked: b.classList.contains('docked'), progress: vis('.genbar-progress'), input: vis('.genbar-input'),
+    count: vis('.genbar-tries') ? b.querySelector('.genbar-count').textContent : null, btns: [...b.querySelectorAll('.btn')].filter((x) => !x.hidden).map((x) => x.textContent.trim()).filter(Boolean),
+    layers: d.layers.map((l) => l.name + (l.mask ? ' [mask]' : '')), focused: document.activeElement?.classList.contains('genbar-input') };
+});
+const pix = (x, y) => sdoc((d, [x, y]) => { d.render(); return [...d.composite.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3); }, [x, y]);
+const selBottom = () => E(async () => { const { shell } = await import('/src/core/shell.js'); const v = shell.instance('photo').view; const r = v.canvas.getBoundingClientRect(); return Math.round(r.top + v.panY + 260 * v.zoom); });
+const doneShown = () => page.waitForFunction(() => [...document.querySelectorAll('.photo-genbar .btn')].some((b) => !b.hidden && b.textContent.trim() === 'Done'), null, { timeout: 20000 });
+let b0 = await bar();
+await sdoc((d) => { const m = new Float32Array(d.w * d.h); for (let y = 60; y < 260; y++) for (let x = 100; x < 360; x++) m[y * d.w + x] = 1; d.setSelection(m, 'Select'); });
+await page.waitForTimeout(150);
+let b1 = await bar(); const sb = await selBottom();
+ok(!b0.shown && b1.shown && b1.top > sb && b1.top < sb + 30 && b1.btns.includes('Remove'), 'generate bar: appears under a new selection; with no words its button says Remove', { b0, b1, sb });
+// Dragging on the picture hides it; letting go brings it back.
+const cv = await E(async () => { const { shell } = await import('/src/core/shell.js'); const r = shell.instance('photo').view.canvas.getBoundingClientRect(); return { x: r.left + 40, y: r.top + 40 }; });
+await E(async () => { const { shell } = await import('/src/core/shell.js'); shell.instance('photo').view.canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 9, button: 2, buttons: 2 })); });
+const bDrag = await bar(); await E(() => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 9 }))); await page.waitForTimeout(100); const bUp = await bar();
+ok(!bDrag.shown && bUp.shown, 'generate bar: out of the way while dragging on the picture', { bDrag, bUp, cv });
+// Words, Enter: progress and Stop, then a new layer with a mask; only the selected area changes.
+const outside0 = await pix(500, 100);
+await page.click('.photo-genbar .genbar-input'); await page.keyboard.type('a red hot air balloon'); const bWords = await bar();
+await E(() => { window.__slow = 300; }); await page.keyboard.press('Enter'); await page.waitForTimeout(250); const bRun = await bar();
+await doneShown(); await page.waitForTimeout(150);
+const bRes = await bar(); let calls = await E(() => window.__calls);
+const inside = await pix(230, 160), outside1 = await pix(500, 100);
+ok(bWords.btns.includes('Generate') && bRun.progress && bRun.btns.includes('Stop') && bRes.layers.at(-1) === 'Generated: a red hot air balloon [mask]' && bRes.btns.join() === 'Try again,Done'
+  && calls[0].prompt === 'a red hot air balloon' && calls[0].mask && calls[0].strength === 0.9 && inside[0] > 180 && inside[2] < 80 && outside1.join() === outside0.join(),
+  'generate bar: words and Enter make a masked layer in the selected area (progress and Stop meanwhile)', { bWords, bRun, bRes, call: calls[0], inside, outside0, outside1 });
+// Try again keeps both tries in the same layer; flip back to the first.
+await E(() => { window.__color = '#22aa66'; }); await page.click('.photo-genbar .btn-primary');
+await page.waitForFunction(() => document.querySelector('.photo-genbar .genbar-count')?.textContent === '2 / 2', null, { timeout: 20000 });
+const second = await pix(230, 160); await page.click('.photo-genbar .genbar-tries button:first-child'); await page.waitForTimeout(250);
+const first = await pix(230, 160); const bTries = await bar();
+ok(second[1] > 140 && second[0] < 100 && first[0] > 180 && bTries.count === '1 / 2' && bTries.layers.length === 2, 'generate bar: Try again adds a try to the same layer; arrows flip between them', { second, first, bTries });
+// Done closes it; Undo takes the layer away.
+await page.click('.photo-genbar button:has-text("Done")'); await page.waitForTimeout(150); const bDone = await bar();
+await sdoc((d) => d.history.undo()); await page.waitForTimeout(150); const bUndo = await bar();
+ok(!bDone.shown && bUndo.layers.length === 1, 'generate bar: Done closes it; Undo takes the generated layer away', { bDone, bUndo });
+// Remove (no words): the red square goes; the area is filled from around it and the model is asked for background.
+await sdoc((d) => { const m = new Float32Array(d.w * d.h); for (let y = 290; y < 390; y++) for (let x = 610; x < 710; x++) m[y * d.w + x] = 1; d.setSelection(m, 'Select'); });
+await page.waitForTimeout(150); const redBefore = await pix(660, 340);
+await page.click('.photo-genbar .btn-primary'); await doneShown(); await page.waitForTimeout(150);
+calls = await E(() => window.__calls); const rm = calls.at(-1); const redAfter = await pix(660, 340); const bRm = await bar();
+ok(redBefore[0] > 150 && redAfter[0] < 120 && redAfter[2] > redAfter[0] && /background/.test(rm.prompt) && rm.strength === 0.75 && /person/.test(rm.negative) && bRm.layers.at(-1) === 'Removed [mask]',
+  'generate bar: Remove fills the area from what is around it (the red square is gone) and asks for background', { redBefore, redAfter, rm, bRm });
+// Generative fill opens the bar with the cursor in it; Esc closes; Stop ends a picture with no layer.
+await page.click('.photo-genbar button:has-text("Done")'); await page.waitForTimeout(100);
+await page.locator('.vtools button[aria-label^="Rectangle select"]').first().click(); await page.waitForTimeout(100);
+await page.locator('.photo-options button', { hasText: 'Generative fill' }).first().click(); await page.waitForTimeout(150); const bOpen = await bar();
+await page.keyboard.press('Escape'); await page.waitForTimeout(100); const bEsc = await bar();
+await page.locator('.photo-options button', { hasText: 'Generative fill' }).first().click(); await page.waitForTimeout(100);
+await E(() => { window.__slow = 1500; }); await page.keyboard.type('a boat'); await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+await page.click('.photo-genbar button:has-text("Stop")'); await page.waitForTimeout(1800); const bStop = await bar();
+ok(bOpen.shown && bOpen.focused && !bEsc.shown && bStop.input && !bStop.progress && bStop.layers.length === 2, 'generate bar: Generative fill opens it ready to type, Esc closes it, Stop adds nothing', { bOpen, bEsc, bStop });
+// A narrow window: docked at the bottom.
+await page.setViewportSize({ width: 520, height: 820 }); await page.waitForTimeout(300); const bNarrow = await bar();
+await page.setViewportSize({ width: 1440, height: 900 }); await page.waitForTimeout(300);
+ok(bNarrow.docked, 'generate bar: docks at the bottom on a narrow screen', bNarrow);
 }
 
 ok(!errors.length, 'no errors in the page', errors.slice(0, 6));
