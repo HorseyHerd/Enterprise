@@ -175,7 +175,22 @@ export const MATERIAL_PRESETS = {
   carpaint: { label: 'Car paint', color: '#1f5fbf', metalness: 0.55, roughness: 0.25, clearcoat: 1 },
   water: { label: 'Water', color: '#2f8fc9', metalness: 0, roughness: 0.05, opacity: 0.86 },
   ice: { label: 'Ice', color: '#cfe8ff', metalness: 0, roughness: 0.15, transmission: 0.5, thickness: 0.8 },
+  concrete: { label: 'Concrete', color: '#9b9a95', metalness: 0, roughness: 0.95, pattern: 'noise' },
+  asphalt: { label: 'Asphalt', color: '#3b3c3f', metalness: 0, roughness: 0.92, pattern: 'noise', repeat: 3 },
+  velvet: { label: 'Velvet', color: '#6e1a36', metalness: 0, roughness: 0.9, sheen: 1, sheenColor: '#ff9cbf', sheenRoughness: 0.35 },
+  aluminum: { label: 'Brushed aluminum', color: '#d6dae0', metalness: 1, roughness: 0.32, anisotropy: 0.8 },
+  mirror: { label: 'Mirror', color: '#ffffff', metalness: 1, roughness: 0 },
+  frosted: { label: 'Frosted glass', color: '#ffffff', metalness: 0, roughness: 0.45, transmission: 1, thickness: 0.5 },
+  bottle: { label: 'Bottle glass', color: '#ffffff', metalness: 0, roughness: 0.04, transmission: 1, thickness: 0.6, tint: '#3fae6e', tintDistance: 2 },
+  diamond: { label: 'Diamond', color: '#ffffff', metalness: 0, roughness: 0, transmission: 1, thickness: 1, ior: 2.42, dispersion: 0.6 },
+  ceramic: { label: 'Glazed ceramic', color: '#f3efe7', metalness: 0, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.04 },
+  bubble: { label: 'Soap film', color: '#ffffff', metalness: 0, roughness: 0.02, transmission: 1, thickness: 0.02, iridescence: 1, iridescenceThickness: 650 },
 };
+/** Load a material's pictures (any it has) before using it once, for previews. Resolves after at most `ms`. */
+export function whenMaterialReady(m = {}, ctx = {}, ms = 2500) {
+  const ids = [...new Set(Object.values(materialMaps(m)))]; if (!ids.length) return Promise.resolve();
+  return Promise.race([Promise.all(ids.map((id) => new Promise((res) => { const t = mapTexture(id, ctx, {}, () => res()); t.dispose(); }))), new Promise((res) => setTimeout(res, ms))]);
+}
 const PATTERN_CACHE = new Map();
 function patternTexture(kind, color) {
   const key = kind + color; if (PATTERN_CACHE.has(key)) return PATTERN_CACHE.get(key);

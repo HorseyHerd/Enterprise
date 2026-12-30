@@ -2,10 +2,81 @@
 // Textures: a picture for each part of a physically based material (color, bumps, roughness, metal, shadowed
 // corners, height, glow, see-through), with one shared placement. "Load a texture set" takes a folder's worth of
 // pictures and puts each where its file name says (base color, normal, roughness, ORM packs and more).
+import * as THREE from 'three';
 import { h } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
-import { button, iconBtn, field, num, select, toggle, slider, colorInput, toast } from '../../core/ui.js';
-import { materialMaps, hdriSun, hdriTexture } from './build.js';
+import { button, iconBtn, field, num, select, toggle, slider, colorInput, toast, ask, contextMenu } from '../../core/ui.js';
+import { materialMaps, hdriSun, hdriTexture, makeMaterial, setupEnvironment, whenMaterialReady, MATERIAL_PRESETS } from './build.js';
+
+/* ---------- Material previews: a ball in a small soft-box studio, rendered once per look ---------- */
+let rig = null; const thumbs = new Map(); let queue = Promise.resolve();
+function thumbRig() {
+  if (rig) return rig;
+  const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); r.setPixelRatio(1);
+  r.toneMapping = THREE.ACESFilmicToneMapping; r.outputColorSpace = THREE.SRGBColorSpace;
+  const scene = new THREE.Scene(); setupEnvironment(scene, r, { env: 'softbox' });
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); // a checked card behind, so glass shows what it bends
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { g.fillStyle = (x + y) % 2 ? '#3a3e46' : '#2a2d33'; g.fillRect(x * 8, y * 8, 8, 8); }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.magFilter = THREE.NearestFilter; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(3, 3);
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), new THREE.MeshBasicMaterial({ map: tex })); back.position.z = -2.4; scene.add(back);
+  const key = new THREE.DirectionalLight('#ffffff', 1.4); key.position.set(-2.5, 3, 3); scene.add(key);
+  const cam = new THREE.PerspectiveCamera(27, 1, 0.1, 20); cam.position.set(0, 0.4, 4.6); cam.lookAt(0, 0, 0);
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 40), new THREE.MeshBasicMaterial()); scene.add(ball);
+  rig = { r, scene, cam, ball }; return rig;
+}
+const TEX_PROPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'bumpMap', 'displacementMap', 'emissiveMap', 'alphaMap'];
+/** A preview picture (data URL) of a material on a ball. Renders one at a time; the same look is rendered once. */
+export function materialThumb(m, ctx = {}, size = 112) {
+  const key = size + JSON.stringify(m); const hit = thumbs.get(key); if (hit) return hit;
+  const p = (queue = queue.then(async () => {
+    const T = thumbRig(); await whenMaterialReady(m, ctx);
+    const mat = makeMaterial(m, ctx); T.ball.material = mat; T.r.setSize(size, size, false); T.r.render(T.scene, T.cam);
+    const url = T.r.domElement.toDataURL('image/png'); TEX_PROPS.forEach((k) => mat[k]?.dispose?.()); mat.dispose(); return url;
+  }).catch(() => null));
+  thumbs.set(key, p); if (thumbs.size > 300) thumbs.delete(thumbs.keys().next().value);
+  return p;
+}
+const showThumb = (el, m, ctx) => materialThumb(m, ctx).then((u) => { if (u) { el.style.background = `center / cover no-repeat url("${u}")`; el.classList.add('img'); } });
+
+/* ---------- The material library: the presets in groups, and the project's own saved materials ---------- */
+export const LIBRARY = [
+  ['Basics', ['plastic', 'matte', 'rubber', 'ceramic', 'velvet', 'carpaint', 'neon']],
+  ['Metal', ['chrome', 'mirror', 'gold', 'copper', 'steel', 'aluminum']],
+  ['Glass', ['glass', 'frosted', 'bottle', 'diamond', 'ice', 'water', 'bubble']],
+  ['Building', ['concrete', 'asphalt', 'bricks', 'stone', 'wood', 'grass', 'checker', 'grid']],
+];
+const myList = (project) => project.data('materials3d', () => ({ list: [] })).list;
+const presetLook = (k) => { const p = { ...MATERIAL_PRESETS[k], preset: k }; delete p.label; return p; };
+let lastGroup = null;
+/** env: { edit, project, getAssetURL } */
+export function materialLibrary(r, env) {
+  const { edit, project } = env; const m = r.material || {}; const ctx = { getAssetURL: env.getAssetURL };
+  const mine = myList(project);
+  const groupOf = (k) => LIBRARY.find(([, ks]) => ks.includes(k))?.[0];
+  let group = lastGroup || groupOf(m.preset) || 'Basics';
+  const grid = h('div.se-presets.mx-lib'); const tabs = h('div.mx-tabs');
+  const applyPreset = (k) => edit('Material', () => { const p = presetLook(k); const maps = { ...materialMaps(m) }; if (p.pattern) delete maps.color; r.material = { ...p, ...(Object.keys(maps).length ? { maps, ...(m.uv ? { uv: m.uv } : {}) } : {}) }; });
+  const item = (label, look, on, onClick, onMenu) => { const ball = h('div.se-ball'); const el = h('div', { class: 'se-preset' + (on ? ' on' : ''), title: label, onclick: onClick, oncontextmenu: onMenu }, ball, h('span', label)); ball.style.background = look.color || '#888'; showThumb(ball, look, ctx); return el; };
+  const draw = () => {
+    tabs.replaceChildren(...[...LIBRARY.map(([g]) => g), 'Mine'].map((g) => h('button', { class: g === group ? 'on' : '', onclick: () => { group = lastGroup = g; draw(); } }, g === 'Mine' ? `Mine${mine.length ? ' · ' + mine.length : ''}` : g)));
+    if (group === 'Mine') {
+      grid.replaceChildren(...mine.map((x) => item(x.name, x.material, false, () => edit('Material: ' + x.name, () => { r.material = JSON.parse(JSON.stringify(x.material)); }),
+        (e) => { e.preventDefault(); contextMenu(e, [
+          { label: 'Update from this shape', icon: 'refresh-cw', onClick: () => { x.material = JSON.parse(JSON.stringify(r.material)); project.touch(); draw(); } },
+          { label: 'Rename…', icon: 'pencil', onClick: async () => { const n = await ask({ title: 'Rename material', value: x.name, okLabel: 'Rename' }); if (n?.trim()) { x.name = n.trim(); project.touch(); draw(); } } },
+          { label: 'Remove from my materials', icon: 'trash-2', danger: true, onClick: () => { mine.splice(mine.indexOf(x), 1); project.touch(); draw(); } }]); })),
+        h('div.se-preset.mx-save', { title: 'Keep this shape’s material to use again in this project', onclick: () => saveMine(r, env).then((ok) => ok && draw()) }, h('div.se-ball.mx-plus', icon('plus', 18)), h('span', 'Save this one')));
+    } else grid.replaceChildren(...(LIBRARY.find(([g]) => g === group)?.[1] || []).map((k) => item(MATERIAL_PRESETS[k].label, presetLook(k), m.preset === k, () => applyPreset(k))));
+  };
+  draw();
+  return h('div.mx-libwrap', tabs, grid);
+}
+/** Keep a shape's material in the project's "Mine" list. */
+export async function saveMine(r, env) {
+  const name = await ask({ title: 'Save to my materials', label: 'A name to find it by', value: MATERIAL_PRESETS[r.material?.preset]?.label || 'My material', okLabel: 'Save' }); if (!name?.trim()) return false;
+  myList(env.project).push({ id: 'mat' + Date.now().toString(36), name: name.trim(), material: JSON.parse(JSON.stringify(r.material || {})) }); env.project.touch();
+  lastGroup = 'Mine'; toast(`Saved “${name.trim()}”. Find it under Mine in the material library.`, { ms: 2600 }); return true;
+}
 
 /** The parts of a material that can take a picture. linear: the picture holds numbers (not colors). */
 export const MAP_SLOTS = [
@@ -191,4 +262,11 @@ export const MATERIAL_UI_CSS = `
 .mx-more > summary { cursor: pointer; font-size: 12.5px; color: var(--text-2); padding: 4px 0; list-style-position: inside; }
 .mx-more[open] > summary { color: var(--text); }
 .mx-more > :not(summary) { margin: 4px 0 6px; }
+.mx-tabs { display: flex; gap: 2px; margin-bottom: 6px; flex-wrap: wrap; }
+.mx-tabs button { font: inherit; font-size: 11.5px; padding: 3px 8px; border-radius: 6px; border: 0; background: transparent; color: var(--text-2); cursor: pointer; }
+.mx-tabs button:hover { background: var(--bg-3); } .mx-tabs button.on { background: var(--bg-3); color: var(--text); font-weight: 500; }
+.mx-lib { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mx-lib .se-preset span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.se-ball.img { width: 48px; height: 48px; border-radius: 8px; box-shadow: none; }
+.mx-plus { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 8px; box-shadow: none; border: 1px dashed var(--line); color: var(--text-2); background: transparent; }
 `;

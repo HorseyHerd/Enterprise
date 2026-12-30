@@ -29,7 +29,7 @@ import { LOOKS } from './gfx.js';
 import { spriteSections, importSprites, starterItems } from './sprite-editor.js';
 import { createTileMode, tilemapSections, tilesetFromFile } from './tile-mode.js';
 import { cameraSections } from './camera-ui.js';
-import { materialExtraSections, loadTextureSet, classifyTextureFiles, hdriFields, chooseHdri, MATERIAL_UI_CSS } from './material-ui.js';
+import { materialExtraSections, loadTextureSet, classifyTextureFiles, hdriFields, chooseHdri, materialLibrary, saveMine, MATERIAL_UI_CSS } from './material-ui.js';
 import { keepLens, sensorOf } from './lens.js';
 import { SCENE_TEMPLATES, GAME_TEMPLATES, GENERATORS } from './templates.js';
 
@@ -73,7 +73,7 @@ const CSS = `
 .se-key.on svg { fill: currentColor; }
 .field-label .se-key { margin-right: 4px; }
 .slider-head .se-key { margin-right: 2px; }
-.slider-head:has(.se-key) > span:first-of-type { flex: 1; }
+.slider-head:has(.se-key) > .se-key + span { flex: 1; }
 .se-anim-sum { font-size: 12px; color: var(--text-2); line-height: 1.45; }
 .se-clips { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
 .se-clip { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 2px 0 0; border-radius: 6px; font-size: 12.5px; }
@@ -732,13 +732,13 @@ export function createSceneEditor(ctx, opts = {}) {
       h('div.row.wrap', button({ icon: 'plus', label: 'Add modifier', size: 'sm', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, Object.entries(MODIFIERS).map(([k, d]) => ({ label: d.label, icon: d.icon, title: d.desc, onClick: () => add(k) })), { minWidth: 220 }) }),
         mods.length > 1 ? button({ label: 'Apply all', icon: 'check', size: 'sm', variant: 'ghost', onClick: () => applyMods(r, mods.length - 1) }) : null));
   }
-  const matEnv = { edit, sec: (...a) => sec(...a), project, platform, shell, refresh: () => refresh() };
+  const matEnv = { edit, sec: (...a) => sec(...a), project, platform, shell, refresh: () => refresh(), getAssetURL: (id) => project.assets.url(id) };
   function materialSection(r) {
     const m = r.material ||= { color: '#cccccc' };
     const set = (patch, label = 'Material', soft = true) => edit(label, () => { r.material = { ...r.material, ...patch }; for (const k of Object.keys(patch)) if (patch[k] === undefined) delete r.material[k]; }, { merge: true, soft });
-    const presetGrid = h('div.se-presets', Object.entries(MATERIAL_PRESETS).map(([k, p]) => h('div', { class: 'se-preset' + (m.preset === k ? ' on' : ''), onclick: () => edit('Material', () => { const maps = { ...materialMaps(m) }; if (p.pattern) delete maps.color; r.material = { ...p, preset: k, ...(Object.keys(maps).length ? { maps, uv: m.uv } : {}) }; if (!r.material.uv) delete r.material.uv; delete r.material.label; }) }, h('div.se-ball', { style: { background: p.pattern === 'checker' ? `repeating-conic-gradient(${p.color} 0 25%, #7c7c7c 0 50%) 50%/12px 12px` : p.emissive ? `radial-gradient(circle at 40% 35%, #fff, ${p.color} 45%)` : p.metalness ? `radial-gradient(circle at 35% 30%, #fff 0, ${p.color} 35%, #333 100%)` : p.transmission ? `radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), ${p.color}55 60%)` : p.color } }), p.label)));
+    const presetGrid = materialLibrary(r, matEnv);
     const tex = materialMaps(m).color ? project.assets.get(materialMaps(m).color) : null;
-    return sec(h('span.grow', 'Material'), presetGrid,
+    return sec([h('span.grow', 'Material'), iconBtn('bookmark', 'Save to my materials (to use again in this project)', () => saveMine(r, matEnv).then((ok) => ok && renderRight()), { size: 'sm' })], presetGrid,
       h('div.row', field([keyBtn(r, 'color'), tex ? 'Tint' : 'Color'], colorInput({ value: m.color || '#cccccc', onInput: (v) => set({ color: v, ...(tex ? { tintMap: true } : {}) }) })), tex ? button({ label: 'Edit picture in Photo', size: 'sm', variant: 'ghost', onClick: () => shell.send('photo', { kind: 'asset', assetId: materialMaps(m).color }) }) : h('div.spacer')),
       slider({ label: 'Metal', min: 0, max: 1, step: 0.01, value: m.metalness ?? 0, onInput: (v) => set({ metalness: v }) }).el,
       slider({ label: materialMaps(m).roughness ? 'Roughness (× its picture)' : 'Roughness', min: 0, max: 1, step: 0.01, value: m.roughness ?? 0.5, onInput: (v) => set({ roughness: v }) }).el,
