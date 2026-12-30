@@ -24,6 +24,7 @@
     "test": "node tools/smoke-test.mjs",
     "test:blocks": "node tools/test-block-apps.mjs",
     "test:engine": "node tools/test-engine.mjs",
+    "test:3d": "node tools/test-3d.mjs",
     "test:reference": "node tools/test-reference.mjs",
     "test:build": "node tools/test-build.mjs",
     "test:data": "node tools/test-data.mjs",

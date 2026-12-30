@@ -164,6 +164,7 @@ npm run check   # every file parses, every app is present
 npm test        # opens every app in a headless browser (needs Playwright)
 npm run test:blocks   # block apps: templates, lessons, checks, AI tools, undo and exports
 npm run test:engine   # games: physics, joints, cars, explosions, physics blocks, every template, graphics, water, effects, performance, game pieces, controls and saving
+npm run test:3d       # 3D: the Studio workspace, modeling, texture layouts, animation curves, rigging, scatter, particles, rigid bodies, cloth, file formats, scene files and scripts
 npm run test:reference   # Code: the command reference for every language
 npm run test:build    # Code: building apps with the compilers on this computer (each one is skipped when missing)
 npm run test:data     # Data: files, column types, clean-up steps, formulas, SQL, insights, charts, dashboards, export, AI tools and saving
