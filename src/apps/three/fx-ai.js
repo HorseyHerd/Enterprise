@@ -1,12 +1,14 @@
 // Enterprise 3D: assistant tools for the film effects. The on-device assistant (or any model the person chose) can spread
-// copies of objects over a surface, set up particle effects worked out along the timeline, and add force fields that push
-// them. Each call is one undoable change and says plainly what it did.
+// copies of objects over a surface, set up particle effects worked out along the timeline, add force fields that push
+// them, make objects fall and collide, break them apart, and bake it all to keys. Each call is one undoable change and
+// says plainly what it did.
 import * as THREE from 'three';
 import { SCATTER_DEFAULTS, scatterInfo } from './scatter.js';
 import { PARTICLE_PRESETS } from './fx.js';
 import { FIELD_KINDS, collideDefaults } from './particle-sim.js';
 import { newRecord } from './build.js';
 import { rotationFor, BLOW_TOWARD } from './effects-ui.js';
+import { simOf, rigidOf } from './rigid-sim.js';
 
 /** A rotation (degrees) that turns an object's up (+Y) along d. */
 function rotationUp(d) {
@@ -138,6 +140,61 @@ export function fxTools(E, T, { findRec, fx }) {
       if (!Object.keys(params).length && !kind && !dir && !pos) return { error: 'Nothing to change: give strength, radius, direction, position or kind.' };
       E.edit('AI: change force field', () => { const x = E.rec(r.id); x.field = { ...(kind && kind !== x.field?.kind ? { kind } : x.field), ...params }; if (pos) x.position = pos; if (dir) x.rotation = (x.field.kind === 'vortex' ? rotationUp : rotationFor)(dir); });
       const x = E.rec(r.id); return { ok: true, field: x.name, kind: x.field.kind, settings: { ...FIELD_KINDS[x.field.kind].params, ...x.field } };
+    }, []));
+  /* ---------------- Rigid bodies and breaking ---------------- */
+  const SHAPE_OF = { auto: 'auto', box: 'box', ball: 'sphere', sphere: 'sphere', cylinder: 'cylinder', capsule: 'capsule', wrapped: 'hull', hull: 'hull', convex: 'hull', exact: 'mesh', mesh: 'mesh' };
+  const objsOf = (v) => { const list = names(v).map((n) => (typeof n === 'object' ? null : findRec(n))); return list; };
+  if (E.vp.opts.film) tools.push(T('rigid_body', 'Make objects fall and collide, or bake the simulation to keys', `Rigid bodies for film: objects that fall, bounce, tumble and stack ("falls"), and objects they land on and bounce off ("collider": stays put, or follows its own keys and pushes things along, like a paddle or a moving car). The simulation is worked out along the timeline, the same every time, so renders match. Making the first things fall also makes the floor a collider. action: add (default; role falls or collider), change (settings of objects that already take part), remove (they stop taking part), bake (turns the simulation into keys for the objects, or for all when none are named: they then follow their keys and can be edited by hand). Settings: shape (auto, box, ball, cylinder, capsule, wrapped = a convex wrap that fits most shapes, exact = every face, for colliders only: floors, stairs, landscapes), mass in kg (only the ratio between objects matters), bounce 0-1, friction 0-1.5, air_drag 0-3, velocity [x,y,z] m/s and spin [x,y,z] degrees a second at the start, starts_at (seconds: it follows its own keys until then and flies on with the speed they gave it, for a throw; use linear keys), wait_until_hit (it hangs still until something hits it). Scene settings: gravity (m/s², default 9.81), accuracy (steps a second: 60, 120, 240 or 480; more for fast or small things and tall stacks), sim_start (seconds: before this, everything stays where it was put).`,
+    { action: { type: 'string', enum: ['add', 'change', 'remove', 'bake'] }, objects: { type: 'array', items: { type: 'string' }, description: 'object names (default: the selected objects)' }, role: { type: 'string', enum: ['falls', 'collider'] }, shape: { type: 'string' }, mass: { type: 'number' }, bounce: { type: 'number' }, friction: { type: 'number' }, air_drag: { type: 'number' }, velocity: { type: 'array', items: { type: 'number' } }, spin: { type: 'array', items: { type: 'number' } }, starts_at: { type: 'number' }, wait_until_hit: { type: 'boolean' }, gravity: { type: 'number' }, accuracy: { type: 'number' }, sim_start: { type: 'number' } },
+    async (a) => {
+      const action = a.action || 'add';
+      const recs = a.objects != null ? objsOf(a.objects) : E.selIds().map((id) => E.rec(id));
+      const missing = a.objects != null ? names(a.objects).filter((n, i) => !recs[i]) : [];
+      if (missing.length) return { error: `There is no object called ${missing.map((n) => `"${n}"`).join(', ')}.` };
+      const ids = recs.filter(Boolean).map((r) => r.id);
+      const scene = {}; if (num(a.gravity, 0, 100) !== undefined) scene.gravity = num(a.gravity, 0, 100);
+      if (a.accuracy != null) { const n = [60, 120, 240, 480].reduce((b, x) => (Math.abs(x - +a.accuracy) < Math.abs(b - +a.accuracy) ? x : b), 120); scene.steps = n; }
+      if (num(a.sim_start, 0, 36000) !== undefined) scene.start = num(a.sim_start, 0, 36000);
+      if (action === 'bake') {
+        const res = fx.bakeRigid(a.objects != null ? ids : [], 'AI: bake rigid bodies'); if (res.error) return res; // none named: all of them
+        return { ok: true, baked: res.objects + ' object' + (res.objects === 1 ? '' : 's'), keys: res.keys, note: 'They follow their keys now; anything still falling keeps hitting them.' };
+      }
+      if (action === 'remove') { if (!ids.length) return { error: 'Name the objects, or select them first.' }; const res = fx.setRigid(ids, null, { label: 'AI: stop simulating' }); return res.error ? res : { ok: true, stopped: res.objects }; }
+      const o = {}; const put = (k, v) => { if (v !== undefined) o[k] = v; };
+      if (a.shape != null) { const sh = SHAPE_OF[String(a.shape).toLowerCase()]; if (!sh) return { error: `There is no "${a.shape}" shape. Choose one of: auto, box, ball, cylinder, capsule, wrapped, exact.` }; o.shape = sh; }
+      put('mass', num(a.mass, 0.001, 1e6)); put('bounce', num(a.bounce, 0, 1)); put('friction', num(a.friction, 0, 1.5)); put('damping', num(a.air_drag, 0, 3));
+      if (a.velocity != null) { const v = vec3(a.velocity); if (!v) return { error: 'velocity is [x, y, z] in metres a second.' }; o.velocity = v; }
+      if (a.spin != null) { const v = vec3(a.spin); if (!v) return { error: 'spin is [x, y, z] in degrees a second.' }; o.spin = v; }
+      if (a.starts_at !== undefined) o.startAt = a.starts_at == null ? null : num(a.starts_at, 0, 36000);
+      if (a.wait_until_hit != null) o.sleep = !!a.wait_until_hit;
+      // only scene settings: the objects stay as they are
+      if (a.objects == null && a.role == null && !Object.keys(o).length && Object.keys(scene).length) { const res = fx.setRigidSim(scene, 'AI: simulation settings'); return res.error ? res : { ok: true, simulation: res.settings }; }
+      if (!ids.length) return { error: 'Name the objects, or select them first.' };
+      let role;
+      if (action === 'change') {
+        const off = recs.filter((r) => r && !r.rigid); if (off.length) return { error: `${off.map((r) => r.name).join(', ')} ${off.length === 1 ? 'does' : 'do'} not take part yet: use action add.` };
+        role = a.role ? (a.role === 'collider' ? 'passive' : 'active') : rigidOf(recs[0]).role;
+      } else role = a.role === 'collider' ? 'passive' : 'active';
+      if (role === 'active' && o.shape === 'mesh') return { error: 'Falling objects collide as simple shapes: exact is for colliders. Use wrapped.' };
+      const res = fx.setRigid(ids, role, { ...o, scene: Object.keys(scene).length ? scene : undefined, label: action === 'change' ? 'AI: change rigid bodies' : role === 'active' ? 'AI: make it fall' : 'AI: make it a collider' });
+      if (res.error) return res;
+      const st = E.vp.rigidState;
+      return { ok: true, objects: res.objects, role: role === 'active' ? 'falls' : 'collider', ...(res.ground ? { also_a_collider: res.ground } : {}), simulation: simOf(E.doc), ...(st === 'loading' ? { note: 'The physics engine is loading; the view shows the result in a moment.' } : {}) };
+    }, []));
+  if (E.vp.opts.film) tools.push(T('break_apart', 'Break an object into pieces that fall', `Breaks one shape into pieces (each a falling rigid body, in a group named after it; the shape is hidden but kept). Until the first piece breaks off, the object shows whole, exactly as it was made. hold: hit (default: it holds together until something hits it hard enough, then the pieces near the hit break off), time (all pieces let go at "at" seconds), none (it falls apart at once). strength: how hard a hit must be, in times its own weight (default 3). reach: how much one hit breaks off, as a share of its size (0.05-1, default 0.3). blast: speed in m/s the pieces fly out with when they let go. stays_put: the rest stands still until pieces break off (a wall fixed to the ground). pieces: how many (2-300, default 20). near: [x, y, z] or an object name: more, smaller pieces there (where it will be hit). action: break (default) or undo (put it back together: the pieces go and the object shows again). Only a closed shape can break; combine parts first, and give flat planes thickness.`,
+    { action: { type: 'string', enum: ['break', 'undo'] }, object: { type: 'string', description: 'the object (default: the selected one)' }, pieces: { type: 'number' }, near: { description: '[x, y, z] in the scene, or an object name' }, hold: { type: 'string', enum: ['hit', 'time', 'none'] }, strength: { type: 'number' }, reach: { type: 'number' }, at: { type: 'number' }, blast: { type: 'number' }, stays_put: { type: 'boolean' }, seed: { type: 'number' } },
+    async (a) => {
+      const r = a.object ? findRec(a.object) : E.selected; if (!r) return { error: a.object ? `There is no object called "${a.object}".` : 'Name the object, or select it first.' };
+      if (a.action === 'undo') {
+        const g = r.breakable ? r : E.doc.objects.find((x) => x.breakable?.from === r.id) || (r.piece ? E.rec(r.parent) : null);
+        if (!g?.breakable) return { error: `${r.name} is not broken.` };
+        const res = fx.unbreak(g.id, 'AI: put back together'); return res.error ? res : { ok: true, whole_again: res.object };
+      }
+      let near; if (a.near != null) { near = vec3(a.near); if (!near && typeof a.near === 'string') { const t = findRec(a.near); const o = t && E.vp.objects.get(t.id); if (!o) return { error: `There is no object called "${a.near}".` }; near = o.getWorldPosition(new THREE.Vector3()).toArray(); } if (!near) return { error: 'near is [x, y, z] or an object name.' }; }
+      if (a.hold != null && !['hit', 'time', 'none'].includes(a.hold)) return { error: 'hold is hit, time or none.' };
+      const res = fx.breakApart(r.id, { pieces: num(a.pieces, 2, 300) ?? 20, seed: num(a.seed, 0, 1e9) ?? Math.floor(Math.random() * 1e6), near, hold: a.hold, strength: num(a.strength, 0.1, 1000), reach: num(a.reach, 0.05, 1), at: num(a.at, 0, 36000), blast: num(a.blast, 0, 200), anchored: a.stays_put, label: 'AI: break apart' });
+      if (res.error) return res;
+      return { ok: true, pieces: res.pieces, group: res.group, holds: { hit: 'until something hits it hard enough', time: 'until the set time', none: 'not at all' }[res.hold], note: 'Each piece is a falling rigid body. Play the timeline to see it.' };
     }, []));
   return tools;
 }

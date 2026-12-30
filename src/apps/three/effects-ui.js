@@ -1,5 +1,6 @@
 // Enterprise 3D: effects for film work (the Effects menus, the shelf and the Attributes panel). Scatter: copies of objects
 // over a surface. Particles worked out along the timeline, force fields that push them, and what they bump into.
+// Rigid bodies: things that fall, tumble and collide, objects broken into pieces, and baking it all to keys.
 // Each effect is one undoable change, and every effect gives the same picture each time it is rendered.
 import * as THREE from 'three';
 import { h, injectCSS } from '../../core/dom.js';
@@ -7,7 +8,12 @@ import { button, iconBtn, select, slider, toggle, num, field, toast, confirmDial
 import { newRecord } from './build.js';
 import { SCATTER_DEFAULTS, MAX_COPIES, scatterInfo, copyPlacements } from './scatter.js';
 import { FIELD_KINDS, COLLIDE_DEFAULTS, collideDefaults, simSettings } from './particle-sim.js';
-import { animSettings } from './anim.js';
+import { animSettings, nearAngles } from './anim.js';
+import { meshGeometry } from './build.js';
+import { fracture } from './csg.js';
+import { ekey } from './mesh.js';
+import { worldAt } from './particle-sim.js';
+import { RIGID_DEFAULTS, BREAK_DEFAULTS, RIGID_SHAPES, HOLD_KINDS, canBeRigid, rigidOf, breakOf, simOf } from './rigid-sim.js';
 
 /** A rotation (degrees) that turns an object's +Z arrow to point along d ([x, y, z]). */
 export function rotationFor(d) {
@@ -214,6 +220,186 @@ export function createEffects(E) {
     ];
   }
 
+  /* ================= Rigid bodies: falling, colliding and breaking ================= */
+  const RIGID_KEYS = ['shape', 'mass', 'bounce', 'friction', 'damping', 'velocity', 'spin', 'startAt', 'sleep'];
+  const pickRigid = (o) => { const out = {}; for (const k of RIGID_KEYS) if (o[k] !== undefined) out[k] = o[k]; return out; };
+  const groundOf = () => E.doc.objects.filter((x) => x.visible !== false && ['plane', 'terrain'].includes(x.geometry?.kind) && !x.rigid).sort((a, b) => (a.position?.[1] || 0) - (b.position?.[1] || 0))[0];
+  const filmOnly = () => (vp.opts.film ? null : { error: 'Rigid bodies are for 3D scenes; games have physics of their own (Physics, in the panel).' });
+  /**
+   * Objects fall and tumble ('active'), stay put or follow their keys as colliders ('passive'), or stop taking part (null).
+   * Making the first things fall makes the ground a collider too, so they land on it. Returns { ok, objects, ground } or { error }.
+   */
+  function setRigid(ids = E.selIds(), role = 'active', o = {}) {
+    const no = filmOnly(); if (no) return no;
+    const recs = ids.map((x) => E.rec(x)).filter(Boolean); const ok = recs.filter(canBeRigid);
+    if (!ok.length) return { error: recs.length ? `${recs[0].name} has no shape to collide with.` : 'Select the objects first.' };
+    const g = role === 'active' && !E.doc.objects.some((x) => x.rigid?.role === 'passive' && x.visible !== false) ? groundOf() : null;
+    E.edit(o.label || (role === 'active' ? 'Make it fall' : role === 'passive' ? 'Make it a collider' : 'Stop simulating'), () => {
+      for (const r of ok) { if (!role) { delete r.rigid; continue; } r.rigid = { ...(r.rigid || {}), role, ...pickRigid(o) }; if (role === 'passive') delete r.rigid.baked; }
+      if (g && !ok.includes(g)) E.rec(g.id).rigid = { role: 'passive' };
+      if (o.scene) E.doc.rigidSim = { ...(E.doc.rigidSim || {}), ...o.scene };
+    });
+    return { ok: true, objects: ok.map((r) => r.name), role, ground: g && !ok.includes(g) ? g.name : null };
+  }
+  /** The whole scene's simulation settings: { gravity (m/s²), steps (a second), start (seconds) }. */
+  function setRigidSim(patch, label = 'Simulation settings') {
+    const no = filmOnly(); if (no) return no;
+    E.edit(label, () => { E.doc.rigidSim = { ...(E.doc.rigidSim || {}), ...patch }; }); return { ok: true, settings: simOf(E.doc) };
+  }
+  const r4 = (x) => Math.round(x * 10000) / 10000;
+  /**
+   * Breaks a shape into pieces (a group of them, each a falling body; the shape itself is hidden). o: { pieces, seed, near
+   * (a point in the scene: more, smaller pieces there), hold: 'hit' | 'time' | 'none', strength, at, blast, reach, anchored }.
+   */
+  function breakApart(id = E.selectedId, o = {}) {
+    const no = filmOnly(); if (no) return no;
+    const r = E.rec(id); if (!r) return { error: 'Select the object to break.' };
+    if (r.breakable) return { error: `${r.name} is already in pieces. Put it back together first to break it another way.` };
+    const obj = vp.objects.get(r.id);
+    if (!obj?.isMesh || !obj.geometry?.attributes?.position) return { error: `${r.name} is not a single shape. Only one shape can break: combine its parts first.` };
+    let res; obj.updateWorldMatrix(true, false);
+    try { const focus = Array.isArray(o.near) ? new THREE.Vector3(...o.near.map(Number)).applyMatrix4(obj.matrixWorld.clone().invert()).toArray() : null; res = fracture(obj.geometry, { pieces: Math.max(2, Math.min(300, Math.round(+o.pieces || 20))), seed: o.seed ?? 1, focus }); }
+    catch (e) { return { error: e.message }; }
+    if (res.pieces.length < 2) return { error: 'It did not break: try more pieces.' };
+    const was = rigidOf(r); const mass = was?.mass ?? RIGID_DEFAULTS.mass;
+    const hold = HOLD_KINDS[o.hold] ? o.hold : BREAK_DEFAULTS.hold; let gid = null, gname = '';
+    E.edit(o.label || 'Break apart', () => {
+      const g = newRecord('empty', { name: E.uniqueName(`${r.name} pieces`), parent: r.parent ?? null, position: (r.position || [0, 0, 0]).slice(), rotation: (r.rotation || [0, 0, 0]).slice(), scale: (r.scale || [1, 1, 1]).slice() });
+      if (r.keys) g.keys = JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(r.keys).filter(([k]) => ['position', 'rotation', 'scale'].includes(k)))));
+      if (r.inf) g.inf = JSON.parse(JSON.stringify(r.inf));
+      g.breakable = { hold, strength: +o.strength || BREAK_DEFAULTS.strength, at: o.at != null ? +o.at : BREAK_DEFAULTS.at, blast: +o.blast || 0, reach: +o.reach || BREAK_DEFAULTS.reach, anchored: o.anchored ?? was?.role === 'passive', from: r.id };
+      E.doc.objects.push(g); gid = g.id; gname = g.name;
+      res.pieces.forEach((p, i) => {
+        const pr = newRecord('box', { name: `${r.name} piece ${i + 1}`, parent: g.id, position: p.center.map(r4) });
+        const ed = new Map(); for (const fi of p.cut || []) { const f = p.f[fi]; for (let k = 0; k < f.length; k++) ed.set(ekey(f[k], f[(k + 1) % f.length]), { c: 0, h: 1 }); } // cut faces never blend into the outside's shading
+        pr.geometry = meshGeometry({ v: p.v, f: p.f, uv: p.uv, fu: p.fu, ed }, { shading: 'auto', angle: 35 });
+        if (r.material) pr.material = JSON.parse(JSON.stringify(r.material)); pr.castShadow = r.castShadow !== false; pr.receiveShadow = r.receiveShadow !== false;
+        pr.rigid = { role: 'active', mass: Math.max(0.001, +(mass * p.volume / res.total).toFixed(4)), bounce: was?.bounce ?? RIGID_DEFAULTS.bounce, friction: was?.friction ?? RIGID_DEFAULTS.friction, damping: was?.damping ?? RIGID_DEFAULTS.damping };
+        pr.piece = { of: r.id }; E.doc.objects.push(pr);
+      });
+      E.rec(r.id).visible = false;
+      if (!E.doc.objects.some((x) => x.rigid?.role === 'passive' && x.visible !== false)) { const gr = groundOf(); if (gr) E.rec(gr.id).rigid = { role: 'passive' }; }
+    });
+    E.select(gid); E.showDock?.('attributes');
+    return { ok: true, pieces: res.pieces.length, group: gname, hold };
+  }
+  /** Takes the pieces away and shows the object whole again. */
+  function unbreak(gid = E.selectedId, label = 'Put back together') {
+    const g = E.rec(gid); if (!g?.breakable) return { error: 'Select a broken object (its pieces group).' };
+    const from = g.breakable.from && E.rec(g.breakable.from); const kill = new Set([g.id]);
+    let grew = true; while (grew) { grew = false; for (const x of E.doc.objects) if (x.parent && kill.has(x.parent) && !kill.has(x.id)) { kill.add(x.id); grew = true; } }
+    E.edit(label, () => { E.doc.objects = E.doc.objects.filter((x) => !kill.has(x.id)); if (from) E.rec(from.id).visible = true; });
+    E.select(from ? from.id : null); return { ok: true, object: from?.name || null };
+  }
+  /** Keeps the curve's shape with fewer keys: drops keys that a straight line between their neighbours gives within tol. */
+  function fewerKeys(list, get, tol) {
+    if (list.length <= 2) return list; const keep = new Uint8Array(list.length); keep[0] = keep[list.length - 1] = 1; const stack = [[0, list.length - 1]];
+    while (stack.length) {
+      const [a, b] = stack.pop(); if (b - a < 2) continue; const A = get(list[a]), B = get(list[b]), ta = list[a].t, tb = list[b].t; let worst = -1, wi = -1;
+      for (let i = a + 1; i < b; i++) { const u = (list[i].t - ta) / (tb - ta), V = get(list[i]); let d = 0; for (let c = 0; c < V.length; c++) d = Math.max(d, Math.abs(A[c] + (B[c] - A[c]) * u - V[c])); if (d > worst) { worst = d; wi = i; } }
+      if (worst > tol) { keep[wi] = 1; stack.push([a, wi], [wi, b]); }
+    }
+    return list.filter((_, i) => keep[i]);
+  }
+  /**
+   * Turns the simulation into keys (all moving objects, or those given; a pieces group means its pieces): every frame,
+   * thinned where nothing changes. They then follow their keys as colliders, so whatever still falls keeps hitting them.
+   */
+  function bakeRigid(ids = [], label = 'Bake rigid bodies to keys') {
+    const no = filmOnly(); if (no) return no;
+    const sim = vp.rigid; if (!sim?.count) return { error: vp.rigidState === 'loading' ? 'The physics engine is still loading: try again in a moment.' : 'Nothing falls in this scene yet.' };
+    let want = ids.flatMap((id) => (E.rec(id)?.breakable ? E.doc.objects.filter((x) => x.parent === id).map((x) => x.id) : [id])).filter((id) => sim.has(id));
+    if (!ids.length) want = [...sim.unitOf.keys()];
+    if (!want.length) return { error: 'None of those is simulated: select falling objects, or bake them all.' };
+    const st = animSettings(E.doc), s0 = simOf(E.doc).start, fps = st.fps; const n = Math.max(1, Math.round((st.length - s0) * fps));
+    const byId = new Map(E.doc.objects.map((x) => [x.id, x])); const tp = new THREE.Vector3(), tq = new THREE.Quaternion(), ts = new THREE.Vector3(), e = new THREE.Euler(); const D = 180 / Math.PI;
+    const out = new Map();
+    for (const id of want) {
+      const rec = byId.get(id); const list = []; let prev = null;
+      for (let f = 0; f <= n; f++) {
+        const t = s0 + f / fps; const W = sim.worldPose(id, t); if (!W) continue;
+        if (rec.parent && byId.has(rec.parent)) W.premultiply(worldAt(byId, rec.parent, t, new THREE.Matrix4()).invert());
+        W.decompose(tp, tq, ts); e.setFromQuaternion(tq); let rot = [e.x * D, e.y * D, e.z * D]; if (prev) rot = nearAngles(prev, rot); prev = rot;
+        list.push({ t, p: tp.toArray(), r: rot });
+      }
+      out.set(id, list);
+    }
+    // broken objects baked whole keep showing as the object itself until they first break
+    const wholes = new Map();
+    for (const g of E.doc.objects) if (g.breakable) { const kids = E.doc.objects.filter((x) => x.parent === g.id && sim.has(x.id)); if (kids.length && kids.every((x) => out.has(x.id))) { const w = sim.wholeUntil(g.id); if (w != null) wholes.set(g.id, +w.toFixed(4)); } }
+    let keys = 0;
+    E.edit(label, () => {
+      for (const [gid, w] of wholes) { const g = E.rec(gid); if (g) g.breakable = { ...g.breakable, wholeUntil: w }; }
+      for (const [id, list] of out) {
+        const r = E.rec(id); if (!r || !list.length) continue; const t0 = list[0].t;
+        const P = fewerKeys(list, (k) => k.p, 5e-4), Q = fewerKeys(list, (k) => k.r, 0.05); keys += P.length + Q.length;
+        r.keys = { ...(r.keys || {}) };
+        r.keys.position = [...(r.keys.position || []).filter((k) => k.t < t0 - 1e-6), ...P.map((k) => ({ t: r4(k.t), v: k.p.map(r4), e: 'linear' }))];
+        r.keys.rotation = [...(r.keys.rotation || []).filter((k) => k.t < t0 - 1e-6), ...Q.map((k) => ({ t: r4(k.t), v: k.r.map((x) => Math.round(x * 1000) / 1000), e: 'linear' }))];
+        r.rigid = { ...(r.rigid || {}), role: 'passive', baked: true };
+      }
+    });
+    return { ok: true, objects: out.size, keys };
+  }
+  vp.opts.onRigid = () => E.refreshPanel?.(); // the engine finished loading: show its state
+  const vec3 = (label, v, unit, onChange) => { const cur = (Array.isArray(v) ? v : [0, 0, 0]).slice(); return h('div.fx-pair', h('span', { style: 'min-width:92px' }, label), ...[0, 1, 2].map((i) => num({ value: cur[i] || 0, step: 0.5, width: 54, title: 'XYZ'[i], onChange: (x) => { cur[i] = x; onChange(cur.slice()); } })), h('span', unit)); };
+  function rigidStatus(r) {
+    if (vp.rigidState === 'loading') return 'Loading the physics engine…';
+    if (vp.rigidState === 'error') return 'The physics engine could not load: ' + (vp.rigidError || 'unknown error');
+    const s = rigidOf(r), i = vp.rigid?.info?.(); if (vp.rigid?.error) return 'The simulation stopped: ' + vp.rigid.error;
+    if (s?.baked) return 'Baked to keys: it follows them now, and anything still falling hits it.';
+    if (s?.role === 'passive') return 'Falling things land on it and bounce off it' + (r.keys && Object.keys(r.keys).length ? '; it follows its keys and pushes them along.' : '.');
+    if (!i) return '';
+    return `${i.moving} moving object${i.moving === 1 ? '' : 's'}, worked out to ${i.upTo.toFixed(2)} s${i.broken ? `, ${i.broken} piece${i.broken === 1 ? '' : 's'} broken off` : ''}. Every frame comes out the same each time, so renders match.`;
+  }
+  function rigidSection(r, { sec, edit }) {
+    if (!vp.opts.film || !canBeRigid(r) || r.breakable) return [];
+    const s = rigidOf(r), sim = simOf(E.doc), fps = animSettings(E.doc).fps || 30;
+    const set = (patch, soft = true, label = 'Rigid body') => edit(label, () => { r.rigid = { ...(r.rigid || {}), ...patch }; }, { merge: true, soft });
+    const setSim = (patch, label = 'Simulation') => edit(label, () => { E.doc.rigidSim = { ...(E.doc.rigidSim || {}), ...patch }; }, { merge: true, soft: true });
+    const role = field('Takes part', select({ options: [{ value: '', label: 'No' }, { value: 'active', label: 'Falls and tumbles' }, { value: 'passive', label: 'Collider (stays put or follows its keys)' }], value: s?.role || '', onChange: (v) => report(setRigid([r.id], v || null), (x) => (x.ground ? `${x.ground} is a collider too, so things land on it.` : null)) }));
+    let pieces = 20;
+    const breakRow = r.type === 'mesh' && vp.objects.get(r.id)?.isMesh ? h('div.fx-pair', button({ icon: 'hammer', label: 'Break apart', size: 'sm', variant: 'subtle', title: 'Break it into pieces that fall', onClick: () => report(breakApart(r.id, { pieces, seed: Math.floor(Math.random() * 1e6) }), (x) => `${x.pieces} pieces. They hold together until something hits them hard.`) }),
+      h('span', 'into'), num({ value: pieces, min: 2, max: 300, step: 1, width: 56, onChange: (v) => { pieces = v; } }), h('span', 'pieces')) : null;
+    if (!s) return [sec('Rigid body', role, h('div.fx-note', 'Make it fall, bounce and tumble, or let falling things land on it.'), breakRow)];
+    const active = s.role === 'active' && !s.baked;
+    return [sec('Rigid body', role,
+      field('Collision shape', select({ options: Object.entries(RIGID_SHAPES).filter(([k]) => !(active && k === 'mesh')).map(([k, l]) => ({ value: k, label: l })), value: active && s.shape === 'mesh' ? 'hull' : s.shape, onChange: (v) => set({ shape: v }, false) }), { hint: active ? 'Falling things collide as simple shapes; Wrapped fits most.' : 'Exact follows every face (best for floors, stairs and landscapes).' }),
+      active ? h('div.fx-pair', field('Weight', num({ value: s.mass, min: 0.001, max: 1e6, step: 0.1, width: 80, onChange: (v) => set({ mass: v }, false) })), h('span', 'kg')) : null,
+      slider({ label: 'Bounce', min: 0, max: 1, step: 0.01, value: s.bounce, format: pct, onInput: (v) => set({ bounce: v }) }).el,
+      slider({ label: 'Friction', min: 0, max: 1.5, step: 0.01, value: s.friction, onInput: (v) => set({ friction: v }) }).el,
+      active ? slider({ label: 'Air drag', min: 0, max: 3, step: 0.01, value: s.damping, onInput: (v) => set({ damping: v }) }).el : null,
+      active ? vec3('Starts moving', s.velocity, 'm/s', (v) => set({ velocity: v }, false, 'Rigid body: push')) : null,
+      active ? vec3('Spins', s.spin, '°/s', (v) => set({ spin: v }, false, 'Rigid body: spin')) : null,
+      active ? h('div.fx-pair', h('label.row.small', toggle({ value: s.startAt != null, onChange: (v) => set({ startAt: v ? round2(Math.max(sim.start + 1 / fps, E.timeline?.time || 0)) : null }, false) }), 'Follows its keys until'),
+        s.startAt != null ? num({ value: s.startAt, min: 0, max: 36000, step: 1 / fps, width: 66, onChange: (v) => set({ startAt: v }, false) }) : null, s.startAt != null ? h('span', 's') : null) : null,
+      active && s.startAt != null ? h('div.fx-note', 'Then it flies on with the speed its keys gave it (linear keys make a clean throw).') : null,
+      active ? h('label.row.small', toggle({ value: !!s.sleep, onChange: (v) => set({ sleep: v }, false) }), 'Waits until something hits it') : null,
+      h('div.fx-note', rigidStatus(r)),
+      h('div.row.wrap', button({ icon: 'diamond', label: 'Bake to keys', size: 'sm', variant: 'subtle', title: 'Turn the simulation into keys for the selected objects (for hand edits and exported animation)', onClick: () => report(bakeRigid(E.selIds()), (x) => `Baked ${x.objects} object${x.objects === 1 ? '' : 's'} to ${x.keys} keys.`) }), breakRow)),
+      sec('Simulation (whole scene)',
+        slider({ label: 'Gravity', min: 0, max: 30, step: 0.01, value: sim.gravity, unit: ' m/s²', onInput: (v) => setSim({ gravity: v }) }).el,
+        field('Steps a second', select({ options: [60, 120, 240, 480].map((n) => ({ value: String(n), label: n === 60 ? '60 (fastest)' : n === 480 ? '480 (most exact)' : String(n) })), value: String(sim.steps), onChange: (v) => setSim({ steps: +v }) }), { hint: 'More steps: fast things hit more exactly and stacks stand steadier.' }),
+        h('div.fx-pair', field('Starts at', num({ value: sim.start, min: 0, max: 36000, step: 1 / fps, width: 70, title: 'Seconds on the timeline: before this, everything is where you put it', onChange: (v) => setSim({ start: v }) })), h('span', 's')),
+        button({ icon: 'diamond', label: 'Bake everything to keys', size: 'sm', variant: 'ghost', onClick: () => report(bakeRigid([]), (x) => `Baked ${x.objects} object${x.objects === 1 ? '' : 's'} to ${x.keys} keys.`) }))];
+  }
+  function breakSection(r, { sec, edit }) {
+    if (!vp.opts.film) return [];
+    const b = breakOf(r); const set = (patch, soft = true, label = 'Breaking') => edit(label, () => { r.breakable = { ...r.breakable, ...patch }; }, { merge: true, soft });
+    const kids = E.doc.objects.filter((x) => x.parent === r.id && x.rigid); const n = kids.length; const baked = n && kids.every((x) => x.rigid.baked); const fps = animSettings(E.doc).fps || 30;
+    return [sec('Breaks apart',
+      field('Holds together', select({ options: Object.entries(HOLD_KINDS).map(([k, l]) => ({ value: k, label: l })), value: b.hold, onChange: (v) => set({ hold: v }, false) })),
+      b.hold === 'hit' ? slider({ label: 'Strength (times its own weight)', min: 0.5, max: 200, step: 0.5, value: b.strength, onInput: (v) => set({ strength: v }) }).el : null,
+      b.hold === 'hit' ? slider({ label: 'One hit breaks off', min: 0.05, max: 1, step: 0.01, value: b.reach, format: (v) => `${Math.round(v * 100)}% of its size`, onInput: (v) => set({ reach: v }) }).el : null,
+      b.hold === 'time' ? h('div.fx-pair', field('Breaks at', num({ value: b.at, min: 0, max: 36000, step: 1 / fps, width: 70, onChange: (v) => set({ at: v }, false) })), h('span', 's')) : null,
+      slider({ label: 'Blast (pieces fly out)', min: 0, max: 40, step: 0.1, value: b.blast, unit: ' m/s', onInput: (v) => set({ blast: v }) }).el,
+      b.hold !== 'none' ? h('label.row.small', toggle({ value: !!b.anchored, onChange: (v) => set({ anchored: v }, false) }), 'Stays put until pieces break off') : null,
+      h('div.fx-note', baked ? `${n} pieces, baked to keys: they follow them now, and it shows whole until it first breaks.` : `${n} pieces, each a falling body. ` + (b.hold === 'hit' ? 'A hard enough hit breaks off the pieces near it.' : b.hold === 'time' ? 'They all let go at once.' : 'They fall apart from the start.')),
+      h('div.fx-note', rigidStatus(E.doc.objects.find((x) => x.parent === r.id && x.rigid) || r)),
+      h('div.row.wrap', button({ icon: 'puzzle', label: 'Put back together', size: 'sm', variant: 'subtle', title: 'Take the pieces away and show it whole (to break it another way)', onClick: () => report(unbreak(r.id)) }),
+        button({ icon: 'diamond', label: 'Bake to keys', size: 'sm', variant: 'ghost', onClick: () => report(bakeRigid([r.id]), (x) => `Baked ${x.objects} pieces to ${x.keys} keys.`) })))];
+  }
+
   /* ================= Menus, shelf and panels ================= */
   function report(res, msg) { if (res?.error) toast(res.error, { kind: 'warn', ms: 4500 }); else if (msg) toast(typeof msg === 'function' ? msg(res) : msg, { kind: 'ok' }); return res; }
   function items() {
@@ -221,17 +407,27 @@ export function createEffects(E) {
       { header: 'Scatter', fx: true },
       { label: 'Scatter over a surface', icon: 'trees', fx: true, hint: 'objects, then the surface', onClick: () => report(addScatter(), (x) => `${x.copies} copies of ${x.sources.join(', ')} over ${x.surface}.`) },
       ...(vp.opts.film ? [{ header: 'Force fields', fx: true }, ...Object.entries(FIELD_KINDS).map(([k, K]) => ({ label: K.label, icon: K.icon, fx: true, title: K.desc[0].toUpperCase() + K.desc.slice(1), onClick: () => report(addField(k)) }))] : []),
+      ...(vp.opts.film ? [{ header: 'Rigid bodies', fx: true },
+        { label: 'Falls and tumbles', icon: 'arrow-down-to-line', fx: true, title: 'The selected objects fall, bounce, tumble and stack', onClick: () => report(setRigid(E.selIds(), 'active'), (x) => `${x.objects.join(', ')} ${x.objects.length === 1 ? 'falls' : 'fall'}.${x.ground ? ` ${x.ground} is a collider too, so things land on it.` : ''} Play to see it.`) },
+        { label: 'Collider', icon: 'brick-wall', fx: true, title: 'Falling things land on and bounce off the selected objects (they stay put or follow their keys)', onClick: () => report(setRigid(E.selIds(), 'passive'), (x) => `${x.objects.join(', ')}: falling things hit ${x.objects.length === 1 ? 'it' : 'them'} now.`) },
+        { label: 'Break apart', icon: 'hammer', fx: true, title: 'Break the selected shape into 20 pieces that hold together until something hits them hard', onClick: () => report(breakApart(E.selectedId, { seed: Math.floor(Math.random() * 1e6) }), (x) => `${x.pieces} pieces. They hold together until something hits them hard.`) },
+        { label: 'Bake to keys', icon: 'diamond', fx: true, title: 'Turn the simulation into keys (the selected objects, or all when nothing simulated is selected)', onClick: () => { const sel = E.selIds().filter((id) => vp.rigid?.has?.(id) || E.rec(id)?.breakable); report(bakeRigid(sel), (x) => `Baked ${x.objects} object${x.objects === 1 ? '' : 's'} to ${x.keys} keys.`); } },
+        { label: 'Stop simulating', icon: 'x', fx: true, title: 'The selected objects no longer fall or collide', onClick: () => report(setRigid(E.selIds(), null)) }] : []),
     ];
   }
   function shelf(item) {
     return [item('fx.scatter', 'trees', 'Scatter: copies of the selected objects over the surface selected last', () => report(addScatter(), (x) => `${x.copies} copies of ${x.sources.join(', ')} over ${x.surface}.`)),
-      ...(vp.opts.film ? ['wind', 'turbulence', 'vortex', 'attract'].map((k) => item('fx.' + k, FIELD_KINDS[k].icon, FIELD_KINDS[k].label + ' force field: ' + FIELD_KINDS[k].desc, () => report(addField(k)))) : [])];
+      ...(vp.opts.film ? ['wind', 'turbulence', 'vortex', 'attract'].map((k) => item('fx.' + k, FIELD_KINDS[k].icon, FIELD_KINDS[k].label + ' force field: ' + FIELD_KINDS[k].desc, () => report(addField(k)))) : []),
+      ...(vp.opts.film ? [item('fx.fall', 'arrow-down-to-line', 'Falls and tumbles: the selected objects fall, bounce and stack', () => report(setRigid(E.selIds(), 'active'), (x) => `${x.objects.join(', ')} ${x.objects.length === 1 ? 'falls' : 'fall'}. Play to see it.`)),
+        item('fx.collider', 'brick-wall', 'Collider: falling things land on the selected objects', () => report(setRigid(E.selIds(), 'passive'), (x) => `Falling things hit ${x.objects.join(', ')} now.`)),
+        item('fx.break', 'hammer', 'Break apart: the selected shape into pieces that fall', () => report(breakApart(E.selectedId, { seed: Math.floor(Math.random() * 1e6) }), (x) => `${x.pieces} pieces.`))] : [])];
   }
   function sections(r, env) {
     if (r.type === 'scatter') return scatterSection(r, env);
     if (r.type === 'field') return fieldSection(r, env);
     if (r.type === 'particles') return simSections(r, env);
-    return [];
+    if (r.breakable) return breakSection(r, env);
+    return rigidSection(r, env);
   }
-  return { addScatter, scatterToObjects, addField, items, shelf, sections };
+  return { addScatter, scatterToObjects, addField, setRigid, setRigidSim, breakApart, unbreak, bakeRigid, items, shelf, sections };
 }

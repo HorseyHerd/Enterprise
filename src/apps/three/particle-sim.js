@@ -69,7 +69,7 @@ export function worldAt(byId, id, t, out = new THREE.Matrix4()) {
   for (let k = chain.length - 1; k >= 0; k--) out.multiply(localAt(chain[k], t, _m));
   return out;
 }
-const chainSig = (byId, id) => { const out = []; let r = byId.get(id), guard = 0; while (r && guard++ < 64) { out.push([r.id, r.position, r.rotation, r.scale, r.keys?.position, r.keys?.rotation, r.keys?.scale, r.inf?.position, r.inf?.rotation, r.inf?.scale]); r = r.parent ? byId.get(r.parent) : null; } return out; };
+export const chainSig = (byId, id) => { const out = []; let r = byId.get(id), guard = 0; while (r && guard++ < 64) { out.push([r.id, r.position, r.rotation, r.scale, r.keys?.position, r.keys?.rotation, r.keys?.scale, r.inf?.position, r.inf?.rotation, r.inf?.scale]); r = r.parent ? byId.get(r.parent) : null; } return out; };
 
 /* ============================== Noise (for turbulence and gusts) ============================== */
 export function makeNoise(seed = 1) {

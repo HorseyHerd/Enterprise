@@ -41,6 +41,7 @@ import { importModelFile as importModelAsset, isModelFile, MODEL_ACCEPT, ANIM_AC
 import { fitClips, guessClip, startClip, fileTitle } from './clips.js';
 import { clipFile } from './build.js';
 import { PARTICLE_PRESETS, LOOPING_EFFECTS, BURST_EFFECTS } from './fx.js';
+import { rigidDrag } from './rigid-sim.js';
 import { LOOKS } from './gfx.js';
 import { spriteSections, importSprites, starterItems } from './sprite-editor.js';
 import { createTileMode, tilemapSections, tilesetFromFile } from './tile-mode.js';
@@ -157,6 +158,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const extra = new Set(); // other selected objects (Shift or Ctrl+click); selId is the one with the gizmo and the inspector
   let multi = null; // while several selected objects move together
   let rig = null, deform = null, fx = null; // the rigging tools, deformers and film effects (made once the editor exists)
+  let rigidMap = null; // while dragging an object the simulation moves: from where it is dragged to where it starts
   let tl = null, dragBefore = null, keyTipShown = false; const keyBtns = []; // the timeline; animated values before a drag; the inspector's key buttons
   const S = shared(project); const history = () => shared(project).history;
 
@@ -218,9 +220,9 @@ export function createSceneEditor(ctx, opts = {}) {
       if (e && (e.shiftKey || mod(e))) { if (id) toggleSel(id); return; }
       select(id);
     },
-    onTransformStart: (id) => { tl?.pause(); history().checkpoint('Move', { merge: false }); dragBefore = keyState(); startMulti(id); },
-    onTransform: (id, pose) => { const r = rec(id); if (!r) return; Object.assign(r, pose); updateTransformInputs(r); if (multi?.id === id) moveMulti(r); },
-    onTransformEnd: () => { multi = null; afterDrag(); },
+    onTransformStart: (id) => { tl?.pause(); history().checkpoint('Move', { merge: false }); dragBefore = keyState(); startMulti(id); rigidMap = rec(id) ? rigidDrag(vp, rec(id)) : null; },
+    onTransform: (id, pose) => { const r = rec(id); if (!r) return; Object.assign(r, rigidMap ? rigidMap(pose) : pose); updateTransformInputs(r); if (multi?.id === id) moveMulti(r); }, // a simulated object: the drag nudges where it starts
+    onTransformEnd: () => { multi = null; rigidMap = null; afterDrag(); },
     onLookStart: () => { tl?.pause(); history().checkpoint('Move camera', { merge: false }); dragBefore = keyState(); },
     onLookMove: (id, pose) => { const r = rec(id); if (!r) return; r.position = pose.position; r.rotation = pose.rotation; vp.pose(id, r); updateTransformInputs(r); },
     onLookEnd: () => afterDrag(),
@@ -1139,7 +1141,7 @@ export function createSceneEditor(ctx, opts = {}) {
    *  and blend shape amount is recorded: other apps and games get the motion the rig makes, not only the keys. */
   function rigClip(root, { fps = 30, length = 5, name = 'Animation' }) {
     const inRoot = new Set(); root.traverse((o) => inRoot.add(o));
-    const moving = (r) => r.keys || r.anim?.length || r.cons?.length || r.drv?.length || ['joint', 'control', 'ik'].includes(r.type);
+    const moving = (r) => r.keys || r.anim?.length || r.cons?.length || r.drv?.length || ['joint', 'control', 'ik'].includes(r.type) || (r.rigid && vp.rigid?.has?.(r.id)); // simulated objects too
     const nodes = []; const morphs = [];
     for (const r of doc.objects) {
       const o = vp.objects.get(r.id); if (!o || !inRoot.has(o)) continue;

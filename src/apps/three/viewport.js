@@ -12,6 +12,7 @@ import { createMotionViz } from './motion-viz.js';
 import { RigDisplay, linkSkins, evaluateRig, hasRig, RIG_TYPES } from './rig.js';
 import { syncScatters, followScatters } from './scatter.js';
 import { ParticleSim, syncSims, makeFieldHelper } from './particle-sim.js';
+import { syncRigid, rigidReady } from './rigid-sim.js';
 
 /** Distance from the camera along its view, for depth passes (handles skinned, morphing and instanced meshes like three.js's own depth material). */
 const DEPTH_VERT = `
@@ -287,6 +288,7 @@ export class Viewport {
     if (this.rigShown && !this.rigDisplay) this.rigDisplay = new RigDisplay(this);
     syncScatters(this); // copies of objects over surfaces, after everything they copy is built and placed
     syncSims(this); // film particles: worked out along the timeline, pushed by force fields
+    syncRigid(this); // film rigid bodies: falling, colliding and breaking, worked out along the timeline
     applyTimeOfDay(this.content, this.env);
     this.emitters = [...this.objects.values()].filter((o) => o.isEmitter); for (const em of this.emitters) em.showStill(); // particles: a still picture until selected or played
     if (reselect) this.select(this.selected);
@@ -305,6 +307,7 @@ export class Viewport {
       if (o === this.gizmo.object && this.gizmo.dragging) continue;
       poseAt(o, rec, t, loops); o.userData.looped = loops && !!rec.anim?.length;
     }
+    if (this.rigid) { try { this.rigid.apply(t); } catch (e) { console.error('Rigid bodies', e); this.rigid.error = e.message; } } // falling objects, where the simulation has them
     if (this.rigOn) this.evalRig(this.gizmo.dragging ? this.gizmo.object?.userData.id : null);
     if (this.scatters?.length) followScatters(this);
     if (this.sims?.length) for (const sim of this.sims) { if (!sim.visible) continue; try { sim.setTime(t); } catch (e) { console.error('Particles', e); } } // film particles: exactly as they are at this time (hidden ones wait)
@@ -409,7 +412,7 @@ export class Viewport {
     let hits = ray.intersectObjects(targets, true).filter((h) => h.object.visible && (!(h.object.isLine || h.object.isPoints) || h.object.userData.pickable));
     const line = hits.find((h) => h.object.isLine); // a curve wins over the ground or a shape it lies on
     if (line && hits[0] !== line && line.distance - hits[0].distance < ray.params.Line.threshold * 3) hits = [line, ...hits.filter((h) => h !== line)];
-    for (const h of hits) { let o = h.object; while (o && !o.userData.id) o = o.parent; if (!o) continue; const id = o.userData.proxyFor || o.userData.id; if (this.unpickable(id)) continue; return id; }
+    for (const h of hits) { let o = h.object; while (o && !o.userData.id) o = o.parent; if (!o) continue; const id = o.userData.pickAs || o.userData.proxyFor || o.userData.id; if (this.unpickable(id)) continue; return id; }
     return null;
   }
   /* ---------------- Display layers ---------------- */
@@ -782,6 +785,7 @@ export class Viewport {
    * the camera, normal maps included), id (one flat color per object; the file lists which color is which).
    */
   async renderPass(kind, { width = 1920, height = 1080, nearBlack = false, cam: useCam = null } = {}) {
+    await rigidReady(this);
     await this.envReady();
     const r = new THREE.WebGLRenderer({ antialias: kind === 'matte' || kind === 'normal', preserveDrawingBuffer: true, alpha: true }); r.setPixelRatio(1); r.setSize(width, height, false);
     r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.NoToneMapping; r.setClearColor(0x000000, kind === 'matte' ? 1 : 0);
@@ -847,6 +851,7 @@ export class Viewport {
     cam.aspect = width / height; cam.updateProjectionMatrix(); return cam;
   }
   async renderImage({ width = 1920, height = 1080, transparent = false, cam: useCam = null } = {}) {
+    await rigidReady(this);
     await this.envReady();
     const r = this.offscreen(width, height); const cam = useCam || this.renderCam(width, height);
     for (const l of this.content.children) l.traverse((x) => { if (x.isLight && x.shadow) { x.userData.ms = x.shadow.mapSize.x; x.shadow.mapSize.set(4096, 4096); x.shadow.map?.dispose(); x.shadow.map = null; } });
@@ -922,6 +927,7 @@ export class Viewport {
   async encodeOrRecord(opts) { try { return await this.encodeVideo(opts); } catch (e) { if (e.code !== 'NO_ENCODER' || typeof MediaRecorder === 'undefined') throw e; return this.recordRealtime(opts); } }
   /** Spin the camera around the scene and record a video (Blob, or null when cancelled). Animations play along. onProgress(0..1) */
   async recordTurntable({ seconds = 6, fps = 30, width = 1280, height = 720, orbit = true, onProgress, signal } = {}) {
+    await rigidReady(this);
     const target = this.mainTarget().clone(); const off = this.mainCam.position.clone().sub(target); const radius = Math.hypot(off.x, off.z), y = off.y, a0 = Math.atan2(off.x, off.z);
     const frames = Math.max(1, Math.round(seconds * fps));
     try {
@@ -937,6 +943,7 @@ export class Viewport {
    * cameraId: a camera in the scene to film through (it can be animated); without one the current view is used.
    */
   async renderAnimation({ width = 1920, height = 1080, fps, from = 0, to, cameraId, format = 'mp4', bitrate, onProgress, signal, fast = false, hud = null } = {}) {
+    await rigidReady(this); // falling objects are never left hanging because the physics engine was still loading
     const S = animSettings(this.doc); fps ||= S.fps; to ??= S.length;
     const frames = Math.max(1, Math.round((to - from) * fps)); const camObj = cameraId ? this.objects.get(cameraId) : null; const aspect0 = camObj?.aspect;
     try {

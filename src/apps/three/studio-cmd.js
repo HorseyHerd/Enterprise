@@ -21,7 +21,7 @@ function parseArgs(words) {
   }
   return { pos, flags, nums: pos.map(Number).filter((n) => Number.isFinite(n)) };
 }
-const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor', 'spacing', 'slope', 'seed', 'radius', 'strength']);
+const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at', 'sensor', 'spacing', 'slope', 'seed', 'radius', 'strength', 'hold', 'blast', 'reach', 'mass', 'bounce', 'shape']);
 
 /** env: { E, studio }. Returns { run(line) -> { ok, result } | { error }, list, help(name) }. */
 export function createCommands(env) {
@@ -162,7 +162,38 @@ export function createCommands(env) {
       const res = fx.addField(kind, o); if (res.error) throw new Error(res.error);
       return `${res.name} pushes ${res.effects} particle effect${res.effects === 1 ? '' : 's'}`;
     } } } : {}),
+    ...(E.vp.opts.film ? {
+      fall: { args: '[-mass kg] [-bounce 0-1] [-shape box|ball|cylinder|capsule|wrapped] [-off]', desc: 'The selected objects fall, bounce and tumble (worked out along the timeline); -off: they stop taking part', run: ({ flags }) => {
+        const ids = E.selIds(); if (flags.off) { const res = fx.setRigid(ids, null); if (res.error) throw new Error(res.error); return `${res.objects.join(', ')}: no longer simulated`; }
+        const res = fx.setRigid(ids, 'active', rigidFlags(flags, false)); if (res.error) throw new Error(res.error);
+        return `${res.objects.join(', ')} ${res.objects.length === 1 ? 'falls' : 'fall'}${res.ground ? `; ${res.ground} is a collider too` : ''}`;
+      } },
+      collider: { args: '[-bounce 0-1] [-shape exact|box|ball|wrapped]', desc: 'Falling things land on and bounce off the selected objects (they stay put or follow their keys)', run: ({ flags }) => {
+        const res = fx.setRigid(E.selIds(), 'passive', rigidFlags(flags, true)); if (res.error) throw new Error(res.error); return `Falling things hit ${res.objects.join(', ')} now`;
+      } },
+      shatter: { args: '[pieces] [-hold hit|time|none] [-at seconds] [-blast m/s] [-strength times] [-reach 0-1] [-stay] [-seed n]', desc: 'Break the selected shape into pieces that hold together until hit hard (or until a time, or not at all)', run: ({ nums, flags }) => {
+        const n = (k) => (flags[k] != null && Number.isFinite(+flags[k]) ? +flags[k] : undefined);
+        if (flags.hold != null && !['hit', 'time', 'none'].includes(String(flags.hold))) throw new Error('-hold is hit, time or none.');
+        const res = fx.breakApart(E.selectedId, { pieces: Number.isFinite(nums[0]) ? nums[0] : 20, hold: flags.hold, at: n('at'), blast: n('blast'), strength: n('strength'), reach: n('reach'), anchored: flags.stay ? true : undefined, seed: n('seed') ?? Math.floor(Math.random() * 1e6) });
+        if (res.error) throw new Error(res.error); return `${res.pieces} pieces in ${res.group}`;
+      } },
+      bake: { args: '', desc: 'Turn the simulation into keys for the selected objects (or all of them when none of the selected is simulated)', run: () => {
+        const ids = E.selIds().filter((id) => E.vp.rigid?.has?.(id) || E.rec(id)?.breakable);
+        const res = fx.bakeRigid(ids); if (res.error) throw new Error(res.error); return `Baked ${res.objects} object${res.objects === 1 ? '' : 's'} to ${res.keys} keys`;
+      } },
+    } : {}),
   });
+  function rigidFlags(flags, collider) {
+    const o = {}; const n = (k, lo, hi) => (flags[k] != null && Number.isFinite(+flags[k]) ? Math.max(lo, Math.min(hi, +flags[k])) : undefined);
+    if (n('mass', 0.001, 1e6) !== undefined) o.mass = n('mass', 0.001, 1e6); if (n('bounce', 0, 1) !== undefined) o.bounce = n('bounce', 0, 1);
+    if (flags.shape != null) {
+      const sh = { auto: 'auto', box: 'box', ball: 'sphere', sphere: 'sphere', cylinder: 'cylinder', capsule: 'capsule', wrapped: 'hull', hull: 'hull', exact: 'mesh', mesh: 'mesh' }[String(flags.shape).toLowerCase()];
+      if (!sh) throw new Error('-shape is auto, box, ball, cylinder, capsule, wrapped' + (collider ? ' or exact.' : '.'));
+      if (sh === 'mesh' && !collider) throw new Error('Falling objects collide as simple shapes: exact is for colliders. Use -shape wrapped.');
+      o.shape = sh;
+    }
+    return o;
+  }
 
   function help(name) { const c = C[name]; return c ? `${name} ${c.args} — ${c.desc}` : `There is no command “${name}”. Type help for the list.`; }
   async function run(line) {
