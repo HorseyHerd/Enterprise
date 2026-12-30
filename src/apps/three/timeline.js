@@ -55,6 +55,8 @@ export function createTimeline(E, { embedded = false } = {}) {
   const frameIn = num({ value: 0, min: 0, step: 1, width: 52, title: 'Frame', onChange: (v) => setTime(v / S().fps) });
   const timeLbl = h('span.atl-time');
   const autoBtn = button({ icon: 'circle-dot', label: 'Auto key', title: 'Auto key: every change you make becomes a key at this time', size: 'sm', variant: 'ghost', cls: 'atl-rec atl-minor atl-m1', onClick: () => setAuto(!auto) });
+  const prevBtn = button({ icon: 'film', label: 'Preview', title: 'Preview video: a quick video of the view as you see it, to check timing (right-click for options)', size: 'sm', variant: 'ghost', cls: 'atl-minor', onClick: () => E.playblast?.() });
+  prevBtn.addEventListener('contextmenu', (e) => { e.preventDefault(); E.playblastDialog?.(); });
   const setBtn = button({ icon: 'timer', label: '5 s · 30 fps', title: 'Length, frame rate and looping', size: 'sm', variant: 'ghost', iconRight: 'chevron-down', cls: 'atl-set', onClick: (e) => openSettings(e.currentTarget) });
   function openSettings(anchor) {
     const st = S();
@@ -81,6 +83,8 @@ export function createTimeline(E, { embedded = false } = {}) {
     setBtn,
     h('div', { style: 'flex:1' }),
     button({ icon: 'spline', label: 'Curves', title: 'Graph editor: shape the motion between keys as curves', size: 'sm', variant: 'ghost', cls: 'atl-minor', onClick: () => E.openGraphEditor?.() }),
+    button({ icon: 'route', label: 'Trail', title: 'Motion trail and ghosts: see the path and earlier and later poses of the selection', size: 'sm', variant: 'ghost', cls: 'atl-minor', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, E.motionViz?.items?.() || [], { minWidth: 250 }) }),
+    prevBtn,
     button({ icon: 'clapperboard', label: 'Render video', title: 'Make a video of the animation', size: 'sm', variant: 'ghost', cls: 'atl-minor', onClick: () => E.renderAnimationDialog() }),
     embedded ? null : foldBtn);
 

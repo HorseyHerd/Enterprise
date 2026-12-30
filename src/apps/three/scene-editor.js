@@ -6,6 +6,7 @@ import { h, clear, injectCSS, clamp, isTyping, mod, debounce } from '../../core/
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, select, dropdown, contextMenu, modal, ask, confirmDialog, toast, colorInput, slider, segmented, field, num, textInput, toggle, tabs, sep, emptyState, progress, select as selectInput } from '../../core/ui.js';
 import { JsonHistory } from '../../core/history.js';
+import { timecode } from '../video/rates.js';
 import { bus } from '../../core/bus.js';
 import { ai } from '../../ai/ai.js';
 import { Viewport } from './viewport.js';
@@ -19,6 +20,7 @@ import { createEditMode } from './edit-mode.js';
 import { createCurveMode } from './curve-mode.js';
 import { createUVEditor } from './uv-editor.js';
 import { createGraphEditor } from './graph-editor.js';
+import { VIZ_DEFAULTS } from './motion-viz.js';
 import * as UV from './uv.js';
 import { SURFACE_OPS, SURFACE_LABELS, planeOf, surfaceMesh } from './curves.js';
 import { createSculptMode } from './sculpt-mode.js';
@@ -1174,6 +1176,44 @@ export function createSceneEditor(ctx, opts = {}) {
     } catch (e) { p.close(); toast('Render failed: ' + e.message, { kind: 'error' }); }
   }
 
+  /* ---------- Preview video: a quick look at the motion ---------- */
+  // The view as it looks in the editor (no finishing effects), over the playback range, with frame numbers burned in.
+  const BLAST_KEY = '3d.preview'; const BLAST_SIZES = [['640x360', 'Small (640 × 360)'], ['960x540', 'Medium (960 × 540)'], ['1280x720', 'HD (1280 × 720)'], ['1920x1080', 'Full HD (1920 × 1080)']];
+  const blastOpts = () => { let o = {}; try { o = ctx.settings?.get?.(BLAST_KEY, {}) || {}; } catch { o = {}; } return { size: '960x540', hud: true, range: 'play', ...o }; };
+  function blastHud(g, t, w, hh, camName) {
+    const f = A.animSettings(doc).fps, fs = Math.max(11, Math.round(hh / 28)), pad = Math.round(fs * 0.9);
+    g.font = `600 ${fs}px Inter, system-ui, sans-serif`; g.textBaseline = 'alphabetic';
+    const say = (txt, x, y, align) => { const tw = g.measureText(txt).width, bx = align === 'right' ? x - tw : x; g.fillStyle = 'rgba(0,0,0,.5)'; g.beginPath(); if (g.roundRect) g.roundRect(bx - fs * 0.4, y - fs * 1.05, tw + fs * 0.8, fs * 1.45, fs * 0.3); else g.rect(bx - fs * 0.4, y - fs * 1.05, tw + fs * 0.8, fs * 1.45); g.fill(); g.textAlign = align; g.fillStyle = '#fff'; g.fillText(txt, x, y); }; // a dark backing keeps it readable on bright scenes
+    say(doc.name || 'Scene', pad, pad + fs, 'left'); say(camName, pad, hh - pad, 'left');
+    say(`${timecode(t, f, { full: true })}   frame ${Math.round(t * f)}`, w - pad, hh - pad, 'right');
+  }
+  /** Make a preview video now (with the last options unless some are given) and show it. Returns the video, or null. */
+  async function playblast(o = {}) {
+    if (!doc) return null; tl.pause(); const P = { ...blastOpts(), ...o }; const st = A.animSettings(doc); const [a, b] = P.range === 'all' ? [0, st.length] : A.playRange(st);
+    const [w, hh] = String(P.size).split('x').map(Number); const camId = vp.lookThrough || null; const camName = camId ? rec(camId)?.name || 'Camera' : 'Perspective view';
+    const p = progress({ title: 'Making a preview video…' }); let out = null;
+    try {
+      out = await vp.renderAnimation({ width: w, height: hh, from: a, to: b, fps: st.fps, cameraId: camId, fast: true, signal: p.signal, hud: P.hud ? (g, i, t, W, H) => blastHud(g, t, W, H, camName) : null, onProgress: (f) => p.set(f, `${Math.round(f * 100)}%`) });
+    } catch (e) { p.close(); toast('Preview failed: ' + e.message, { kind: 'error' }); return null; }
+    p.close(); if (!out || p.cancelled) return null;
+    if (o.show === false) return out;
+    const name = `${doc.name} preview.${out.ext}`; const url = URL.createObjectURL(out.blob);
+    modal({ title: `Preview · frames ${Math.round(a * st.fps)}–${Math.round(b * st.fps)}`, width: Math.min(980, w + 40), body: h('video', { src: url, controls: true, autoplay: true, loop: true, style: 'width:100%;border-radius:8px;background:#000' }), onClose: () => setTimeout(() => URL.revokeObjectURL(url), 500),
+      actions: [{ label: 'Save video', icon: 'download', onClick: () => { platform.download(out.blob, name); return false; } },
+        { label: 'Add to media library', icon: 'folder-plus', onClick: async () => { await project.assets.add(out.blob, { name, type: 'video' }); toast('Added to the media library', { kind: 'ok' }); return false; } },
+        { label: 'Make it again', icon: 'refresh-cw', onClick: () => { setTimeout(() => playblast(o), 50); } }, { label: 'Close', primary: true }] });
+    return out;
+  }
+  function playblastDialog() {
+    if (!doc) return; const P = blastOpts();
+    const body = h('div.stack',
+      field('Size', selectInput({ options: BLAST_SIZES.map(([value, label]) => ({ value, label })), value: P.size, onChange: (v) => (P.size = v) })),
+      field('Frames', selectInput({ options: [{ value: 'play', label: 'The playback range' }, { value: 'all', label: 'The whole animation' }], value: P.range, onChange: (v) => (P.range = v) })),
+      h('label.row.small', toggle({ value: !!P.hud, onChange: (v) => (P.hud = v) }), 'Show the frame number and timecode on the video'),
+      h('div.small.muted', 'A quick video of the view as you see it (or through the scene camera you are looking through), to check timing. For the finished look, use Render animation.'));
+    modal({ title: 'Preview video', width: 460, body, actions: [{ label: 'Cancel' }, { label: 'Make preview', icon: 'film', primary: true, onClick: () => { try { ctx.settings?.set?.(BLAST_KEY, P); } catch { /* not kept */ } playblast(P); } }] });
+  }
+
   /* ---------- Keyboard ---------- */
   window.addEventListener('keydown', (e) => {
     if (shell.current !== ctx.id || !visible || isTyping(e) || document.querySelector('.modal-backdrop:not(.closing)')) return;
@@ -1367,6 +1407,58 @@ export function createSceneEditor(ctx, opts = {}) {
           if (err) return { error: err };
           E.uvEditor.refresh?.(); return { ok: true, object: r.name, action: act, note: note || undefined };
         }, ['action']), summarize: (a) => [a.action, a.object].filter(Boolean).join(' · ') },
+      { ...T('animation_curves', 'Shape animation curves', `Change how keys move between each other (the animation curves) of an object, or of the selection when no object is given. action:
+- tangents: how motion passes through keys. type: ${Object.entries(A.TANGENTS).filter(([k]) => k !== 'custom').map(([k, v]) => `${k} (${v.desc || v.label})`).join('; ')}.
+- cycle: what happens before the first key (before) and after the last (after): ${Object.entries(A.INFINITY).map(([k, v]) => `${k} (${v.desc || v.label})`).join('; ')}.
+- fix_flips: rotation keys that spin the long way round (170° to -170°) turn the short way.
+- bake: one key every frame, following the curves (cycles included), over the playback range.
+- simplify: remove keys the curves do not need (tolerance: how far the curve may move, in the channel's units).
+- insert_time / remove_time: push later keys back, or take time out, at the playhead (or at time), by frames.
+Optional: channel (position, rotation, scale, opacity, color, intensity… default: every animated one), time (only the key at that time, seconds).`,
+        { action: { type: 'string' }, object: { type: 'string' }, channel: { type: 'string' }, type: { type: 'string' }, before: { type: 'string' }, after: { type: 'string' }, time: { type: 'number' }, frames: { type: 'number' }, tolerance: { type: 'number' } },
+        async (a) => {
+          const act = String(a.action || '').toLowerCase().replace(/[\s-]+/g, '_'); const st = A.animSettings(doc); const f = st.fps;
+          const recs = a.object ? [findRec(a.object)].filter(Boolean) : selIds().map(rec).filter(Boolean);
+          if (a.object && !recs.length) return { error: `No object named "${a.object}". Use list_objects to see names.` };
+          if (!recs.length && !['insert_time', 'remove_time'].includes(act)) return { error: 'Select an object or give its name.' };
+          const chans = (r) => Object.keys(r.keys || {}).filter((ch) => r.keys[ch]?.length && (!a.channel || ch === String(a.channel).toLowerCase()));
+          const animated = recs.filter((r) => chans(r).length); if (!animated.length && !['insert_time', 'remove_time'].includes(act)) return { error: a.channel ? `Nothing has keys on ${a.channel}.` : 'The object has no keys yet. Use set_keyframe first.' };
+          const atKey = (k) => a.time == null || Math.abs(k.t - +a.time) < 0.5 / f; let n = 0;
+          if (act === 'tangents') {
+            const type = String(a.type || '').toLowerCase(); if (!A.TANGENTS[type] || type === 'custom') return { error: 'type must be one of: ' + Object.keys(A.TANGENTS).filter((k) => k !== 'custom').join(', ') };
+            edit('AI: tangents ' + type, () => { for (const r of animated) for (const ch of chans(r)) { if (type !== 'step' && !A.hasTangents(ch)) continue; r.keys[ch].forEach((k, i) => { if (atKey(k) && A.setTangent(r, ch, i, type)) n++; }); } }, { soft: true });
+            return n ? { ok: true, keys: n, tangents: type } : { error: 'No keys matched.' };
+          }
+          if (act === 'cycle') {
+            const pick = (v) => (v == null ? undefined : A.INFINITY[String(v).toLowerCase()] ? String(v).toLowerCase() : null);
+            const pre = pick(a.before), post = pick(a.after); if (pre === null || post === null) return { error: 'before and after must be one of: ' + Object.keys(A.INFINITY).join(', ') };
+            if (pre === undefined && post === undefined) return { error: 'Give before and/or after.' };
+            edit('AI: cycles', () => { for (const r of animated) for (const ch of chans(r)) { A.setInfinity(r, ch, { ...(pre ? { pre } : {}), ...(post ? { post } : {}) }); n++; } }, { soft: true });
+            return { ok: true, channels: n, before: pre, after: post };
+          }
+          if (act === 'fix_flips') { edit('AI: fix flips', () => { for (const r of animated) n += A.eulerFilter(r); }, { soft: true }); return { ok: true, fixed: n }; }
+          if (act === 'bake') { const [t0, t1] = A.playRange(st); edit('AI: bake keys', () => { for (const r of animated) for (const ch of chans(r)) n += A.bakeChannel(r, ch, t0, t1, f); }, { soft: true }); return { ok: true, keys: n, from: t0, to: t1 }; }
+          if (act === 'simplify') { edit('AI: simplify keys', () => { for (const r of animated) for (const ch of chans(r)) n += A.simplifyChannel(r, ch, +a.tolerance || undefined); }, { soft: true }); return { ok: true, removed: n }; }
+          if (act === 'insert_time' || act === 'remove_time') {
+            const fr = Math.round(+a.frames || 0); if (!(fr > 0)) return { error: 'Give frames (how many).' }; const at = a.time != null ? Math.max(0, +a.time) : tl.time; const dt = (act === 'insert_time' ? 1 : -1) * fr / f;
+            const targets = a.object || selIds().length ? recs : doc.objects;
+            edit('AI: ' + act.replace('_', ' '), () => { for (const r of targets) n += A.shiftTime(r, at, dt); if (dt > 0) doc.anim = { ...A.animSettings(doc), length: +(st.length + dt).toFixed(4) }; }, { soft: true });
+            return { ok: true, keysMoved: n, at, frames: fr };
+          }
+          return { error: 'Unknown action. Use one of: tangents, cycle, fix_flips, bake, simplify, insert_time, remove_time.' };
+        }, ['action']), summarize: (a) => [a.action, a.type || a.after || a.before, a.object].filter(Boolean).join(' · ') },
+      { ...T('motion_view', 'Motion trail, ghosts and preview video', `Help see and check motion. action: trail (show or hide the path the selection takes; on true/false), ghosts (see-through copies of the selection before and after the playhead; on true/false; mode frames or keys; count before and after; step frames apart), graph_editor (open the curves), preview_video (make a quick video of the view to check timing and show it; size 640x360, 960x540, 1280x720 or 1920x1080).`,
+        { action: { type: 'string' }, on: { type: 'boolean' }, mode: { type: 'string' }, count: { type: 'number' }, step: { type: 'number' }, size: { type: 'string' } },
+        async (a) => {
+          const act = String(a.action || '').toLowerCase().replace(/[\s-]+/g, '_');
+          if (act === 'trail' || act === 'ghosts') {
+            const patch = { [act]: a.on !== false }; if (act === 'ghosts') { if (['frames', 'keys'].includes(a.mode)) patch.mode = a.mode; if (+a.count > 0) patch.before = patch.after = Math.round(+a.count); if (+a.step > 0) patch.step = Math.round(+a.step); }
+            E.motionViz.set(patch); return { ok: true, ...E.motionViz.options, note: selIds().length ? undefined : 'Nothing is selected: they show for the selected objects.' };
+          }
+          if (act === 'graph_editor') { E.openGraphEditor(); return { ok: true }; }
+          if (act === 'preview_video') { const size = BLAST_SIZES.some(([v]) => v === a.size) ? a.size : undefined; const out = await playblast(size ? { size } : {}); return out ? { ok: true, shown: true, bytes: out.blob.size } : { error: 'The preview was cancelled or failed.' }; }
+          return { error: 'Unknown action. Use one of: trail, ghosts, graph_editor, preview_video.' };
+        }, ['action']), mutates: false, summarize: (a) => [a.action, a.on === false ? 'off' : ''].filter(Boolean).join(' · ') },
     ];
   }
   function animNote() {
@@ -1403,7 +1495,7 @@ export function createSceneEditor(ctx, opts = {}) {
     // animation
     get timeline() { return tl; }, watchTime: (fn) => { timeWatch.add(fn); return () => timeWatch.delete(fn); }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
     cameraFromView, toggleLookThrough: () => toggleLookThrough(), get lookThrough() { return vp.lookThrough; }, activeCamera, setActiveCamera, frame: (id) => vp.frame(id),
-    renderAnimationDialog: () => renderAnimationDialog(), renderAnimation: (o = {}) => { const st = A.animSettings(doc); return runAnimationRender({ size: o.size || st.size || '1920x1080', camera: o.camera ?? activeCamera() ?? '', format: o.format || st.format || 'mp4' }); }, activeCamera: () => activeCamera(),
+    renderAnimationDialog: () => renderAnimationDialog(), playblast: (o) => playblast(o), playblastDialog: () => playblastDialog(), renderAnimation: (o = {}) => { const st = A.animSettings(doc); return runAnimationRender({ size: o.size || st.size || '1920x1080', camera: o.camera ?? activeCamera() ?? '', format: o.format || st.format || 'mp4' }); }, activeCamera: () => activeCamera(),
   };
   const editMode = createEditMode(E);
   const poseMode = createPoseMode(E);
@@ -1418,6 +1510,24 @@ export function createSceneEditor(ctx, opts = {}) {
   let graphEditor = null; const grEd = () => (graphEditor ||= createGraphEditor(E, { settings: ctx.settings }));
   Object.defineProperty(E, 'graphEditor', { get: grEd, configurable: true });
   E.openGraphEditor = () => { if (E.graphHost?.()) return; grEd().open(); };
+  // Ghosts and motion trails of the selection. How they look is remembered; whether they show starts off each time.
+  const VIZ_KEY = '3d.motionViz'; let vizSaved = {}; try { vizSaved = ctx.settings?.get?.(VIZ_KEY, {}) || {}; } catch { vizSaved = {}; }
+  const vizOpts = () => (vp._mv ? vp.motionViz.options : { ...VIZ_DEFAULTS, ...vizSaved, trail: false, ghosts: false });
+  const vizSet = (patch) => { if (!vp._mv) vp.motionViz.set({ ...vizSaved, trail: false, ghosts: false }); vp.motionViz.set(patch); const { trail, ghosts, ...keep } = vp.motionViz.options; vizSaved = keep; try { ctx.settings?.set?.(VIZ_KEY, keep); } catch { /* not saved */ } };
+  bus.on('scene:changed', () => vp._mv?.refresh()); // keys moved by dragging in the view
+  E.motionViz = {
+    get options() { return vizOpts(); }, set: vizSet, toggle: (which) => vizSet({ [which]: !vizOpts()[which] }),
+    /** Menu items to switch them on and set them up. */
+    items() {
+      const o = vizOpts(), f = A.animSettings(doc).fps;
+      return [{ label: 'Motion trail', icon: 'route', checked: o.trail, hint: 'the path the selection takes', onClick: () => vizSet({ trail: !o.trail }) },
+        { label: 'Ghosts', icon: 'ghost', checked: o.ghosts, hint: 'see-through copies over time', onClick: () => vizSet({ ghosts: !o.ghosts }) }, '-',
+        { header: 'Ghosts' }, { label: 'Before and after the playhead', checked: o.mode === 'frames', onClick: () => vizSet({ mode: 'frames', ghosts: true }) }, { label: 'At every key', checked: o.mode === 'keys', onClick: () => vizSet({ mode: 'keys', ghosts: true }) },
+        { label: 'How many', disabled: o.mode === 'keys', submenu: [1, 2, 3, 4, 5, 6, 8, 10].map((n) => ({ label: `${n} before and ${n} after`, checked: o.before === n && o.after === n, onClick: () => vizSet({ before: n, after: n, ghosts: true }) })) },
+        { label: 'Frames apart', disabled: o.mode === 'keys', submenu: [1, 2, 3, 4, 5, 6, 8, 10, 12, 24].map((n) => ({ label: n === 1 ? 'Every frame' : `Every ${n} frames`, checked: o.step === n, onClick: () => vizSet({ step: n, ghosts: true }) })) }, '-',
+        { header: 'The trail covers' }, { label: 'The playback range', checked: o.span === 'play', onClick: () => vizSet({ span: 'play', trail: true }) }, { label: 'A second either side of the playhead', checked: o.span === 'near', onClick: () => vizSet({ span: 'near', near: Math.round(f), trail: true }) }];
+    },
+  };
   tl = createTimeline(E, { embedded: !!opts.bottom });
   if (!opts.bottom) center.append(tl.el);
   return E;

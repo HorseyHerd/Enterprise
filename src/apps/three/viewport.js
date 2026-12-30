@@ -8,6 +8,7 @@ import { animSettings } from './anim.js';
 import { setWaterTime } from './fx.js';
 import { Flipbook } from './sprites.js';
 import { encodePNG } from '../../core/png.js';
+import { createMotionViz } from './motion-viz.js';
 
 /** Distance from the camera along its view, for depth passes (handles skinned, morphing and instanced meshes like three.js's own depth material). */
 const DEPTH_VERT = `
@@ -36,6 +37,12 @@ const sigOf = (r) => JSON.stringify(SIG_KEYS.map((k) => {
   let v = r[k]; if (r.keys && v && typeof v === 'object') for (const [ch, [obj, f]] of Object.entries(KEYED_FIELDS)) if (obj === k && r.keys[ch]?.length) v = { ...v, [f]: k === 'material' && f === 'opacity' ? (v.opacity ?? 1) < 1 || r.keys.opacity.some((x) => x.v < 1) : 0 };
   return v;
 }));
+
+/** A 2D canvas that takes each rendered frame and draws something over it (frame numbers in a preview render). */
+function hudCanvas(width, height, hud) {
+  if (!hud) return null; const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; const g = canvas.getContext('2d');
+  return { canvas, draw(src, i, t) { g.clearRect(0, 0, width, height); g.drawImage(src, 0, 0, width, height); g.save(); try { hud(g, i, t, width, height); } finally { g.restore(); } } };
+}
 
 export class Viewport {
   /** opts: { getAssetURL(id), onSelect(id|null), onTransformStart(id), onTransform(id, pose), onTransformEnd(id), onContext(e, id) } */
@@ -274,8 +281,10 @@ export class Viewport {
     if (reselect) this.select(this.selected);
     if (this.extraIds.length) this.setExtra(this.extraIds); // rebuilt objects need new outlines
     this.paneDirty();
-    this.grid.visible = this.showGrid && !this.is2D; if (this.grid2d) this.grid2d.visible = this.showGrid && this.is2D; this.selBox?.update(); if (this.lookThrough) this.applyLookThrough(); this.request();
+    this.grid.visible = this.showGrid && !this.is2D; if (this.grid2d) this.grid2d.visible = this.showGrid && this.is2D; this.selBox?.update(); if (this.lookThrough) this.applyLookThrough(); this._mv?.refresh(); this.request();
   }
+  /** Ghosts and motion trails of the selected objects (made the first time they are wanted). */
+  get motionViz() { return (this._mv ||= createMotionViz(this)); }
   /* ---------------- Animation time ---------------- */
   /** Pose every animated object for time t (loops such as spin only while playing). */
   poseAll(t, loops = false) {
@@ -289,7 +298,7 @@ export class Viewport {
   /** Show the scene at time t (seconds). */
   setTime(t, playing = false) {
     this.time = Math.max(0, t); this.playing = playing; this.poseAll(this.time, playing); setWaterTime(this.time);
-    this.selBox?.update(); for (const b of this.extraBoxes.values()) b.update();
+    this.selBox?.update(); for (const b of this.extraBoxes.values()) b.update(); this._mv?.onTime(this.time, playing);
     if (this.lookThrough) this.applyLookThrough(); this.request();
   }
   /** Look through a camera in the scene (null: back to the free view). A frame shows what a render will contain. */
@@ -404,7 +413,7 @@ export class Viewport {
       if ((rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group' || rec?.type === 'character' || rec?.type === 'sprite' || rec?.type === 'tilemap') && !(this.selectionStyle === 'wire' && this.panes && rec.type !== 'sprite' && rec.type !== 'tilemap')) { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
       this.attach(id);
     }
-    this.applyHighlight(); this.request();
+    this.applyHighlight(); this._mv?.refresh(); this.request();
   }
   /** The other selected objects (besides the one with the gizmo) get a lighter outline. */
   setExtra(ids = []) {
@@ -416,7 +425,7 @@ export class Viewport {
       const b = new THREE.BoxHelper(o, 0xf59e0b); b.material.depthTest = false; b.material.transparent = true; b.material.opacity = 0.9; b.renderOrder = 998;
       this.helpers.add(b); this.extraBoxes.set(id, b);
     }
-    this.applyHighlight(); this.request();
+    this.applyHighlight(); this._mv?.refresh(); this.request();
   }
   /** Move one object to its record's pose right away (used while several selected objects move together). */
   pose(id, rec) { const o = this.objects.get(id); if (!o) return; applyTransform(o, rec); this.extraBoxes.get(id)?.update(); this.request(); }
@@ -831,16 +840,17 @@ export class Viewport {
    * Render frames to a video file, frame by frame (exact timing, faster than real time on most computers).
    * frame(i, t, cam) poses the scene for frame i and returns the camera to use (or nothing for `cam`).
    * Returns { blob, ext, codec }, or null when cancelled. Throws an error with code NO_ENCODER when this computer cannot encode video.
+   * fast: draw as the view does (no finishing effects), for quick previews. hud(g, i, t, width, height) draws on top of each frame.
    */
-  async encodeVideo({ width, height, fps = 30, frames, format = 'mp4', bitrate, signal, onProgress, frame }) {
+  async encodeVideo({ width, height, fps = 30, frames, format = 'mp4', bitrate, signal, onProgress, frame, fast = false, hud = null }) {
     await this.envReady();
     const M = await import('mediabunny'); const fmt = format === 'webm' ? 'webm' : 'mp4';
     bitrate ||= Math.round(Math.min(60e6, Math.max(2e6, width * height * fps * 0.12)));
     const codec = await M.getFirstEncodableVideoCodec(fmt === 'webm' ? ['vp9', 'vp8', 'av1'] : ['avc', 'hevc', 'vp9', 'av1'], { width, height, bitrate }).catch(() => null);
     if (!codec) { const e = new Error('This computer has no video encoder for ' + fmt.toUpperCase() + ' files.'); e.code = 'NO_ENCODER'; throw e; }
-    const r = this.offscreen(width, height); const cam = this.renderCam(width, height);
+    const r = this.offscreen(width, height); const cam = this.renderCam(width, height); const over = hudCanvas(width, height, hud);
     const output = new M.Output({ format: fmt === 'webm' ? new M.WebMOutputFormat() : new M.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new M.BufferTarget() });
-    const src = new M.CanvasSource(r.domElement, { codec, quality: new M.Quality({ bitrate, bitrateMode: 'variable' }), keyFrameInterval: 2 });
+    const src = new M.CanvasSource(over?.canvas || r.domElement, { codec, quality: new M.Quality({ bitrate, bitrateMode: 'variable' }), keyFrameInterval: 2 });
     output.addVideoTrack(src, { frameRate: fps });
     const sc = this.scene; const saved = { background: sc.background, environment: sc.environment, fog: sc.fog, environmentIntensity: sc.environmentIntensity };
     const tmpEnv = setupEnvironment(sc, r, this.doc?.settings || {}, null, this.envCtx()); // environment maps belong to the renderer that made them
@@ -851,9 +861,10 @@ export class Viewport {
       for (let i = 0; i < frames; i++) {
         if (signal?.aborted) { await output.cancel(); return null; }
         const t = i / fps; const use = frame?.(i, t, cam) || cam;
-        if (composerCam !== use) { composer?.dispose?.(); composer = this.composerFor(r, use, width, height); composerCam = use; }
+        if (!fast && composerCam !== use) { composer?.dispose?.(); composer = this.composerFor(r, use, width, height); composerCam = use; }
         Object.assign(sc, own);
-        try { this.withHelpersHidden(() => composer.render()); } finally { Object.assign(sc, saved); } // the editor keeps drawing in between
+        try { this.withHelpersHidden(() => (fast ? r.render(sc, use) : composer.render())); } finally { Object.assign(sc, saved); } // the editor keeps drawing in between
+        over?.draw(r.domElement, i, t);
         await src.add(t, 1 / fps); onProgress?.((i + 1) / frames);
         if (i % 3 === 2) await new Promise((res) => setTimeout(res, 0)); // keep the window responsive (and Cancel clickable)
       }
@@ -865,10 +876,10 @@ export class Viewport {
     } finally { tmpEnv.dispose(); Object.assign(sc, saved); composer?.dispose?.(); r.dispose(); r.forceContextLoss?.(); this.request(); }
   }
   /** Fallback for computers without a video encoder: record the canvas in real time (MediaRecorder). Same frame() as encodeVideo. */
-  async recordRealtime({ width, height, fps = 30, frames, signal, onProgress, frame }) {
+  async recordRealtime({ width, height, fps = 30, frames, signal, onProgress, frame, fast = false, hud = null }) {
     await this.envReady();
-    const r = this.offscreen(width, height); const cam = this.renderCam(width, height);
-    const stream = r.domElement.captureStream(0); const track = stream.getVideoTracks()[0];
+    const r = this.offscreen(width, height); const cam = this.renderCam(width, height); const over = hudCanvas(width, height, hud);
+    const stream = (over?.canvas || r.domElement).captureStream(0); const track = stream.getVideoTracks()[0];
     const mime = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8e6 }); const chunks = []; rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     const done = new Promise((res) => (rec.onstop = res)); rec.start();
@@ -878,9 +889,9 @@ export class Viewport {
     try {
       for (let i = 0; i < frames; i++) {
         if (signal?.aborted) break; const use = frame?.(i, i / fps, cam) || cam;
-        if (composerCam !== use) { composer?.dispose?.(); composer = this.composerFor(r, use, width, height); composerCam = use; }
-        Object.assign(sc, own); try { this.withHelpersHidden(() => composer.render()); } finally { Object.assign(sc, saved); }
-        track.requestFrame?.(); onProgress?.((i + 1) / frames); await new Promise((res) => setTimeout(res, 1000 / fps));
+        if (!fast && composerCam !== use) { composer?.dispose?.(); composer = this.composerFor(r, use, width, height); composerCam = use; }
+        Object.assign(sc, own); try { this.withHelpersHidden(() => (fast ? r.render(sc, use) : composer.render())); } finally { Object.assign(sc, saved); }
+        over?.draw(r.domElement, i, i / fps); track.requestFrame?.(); onProgress?.((i + 1) / frames); await new Promise((res) => setTimeout(res, 1000 / fps));
       }
     } finally { tmpEnv.dispose(); Object.assign(sc, saved); rec.stop(); await done; composer?.dispose?.(); r.dispose(); r.forceContextLoss?.(); this.request(); }
     if (signal?.aborted) return null;
@@ -903,11 +914,11 @@ export class Viewport {
    * Render the keyframe animation to a video: { blob, ext, codec } or null when cancelled.
    * cameraId: a camera in the scene to film through (it can be animated); without one the current view is used.
    */
-  async renderAnimation({ width = 1920, height = 1080, fps, from = 0, to, cameraId, format = 'mp4', bitrate, onProgress, signal } = {}) {
+  async renderAnimation({ width = 1920, height = 1080, fps, from = 0, to, cameraId, format = 'mp4', bitrate, onProgress, signal, fast = false, hud = null } = {}) {
     const S = animSettings(this.doc); fps ||= S.fps; to ??= S.length;
     const frames = Math.max(1, Math.round((to - from) * fps)); const camObj = cameraId ? this.objects.get(cameraId) : null; const aspect0 = camObj?.aspect;
     try {
-      return await this.encodeOrRecord({ width, height, fps, frames, format, bitrate, signal, onProgress, frame: (i, t, cam) => {
+      return await this.encodeOrRecord({ width, height, fps, frames, format, bitrate, signal, onProgress, fast, hud: hud && ((g, i, t, w, h) => hud(g, i, from + t, w, h)), frame: (i, t, cam) => {
         this.poseAll(from + t, true);
         if (camObj?.isPerspectiveCamera) { camObj.aspect = width / height; camObj.updateProjectionMatrix(); camObj.updateWorldMatrix(true, false); return camObj; }
         return cam;
