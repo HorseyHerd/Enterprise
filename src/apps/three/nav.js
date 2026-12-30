@@ -10,6 +10,8 @@ export const NAV_SCHEMES = {
     help: [['Alt + drag', 'Orbit'], ['Middle-drag', 'Pan'], ['Alt + right-drag', 'Zoom'], ['Right-drag', 'Look around'], ['Right-drag + W A S D, Q E', 'Fly (Shift: faster, scroll: speed)'], ['Drag', 'Select with a box'], ['Q', 'View tool: drag to pan']] },
   unreal: { label: 'Unreal-style', hint: 'Drag to move · Right-drag to look, W A S D to fly · Middle-drag to pan · Alt+drag to orbit',
     help: [['Drag', 'Move forward and back, turn'], ['Right-drag', 'Look around'], ['Right-drag + W A S D, Q E', 'Fly (scroll: speed)'], ['Middle-drag', 'Pan'], ['Left + right drag', 'Move up and down'], ['Alt + drag', 'Orbit'], ['Alt + right-drag', 'Zoom'], ['Ctrl + Alt + drag', 'Select with a box']] },
+  studio: { label: 'Studio', hint: 'Alt+drag to tumble · Alt+middle-drag to track · Alt+right-drag to dolly · Drag to select · Right-click for the radial menu',
+    help: [['Alt + drag', 'Tumble (orbit around the view’s center)'], ['Alt + middle-drag, or middle-drag', 'Track (pan)'], ['Alt + right-drag', 'Dolly (move in and out)'], ['Scroll', 'Zoom toward the pointer'], ['Drag', 'Select with a box (Shift adds, Ctrl takes away)'], ['Right-click or right-drag', 'Radial menu: what to select and edit'], ['F  /  A', 'Frame the selection  /  everything'], ['Space (tap)', 'The view under the pointer fills the panel, or goes back']] },
   godot: { label: 'Godot-style', hint: 'Middle-drag to orbit · Shift+middle-drag to pan · Right-drag to look, W A S D to fly · Drag to select a box',
     help: [['Middle-drag', 'Orbit'], ['Shift + middle-drag', 'Pan'], ['Ctrl + middle-drag', 'Zoom'], ['Right-drag', 'Look around'], ['Right-drag + W A S D, Q E', 'Fly (Shift: faster, scroll: speed)'], ['Drag', 'Select with a box'], ['Alt + drag', 'Orbit (no middle button)']] },
 };
@@ -40,7 +42,8 @@ export function attachNav(vp, opts = {}) {
   const changed = () => { orbit.dispatchEvent({ type: 'change' }); vp.request(); };
   const speed = () => NAV_SPEEDS[level - 1];
   function orbitBy(dx, dy) { // turn the camera around the point it looks at
-    const k = (2 * Math.PI) / Math.max(1, box.clientHeight);
+    if (cam.isOrthographicCamera) return; // flat side views do not turn
+    const k = (2 * Math.PI) / Math.max(1, canvas.clientHeight); // the height of the view under the pointer
     v1.subVectors(cam.position, orbit.target); sph.setFromVector3(v1);
     sph.theta -= dx * k; sph.phi = clamp(sph.phi - dy * k, 0.02, Math.PI - 0.02);
     v1.setFromSpherical(sph); cam.position.copy(orbit.target).add(v1); changed();
@@ -53,7 +56,7 @@ export function attachNav(vp, opts = {}) {
   }
   function panBy(dx, dy) { // slide the camera so the scene follows the pointer
     const dist = cam.position.distanceTo(orbit.target);
-    const perPx = cam.isOrthographicCamera ? (cam.top - cam.bottom) / cam.zoom / Math.max(1, box.clientHeight) : (2 * dist * Math.tan((cam.fov * Math.PI) / 360)) / Math.max(1, box.clientHeight);
+    const perPx = cam.isOrthographicCamera ? (cam.top - cam.bottom) / cam.zoom / Math.max(1, canvas.clientHeight) : (2 * dist * Math.tan((cam.fov * Math.PI) / 360)) / Math.max(1, canvas.clientHeight);
     cam.updateMatrix(); v1.setFromMatrixColumn(cam.matrix, 0).multiplyScalar(-dx * perPx); v2.setFromMatrixColumn(cam.matrix, 1).multiplyScalar(dy * perPx);
     v1.add(v2); cam.position.add(v1); orbit.target.add(v1); changed();
   }
@@ -107,6 +110,10 @@ export function attachNav(vp, opts = {}) {
       if (b === 0) return ctrl && alt ? (tool ? null : 'pick') : alt ? 'orbit' : 'walk';
       if (b === 1) return 'pan';
       if (b === 2) return alt ? 'dolly' : 'look';
+    } else if (scheme === 'studio') {
+      if (b === 0) return alt ? 'orbit' : vp.navTool === 'hand' ? 'pan' : tool ? null : 'pick';
+      if (b === 1) return 'pan';
+      if (b === 2) return alt ? 'dolly' : opts.onRadial ? 'radial' : null;
     } else if (scheme === 'godot') {
       if (b === 0) return alt ? 'orbit' : tool ? null : 'pick';
       if (b === 1) return shift ? 'pan' : ctrl ? 'dolly' : 'orbit';
@@ -119,7 +126,8 @@ export function attachNav(vp, opts = {}) {
     cam = vp.camera;
     if (e.button === 0 && !e.altKey && vp.gizmo.enabled && vp.gizmo.object && vp.gizmo.axis) return false; // a gizmo handle moves the object
     const mode = startMode(e); if (!mode) return false;
-    drag = { id: e.pointerId, button: e.button, mode, x: e.clientX, y: e.clientY, dist: 0, moved: false, started: false, marquee: null, locked: false };
+    let radial = null; if (mode === 'radial') { radial = opts.onRadial(e, vp.pick(e)); if (!radial) return false; } // a menu around the pointer: release over a choice
+    drag = { id: e.pointerId, button: e.button, mode, x: e.clientX, y: e.clientY, dist: 0, moved: false, started: false, marquee: null, locked: false, radial };
     try { canvas.setPointerCapture(e.pointerId); } catch { /* the pointer already went away */ }
     addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', cancel);
     if (mode === 'pan') box.style.cursor = 'grabbing';
@@ -131,6 +139,7 @@ export function attachNav(vp, opts = {}) {
     if (!drag || (e.pointerId !== drag.id && !drag.locked)) return;
     const dx = e.movementX || 0, dy = e.movementY || 0;
     drag.dist += Math.abs(dx) + Math.abs(dy);
+    if (drag.radial) { if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) drag.moved = true; drag.radial.move?.(e); return; }
     if (!drag.moved) { if (drag.dist <= 4 && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= 4) return; drag.moved = true; }
     let mode = drag.mode;
     if (scheme === 'unreal' && mode !== 'pick' && !vp.is2D) { const bs = e.buttons; mode = drag.mode = (bs & 3) === 3 ? 'pedestal' : bs & 4 ? 'pan' : bs & 1 ? (e.altKey ? 'orbit' : 'walk') : bs & 2 ? (e.altKey ? 'dolly' : 'look') : mode; }
@@ -161,6 +170,7 @@ export function attachNav(vp, opts = {}) {
     if (d.locked && document.pointerLockElement === canvas) document.exitPointerLock?.();
     box.style.cursor = ''; if (raf) { cancelAnimationFrame(raf); raf = 0; }
     for (const k of [...held]) if (k !== 'fast') held.delete(k);
+    if (d.radial) { d.radial.up?.(e, d.moved); return; }
     if (d.marquee) {
       d.marquee.remove(); const m = d.rect; const ids = [];
       if (m) for (const id of vp.objects.keys()) { if (opts.selectable && !opts.selectable(id)) continue; if (inBox(vp.screenRect(id), m)) ids.push(id); }
@@ -186,7 +196,9 @@ export function attachNav(vp, opts = {}) {
   const nav = {
     get scheme() { return scheme; },
     setScheme(id) { if (drag) end(null); scheme = NAV_SCHEMES[id] ? id : 'enterprise'; vp.request(); },
-    get flying() { return !!drag && drag.mode === 'look'; },
+    /** A radial menu for a right-press in the Studio scheme: fn(event, pickedId) returns { move, up } or null. */
+    setRadial(fn) { opts.onRadial = fn || null; },
+    get flying() { return !!drag && drag.mode === 'look'; }, get busy() { return !!drag; },
     get speed() { return level; }, setSpeed: (n) => setLevel(n, false),
     down, wheel,
     dispose() { if (drag) end(null); removeEventListener('keydown', keydown, true); removeEventListener('keyup', keyup, true); removeEventListener('blur', blur); canvas.removeEventListener('mousedown', noAutoScroll); },

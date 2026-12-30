@@ -39,7 +39,7 @@ const LS = 'enterprise.timeline';
 export function createTimeline(E, { embedded = false } = {}) {
   injectCSS('timeline-3d', CSS);
   const saved = (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })();
-  let time = 0, playing = false, raf = 0, last = 0, auto = false, collapsed = embedded ? false : saved.collapsed ?? true, height = clamp(saved.height || 190, 110, 600);
+  let time = 0, playing = false, speed = 1, raf = 0, last = 0, auto = false, collapsed = embedded ? false : saved.collapsed ?? true, height = clamp(saved.height || 190, 110, 600);
   let active = !embedded; // embedded (the Engine's bottom panel): keys work only while its tab is showing
   let view = null, scrollY = 0, rows = [], W = 0, H = 0, dpr = 1, colors = null, drag = null, boxSel = null, clip = null;
   const expanded = new Set(); const sel = new Map(); // selected keys: "id|channel|time" -> { id, ch, t }
@@ -55,7 +55,7 @@ export function createTimeline(E, { embedded = false } = {}) {
   function openSettings(anchor) {
     const st = S();
     const lenN = num({ value: st.length, min: 0.5, max: 600, step: 0.5, width: 80, title: 'Length of the animation in seconds', onChange: (v) => setSetting({ length: v }, 'Animation length') });
-    const fpsS = select({ options: [24, 25, 30, 60].map((v) => ({ value: String(v), label: `${v} frames a second` })), value: String(st.fps), onChange: (v) => setSetting({ fps: +v }, 'Frame rate') });
+    const fpsS = select({ options: A.FRAME_RATES.map(([v, label]) => ({ value: String(v), label })), value: String(st.fps), onChange: (v) => setSetting({ fps: +v }, 'Frame rate') });
     popover(anchor, h('div.stack', { style: 'padding:12px;gap:10px' }, h('b', 'Animation'),
       field('Length (seconds)', lenN), field('Frame rate', fpsS),
       h('label.row.small', toggle({ value: !!st.loop, onChange: (v) => setSetting({ loop: v }, 'Loop') }), 'Loop: start again at the end'),
@@ -304,11 +304,18 @@ export function createTimeline(E, { embedded = false } = {}) {
   function setTime(t, isPlaying = false) { time = Math.max(0, t); E.onTime(time, isPlaying); paintTime(); draw(); }
   function paintTime() { const st = S(); if (document.activeElement !== frameIn) frameIn.value = Math.round(time * st.fps); timeLbl.textContent = time.toFixed(2) + ' s'; }
   function step(now) {
-    if (!playing) return; const st = S(); const dt = Math.min(0.1, (now - last) / 1000); last = now; let t = time + dt;
-    if (t >= st.length) { if (st.loop) t %= Math.max(1e-3, st.length); else { setTime(st.length, false); pause(); return; } }
+    if (!playing) return; const st = S(); const [a, b] = A.playRange(st); const dt = Math.min(0.1, (now - last) / 1000) * speed; last = now; let t = time + dt;
+    if (speed < 0 && t <= a) { if (st.loop) t = b - ((a - t) % Math.max(1e-3, b - a)); else { setTime(a, false); pause(); return; } } // playing backwards
+    else if (t >= b) { if (st.loop) t = a + ((t - a) % Math.max(1e-3, b - a)); else { setTime(b, false); pause(); return; } }
     setTime(t, true); raf = requestAnimationFrame(step);
   }
-  function play() { if (playing || !E.doc) return; const st = S(); if (!st.loop && time >= st.length - 1e-4) time = 0; playing = true; last = performance.now(); raf = requestAnimationFrame(step); paintPlay(); }
+  /** Play (dir -1: backwards) within the playback range. */
+  function play(dir = 1) {
+    if (!E.doc) return; if (playing) { if (Math.sign(speed) === Math.sign(dir)) return; pause(); }
+    const st = S(); const [a, b] = A.playRange(st); speed = dir < 0 ? -1 : 1;
+    if (time < a - 1e-4 || time > b + 1e-4 || (!st.loop && (speed > 0 ? time >= b - 1e-4 : time <= a + 1e-4))) time = speed > 0 ? a : b;
+    playing = true; last = performance.now(); raf = requestAnimationFrame(step); paintPlay();
+  }
   function pause() { if (!playing) return; playing = false; cancelAnimationFrame(raf); setTime(A.snapTime(time, S().fps), false); paintPlay(); }
   function toggle() { playing ? pause() : play(); }
   function paintPlay() { playBtn.replaceChildren(icon(playing ? 'pause' : 'play', 15)); playBtn.title = playing ? 'Pause (Space)' : 'Play (Space)'; playBtn.classList.toggle('active', playing); }
@@ -351,7 +358,7 @@ export function createTimeline(E, { embedded = false } = {}) {
   return {
     el, key, refresh, setTime, play, pause, toggle, expand, fitLength, draw, motionItems,
     get active() { return active; }, set active(v) { active = !!v; if (!active) pause(); else requestAnimationFrame(resize); },
-    get time() { return time; }, get playing() { return playing; }, get auto() { return auto; }, set auto(v) { setAuto(v); },
+    get time() { return time; }, get playing() { return playing; }, get backwards() { return playing && speed < 0; }, jumpKey, setSetting, get auto() { return auto; }, set auto(v) { setAuto(v); },
     get collapsed() { return collapsed; }, setCollapsed,
     get selectedKeys() { return [...sel.values()]; },
     hide() { pause(); }, reset() { pause(); time = 0; sel.clear(); view = null; scrollY = 0; expanded.clear(); paintTime(); draw(); },

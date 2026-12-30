@@ -28,6 +28,9 @@ export class Viewport {
     this.scene = new THREE.Scene(); this.content = new THREE.Group(); this.content.name = '__content'; this.helpers = new THREE.Group(); this.helpers.name = '__helpers';
     this.scene.add(this.content, this.helpers);
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.05, 2000); this.camera.position.set(6, 5, 8);
+    this.mainCam = this.camera; this.camera.userData.kind = 'persp'; this.camera.userData.target = new THREE.Vector3(0, 0.5, 0); // the free perspective camera (other views have their own)
+    this.panes = null; this.activePane = null; // split views (Enterprise 3D's Studio workspace): several cameras drawn in one canvas
+    this.installPaneRect(r.domElement);
     this.grid = new THREE.GridHelper(40, 40, 0x5b6270, 0x3a3f48); this.grid.material.transparent = true; this.grid.material.opacity = 0.55; this.grid.material.depthWrite = false; this.grid.renderOrder = -1; this.grid.position.y = 0.002; this.helpers.add(this.grid);
     this.orbit = new OrbitControls(this.camera, r.domElement); this.orbit.enableDamping = true; this.orbit.dampingFactor = 0.12; this.orbit.screenSpacePanning = true; this.orbit.zoomToCursor = true; this.orbit.target.set(0, 0.5, 0);
     this.orbit.addEventListener('change', () => { this.request(); if (this.lookThrough && this.lookDrag) { const pose = this.lookPose(); if (pose) opts.onLookMove?.(this.lookThrough, pose); } });
@@ -46,8 +49,9 @@ export class Viewport {
     this.tool = null;
     let down = null;
     // this.nav (the camera controls of the chosen editor style) can claim a press or a scroll the same way, after the tool.
-    container.addEventListener('pointerdown', (e) => { if (e.target === r.domElement && (this.tool?.capture?.(e) || this.drag2D(e) || this.nav?.down?.(e))) { e.stopPropagation(); down = null; r.domElement.focus({ preventScroll: true }); } }, true);
-    container.addEventListener('wheel', (e) => { if (e.target === r.domElement && (this.tool?.wheel?.(e) || this.nav?.wheel?.(e))) { e.stopPropagation(); e.preventDefault(); } }, { capture: true, passive: false });
+    container.addEventListener('pointermove', (e) => { if (!e.buttons && e.target === r.domElement) this.paneAt(e.clientX, e.clientY, true); }, true); // the view under the pointer is the one tools and the gizmo work in
+    container.addEventListener('pointerdown', (e) => { if (e.target === r.domElement) this.paneAt(e.clientX, e.clientY, true); if (e.target === r.domElement && (this.tool?.capture?.(e) || this.drag2D(e) || this.nav?.down?.(e))) { e.stopPropagation(); down = null; r.domElement.focus({ preventScroll: true }); } }, true);
+    container.addEventListener('wheel', (e) => { if (e.target === r.domElement) this.paneAt(e.clientX, e.clientY, true); if (e.target === r.domElement && (this.tool?.wheel?.(e) || this.nav?.wheel?.(e))) { e.stopPropagation(); e.preventDefault(); } }, { capture: true, passive: false });
     r.domElement.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, b: e.button }; r.domElement.focus({ preventScroll: true }); });
     r.domElement.addEventListener('pointermove', (e) => { if (!e.buttons) this.tool?.hover?.(e); });
     r.domElement.addEventListener('pointerleave', (e) => this.tool?.leave?.(e));
@@ -91,6 +95,7 @@ export class Viewport {
   request(n = 2) { this.needs = Math.max(this.needs, n); }
   resize() {
     const w = this.container.clientWidth, h = this.container.clientHeight; if (!w || !h) return; this.renderer.setSize(w, h);
+    if (this.panes) { this.layoutPanes(); if (this.lookThrough) this.applyLookThrough(); this.request(); if (!this.is2D) return; }
     if (this.camera.isOrthographicCamera) { const H = VIEW2D_HEIGHT / 2, W = H * (w / h); Object.assign(this.camera, { left: -W, right: W, top: H, bottom: -H }); } else this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix(); if (this.lookThrough) this.applyLookThrough(); this.request();
   }
@@ -102,6 +107,7 @@ export class Viewport {
     on = !!on; if (on === !!this.is2D) return;
     const o = this.orbit, g = this.gizmo;
     if (on) {
+      if (this.camera !== this.mainCam) this.useCamera(this.mainCam); // 2D games use one flat view
       this.state3d = { position: this.camera.position.toArray(), target: this.orbit.target.toArray() }; this.cam3d = this.camera;
       if (!this.cam2d) { this.cam2d = new THREE.OrthographicCamera(-1, 1, 1, -1, -1000, 1000); this.cam2d.layers.mask = this.camera.layers.mask; }
       this.is2D = true; this.camera = this.cam2d; o.object = this.camera; g.camera = this.camera;
@@ -166,6 +172,7 @@ export class Viewport {
     if (!this.container.isConnected || !this.container.clientWidth) return;
     for (const b of this.extraBoxes.values()) b.update();
     for (const [id, p] of this.proxies) { const o = this.objects.get(id); if (o) { p.position.copy(o.getWorldPosition(new THREE.Vector3())); if (p.userData.kind !== 'point') p.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion())); p.visible = (o.visible || this.selected === id) && id !== this.lookThrough && !(this.is2D && FLAT_HIDDEN.has(p.userData.kind)); if (p.userData.line && o.target) { p.updateMatrixWorld(); const l = p.userData.line; l.geometry.setFromPoints([new THREE.Vector3(), p.worldToLocal(o.target.position.clone())]); l.computeLineDistances(); } } }
+    if (this.panes && !this.is2D) { this.renderPanes(); return; }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -210,7 +217,7 @@ export class Viewport {
     const ids = new Set(doc.objects.map((r) => r.id));
     for (const [id, o] of this.objects) if (!ids.has(id)) { this.removeObject(id, o); }
     const pixelArt = !!doc.settings?.game2d?.pixel; // 2D pictures: sharp pixels or smooth
-    const ctx = { getAssetURL: this.opts.getAssetURL, pixelArt, onAsync: (o) => { this.selBox?.update(); this.request(); if (o?.userData?.modelLoaded && o.userData.rec?.type === 'model') this.opts.onModelLoaded?.(o.userData.id); } };
+    const ctx = { getAssetURL: this.opts.getAssetURL, pixelArt, onAsync: (o) => { this.selBox?.update(); this.paneDirty(); this.request(); if (o?.userData?.modelLoaded && o.userData.rec?.type === 'model') this.opts.onModelLoaded?.(o.userData.id); } };
     let reselect = false;
     for (const rec of doc.objects) {
       let o = this.objects.get(rec.id); const sig = sigOf(rec) + (rec.sprite || rec.tilemap ? (pixelArt ? '|px' : '') : '');
@@ -225,6 +232,7 @@ export class Viewport {
       }
       o.visible = rec.visible !== false; o.userData.rec = rec; o.name = rec.name || '';
       if (o !== this.gizmo.object || !this.gizmo.dragging) poseAt(o, rec, this.time, this.playing); // after visibility: keys can hide and show
+      const L = this.layerOf(rec); if (L?.visible === false) o.visible = false; this.templateLook(o, L?.lock === 'template'); // display layers
       if (o.isLight && o.target) o.target.position.fromArray(rec.light?.target || [0, 0, 0]);
     }
     // Parenting
@@ -233,6 +241,7 @@ export class Viewport {
     this.emitters = [...this.objects.values()].filter((o) => o.isEmitter); for (const em of this.emitters) em.showStill(); // particles: a still picture until selected or played
     if (reselect) this.select(this.selected);
     if (this.extraIds.length) this.setExtra(this.extraIds); // rebuilt objects need new outlines
+    this.paneDirty();
     this.grid.visible = this.showGrid && !this.is2D; if (this.grid2d) this.grid2d.visible = this.showGrid && this.is2D; this.selBox?.update(); if (this.lookThrough) this.applyLookThrough(); this.request();
   }
   /* ---------------- Animation time ---------------- */
@@ -254,17 +263,18 @@ export class Viewport {
   /** Look through a camera in the scene (null: back to the free view). A frame shows what a render will contain. */
   setLookThrough(id) {
     if (id && (!this.objects.get(id)?.isCamera || this.is2D)) id = null;
-    if (id && !this.lookThrough) this.savedView = { ...this.cameraState(), fov: this.camera.fov };
+    if (id && this.camera !== this.mainCam && this.panes) this.useCamera(this.mainCam); // looking through a camera happens in the perspective view
+    if (id && !this.lookThrough) this.savedView = { ...this.cameraState(), fov: this.mainCam.fov };
     this.lookThrough = id || null; this.orbit.enableDamping = !this.lookThrough; this.lookDrag = false;
     for (const [pid, p] of this.proxies) p.visible = pid !== this.lookThrough;
     if (this.lookThrough) this.applyLookThrough();
-    else { if (this.savedView) { this.camera.fov = this.savedView.fov; this.camera.updateProjectionMatrix(); this.setCameraState(this.savedView); } this.savedView = null; this.frameGuide?.remove(); this.frameGuide = null; }
+    else { if (this.savedView) { this.mainCam.fov = this.savedView.fov; this.mainCam.updateProjectionMatrix(); this.setCameraState(this.savedView); } this.savedView = null; this.frameGuide?.remove(); this.frameGuide = null; }
     this.request();
   }
   /** The pose (in its parent's space) that puts the camera being looked through where the view is. */
   lookPose() {
     const o = this.objects.get(this.lookThrough); if (!o) return null;
-    const m = new THREE.Matrix4().compose(this.camera.position, this.camera.quaternion, new THREE.Vector3(1, 1, 1));
+    const m = new THREE.Matrix4().compose(this.mainCam.position, this.mainCam.quaternion, new THREE.Vector3(1, 1, 1));
     if (o.parent) { o.parent.updateWorldMatrix(true, false); m.premultiply(o.parent.matrixWorld.clone().invert()); }
     const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(); m.decompose(p, q, s); const e = new THREE.Euler().setFromQuaternion(q);
     const r3 = (v) => Math.round(v * 1000) / 1000; return { position: p.toArray().map(r3), rotation: [e.x, e.y, e.z].map((v) => r3(v / DEG)) };
@@ -272,17 +282,20 @@ export class Viewport {
   applyLookThrough() {
     if (this.lookDrag) return; // the view is moving the camera
     const o = this.objects.get(this.lookThrough); if (!o?.isCamera) { this.setLookThrough(null); return; }
-    o.updateWorldMatrix(true, false); const s = new THREE.Vector3(); o.matrixWorld.decompose(this.camera.position, this.camera.quaternion, s);
-    const w = this.container.clientWidth || 1, hh = this.container.clientHeight || 1, a = w / hh, ra = this.renderAspect || 16 / 9;
+    const cam = this.mainCam; o.updateWorldMatrix(true, false); const s = new THREE.Vector3(); o.matrixWorld.decompose(cam.position, cam.quaternion, s);
+    const R = this.perspRect(); const w = R.w || 1, hh = R.h || 1, a = w / hh, ra = this.renderAspect || 16 / 9;
     // the render's picture fits inside the window: widen the view when the window is narrower than the picture
-    this.camera.fov = a < ra ? (2 * Math.atan(Math.tan((o.fov * DEG) / 2) * (ra / a))) / DEG : o.fov; this.camera.updateProjectionMatrix();
-    const d = Math.max(1, this.camera.position.distanceTo(this.orbit.target)); this.orbit.target.copy(this.camera.position).add(new THREE.Vector3(0, 0, -d).applyQuaternion(this.camera.quaternion));
-    if (!this.frameGuide) { this.frameGuide = document.createElement('div'); this.frameGuide.className = 'vp-frame-wrap'; this.frameGuide.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1'; this.frameGuide.innerHTML = '<div style="position:absolute;box-shadow:0 0 0 9999px rgba(0,0,0,.45);outline:1px solid rgba(255,255,255,.55)"></div>'; this.container.append(this.frameGuide); }
+    cam.fov = a < ra ? (2 * Math.atan(Math.tan((o.fov * DEG) / 2) * (ra / a))) / DEG : o.fov; cam.aspect = a; cam.updateProjectionMatrix();
+    const tgt = cam === this.camera ? this.orbit.target : cam.userData.target;
+    const d = Math.max(1, cam.position.distanceTo(tgt)); tgt.copy(cam.position).add(new THREE.Vector3(0, 0, -d).applyQuaternion(cam.quaternion));
+    if (!this.frameGuide) { this.frameGuide = document.createElement('div'); this.frameGuide.className = 'vp-frame-wrap'; this.frameGuide.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1'; this.frameGuide.innerHTML = '<div class="vp-gate" style="position:absolute;box-shadow:0 0 0 9999px rgba(0,0,0,var(--gate-mask,.45));outline:1px solid rgba(255,255,255,.55)"></div>'; this.container.append(this.frameGuide); }
+    Object.assign(this.frameGuide.style, R.pane ? { inset: 'auto', left: R.x + 'px', top: R.y + 'px', width: w + 'px', height: hh + 'px' } : { inset: '0', left: '', top: '', width: '', height: '' });
     const fw = a < ra ? w : hh * ra, fh = a < ra ? w / ra : hh; Object.assign(this.frameGuide.firstChild.style, { left: (w - fw) / 2 + 'px', top: (hh - fh) / 2 + 'px', width: fw + 'px', height: fh + 'px' });
+    this.opts.onGate?.(this.frameGuide.firstChild, { width: fw, height: fh });
     this.request();
   }
   removeObject(id, o) { if (this.gizmo.object === o || this.gizmo.object?.userData.proxyFor === id) this.gizmo.detach(); o.parent?.remove(o); if (o.target) this.helpers.remove(o.target); this.disposeObject(o); this.objects.delete(id); this.sigs.delete(id); const p = this.proxies.get(id); if (p) { this.helpers.remove(p); this.proxies.delete(id); } if (this.selected === id) this.select(null); }
-  disposeObject(o) { if (o.isEmitter) o.dispose(); o.traverse((m) => { if (m.isMesh && !m.userData.shared) { m.geometry?.dispose?.(); const mats = Array.isArray(m.material) ? m.material : [m.material]; mats.forEach((x) => x?.dispose?.()); } }); }
+  disposeObject(o) { if (o.isEmitter) o.dispose(); o.traverse((m) => { if (m.userData.tplOrig) { m.material = m.userData.tplOrig; delete m.userData.tplOrig; } if (m.isMesh && !m.userData.shared) { m.geometry?.dispose?.(); const mats = Array.isArray(m.material) ? m.material : [m.material]; mats.forEach((x) => x?.dispose?.()); } }); }
   // Lights and cameras get a small clickable handle in the editor (never in renders or games).
   makeProxy(rec, o) {
     const old = this.proxies.get(rec.id); if (old) { this.helpers.remove(old); this.proxies.delete(rec.id); }
@@ -301,8 +314,22 @@ export class Viewport {
     const ray = new THREE.Raycaster(); ray.setFromCamera(p, this.camera);
     const targets = [...this.content.children, ...this.proxies.values()];
     const hits = ray.intersectObjects(targets, true).filter((h) => h.object.visible && !(h.object.isLine || h.object.isPoints));
-    for (const h of hits) { let o = h.object; while (o && !o.userData.id) o = o.parent; if (o) return o.userData.proxyFor || o.userData.id; }
+    for (const h of hits) { let o = h.object; while (o && !o.userData.id) o = o.parent; if (!o) continue; const id = o.userData.proxyFor || o.userData.id; if (this.unpickable(id)) continue; return id; }
     return null;
+  }
+  /* ---------------- Display layers ---------------- */
+  // doc.layers: [{ id, name, color, visible, lock: '' | 'template' (grey wireframe, not selectable) | 'reference' (not selectable) }]; rec.layer: its id.
+  layerOf(rec) { return rec?.layer ? this.doc?.layers?.find((l) => l.id === rec.layer) || null : null; }
+  /** Objects on a template or reference layer (or inside an object on one) can be seen but not picked in the view. */
+  unpickable(id) {
+    let rec = this.doc?.objects.find((r) => r.id === id), n = 0;
+    while (rec && n++ < 64) { const L = this.layerOf(rec); if (L?.lock) return true; rec = rec.parent ? this.doc.objects.find((r) => r.id === rec.parent) : null; }
+    return false;
+  }
+  templateLook(o, on) {
+    if (!on && !o.userData.tplOn) return; o.userData.tplOn = on;
+    TEMPLATE_MAT ||= new THREE.MeshBasicMaterial({ color: 0x8a919c, wireframe: true, transparent: true, opacity: 0.55, depthWrite: false });
+    o.traverse((m) => { if (!m.isMesh || m.userData.helper) return; if (on) { if (!m.userData.tplOrig) { m.userData.tplOrig = m.material; m.material = TEMPLATE_MAT; } } else if (m.userData.tplOrig) { m.material = m.userData.tplOrig; delete m.userData.tplOrig; } });
   }
   select(id) {
     if (this.clipPrev && this.clipPrev.id !== id) this.stopClip();
@@ -310,21 +337,22 @@ export class Viewport {
     if (!this.tool?.ownsGizmo) this.gizmo.detach();
     if (id && this.objects.has(id) && !this.tool?.ownsGizmo) {
       const o = this.objects.get(id); const rec = this.doc?.objects.find((r) => r.id === id);
-      if (rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group' || rec?.type === 'character' || rec?.type === 'sprite' || rec?.type === 'tilemap') { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
+      if ((rec?.type === 'mesh' || rec?.type === 'model' || rec?.type === 'group' || rec?.type === 'character' || rec?.type === 'sprite' || rec?.type === 'tilemap') && !(this.selectionStyle === 'wire' && this.panes && rec.type !== 'sprite' && rec.type !== 'tilemap')) { this.selBox = new THREE.BoxHelper(o, 0xffc53d); this.selBox.material.depthTest = false; this.selBox.material.transparent = true; this.selBox.renderOrder = 999; this.helpers.add(this.selBox); }
       this.attach(id);
     }
-    this.request();
+    this.applyHighlight(); this.request();
   }
   /** The other selected objects (besides the one with the gizmo) get a lighter outline. */
   setExtra(ids = []) {
     for (const b of this.extraBoxes.values()) { this.helpers.remove(b); b.dispose?.(); }
     this.extraBoxes.clear(); this.extraIds = ids.filter((id) => id !== this.selected && this.objects.has(id));
     for (const id of this.extraIds) {
+      if (this.selectionStyle === 'wire' && this.panes) continue; // the split views show selected objects as wireframes
       const o = this.proxies.get(id) || this.objects.get(id);
       const b = new THREE.BoxHelper(o, 0xf59e0b); b.material.depthTest = false; b.material.transparent = true; b.material.opacity = 0.9; b.renderOrder = 998;
       this.helpers.add(b); this.extraBoxes.set(id, b);
     }
-    this.request();
+    this.applyHighlight(); this.request();
   }
   /** Move one object to its record's pose right away (used while several selected objects move together). */
   pose(id, rec) { const o = this.objects.get(id); if (!o) return; applyTransform(o, rec); this.extraBoxes.get(id)?.update(); this.request(); }
@@ -334,16 +362,18 @@ export class Viewport {
   setSpace(local) { this.gizmo.setSpace(local ? 'local' : 'world'); }
   setGrid(on) { this.showGrid = on; this.grid.visible = on && !this.is2D; if (this.grid2d) this.grid2d.visible = on && this.is2D; this.request(); }
   frame(id) {
-    const o = id ? this.objects.get(id) : this.content; if (!o) return;
-    const box = new THREE.Box3().setFromObject(o); if (box.isEmpty()) box.setFromCenterAndSize(o.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(1, 1, 1));
+    let box;
+    if (Array.isArray(id)) { box = new THREE.Box3(); for (const x of id) { const ob = this.objects.get(x); if (ob) box.expandByObject(ob); } if (box.isEmpty()) return; } // several objects
+    else { const o = id ? this.objects.get(id) : this.content; if (!o) return; box = new THREE.Box3().setFromObject(o); if (box.isEmpty()) box.setFromCenterAndSize(o.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(1, 1, 1)); }
     const c = box.getCenter(new THREE.Vector3()); const size = Math.max(0.5, box.getSize(new THREE.Vector3()).length());
     if (this.is2D) { const sz = box.getSize(new THREE.Vector3()); const a = this.container.clientWidth / Math.max(1, this.container.clientHeight); const need = Math.max(sz.y, sz.x / a, 1) * 1.3 + 0.5; this.apply2DView({ target: [c.x, c.y], zoom: VIEW2D_HEIGHT / need }); return; }
+    if (this.camera.isOrthographicCamera) { const sz = box.getSize(new THREE.Vector3()); const R = this.activePane?.rect; const a = R ? R.w / Math.max(1, R.h) : 1; const dir = this.camera.position.clone().sub(this.orbit.target).normalize(); const k = this.camera.userData.kind; const across = k === 'top' || k === 'bottom' ? [sz.x, sz.z] : k === 'left' || k === 'right' ? [sz.z, sz.y] : [sz.x, sz.y]; this.orbit.target.copy(c); this.camera.position.copy(c).addScaledVector(dir, 500); this.camera.zoom = THREE.MathUtils.clamp(ORTHO_H / (Math.max(across[1], across[0] / a, 0.2) * 1.35), 0.01, 500); this.camera.updateProjectionMatrix(); this.request(); return; }
     const dir = this.camera.position.clone().sub(this.orbit.target).normalize(); this.orbit.target.copy(c); this.camera.position.copy(c).addScaledVector(dir, size * 1.4 + 1); this.request();
   }
-  view(name) { if (this.is2D) return; const t = this.orbit.target; const d = Math.max(4, this.camera.position.distanceTo(t)); const v = { front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 1, 0.0001], perspective: [0.6, 0.5, 0.8] }[name]; if (!v) return; this.camera.position.copy(t).add(new THREE.Vector3(...v).normalize().multiplyScalar(d)); this.camera.lookAt(t); this.request(); }
+  view(name) { if (this.is2D) return; if (this.panes && this.activePane) { this.setPaneCamera(this.activePane, name === 'perspective' ? 'persp' : name); return; } const t = this.orbit.target; const d = Math.max(4, this.camera.position.distanceTo(t)); const v = { front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 1, 0.0001], perspective: [0.6, 0.5, 0.8] }[name]; if (!v) return; this.camera.position.copy(t).add(new THREE.Vector3(...v).normalize().multiplyScalar(d)); this.camera.lookAt(t); this.request(); }
   cameraState() {
     const r = (a) => a.map((v) => +(+v).toFixed(3));
-    const s3 = this.is2D ? this.state3d : { position: this.camera.position.toArray(), target: this.orbit.target.toArray() };
+    const s3 = this.is2D ? this.state3d : { position: this.mainCam.position.toArray(), target: this.mainTarget().toArray() };
     const s2 = this.is2D ? { target: [this.orbit.target.x, this.orbit.target.y], zoom: this.camera.zoom } : this.state2d;
     const out = s3 ? { position: r(s3.position), target: r(s3.target) } : { position: [6, 5, 8], target: [0, 0.5, 0] };
     if (s2) out.view2d = { target: r(s2.target), zoom: +s2.zoom.toFixed(4) }; // the 2D view (where it looks and how close) is kept too
@@ -353,7 +383,7 @@ export class Viewport {
     if (!c) return;
     this.state2d = c.view2d || null; if (c.position) this.state3d = { position: c.position, target: c.target };
     if (this.is2D) this.apply2DView(this.state2d);
-    else if (c.position) { this.camera.position.fromArray(c.position); this.orbit.target.fromArray(c.target); this.orbit.update(); }
+    else if (c.position) { this.mainCam.position.fromArray(c.position); this.mainTarget().fromArray(c.target); if (this.camera === this.mainCam) this.orbit.update(); else this.mainCam.lookAt(this.mainTarget()); }
     this.request();
   }
   /** World position under the mouse on the ground (or on an object). */
@@ -374,6 +404,202 @@ export class Viewport {
   }
   worldMatrix(id) { const o = this.objects.get(id); o?.updateWorldMatrix(true, false); return o ? o.matrixWorld.clone() : new THREE.Matrix4(); }
   geometryOf(id) { const o = this.objects.get(id); return o?.isMesh ? o.geometry : null; }
+
+
+  /* ---------------- Split views ---------------- */
+  /**
+   * The canvas reports the rectangle of the view under the pointer as its own, so picking, the gizmo, the camera
+   * controls and every tool (Edit, Sculpt, Pose…) work inside that view without knowing about split views.
+   */
+  installPaneRect(canvas) {
+    const rectOf = Element.prototype.getBoundingClientRect, cw = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth').get, ch = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight').get;
+    const pane = () => (this.panes && !this.is2D && this.activePane?.rect ? this.activePane : null);
+    this.canvasRect = () => rectOf.call(canvas);
+    canvas.getBoundingClientRect = () => { const p = pane(), c = rectOf.call(canvas); return p ? new DOMRect(c.left + p.rect.x, c.top + p.rect.y, p.rect.w, p.rect.h) : c; };
+    Object.defineProperty(canvas, 'clientWidth', { configurable: true, get: () => pane()?.rect.w ?? cw.call(canvas) });
+    Object.defineProperty(canvas, 'clientHeight', { configurable: true, get: () => pane()?.rect.h ?? ch.call(canvas) });
+  }
+  /**
+   * Split views (null: the usual single view). list: [{ el (the element whose box the view fills), kind ('persp', 'top', 'front',
+   * 'right', 'left', 'back', 'bottom'), shading ('smooth', 'wire', 'wireOnShaded', 'xray'), lighting ('scene' or 'default': a light
+   * from the camera), show: { grid, lights, cameras, effects, gizmo, selection, axis } (false hides), isolate: [ids], gl (false: the pane
+   * shows an editor instead) }]. Returns the panes with their cameras.
+   */
+  setPanes(list) {
+    if (!list) { if (this.panes) { this.useCamera(this.mainCam); this.panes = null; this.activePane = null; this.paneRO?.disconnect(); this.paneDirty(); this.select(this.selected); this.resize(); } return null; }
+    const was = !!this.panes;
+    this.panes = list.map((p, i) => ({ shading: 'smooth', lighting: 'scene', ...p, show: { ...(p.show || {}) }, kind: p.kind === 'side' ? 'right' : p.kind || 'persp', index: i, gl: p.gl !== false, rect: null, cam: null }));
+    for (const p of this.panes) if (p.gl) p.cam = this.camFor(p.kind);
+    this.paneRO?.disconnect(); this.paneRO = new ResizeObserver(() => { this.layoutPanes(); if (this.lookThrough) this.applyLookThrough(); this.request(); });
+    for (const p of this.panes) if (p.el) this.paneRO.observe(p.el);
+    this.layoutPanes();
+    const keep = this.panes.find((p) => p.gl && p.cam === this.camera) || this.panes.find((p) => p.gl && p.cam === this.mainCam) || this.panes.find((p) => p.gl);
+    this.activePane = null; if (keep) this.setActivePane(keep);
+    this.paneDirty(); if (!was) this.select(this.selected); // the selection's look changes
+    if (this.lookThrough) this.applyLookThrough();
+    this.request(); return this.panes;
+  }
+  /** Read where each view is (after the layout changed). */
+  layoutPanes() {
+    if (!this.panes) return; const c = this.canvasRect();
+    for (const p of this.panes) { if (!p.el || !p.el.isConnected) { p.rect = null; continue; } const r = p.el.getBoundingClientRect(); p.rect = { x: r.left - c.left, y: r.top - c.top, w: r.width, h: r.height }; }
+  }
+  /** The view at a point on screen; with activate, it becomes the view the tools work in. */
+  paneAt(x, y, activate = false) {
+    if (!this.panes || this.is2D) return null; const c = this.canvasRect(), px = x - c.left, py = y - c.top;
+    const p = this.panes.find((q) => q.gl && q.rect && px >= q.rect.x && px < q.rect.x + q.rect.w && py >= q.rect.y && py < q.rect.y + q.rect.h) || null;
+    if (p && activate && p !== this.activePane && !this.gizmo.dragging && !this.nav?.busy && !this.tool?.busy) this.setActivePane(p);
+    return p;
+  }
+  setActivePane(p) { if (!p?.gl) return; const prev = this.activePane; this.activePane = p; this.useCamera(p.cam); if (prev !== p) this.opts.onPane?.(p, prev); this.request(); }
+  /** The camera the controls, the gizmo and the tools use. */
+  useCamera(cam) {
+    if (!cam || cam === this.camera) return;
+    (this.camera.userData.target ||= new THREE.Vector3()).copy(this.orbit.target);
+    const o = this.orbit; o.object = cam; o.target.copy(cam.userData.target || new THREE.Vector3()); o._sphericalDelta?.set(0, 0, 0); o._panOffset?.set(0, 0, 0); if (o._scale != null) o._scale = 1;
+    o.enableRotate = !cam.isOrthographicCamera; this.camera = cam; this.gizmo.camera = cam; o.update(); this.request();
+  }
+  /** The point the free perspective camera turns around. */
+  mainTarget() { return this.camera === this.mainCam ? this.orbit.target : this.mainCam.userData.target; }
+  /** The camera renders and videos start from: the free perspective one (or the flat 2D one). */
+  outCam() { return this.is2D ? this.camera : this.mainCam; }
+  camFor(kind) {
+    if (!kind || kind === 'persp') return this.mainCam;
+    if (kind === 'side') kind = 'right';
+    this.orthos ||= {}; if (this.orthos[kind]) return this.orthos[kind];
+    const d = ORTHO_DIRS[kind] || ORTHO_DIRS.front;
+    const c = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 5000); c.userData.kind = kind; c.userData.target = this.mainTarget().clone();
+    c.up.fromArray(d.up); c.position.copy(c.userData.target).addScaledVector(new THREE.Vector3(...d.dir), 500); c.lookAt(c.userData.target); c.zoom = 0.5; c.layers.mask = this.mainCam.layers.mask; c.updateProjectionMatrix();
+    this.orthos[kind] = c; return c;
+  }
+  /** Show another camera in a view: 'persp', 'top', 'front', 'right' (side), 'left', 'back' or 'bottom'. */
+  setPaneCamera(p, kind) {
+    if (!p?.gl) return; kind = kind === 'side' ? 'right' : kind === 'perspective' ? 'persp' : kind;
+    const cam = this.camFor(kind); if (p.cam === cam) return;
+    p.kind = kind; p.cam = cam; if (this.activePane === p) this.useCamera(cam);
+    this.opts.onPane?.(p, p); if (this.lookThrough) this.applyLookThrough(); this.request();
+  }
+  /** Where the free perspective camera is shown, in canvas pixels. */
+  perspRect() {
+    const p = this.panes && !this.is2D ? (this.activePane?.cam === this.mainCam ? this.activePane : this.panes.find((q) => q.gl && q.cam === this.mainCam)) : null;
+    if (p?.rect) return { ...p.rect, pane: p };
+    return { x: 0, y: 0, w: this.container.clientWidth, h: this.container.clientHeight, pane: null };
+  }
+  fitCam(cam, w, h) {
+    const a = w / Math.max(1, h);
+    if (cam.isOrthographicCamera) { const H = ORTHO_H / 2; if (cam.top !== H || Math.abs(cam.right - H * a) > 1e-6) { Object.assign(cam, { left: -H * a, right: H * a, top: H, bottom: -H }); cam.updateProjectionMatrix(); } }
+    else if (Math.abs(cam.aspect - a) > 1e-6) { cam.aspect = a; cam.updateProjectionMatrix(); }
+  }
+  paneDirty() { this.isoDirty = true; this.specials = null; this.lightList = null; if (this.selectionStyle === 'wire') this.applyHighlight(); }
+  /** Selected objects get a highlight layer: the split views draw them as a bright wireframe. */
+  applyHighlight() {
+    for (const o of this.hlObjs || []) o.traverse((m) => m.layers.disable(HL_LAYER));
+    this.hlObjs = []; this.hlCount = 0;
+    if (this.selectionStyle !== 'wire' || !this.panes) return;
+    for (const id of [this.selected, ...(this.extraIds || [])]) {
+      if (!id) continue; const o = this.proxies.get(id) || this.objects.get(id); if (!o) continue;
+      o.traverse((m) => { m.layers.enable(HL_LAYER); if (m.isMesh) this.hlCount++; }); this.hlObjs.push(o);
+    }
+  }
+  /** Isolated objects (Show ▸ Isolate) get the layer of their view. Lights stay, so the view keeps its lighting. */
+  applyIsolate() {
+    this.isoDirty = false; if (!this.panes) return;
+    const sets = this.panes.slice(0, 4).map((p) => (p.gl && p.isolate?.length ? p.isolate : null));
+    const all = (m) => { for (let i = 0; i < 4; i++) m.layers.disable(ISO_LAYER0 + i); };
+    this.content.traverse(all);
+    sets.forEach((ids, i) => {
+      if (!ids) return; const L = ISO_LAYER0 + i;
+      this.content.traverse((m) => { if (m.isLight) m.layers.enable(L); });
+      for (const id of ids) this.objects.get(id)?.traverse((m) => m.layers.enable(L));
+    });
+  }
+  /** Points, lines and sprites keep their own look in wireframe and see-through shading. */
+  specialObjects() { if (!this.specials) { this.specials = []; this.content.traverse((m) => { if ((m.isPoints || m.isLine || m.isSprite) && m.visible) this.specials.push(m); }); } return this.specials; }
+  renderPanes() {
+    const r = this.renderer, H = this.canvasRect().height; if (!H) return;
+    if (this.isoDirty) this.applyIsolate();
+    const active = this.camera, sm = r.shadowMap, autoShadow = sm.autoUpdate; sm.autoUpdate = false; sm.needsUpdate = autoShadow || sm.needsUpdate; // shadows once a frame, shared by every view
+    r.setScissorTest(true);
+    try {
+      for (const p of this.panes) {
+        if (!p.gl || !p.rect || p.rect.w < 2 || p.rect.h < 2) continue;
+        const { x, y, w, h } = p.rect, gy = H - y - h;
+        r.setViewport(x, gy, w, h); r.setScissor(x, gy, w, h);
+        this.fitCam(p.cam, w, h); this.gizmo.camera = p.cam;
+        this.drawPane(p);
+        if (p.show.axis !== false) this.drawAxes(p.cam, x, gy, h);
+      }
+    } finally {
+      r.setScissorTest(false); sm.autoUpdate = autoShadow; this.gizmo.camera = active; this.gizmoHelper.updateMatrixWorld(true); // the gizmo's handles match the view under the pointer
+    }
+  }
+  drawPane(p) {
+    const r = this.renderer, sc = this.scene, cam = p.cam, show = p.show, M = paneMaterials();
+    const shading = p.shading || 'smooth', back = [], mask = cam.layers.mask, bg = sc.background;
+    const hide = (o) => { if (o?.visible) { back.push(o); o.visible = false; } };
+    if (show.grid === false) hide(this.grid);
+    for (const px of this.proxies.values()) { const k = px.userData.kind; if ((show.lights === false && k !== 'camera' && k !== 'particles') || (show.cameras === false && k === 'camera') || (show.effects === false && k === 'particles')) hide(px); }
+    if (show.gizmo === false) hide(this.gizmoHelper);
+    if (show.selection === false) { hide(this.selBox); for (const b of this.extraBoxes.values()) hide(b); }
+    const iso = p.isolate?.length && p.index < 4 ? ISO_LAYER0 + p.index : -1;
+    const lit = p.lighting === 'default' ? this.headlightOn(cam) : null;
+    const specials = (on) => { for (const m of this.specialObjects()) m.visible = !on; };
+    const pass = (mat, layer) => { if (layer != null) cam.layers.set(layer); sc.overrideMaterial = mat || null; if (mat) specials(true); r.render(sc, cam); if (mat) specials(false); sc.overrideMaterial = null; cam.layers.mask = mask; };
+    try {
+      this.helpers.visible = false;
+      pass(shading === 'wire' ? M.wire : shading === 'xray' ? M.xray : null, iso >= 0 ? iso : null); // the objects
+      r.autoClear = false; sc.background = null;
+      if (shading === 'wireOnShaded') pass(M.wireOver, iso >= 0 ? iso : null); // their wireframe over the shading
+      if (this.hlCount && show.selection !== false && this.selectionStyle === 'wire') pass(shading === 'wire' ? M.hlWire : M.hl, HL_LAYER); // the selection, as a bright wireframe
+      this.helpers.visible = true; r.render(this.helpers, cam); // grid, gizmo, light and camera handles
+    } finally {
+      sc.overrideMaterial = null; sc.background = bg; r.autoClear = true; cam.layers.mask = mask; this.helpers.visible = true;
+      lit?.(); for (const o of back) o.visible = true;
+    }
+  }
+  /** Default lighting: the scene's lights off, one light from the camera (to model without setting up lights). */
+  headlightOn(cam) {
+    if (!this.headlight) {
+      this.headlight = new THREE.DirectionalLight(0xffffff, 2.2); this.headFill = new THREE.HemisphereLight(0xe8eef6, 0x404650, 1.15);
+      for (const l of [this.headlight, this.headFill]) { l.visible = false; l.layers.enableAll(); } this.headlight.target.layers.enableAll();
+      this.scene.add(this.headlight, this.headlight.target, this.headFill);
+    }
+    if (!this.lightList) { this.lightList = []; this.content.traverse((m) => { if (m.isLight) this.lightList.push(m); }); }
+    const off = this.lightList.filter((l) => l.visible); for (const l of off) l.visible = false;
+    cam.updateMatrixWorld(); this.headlight.position.copy(cam.position); this.headlight.target.position.copy(cam === this.camera ? this.orbit.target : cam.userData.target || new THREE.Vector3());
+    this.headlight.visible = this.headFill.visible = true;
+    return () => { for (const l of off) l.visible = true; this.headlight.visible = this.headFill.visible = false; };
+  }
+  /** The little X, Y, Z axes in the corner of each view. */
+  drawAxes(cam, x, gy, h) {
+    const r = this.renderer, S = 58;
+    if (!this.axisScene) {
+      const sc = (this.axisScene = new THREE.Scene()); this.axisCam = new THREE.OrthographicCamera(-1.35, 1.35, 1.35, -1.35, 0.1, 10);
+      const arm = (dir, color, label) => {
+        const m = new THREE.MeshBasicMaterial({ color, toneMapped: false, depthTest: true });
+        const g = new THREE.CylinderGeometry(0.045, 0.045, 0.82, 8).translate(0, 0.41, 0); const c = new THREE.Mesh(g, m);
+        c.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...dir)); sc.add(c);
+        const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g2 = cv.getContext('2d'); g2.fillStyle = color; g2.font = 'bold 44px sans-serif'; g2.textAlign = 'center'; g2.textBaseline = 'middle'; g2.fillText(label, 32, 34);
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), toneMapped: false, depthTest: false })); sp.scale.setScalar(0.42); sp.position.set(...dir.map((v) => v * 1.06)); sc.add(sp);
+      };
+      arm([1, 0, 0], '#ef5350', 'X'); arm([0, 1, 0], '#5fd068', 'Y'); arm([0, 0, 1], '#4f8cff', 'Z');
+    }
+    const a = this.axisCam; a.quaternion.copy(cam.quaternion); a.position.set(0, 0, 4).applyQuaternion(cam.quaternion); a.updateMatrixWorld();
+    const sz = Math.min(S, h * 0.3); r.setViewport(x + 4, gy + 4, sz, sz); r.setScissor(x + 4, gy + 4, sz, sz);
+    r.autoClear = false; r.clearDepth(); r.render(this.axisScene, a); r.autoClear = true;
+  }
+  /** Polygon counts for a view's heads-up display: the scene's, and the selection's. */
+  polyCount(ids = null) {
+    const out = { objects: 0, verts: 0, faces: 0, tris: 0 }; const seen = new Set();
+    const add = (o) => o.traverse((m) => {
+      if (!m.isMesh || seen.has(m) || m.userData.helper || !m.geometry?.attributes?.position) return; seen.add(m);
+      const g = m.geometry, n = m.isInstancedMesh ? m.count : 1, t = ((g.index ? g.index.count : g.attributes.position.count) / 3) * n; const topo = m.userData.topo;
+      out.tris += t; out.verts += (topo?.verts ?? g.attributes.position.count) * n; out.faces += (topo?.faces ?? t) * n;
+    });
+    if (ids) for (const id of ids) { const o = this.objects.get(id); if (o) { out.objects++; add(o); } }
+    else for (const [, o] of this.objects) { out.objects++; add(o); }
+    return out;
+  }
 
   /* ---------------- High-quality output ---------------- */
   offscreen(width, height) {
@@ -425,7 +651,7 @@ export class Viewport {
   withHelpersHidden(fn) { const g = this.helpers.visible; const sel = this.selBox?.visible; this.helpers.visible = false; try { return fn(); } finally { this.helpers.visible = g; if (this.selBox) this.selBox.visible = sel; this.request(); } }
   /** Render a still image (PNG Blob). transparent: drop the background. */
   async renderImage({ width = 1920, height = 1080, transparent = false } = {}) {
-    const r = this.offscreen(width, height); const cam = this.camera.clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
+    const r = this.offscreen(width, height); const cam = this.outCam().clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
     for (const l of this.content.children) l.traverse((x) => { if (x.isLight && x.shadow) { x.userData.ms = x.shadow.mapSize.x; x.shadow.mapSize.set(4096, 4096); x.shadow.map?.dispose(); x.shadow.map = null; } });
     try {
       this.withEnvFor(r, () => this.withHelpersHidden(() => { if (transparent) { this.scene.background = null; r.setClearColor(0, 0); r.render(this.scene, cam); } else { const c = this.composerFor(r, cam, width, height, { still: true }); c.render(); c.dispose?.(); } }));
@@ -445,7 +671,7 @@ export class Viewport {
     bitrate ||= Math.round(Math.min(60e6, Math.max(2e6, width * height * fps * 0.12)));
     const codec = await M.getFirstEncodableVideoCodec(fmt === 'webm' ? ['vp9', 'vp8', 'av1'] : ['avc', 'hevc', 'vp9', 'av1'], { width, height, bitrate }).catch(() => null);
     if (!codec) { const e = new Error('This computer has no video encoder for ' + fmt.toUpperCase() + ' files.'); e.code = 'NO_ENCODER'; throw e; }
-    const r = this.offscreen(width, height); const cam = this.camera.clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
+    const r = this.offscreen(width, height); const cam = this.outCam().clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
     const output = new M.Output({ format: fmt === 'webm' ? new M.WebMOutputFormat() : new M.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new M.BufferTarget() });
     const src = new M.CanvasSource(r.domElement, { codec, quality: new M.Quality({ bitrate, bitrateMode: 'variable' }), keyFrameInterval: 2 });
     output.addVideoTrack(src, { frameRate: fps });
@@ -473,7 +699,7 @@ export class Viewport {
   }
   /** Fallback for computers without a video encoder: record the canvas in real time (MediaRecorder). Same frame() as encodeVideo. */
   async recordRealtime({ width, height, fps = 30, frames, signal, onProgress, frame }) {
-    const r = this.offscreen(width, height); const cam = this.camera.clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
+    const r = this.offscreen(width, height); const cam = this.outCam().clone(); cam.aspect = width / height; cam.updateProjectionMatrix();
     const stream = r.domElement.captureStream(0); const track = stream.getVideoTracks()[0];
     const mime = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8e6 }); const chunks = []; rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -495,7 +721,7 @@ export class Viewport {
   async encodeOrRecord(opts) { try { return await this.encodeVideo(opts); } catch (e) { if (e.code !== 'NO_ENCODER' || typeof MediaRecorder === 'undefined') throw e; return this.recordRealtime(opts); } }
   /** Spin the camera around the scene and record a video (Blob, or null when cancelled). Animations play along. onProgress(0..1) */
   async recordTurntable({ seconds = 6, fps = 30, width = 1280, height = 720, orbit = true, onProgress, signal } = {}) {
-    const target = this.orbit.target.clone(); const off = this.camera.position.clone().sub(target); const radius = Math.hypot(off.x, off.z), y = off.y, a0 = Math.atan2(off.x, off.z);
+    const target = this.mainTarget().clone(); const off = this.mainCam.position.clone().sub(target); const radius = Math.hypot(off.x, off.z), y = off.y, a0 = Math.atan2(off.x, off.z);
     const frames = Math.max(1, Math.round(seconds * fps));
     try {
       const out = await this.encodeOrRecord({ width, height, fps, frames, signal, onProgress, frame: (i, t, cam) => {
@@ -520,12 +746,35 @@ export class Viewport {
       } });
     } finally { if (camObj?.isPerspectiveCamera) { camObj.aspect = aspect0; camObj.updateProjectionMatrix(); } this.setTime(this.time, false); }
   }
-  thumbnail(size = 240) { this.withHelpersHidden(() => this.renderer.render(this.scene, this.camera)); const c = document.createElement('canvas'); const src = this.renderer.domElement; c.width = size; c.height = Math.round(size * (src.height / src.width)); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.8); }
+  thumbnail(size = 240) {
+    const r = this.renderer, src = r.domElement, cam = this.outCam(); const a0 = cam.aspect;
+    if (this.panes) { r.setScissorTest(false); r.setViewport(0, 0, src.width / r.getPixelRatio(), src.height / r.getPixelRatio()); if (cam.isPerspectiveCamera) { cam.aspect = src.width / src.height; cam.updateProjectionMatrix(); } }
+    this.withHelpersHidden(() => r.render(this.scene, cam));
+    const c = document.createElement('canvas'); c.width = size; c.height = Math.round(size * (src.height / src.width)); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    if (this.panes && cam.isPerspectiveCamera) { cam.aspect = a0; cam.updateProjectionMatrix(); this.request(); }
+    return c.toDataURL('image/jpeg', 0.8);
+  }
   /** The scene (without editor helpers) for exporters. */
   exportRoot(onlyId) { const root = onlyId ? this.objects.get(onlyId) : this.content; return root; }
   dispose() { cancelAnimationFrame(this.raf); this.ro.disconnect(); this.gizmo.dispose(); this.orbit.dispose(); this.env?.dispose(); this.renderer.dispose(); this.renderer.domElement.remove(); }
 }
 
+const HL_LAYER = 2, ISO_LAYER0 = 3; // three.js layers: the selection's wireframe, and each split view's isolated objects
+const ORTHO_H = 10; // meters an orthographic view shows top to bottom at zoom 1
+const ORTHO_DIRS = { top: { dir: [0, 1, 0], up: [0, 0, -1] }, bottom: { dir: [0, -1, 0], up: [0, 0, 1] }, front: { dir: [0, 0, 1], up: [0, 1, 0] }, back: { dir: [0, 0, -1], up: [0, 1, 0] }, right: { dir: [1, 0, 0], up: [0, 1, 0] }, left: { dir: [-1, 0, 0], up: [0, 1, 0] } };
+let paneMats = null, TEMPLATE_MAT = null;
+function paneMaterials() {
+  if (paneMats) return paneMats;
+  const biased = (m, key) => { m.onBeforeCompile = (sh) => { sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n\tgl_Position.z -= 0.0007 * gl_Position.w;'); }; m.customProgramCacheKey = () => key; return m; }; // drawn just in front of the surface
+  paneMats = {
+    wire: new THREE.MeshBasicMaterial({ color: 0xa9b6c8, wireframe: true, toneMapped: false }),
+    wireOver: biased(new THREE.MeshBasicMaterial({ color: 0x07090c, wireframe: true, transparent: true, opacity: 0.42, depthWrite: false, toneMapped: false }), 'wo'),
+    hl: biased(new THREE.MeshBasicMaterial({ color: 0x3fe0a5, wireframe: true, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false }), 'hl'),
+    hlWire: biased(new THREE.MeshBasicMaterial({ color: 0x5cffb8, wireframe: true, depthWrite: false, toneMapped: false }), 'hw'),
+    xray: new THREE.MeshLambertMaterial({ color: 0xc8d0dc, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide }),
+  };
+  return paneMats;
+}
 /** How many meters tall the 2D view is at zoom 1. */
 export const VIEW2D_HEIGHT = 12;
 const FLAT_HIDDEN = new Set(['directional', 'hemisphere', 'ambient']); // 2D: the sun and sky light have no place on the screen (pictures are not lit unless asked)

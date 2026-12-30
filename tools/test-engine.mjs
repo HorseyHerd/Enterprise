@@ -855,7 +855,7 @@ const brands = [
     const y0 = await p.G(() => window.game.sceneApi().find('Hero').position.y);
     await p.G(() => window.__press(0, 0)); await p.wait(0.2);
     const r = await p.G(() => ({ y: window.game.sceneApi().find('Hero').position.y, vy: window.game.sceneApi().find('Hero').velocity.y, fam: window.game.input.pad.type, glyph: window.game.input.glyph('jump').text, dev: window.game.input.device, name: window.game.input.pad.name }));
-    await p.G(() => window.__press(0, 0, false)); await p.wait(0.9);
+    await p.G(() => window.__press(0, 0, false)); await p.wait(1.6); // a jump lasts about 1.4 s: land before the next controller
     check(r.fam === fam && r.glyph === label && (r.y > y0 + 0.15 || r.vy > 1), `${fam} (${r.name}): the bottom button jumps and hints call it ${label}`, { r, y0 });
   }
   // Nintendo by letter: the button printed A (on the right) jumps
@@ -1778,6 +1778,7 @@ if (want('paths')) {
   check(!made.warnings.length && /self\.moveTo\(scene\.find\("Post"\), 3\)/.test(made.walk) && /function onArrive\(\)/.test(made.walk) && /self\.stopMoving\(\)/.test(made.walk) && /self\.moveTo\(scene\.player, 3\)/.test(made.chase), 'the Walk to, When it gets there and Stop walking blocks compile', made);
   const insp = await page.evaluate(async () => {
     const { shell } = await import('/src/core/shell.js'); const ed = shell.instance('engine').editor; ed.addScene();
+    window.__B ||= await import('/src/apps/three/build.js'); // the page was reloaded since the start
     const r = window.__B.newRecord('sphere', { name: 'Ghost', position: [0, 0.5, 0] }); r.behaviors = [{ type: 'chase', speed: 2.5, range: 14 }];
     ed.addObject(r, { select: false }); ed.select(r.id); await new Promise((f) => setTimeout(f, 500));
     const row = [...document.querySelectorAll('[data-behavior="chase"] label.row')].find((l) => /Finds a way around walls/.test(l.textContent));

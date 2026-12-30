@@ -206,7 +206,7 @@ export function createSceneEditor(ctx, opts = {}) {
   vpRef = vp; vp.renderer.domElement.addEventListener('dragover', (e) => e.preventDefault());
   // Camera controls in the style of other editors (Enterprise Engine's layouts); 3D keeps the usual ones.
   const nav = attachNav(vp, {
-    selectable: (id) => { const r = rec(id); return !!r && r.visible !== false && !r.locked && !['hemisphere', 'ambient'].includes(r.light?.kind); }, // sky and ambient light shine everywhere: pick them in the list
+    selectable: (id) => { const r = rec(id); return !!r && r.visible !== false && !r.locked && !['hemisphere', 'ambient'].includes(r.light?.kind) && !vp.unpickable(id) && vp.layerOf(r)?.visible !== false; }, // sky and ambient light shine everywhere: pick them in the list
     onMarquee: (ids, add) => { if (add) setSelection([...selIds(), ...ids], selId || ids[0]); else setSelection(ids, ids[0]); },
     onSpeed: (n) => opts.onNavSpeed?.(n),
   });
@@ -248,6 +248,7 @@ export function createSceneEditor(ctx, opts = {}) {
     const before = keyState(); fn(); if (keyChanges(before, { unwrap })) tl?.fitLength(true); bake();
     touch(); bus.emit('scene:changed', { source: me });
     if (soft) { vp.sync(doc); renderTree(); paintKeys(); tl?.draw(); } else refresh();
+    opts.onEdit?.(label);
   }
   /* ---------- Keyframes ----------
      The record always holds the values shown at the playhead ("baked"). A property with keys gets a key when it changes,
@@ -274,7 +275,7 @@ export function createSceneEditor(ctx, opts = {}) {
   }
   /** The timeline moved: show the scene at time t. */
   function onTime(t, playing) {
-    vp.setTime(t, playing); if (playing) return;
+    vp.setTime(t, playing); opts.onTime?.(t, playing); if (playing) return;
     bake(t); const r = rec(selId); if (!r || tool) return;
     updateTransformInputs(r); paintKeys();
     if (r.keys && Object.keys(r.keys).some((c) => !A.TRANSFORM.includes(c))) panelSoon();
@@ -354,7 +355,7 @@ export function createSceneEditor(ctx, opts = {}) {
     renderTree(); renderRight(); status(); tool?.refresh?.(); tl?.refresh();
     if (vp.lookThrough && !rec(vp.lookThrough)) toggleLookThrough(false);
   }
-  function status() { const s = rec(selId); editBtn.disabled = sculptBtn.disabled = !tool && s?.type !== 'mesh'; const posing = tool?.name === 'pose' || (!tool && s?.type === 'character'); poseBtn.style.display = posing ? '' : 'none'; editBtn.style.display = sculptBtn.style.display = posing ? 'none' : ''; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`); }
+  function status() { const s = rec(selId); editBtn.disabled = sculptBtn.disabled = !tool && s?.type !== 'mesh'; const posing = tool?.name === 'pose' || (!tool && s?.type === 'character'); poseBtn.style.display = posing ? '' : 'none'; editBtn.style.display = sculptBtn.style.display = posing ? 'none' : ''; ctx.setStatus(`${doc.name} · ${doc.objects.length} objects${s ? ' · ' + s.name : ''}${extra.size ? ` + ${extra.size} more selected` : ''}`);  opts.onStatus?.(); }
   function select(id) { if (tool && id !== tool.id) tool.exit(); extra.clear(); selId = id && rec(id) ? id : null; vp.select(selId); vp.setExtra([]); if (selId) rightTab = 'object'; renderTree(); renderRight(); status(); opts.onSelect?.(rec(selId)); }
   /* ---------- Several selected objects ---------- */
   const selIds = () => [selId, ...extra].filter((x) => x && rec(x));
@@ -622,7 +623,7 @@ export function createSceneEditor(ctx, opts = {}) {
     const ins = [0, 1, 2].map((i) => num({ value: +(r[key][i] ?? 0).toFixed(decimals), step, onChange: (v) => edit('Change ' + label.toLowerCase(), () => { r[key] = [...r[key]]; r[key][i] = v; }, { merge: true, soft: true }) }));
     return { el: h('div.se-xyz', h('span', keyBtn(r, key), label), ...ins), ins };
   }
-  function updateTransformInputs(r) { if (!xyzInputs || r.id !== selId) return; for (const [key, ins] of Object.entries(xyzInputs)) ins.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = +(+r[key][i]).toFixed(3); }); }
+  function updateTransformInputs(r) { opts.onValues?.(r); if (!xyzInputs || r.id !== selId) return; for (const [key, ins] of Object.entries(xyzInputs)) ins.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = +(+r[key][i]).toFixed(3); }); }
   function objectSections(r) {
     const out = [];
     const nameIn = textInput({ value: r.name, onChange: (v) => v.trim() && edit('Rename', () => { r.name = v.trim(); }, { soft: true }) });
@@ -1153,7 +1154,7 @@ export function createSceneEditor(ctx, opts = {}) {
   const E = {
     el, vp, toolbar, toolbarRight,
     get doc() { return doc; }, get selected() { return rec(selId); }, get selectedId() { return selId; }, get selectedIds() { return selIds(); }, rec, findRec,
-    setSelection, toggleSel, selectAll, invertSelection, removeSelected,
+    setSelection, toggleSel, selectAll, invertSelection, removeSelected, groupSelected, setParent,
     select, edit, refresh, addObject, removeObject, duplicate, undo, redo, addScene, openScene, templatePicker, sceneMenu, addMenu,
     acceptFiles, applyTexture, addImagePlane, addModel, addModelFile, addClipFile, exportMenu, exportModel, paramFields, uniqueName,
     baseTools, sceneSummary, onShow, onHide, onProject, isVisible: () => visible,
@@ -1161,7 +1162,7 @@ export function createSceneEditor(ctx, opts = {}) {
     setTool, hint: setHint, setDefaultHint, setMode, setSnap, setLocal, topSelected, get localSpace() { return localSpace; }, dropToGround, nav, refreshPanel: () => renderRight(),
     // The pieces of the editor, so Enterprise Engine can arrange them like other editors
     parts: { el, left, leftHead, leftTitle, leftAdd, tree, center, toolbar, toolbarRight, view, overlay, hint, right, split, bottom: opts.bottom || null },
-    tb: { sceneBtn, undoBtn, redoBtn, addBtn, modeSeg, snapBtn, editBtn, sculptBtn, poseBtn }, get tool() { return tool; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, get poseMode() { return poseMode; }, view, addCharacter, addSprite, addSpriteFiles, addTilemap, get tileMode() { return tileMode; }, project,
+    tb: { sceneBtn, undoBtn, redoBtn, addBtn, modeSeg, snapBtn, editBtn, sculptBtn, poseBtn }, get tool() { return tool; }, showRightTab: (id) => { rightTab = id; renderRight(); }, get rightTab() { return rightTab; }, get editMode() { return editMode; }, get sculptMode() { return sculptMode; }, get poseMode() { return poseMode; }, view, addCharacter, addSprite, addSpriteFiles, addTilemap, get tileMode() { return tileMode; }, project,
     // animation
     get timeline() { return tl; }, selIds, checkpoint: (label) => { tl?.pause(); history().checkpoint(label, { merge: false }); }, keysChanged, onTime, keySelected, applyMotion: applyMotionTo,
     cameraFromView, toggleLookThrough: () => toggleLookThrough(), get lookThrough() { return vp.lookThrough; }, activeCamera, setActiveCamera, frame: (id) => vp.frame(id),

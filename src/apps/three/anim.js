@@ -104,6 +104,13 @@ export function keyTimes(rec, chans) { const s = new Set(); for (const [ch, list
 /** When the last key of the scene is. */
 export function lastKeyTime(doc) { let m = 0; for (const r of doc?.objects || []) for (const list of Object.values(r.keys || {})) for (const k of list || []) m = Math.max(m, k.t); return m; }
 export const animSettings = (doc) => ({ length: 5, fps: 30, loop: true, ...(doc?.anim || {}) });
+/** Frame rates for animation and video, film rates included: [frames a second, label]. */
+export const FRAME_RATES = [[23.976, '23.976 (film for video)'], [24, '24 (film)'], [25, '25 (PAL)'], [29.97, '29.97 (NTSC)'], [30, '30'], [48, '48 (high frame rate film)'], [50, '50'], [59.94, '59.94'], [60, '60']];
+/** The part of the animation that plays and loops, in seconds: anim.playStart to anim.playEnd (the whole length by default). */
+export function playRange(st) {
+  const len = Math.max(1e-3, st.length); let a = Math.max(0, Math.min(len, +st.playStart || 0)), b = st.playEnd == null ? len : Math.max(0, Math.min(len, +st.playEnd));
+  if (b - a < 1e-3) { a = 0; b = len; } return [a, b];
+}
 export const snapTime = (t, fps) => round(Math.round(t * fps) / fps, 4);
 
 /* ---------------- Editing keys ---------------- */

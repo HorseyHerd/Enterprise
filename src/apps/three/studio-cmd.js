@@ -1,0 +1,117 @@
+// The command language of Enterprise 3D's command line (Studio workspace). One command per line, words separated by
+// spaces, "quotes" for names with spaces, flags start with a dash:  cube 2 1 1   move 0 1 0 -r   select -all
+// Shelf buttons you make yourself run commands too. JavaScript mode runs code with the editor's API instead.
+import * as THREE from 'three';
+import { newRecord, PRIMITIVES, MATERIAL_PRESETS } from './build.js';
+import * as A from './anim.js';
+
+/** Words of a line: quoted text stays together; flags (-all, -r) are separate from negative numbers (-2). */
+export function tokenize(line) {
+  const out = []; const re = /"([^"]*)"|'([^']*)'|(\S+)/g; let m;
+  while ((m = re.exec(line))) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+function parseArgs(words) {
+  const pos = [], flags = {};
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (/^-[a-z]/i.test(w)) { const k = w.slice(1).toLowerCase(); const nx = words[i + 1]; if (nx != null && !/^-[a-z]/i.test(nx) && FLAG_VALUES.has(k)) { flags[k] = nx; i++; } else flags[k] = true; }
+    else pos.push(w);
+  }
+  return { pos, flags, nums: pos.map(Number).filter((n) => Number.isFinite(n)) };
+}
+const FLAG_VALUES = new Set(['name', 'n', 'type', 't', 'color', 'c', 'preset', 'p', 'at']);
+
+/** env: { E, studio }. Returns { run(line) -> { ok, result } | { error }, list, help(name) }. */
+export function createCommands(env) {
+  const { E } = env;
+  const sel = () => E.selIds().map((id) => E.rec(id)).filter(Boolean);
+  const need = () => { const s = sel(); if (!s.length) throw new Error('Select something first.'); return s; };
+  const names = (recs) => recs.map((r) => r.name).join(', ');
+  const fps = () => A.animSettings(E.doc).fps;
+  const vec3 = (n, base) => (n.length >= 3 ? n.slice(0, 3) : n.length === 1 ? [n[0], n[0], n[0]] : null) || base;
+  function add(kind, o = {}, opts = {}) { const r = newRecord(kind, o); E.addObject(r, opts); return r.name; }
+  function transform(ch, { nums, flags }, label) {
+    const recs = need(); const v = vec3(nums, null); if (!v) throw new Error(`Give three numbers (x y z)${ch === 'scale' ? ', or one for every axis' : ''}.`);
+    E.edit(label, () => { for (const r of recs) { const cur = A.CHANNELS[ch].get(r); A.CHANNELS[ch].set(r, flags.r || flags.relative ? cur.map((x, i) => (ch === 'scale' ? x * v[i] : x + v[i])) : v); } });
+    return names(recs);
+  }
+  const C = {
+    help: { args: '[command]', desc: 'List the commands, or explain one', run: ({ pos }) => (pos[0] ? help(pos[0]) : 'Commands: ' + Object.keys(C).sort().join(', ') + '. Type help and a command for more.') },
+    ls: { args: '', desc: 'List the objects in the scene', run: () => E.doc.objects.map((r) => r.name).join(', ') || '(the scene is empty)' },
+    select: { args: 'names… | -all | -none | -add names… | -type mesh|light|camera…', desc: 'Select objects by name (* matches anything)', run: ({ pos, flags }) => {
+      if (flags.none) { E.select(null); return 'Nothing selected'; }
+      let recs = flags.all ? E.doc.objects.filter((r) => r.visible !== false) : [];
+      if (flags.type || flags.t) { const t = String(flags.type || flags.t).toLowerCase(); recs = E.doc.objects.filter((r) => r.type === t || r.light?.kind === t || r.geometry?.kind === t); }
+      for (const n of pos) { const re = new RegExp('^' + n.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i'); const hit = E.doc.objects.filter((r) => re.test(r.name)); if (!hit.length) throw new Error(`No object named “${n}”.`); recs.push(...hit); }
+      if (flags.add) recs = [...sel(), ...recs];
+      if (!recs.length) throw new Error('Name what to select, or use -all.');
+      E.setSelection(recs.map((r) => r.id), recs[recs.length - 1].id); return names(recs);
+    } },
+    move: { args: 'x y z [-r]', desc: 'Place the selection (-r: move it by that much)', run: (a) => transform('position', a, 'Move') },
+    rotate: { args: 'x y z [-r]', desc: 'Turn the selection, in degrees (-r: by that much)', run: (a) => transform('rotation', a, 'Rotate') },
+    scale: { args: 'x y z | s [-r]', desc: 'Size the selection (-r: multiply)', run: (a) => transform('scale', a, 'Scale') },
+    delete: { args: '', desc: 'Delete the selection', run: () => { const n = need().length; E.removeSelected(); return `${n} deleted`; } },
+    duplicate: { args: '', desc: 'Copy the selection', run: () => { need(); E.duplicate(E.topSelected()); return names(sel()); } },
+    group: { args: '', desc: 'Put the selection in a group', run: () => { need(); E.groupSelected(); return E.selected?.name; } },
+    parent: { args: 'name', desc: 'Put the selection inside an object (none: take it out)', run: ({ pos }) => { const recs = need(); const p = pos[0] && pos[0] !== 'none' ? E.findRec(pos[0]) : null; if (pos[0] && pos[0] !== 'none' && !p) throw new Error(`No object named “${pos[0]}”.`); for (const r of recs) if (r !== p) E.setParent(r.id, p?.id || null); return p ? `Inside ${p.name}` : 'Taken out of groups'; } },
+    hide: { args: '', desc: 'Hide the selection', run: () => { const recs = need(); E.edit('Hide', () => { for (const r of recs) r.visible = false; }); return names(recs); } },
+    show: { args: '[-all]', desc: 'Show the selection (or everything)', run: ({ flags }) => { const recs = flags.all ? E.doc.objects : need(); E.edit('Show', () => { for (const r of recs) r.visible = true; }); return flags.all ? 'Everything shown' : names(recs); } },
+    rename: { args: 'name', desc: 'Rename the selected object', run: ({ pos }) => { const r = need()[0]; if (!pos[0]) throw new Error('Give the new name.'); E.edit('Rename', () => { r.name = E.uniqueName(pos.join(' ')); }); return r.name; } },
+    color: { args: '#rrggbb', desc: 'Color the selected shapes', run: ({ pos }) => { const c = pos[0]; if (!/^#?[0-9a-f]{6}$/i.test(c || '')) throw new Error('Give a color like #ff8800.'); const recs = need().filter((r) => r.material); E.edit('Color', () => { for (const r of recs) r.material = { ...r.material, color: c[0] === '#' ? c : '#' + c }; }); return names(recs); } },
+    material: { args: 'preset', desc: 'Give the selection a material: ' + Object.keys(MATERIAL_PRESETS).join(', '), run: ({ pos }) => { const p = MATERIAL_PRESETS[pos[0]]; if (!p) throw new Error('Materials: ' + Object.keys(MATERIAL_PRESETS).join(', ')); const recs = need().filter((r) => r.material); E.edit('Material', () => { for (const r of recs) { r.material = { ...p, preset: pos[0] }; delete r.material.label; } }); return names(recs); } },
+    light: { args: 'sun|point|spot|sky', desc: 'Add a light', run: ({ pos }) => add({ sun: 'sun', point: 'point', bulb: 'point', spot: 'spot', sky: 'hemisphere' }[pos[0] || 'point'] || 'point', {}, { ground: false }) },
+    camera: { args: '', desc: 'Add a camera where you are looking from', run: () => { E.cameraFromView(); return E.selected?.name || 'Camera'; } },
+    key: { args: '', desc: 'Key the selection at the playhead', run: () => { E.keySelected(); return `Key at frame ${Math.round(E.timeline.time * fps())}`; } },
+    frame: { args: 'n', desc: 'Go to a frame (also: currentTime)', run: ({ nums }) => { if (!nums.length) return `Frame ${Math.round(E.timeline.time * fps())}`; E.timeline.setTime(nums[0] / fps()); return `Frame ${nums[0]}`; } },
+    play: { args: '[-back]', desc: 'Play the animation (backwards with -back)', run: ({ flags }) => { E.timeline.play(flags.back || flags.b ? -1 : 1); return 'Playing'; } },
+    stop: { args: '', desc: 'Stop playing', run: () => { E.timeline.pause(); return 'Stopped'; } },
+    range: { args: 'start end', desc: 'The frames that play and loop (range -all: the whole animation)', run: ({ nums, flags }) => {
+      if (flags.all) { E.timeline.setSetting({ playStart: undefined, playEnd: undefined }, 'Playback range'); return 'The whole animation plays'; }
+      if (nums.length < 2) throw new Error('Give the first and last frame.'); const f = fps(); const a = Math.min(nums[0], nums[1]) / f, b = Math.max(nums[0], nums[1]) / f;
+      E.timeline.setSetting({ playStart: a, playEnd: b, length: Math.max(A.animSettings(E.doc).length, b) }, 'Playback range'); return `Frames ${Math.round(a * f)} to ${Math.round(b * f)}`;
+    } },
+    fps: { args: 'rate', desc: 'Frame rate: ' + A.FRAME_RATES.map(([v]) => v).join(', '), run: ({ nums }) => { if (!nums.length) return `${fps()} frames a second`; E.timeline.setSetting({ fps: nums[0] }, 'Frame rate'); return `${nums[0]} frames a second`; } },
+    length: { args: 'seconds', desc: 'How long the animation is', run: ({ nums }) => { if (!nums.length) return `${A.animSettings(E.doc).length} s`; E.timeline.setSetting({ length: Math.max(0.1, nums[0]) }, 'Animation length'); return `${nums[0]} s`; } },
+    render: { args: '', desc: 'Render the current view', run: () => { env.render?.(); return 'Rendering'; } },
+    layout: { args: 'single|four|twoH|twoV|threeL|threeT|viewDope', desc: 'Arrange the views', run: ({ pos }) => { env.studio.setLayout(pos[0]); return env.studio.layout; } },
+    workspace: { args: 'name', desc: 'Switch workspace (general, modeling, sculpting, animation, rigging, rendering, simple)', run: ({ pos }) => { env.studio.setWorkspace(pos[0]); return pos[0]; } },
+    task: { args: 'model|rig|animate|effects|render', desc: 'Switch the task menus', run: ({ pos }) => { env.studio.setTask(pos[0]); return pos[0]; } },
+    fit: { args: '[-all]', desc: 'Frame the selection (or everything) in the active view', run: ({ flags }) => { const ids = E.selIds(); E.vp.frame(flags.all || !ids.length ? null : ids.length === 1 ? ids[0] : ids); return 'Framed'; } },
+    undo: { args: '', desc: 'Undo', run: () => { E.undo(); return 'Undone'; } },
+    redo: { args: '', desc: 'Redo', run: () => { E.redo(); return 'Redone'; } },
+    edit: { args: '', desc: 'Edit the selected shape point by point', run: () => { const r = need()[0]; if (r.type !== 'mesh') throw new Error('Select a shape.'); E.editMode.enter(r.id); return 'Editing ' + r.name; } },
+    sculpt: { args: '[brush]', desc: 'Sculpt the selected shape', run: ({ pos }) => { const r = need()[0]; if (r.type !== 'mesh') throw new Error('Select a shape.'); E.sculptMode.enter(r.id); if (pos[0]) E.sculptMode.setBrush(pos[0]); return 'Sculpting ' + r.name; } },
+  };
+  // Shapes: cube 2 1 1, sphere 0.5, cylinder 0.5 2 …
+  const shapeArgs = { box: ['width', 'height', 'depth'], sphere: ['radius'], cylinder: ['radiusTop', 'height'], cone: ['radius', 'height'], torus: ['radius', 'tube'], plane: ['width', 'depth'], capsule: ['radius', 'length'], pyramid: ['radius', 'height'] };
+  for (const k of Object.keys(PRIMITIVES)) {
+    const keys = shapeArgs[k] || []; const nm = k === 'box' ? 'cube' : k;
+    C[nm] = { args: keys.join(' ') + (k === 'text' ? '"words"' : ''), desc: `Add a ${PRIMITIVES[k].label.toLowerCase()}`, run: ({ pos, nums, flags }) => {
+      const params = {}; keys.forEach((p, i) => { if (Number.isFinite(nums[i]) && p in PRIMITIVES[k].params) params[p] = nums[i]; if (p === 'radiusTop' && Number.isFinite(nums[i])) params.radiusBottom = nums[i]; });
+      if (k === 'text' && pos.length) params.text = pos.filter((w) => !Number.isFinite(+w)).join(' ');
+      return add(k, { params, name: flags.name || flags.n || undefined, color: flags.color || flags.c || undefined });
+    } };
+  }
+  C.box = C.cube; C.currentTime = C.frame; C.time = C.frame; C.del = C.delete; C.dup = C.duplicate;
+
+  function help(name) { const c = C[name]; return c ? `${name} ${c.args} — ${c.desc}` : `There is no command “${name}”. Type help for the list.`; }
+  async function run(line) {
+    const words = tokenize(line.trim()); if (!words.length) return { ok: true, result: '' };
+    const name = words[0]; const c = C[name] || C[name.toLowerCase()];
+    if (!c) return { error: `Unknown command “${name}”. Type help for the list.` };
+    try { const result = await c.run(parseArgs(words.slice(1))); return { ok: true, result: result == null ? '' : String(result) }; }
+    catch (e) { return { error: e.message || String(e) }; }
+  }
+  /** JavaScript with the editor's API: E (the editor), vp (the viewport), doc (the scene), sel (selected records), THREE. */
+  async function runJS(code) {
+    try {
+      const AsyncFunction = Object.getPrototypeOf(async function () { }).constructor;
+      const fn = new AsyncFunction('E', 'vp', 'doc', 'sel', 'THREE', 'studio', 'cmd', code.includes('return') || code.includes(';') || code.includes('\n') ? code : 'return (' + code + ')');
+      const v = await fn(E, E.vp, E.doc, sel(), THREE, env.studio, (l) => run(l));
+      return { ok: true, result: v === undefined ? '' : typeof v === 'object' ? safeJSON(v) : String(v) };
+    } catch (e) { return { error: e.message || String(e) }; }
+  }
+  return { run, runJS, help, get list() { return Object.keys(C).sort(); } };
+}
+function safeJSON(v) { try { const s = JSON.stringify(v, (k, x) => (x && typeof x === 'object' && x.isObject3D ? `[${x.type} ${x.name || ''}]` : x)); return s.length > 400 ? s.slice(0, 400) + '…' : s; } catch { return String(v); } }

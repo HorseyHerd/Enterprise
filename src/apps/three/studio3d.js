@@ -1,4 +1,6 @@
 // Enterprise 3D: model, sculpt and animate scenes, then render images, animation videos and turntables.
+// On a desktop-size screen it opens in the Studio workspace (studio-ui.js); phones, tablets and small windows keep the
+// simple layout, which anyone can also choose from the workspace menu.
 import { h } from '../../core/dom.js';
 import { button, iconBtn, select, dropdown, modal, ask, toast, slider, toggle, sep, progress, field } from '../../core/ui.js';
 import { ai } from '../../ai/ai.js';
@@ -6,14 +8,21 @@ import { learn } from '../../core/learn.js';
 import { createSceneEditor } from './scene-editor.js';
 import { newRecord, PRIMITIVES, MATERIAL_PRESETS } from './build.js';
 import { GENERATORS } from './templates.js';
+import { createStudio } from './studio-ui.js';
 
 const SIZES = [['1920x1080', 'HD 1920 × 1080'], ['3840x2160', '4K 3840 × 2160'], ['1280x720', '1280 × 720'], ['1080x1080', 'Square 1080'], ['1080x1920', 'Vertical 1080 × 1920']];
 
 export default async function create(ctx) {
   const { project, shell, platform } = ctx;
   const R = { size: '1920x1080', transparent: false, seconds: 6, video: '1280x720' };
+  let studio = null; // the Studio workspace, made once the editor exists
   const E = createSceneEditor(ctx, {
     mode: '3d',
+    keyGuard: (e) => !!studio?.keyGuard(e),
+    onTime: (t, playing) => studio?.onTime(t, playing),
+    onStatus: () => studio?.onStatus(),
+    onValues: (r) => studio?.onValues(r),
+    onEdit: (label) => studio?.onEdit(label),
     toolbarItems: () => [sep(),
       button({ icon: 'sparkles', label: 'AI', title: 'AI helpers', size: 'sm', variant: 'subtle', iconRight: 'chevron-down', onClick: (e) => dropdown(e.currentTarget, aiMenu(), { minWidth: 260 }) })],
     toolbarRight: () => [iconBtn('download', 'Export 3D model', (e) => dropdown(e.currentTarget, E.exportMenu(), { alignRight: true, minWidth: 250 }), { size: 'sm' }), button({ icon: 'aperture', label: 'Render', size: 'sm', variant: 'primary', onClick: () => renderImage() })],
@@ -24,6 +33,9 @@ export default async function create(ctx) {
     },
     rendered: () => learn.signal('3d.render'),
   });
+
+  studio = createStudio({ E, ctx, settings: ctx.settings, renderImage: () => renderImage(), turntable: () => turntable(), aiMenu: () => aiMenu() });
+  studio.apply();
 
   /* ---------- Rendering ---------- */
   function renderPanel() {
@@ -128,12 +140,12 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
       { app: 'engine', label: 'Make this scene playable in Engine', run: () => shell.open('engine') },
       { app: 'presents', label: 'Put a render on a slide', run: async () => shell.send('presents', { kind: 'image', blob: await E.vp.renderImage({ width: 1920, height: 1080 }), name: E.doc?.name }) },
     ],
-    menus: () => [
+    menus: () => (studio?.active ? studio.menus() : [
       { label: 'File', items: [{ label: 'New scene…', icon: 'plus', onClick: () => E.templatePicker() }, { label: 'Import 3D model…', icon: 'upload', onClick: () => E.addMenu().find((x) => x?.label === 'Import 3D model…').onClick() }, '-', ...E.exportMenu().filter((x) => !x?.header), '-', { label: 'Render image', icon: 'aperture', shortcut: 'F12', onClick: () => renderImage() }, { label: 'Record turntable video', icon: 'video', onClick: () => turntable() }] },
       { label: 'Add', items: E.addMenu() },
-      { label: 'View', items: ['perspective', 'front', 'back', 'left', 'right', 'top'].map((v) => ({ label: v[0].toUpperCase() + v.slice(1) + ' view', onClick: () => E.vp.view(v) })).concat(['-', { label: 'Frame selection', shortcut: 'F', onClick: () => E.vp.frame(E.selectedId) }, { label: 'Toggle grid', shortcut: 'G', onClick: () => E.vp.setGrid(!E.vp.showGrid) }, { label: 'Preview animations', onClick: () => animBtn.click() }]) },
+      { label: 'View', items: ['perspective', 'front', 'back', 'left', 'right', 'top'].map((v) => ({ label: v[0].toUpperCase() + v.slice(1) + ' view', onClick: () => E.vp.view(v) })).concat(['-', { label: 'Frame selection', shortcut: 'F', onClick: () => E.vp.frame(E.selectedId) }, { label: 'Toggle grid', shortcut: 'G', onClick: () => E.vp.setGrid(!E.vp.showGrid) }, { label: 'Play the animation', shortcut: 'Space', onClick: () => E.timeline?.toggle() }, '-', { label: 'Studio workspace', icon: 'layout-dashboard', hint: 'more panels and tools', onClick: () => studio.enable() }]) },
       { label: 'AI', items: aiMenu() },
-    ],
+    ]),
     commands: [
       ...['box', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'text'].map((k) => ({ id: '3d.add.' + k, title: 'Add ' + PRIMITIVES[k].label.toLowerCase(), icon: PRIMITIVES[k].icon, run: () => E.addObject(newRecord(k)) })),
       { id: '3d.render', title: 'Render image', icon: 'aperture', shortcut: 'F12', run: () => renderImage() },
@@ -144,6 +156,8 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
       { id: '3d.camera', title: 'Move the camera to this view', icon: 'camera', run: () => E.cameraFromView() },
       { id: '3d.ai', title: 'Build a 3D scene from a description', icon: 'wand-sparkles', run: aiScene },
       { id: '3d.glb', title: 'Export scene as GLB', icon: 'package', run: () => E.exportModel('glb') },
+      { id: '3d.studio', title: 'Studio workspace (more panels and tools)', icon: 'layout-dashboard', run: () => studio.enable() },
+      { id: '3d.simple', title: 'Simple 3D layout', icon: 'layout-template', run: () => studio.setWorkspace('simple') },
     ],
     aiPlaceholder: 'Ask for objects, materials or lighting…',
     aiSuggestions: ['Add a red sports car made of blocks', 'Add a person who waves hello', 'Make the lighting feel like sunset', 'Add a camera that slowly orbits the scene'],
