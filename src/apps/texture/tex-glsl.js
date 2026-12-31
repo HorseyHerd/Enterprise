@@ -58,6 +58,16 @@ vec3 cells(vec3 p, out vec3 rid) {
   return vec3(sqrt(d1), sqrt(d2), 0.0);
 }
 float cellsF1(vec3 p) { vec3 r; return cells(p, r).x; }
+// Round spots of different sizes, about "keep" of the cells holding one: 0..1, soft-edged.
+float spotsField(vec3 p, float keep, float rmin, float rmax, float soft) {
+  ivec3 i = ivec3(floor(p)); vec3 f = fract(p); float v = 0.0;
+  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    ivec3 g = ivec3(x, y, z); vec3 h = hash33i(i + g + ivec3(17, 59, 113)); if (h.x > keep) continue;
+    vec3 o = hash33i(i + g) * 0.7 + 0.15; float r = mix(rmin, rmax, h.y); float d = length(vec3(g) + o - f);
+    v = max(v, 1.0 - smoothstep(r * (1.0 - soft), r, d));
+  }
+  return v;
+}
 float cellEdge(vec3 p) { vec3 r; vec3 c = cells(p, r); return c.y - c.x; }
 
 // Flat patterns (u, v in pattern units). Each returns a height 0..1 and an id for per-piece color.

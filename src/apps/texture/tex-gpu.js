@@ -10,10 +10,10 @@ const HF = THREE.HalfFloatType, U8 = THREE.UnsignedByteType, F32 = THREE.FloatTy
 export const hexToVec = (h, out = new THREE.Vector3()) => { const n = parseInt(String(h || '#808080').slice(1), 16) || 0; return out.set(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255); };
 
 /** A square render target. types: one texture type per attachment (count = types.length). */
-export function makeRT(size, { types = [HF], nearest = false, srgb = [] } = {}) {
-  const filter = nearest ? THREE.NearestFilter : THREE.LinearFilter;
-  const rt = new THREE.WebGLRenderTarget(size, size, { count: types.length, type: types[0], format: THREE.RGBAFormat, depthBuffer: false, stencilBuffer: false, generateMipmaps: false, minFilter: filter, magFilter: filter, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping });
-  rt.textures.forEach((t, i) => { t.type = types[i]; t.colorSpace = srgb[i] ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = filter; t.magFilter = filter; });
+export function makeRT(size, { types = [HF], nearest = false, srgb = [], mips = false, aniso = 1, format = THREE.RGBAFormat, height = size } = {}) {
+  const filter = nearest ? THREE.NearestFilter : THREE.LinearFilter, minF = mips ? THREE.LinearMipmapLinearFilter : filter;
+  const rt = new THREE.WebGLRenderTarget(size, height, { count: types.length, type: types[0], format, depthBuffer: false, stencilBuffer: false, generateMipmaps: mips, minFilter: minF, magFilter: filter, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping });
+  rt.textures.forEach((t, i) => { t.type = types[i]; t.format = format; t.colorSpace = srgb[i] ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.generateMipmaps = mips; t.minFilter = minF; t.magFilter = filter; t.anisotropy = mips ? aniso : 1; });
   return rt;
 }
 /** Accumulators: color + opacity, roughness/metal/height, glow. Height always gets 16-bit floats; color too up to 2048. */
@@ -93,7 +93,7 @@ function maskParts(mask, U) {
   });
   body += `m = clamp(m, 0.0, 1.0);
   vec4 mp = uMaskHas > 0.5 ? texture(tMaskPaint, vUv) : vec4(0.0);
-  if (uMStrokeOn > 0.5) { float s = texture(tMStroke, vUv).r * uMStrokeOpacity; if (uMStrokeErase > 0.5) mp *= 1.0 - s; else { mp.r = mp.r * (1.0 - s) + uMStrokeValue * s; mp.g = mp.g + s * (1.0 - mp.g); } }
+  if (uMStrokeOn > 0.5) { float s = min(texture(tMStroke, vUv).r, 1.0) * uMStrokeOpacity; if (uMStrokeErase > 0.5) mp *= 1.0 - s; else { mp.r = mp.r * (1.0 - s) + uMStrokeValue * s; mp.g = mp.g + s * (1.0 - mp.g); } }
   m = m * (1.0 - mp.g) + mp.r;
   m = clamp(m, 0.0, 1.0); if (uMaskInvert > 0.5) m = 1.0 - m; return m;`;
   Object.assign(U, { uMaskBase: { value: 1 }, uMaskInvert: { value: 0 }, tMaskPaint: { value: null }, uMaskHas: { value: 0 }, tMStroke: { value: null }, uMStrokeOn: { value: 0 }, uMStrokeErase: { value: 0 }, uMStrokeOpacity: { value: 1 }, uMStrokeValue: { value: 1 } });
@@ -180,27 +180,12 @@ export function layerProgram(L, brushMat = null) {
   l.alpha = fvAlpha;
   ${imgs ? 'l = imageFill(p, n, l);' : ''}`;
   } else if (L.kind === 'paint') {
-    Object.assign(U, { tP0: { value: null }, tP1: { value: null }, tP2: { value: null }, tP3: { value: null }, uHasP: { value: new THREE.Vector4() }, tStroke: { value: null }, uStrokeOn: { value: 0 }, uStrokeErase: { value: 0 }, uStrokeOpacity: { value: 1 }, uBrushOn0: { value: new THREE.Vector4() }, uBrushOn1: { value: new THREE.Vector2() }, ubColor: { value: new THREE.Vector3() }, ubRough: { value: 0.5 }, ubMetal: { value: 0 }, ubHeight: { value: 0 }, ubEmit: { value: new THREE.Vector3() }, ubAlpha: { value: 1 }, tStrokeColor: { value: null }, uStrokeColorOn: { value: 0 }, uBrushMat: { value: 0 } });
-    decl += `uniform sampler2D tP0, tP1, tP2, tP3, tStroke, tStrokeColor; uniform vec4 uHasP, uBrushOn0; uniform vec2 uBrushOn1;
-uniform float uStrokeOn, uStrokeErase, uStrokeOpacity, uStrokeColorOn, uBrushMat; uniform vec3 ubColor, ubEmit; uniform float ubRough, ubMetal, ubHeight, ubAlpha;\n`;
+    Object.assign(U, paintUniforms());
+    decl += PAINT_DECL;
     const bm = brushMat ? materialParts(brushMat, 'b_', U, 'brushMat') : null;
-    if (bm) { decl += BMAT_SPACE + bm.decl + '\n' + MATERIAL_LIB; fns += bm.fn; Object.assign(U, { uBMatScale: { value: 1 }, uBMatRot: { value: new THREE.Matrix3() }, uBMatOffset: { value: new THREE.Vector3() }, uBMatUV: { value: 0 }, uBUVWorld: { value: 1 } }); }
-    content = `vec4 pa = uHasP.x > 0.5 ? texture(tP0, vUv) : vec4(0.0), pb = uHasP.y > 0.5 ? texture(tP1, vUv) : vec4(0.0);
-  vec4 pc = uHasP.z > 0.5 ? texture(tP2, vUv) : vec4(0.0), pd = uHasP.w > 0.5 ? texture(tP3, vUv) : vec4(0.0);
-  if (uStrokeOn > 0.5) {
-    float s = texture(tStroke, vUv).r * uStrokeOpacity;
-    Surf bv = surfOf(ubColor, ubRough, ubMetal, ubHeight); bv.emit = ubEmit; bv.alpha = ubAlpha;
-    ${bm ? 'if (uBrushMat > 0.5) { vec3 bp, bn; bmatSpace(ms, bp, bn); bv = brushMat(bp, bn, ms); }' : ''}
-    if (uStrokeColorOn > 0.5) { vec4 sc = texture(tStrokeColor, vUv); if (sc.a > 1e-4) bv.color = sc.rgb / sc.a; }
-    vec4 on0 = uBrushOn0 * s; vec2 on1 = uBrushOn1 * s;
-    if (uStrokeErase > 0.5) { pa *= 1.0 - on0.x; pb.rg *= 1.0 - on0.y; pb.ba *= 1.0 - on0.z; pc.rg *= 1.0 - on0.w; pd *= 1.0 - on1.x; pc.ba *= 1.0 - on1.y; }
-    else {
-      pa = vec4(bv.color * on0.x, on0.x) + pa * (1.0 - on0.x);
-      pb.rg = vec2(bv.rough * on0.y, on0.y) + pb.rg * (1.0 - on0.y); pb.ba = vec2(bv.metal * on0.z, on0.z) + pb.ba * (1.0 - on0.z);
-      pc.rg = vec2(bv.height * on0.w, on0.w) + pc.rg * (1.0 - on0.w); pd = vec4(bv.emit * on1.x, on1.x) + pd * (1.0 - on1.x);
-      pc.ba = vec2(bv.alpha * on1.y, on1.y) + pc.ba * (1.0 - on1.y);
-    }
-  }
+    if (bm) { decl += BMAT_SPACE + bm.decl + '\n' + MATERIAL_LIB; fns += bm.fn; Object.assign(U, bmatUniforms()); }
+    content = `${PAINT_READ}
+  ${paintMerge(!!bm)}
   float cC = pa.a, cR = pb.g, cM = pb.a, cH = pc.g, cE = pd.a, cA = pc.a;
   Surf l; l.color = pa.rgb / max(cC, 1e-5); l.rough = pb.r / max(cR, 1e-5); l.metal = pb.b / max(cM, 1e-5); l.height = pc.r / max(cH, 1e-5); l.emit = pd.rgb / max(cE, 1e-5); l.alpha = pc.b / max(cA, 1e-5);`;
   } else if (L.kind === 'filter') {
@@ -227,6 +212,71 @@ void main() {
 }`;
   return { key, frag, uniforms: U };
 }
+
+
+/* ---------------- paint layers ---------------- */
+// A paint layer keeps four pictures of premultiplied values with their coverage: A = color, B = roughness and metal,
+// C = height and opacity, D = glow. A stroke in progress is one more picture (how strongly each texel is painted).
+const paintUniforms = () => ({ tP0: { value: null }, tP1: { value: null }, tP2: { value: null }, tP3: { value: null }, uHasP: { value: new THREE.Vector4() }, tStroke: { value: null }, uStrokeOn: { value: 0 }, uStrokeErase: { value: 0 }, uStrokeOpacity: { value: 1 }, uBrushOn0: { value: new THREE.Vector4() }, uBrushOn1: { value: new THREE.Vector2() }, ubColor: { value: new THREE.Vector3() }, ubRough: { value: 0.5 }, ubMetal: { value: 0 }, ubHeight: { value: 0 }, ubEmit: { value: new THREE.Vector3() }, ubAlpha: { value: 1 }, tStrokeColor: { value: null }, uStrokeColorOn: { value: 0 }, uBrushMat: { value: 0 } });
+const bmatUniforms = () => ({ uBMatScale: { value: 1 }, uBMatRot: { value: new THREE.Matrix3() }, uBMatOffset: { value: new THREE.Vector3() }, uBMatUV: { value: 0 }, uBUVWorld: { value: 1 } });
+const PAINT_DECL = `uniform sampler2D tP0, tP1, tP2, tP3, tStroke, tStrokeColor; uniform vec4 uHasP, uBrushOn0; uniform vec2 uBrushOn1;
+uniform float uStrokeOn, uStrokeErase, uStrokeOpacity, uStrokeColorOn, uBrushMat; uniform vec3 ubColor, ubEmit; uniform float ubRough, ubMetal, ubHeight, ubAlpha;\n`;
+const PAINT_READ = `vec4 pa = uHasP.x > 0.5 ? texture(tP0, vUv) : vec4(0.0), pb = uHasP.y > 0.5 ? texture(tP1, vUv) : vec4(0.0);
+  vec4 pc = uHasP.z > 0.5 ? texture(tP2, vUv) : vec4(0.0), pd = uHasP.w > 0.5 ? texture(tP3, vUv) : vec4(0.0);`;
+/** Adds the stroke in progress to pa..pd (painting over, or erasing). */
+const paintMerge = (bm) => `if (uStrokeOn > 0.5) {
+    float s = min(texture(tStroke, vUv).r, 1.0) * uStrokeOpacity;
+    Surf bv = surfOf(ubColor, ubRough, ubMetal, ubHeight); bv.emit = ubEmit; bv.alpha = ubAlpha;
+    ${bm ? 'if (uBrushMat > 0.5) { vec3 bp, bn; bmatSpace(ms, bp, bn); bv = brushMat(bp, bn, ms); }' : ''}
+    if (uStrokeColorOn > 0.5) { vec4 sc = texture(tStrokeColor, vUv); if (sc.a > 1e-4) bv.color = sc.rgb / sc.a; }
+    vec4 on0 = uBrushOn0 * s; vec2 on1 = uBrushOn1 * s;
+    if (uStrokeErase > 0.5) { pa *= 1.0 - on0.x; pb.rg *= 1.0 - on0.y; pb.ba *= 1.0 - on0.z; pc.rg *= 1.0 - on0.w; pd *= 1.0 - on1.x; pc.ba *= 1.0 - on1.y; }
+    else {
+      pa = vec4(bv.color * on0.x, on0.x) + pa * (1.0 - on0.x);
+      pb.rg = vec2(bv.rough * on0.y, on0.y) + pb.rg * (1.0 - on0.y); pb.ba = vec2(bv.metal * on0.z, on0.z) + pb.ba * (1.0 - on0.z);
+      pc.rg = vec2(bv.height * on0.w, on0.w) + pc.rg * (1.0 - on0.w); pd = vec4(bv.emit * on1.x, on1.x) + pd * (1.0 - on1.x);
+      pc.ba = vec2(bv.alpha * on1.y, on1.y) + pc.ba * (1.0 - on1.y);
+    }
+  }`;
+/** The pass that adds a finished stroke to a paint layer's four pictures for good. */
+export function commitProgram(brushMat = null) {
+  const U = { tM0: { value: null }, tM1: { value: null }, tM2: { value: null }, uBoxMin: { value: new THREE.Vector3() }, uBoxSize: { value: new THREE.Vector3(1, 1, 1) }, uTexel: { value: new THREE.Vector2() }, uUnit: { value: 1 }, ...paintUniforms() };
+  const bm = brushMat ? materialParts(brushMat, 'b_', U, 'brushMat') : null; if (bm) Object.assign(U, bmatUniforms());
+  const frag = `precision highp float; precision highp int;
+uniform sampler2D tM0, tM1, tM2; uniform vec3 uBoxMin, uBoxSize; uniform vec2 uTexel; uniform float uUnit;
+in vec2 vUv;
+layout(location = 0) out vec4 oA; layout(location = 1) out vec4 oB; layout(location = 2) out vec4 oC; layout(location = 3) out vec4 oD;
+${GLSL_COMMON}
+MeshS readMesh(vec2 uv) {
+  vec4 a = texture(tM0, uv), b = texture(tM1, uv), c = texture(tM2, uv); MeshS m;
+  m.pos = a.xyz * uUnit; m.cov = a.w; m.pos01 = (a.xyz - uBoxMin) / max(uBoxSize, vec3(1e-6)); m.nrm = b.xyz; m.ao = b.w;
+  m.curv = c.x; m.thick = c.y; m.island = c.z; m.part = c.w; return m;
+}
+${PAINT_DECL}
+${bm ? BMAT_SPACE + bm.decl + '\n' + MATERIAL_LIB + bm.fn : ''}
+void main() {
+  MeshS ms = readMesh(vUv);
+  ${PAINT_READ}
+  ${paintMerge(!!bm)}
+  oA = clamp(pa, 0.0, 1.0); oB = clamp(pb, 0.0, 1.0); oC = vec4(clamp(pc.r, -1.0, 1.0), clamp(pc.gba, 0.0, 1.0)); oD = clamp(pd, 0.0, 1.0);
+}`;
+  return { frag, uniforms: U };
+}
+const MASK_COMMIT_FRAG = /* glsl */`
+precision highp float; uniform sampler2D tMask, tStroke; uniform float uHas, uErase, uOpacity, uValue; in vec2 vUv; layout(location = 0) out vec4 o;
+void main() {
+  vec4 mp = uHas > 0.5 ? texture(tMask, vUv) : vec4(0.0); float s = min(texture(tStroke, vUv).r, 1.0) * uOpacity;
+  if (uErase > 0.5) mp *= 1.0 - s; else { mp.r = mp.r * (1.0 - s) + uValue * s; mp.g = mp.g + s * (1.0 - mp.g); }
+  o = vec4(clamp(mp.rg, 0.0, 1.0), 0.0, 1.0);
+}`;
+const AT_FRAG = /* glsl */`
+precision highp float; uniform sampler2D tS; uniform vec2 uAt; layout(location = 0) out vec4 o; void main() { o = texture(tS, uAt); }`;
+const REGION_FRAG = /* glsl */`
+precision highp float; precision highp int; uniform sampler2D tS; uniform ivec2 uOrigin; layout(location = 0) out vec4 o;
+void main() { o = texelFetch(tS, ivec2(gl_FragCoord.xy) + uOrigin, 0); }`;
+const PATCH_FRAG = /* glsl */`
+precision highp float; precision highp int; uniform sampler2D tS; uniform ivec2 uOrigin; layout(location = 0) out vec4 o;
+void main() { o = texelFetch(tS, ivec2(gl_FragCoord.xy) - uOrigin, 0); }`;
 
 /* ---------------- the finishing pass ---------------- */
 const DILATE_FRAG = /* glsl */`
@@ -289,9 +339,9 @@ export class TexGPU {
   /** Draws one full-screen pass into a target (optionally only a region of it). */
   pass(material, target, region = null) {
     const r = this.r; const prev = r.getRenderTarget(), auto = r.autoClear;
-    r.autoClear = false; this.quad.material = material; r.setRenderTarget(target);
-    if (region && target) { target.scissorTest = true; target.scissor.set(region.x, region.y, region.w, region.h); target.viewport.set(0, 0, target.width, target.height); }
-    r.render(this.scene, this.cam);
+    r.autoClear = false; this.quad.material = material;
+    if (region && target) { target.scissorTest = true; target.scissor.set(region.x, region.y, region.w, region.h); target.viewport.set(0, 0, target.width, target.height); } // before binding: that is when the renderer takes them
+    r.setRenderTarget(target); r.render(this.scene, this.cam);
     if (region && target) { target.scissorTest = false; target.scissor.set(0, 0, target.width, target.height); }
     r.setRenderTarget(prev); r.autoClear = auto; this.stats.passes++;
   }
@@ -304,7 +354,7 @@ export class TexGPU {
     this.pass(this.mClear, rt);
   }
   copyAcc(src, dst) { const U = this.mCopy.uniforms; U.tS0.value = src.textures[0]; U.tS1.value = src.textures[1]; U.tS2.value = src.textures[2]; this.pass(this.mCopy, dst); }
-  copy1(srcTex, dst, mul = null, add = null) { const U = this.mCopy1.uniforms; U.tS.value = srcTex; U.uMul.value.set(...(mul || [1, 1, 1, 1])); U.uAdd.value.set(...(add || [0, 0, 0, 0])); this.pass(this.mCopy1, dst); }
+  copy1(srcTex, dst, mul = null, add = null, region = null) { const U = this.mCopy1.uniforms; U.tS.value = srcTex; U.uMul.value.set(...(mul || [1, 1, 1, 1])); U.uAdd.value.set(...(add || [0, 0, 0, 0])); this.pass(this.mCopy1, dst, region); }
   program(L, brushMat = null) {
     const key = programKey(L, brushMat); let e = this.programs.get(key);
     if (!e) {
@@ -375,7 +425,7 @@ export class TexGPU {
     D.tS0.value = acc.textures[0]; D.tS1.value = acc.textures[1]; D.tS2.value = acc.textures[2]; D.tNear.value = st.mesh.near; D.uSize.value = size;
     this.pass(this.mDilate, scratch);
     st.finals ||= {
-      maps: makeRT(size, { types: [U8, U8, U8, U8], srgb: [true, false, false, true] }),
+      maps: makeRT(size, { types: [U8, U8, U8, U8], srgb: [true, false, false, true], mips: true, aniso: Math.min(8, this.r.capabilities.getMaxAnisotropy?.() || 1) }), // what the model wears
       height: makeRT(size, { types: [HF] }),
       acc: makeRT(size, { types: accTypes(size), nearest: true }), // the raw channels (for picking colors and exporting)
     };
@@ -398,7 +448,51 @@ export class TexGPU {
     const buf = as === 'float' ? new Float32Array(size * size * 4) : new Uint8Array(size * size * 4);
     this.r.readRenderTargetPixels(rt, 0, 0, size, size, buf); return buf;
   }
+  /** Adds a finished stroke to a paint layer for good. P: its pictures {A, B, C, D}; region: the texels it touched. */
+  commit(P, stroke, st, ctx = {}, region = null) {
+    const key = 'commit|' + (stroke.material?.id && materialById(stroke.material.id) ? stroke.material.id : '-'); let e = this.programs.get(key);
+    if (!e) { const p = commitProgram(stroke.material?.id || null); e = { material: new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: p.frag, uniforms: p.uniforms, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false }) }; this.programs.set(key, e); }
+    const U = e.material.uniforms; const size = st.size;
+    U.tM0.value = st.mesh.m0; U.tM1.value = st.mesh.m1; U.tM2.value = st.mesh.m2; U.uBoxMin.value.copy(st.box.min); U.uBoxSize.value.copy(st.box.size); U.uTexel.value.set(1 / size, 1 / size); U.uUnit.value = ctx.unit || 1;
+    U.tP0.value = P.A?.texture || null; U.tP1.value = P.B?.texture || null; U.tP2.value = P.C?.texture || null; U.tP3.value = P.D?.texture || null;
+    U.uHasP.value.set(P.A ? 1 : 0, P.B ? 1 : 0, P.C ? 1 : 0, P.D ? 1 : 0); U.uStrokeOn.value = 1; bindBrush(U, stroke, ctx);
+    if (!this.commitRT || this.commitRT.width !== size) { this.commitRT?.dispose(); this.commitRT = makeRT(size, { types: [U8, U8, HF, U8] }); }
+    this.pass(e.material, this.commitRT, region);
+    const c = stroke.chans || {}; const touch = { A: c.color, B: c.rough || c.metal, C: c.height || c.alpha, D: c.emit };
+    ['A', 'B', 'C', 'D'].forEach((k, i) => { if (P[k] && touch[k]) this.copy1(this.commitRT.textures[i], P[k], null, null, region); });
+  }
+  /** Adds a finished stroke to a layer's painted mask (r = value, g = how much is painted). */
+  commitMask(maskRT, stroke, region = null) {
+    this.mMaskCommit ||= new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: MASK_COMMIT_FRAG, uniforms: { tMask: { value: null }, tStroke: { value: null }, uHas: { value: 0 }, uErase: { value: 0 }, uOpacity: { value: 1 }, uValue: { value: 1 } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false });
+    const size = maskRT.width; if (!this.maskTmp || this.maskTmp.width !== size) { this.maskTmp?.dispose(); this.maskTmp = makeRT(size, { types: [U8] }); }
+    const U = this.mMaskCommit.uniforms; U.tMask.value = maskRT.texture; U.uHas.value = 1; U.tStroke.value = stroke.tex; U.uErase.value = stroke.erase ? 1 : 0; U.uOpacity.value = stroke.opacity ?? 1; U.uValue.value = stroke.value ?? 1;
+    this.pass(this.mMaskCommit, this.maskTmp, region); this.copy1(this.maskTmp.texture, maskRT, null, null, region);
+  }
+  /** One texel of a texture (u, v from 0 to 1), as four numbers. */
+  readAt(tex, u, v) {
+    this.mAt ||= new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: AT_FRAG, uniforms: { tS: { value: null }, uAt: { value: new THREE.Vector2() } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false });
+    this.atRT ||= makeRT(1, { types: [F32], nearest: true });
+    this.mAt.uniforms.tS.value = tex; this.mAt.uniforms.uAt.value.set(u, v); this.pass(this.mAt, this.atRT);
+    const out = new Float32Array(4); this.r.readRenderTargetPixels(this.atRT, 0, 0, 1, 1, out); return out;
+  }
+  /** A rectangle of a texture read back exactly (rows from the bottom). as: 'float' or 'u8'. */
+  readRegion(tex, x, y, w, h, as = 'float') {
+    this.mRegion ||= new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: REGION_FRAG, uniforms: { tS: { value: null }, uOrigin: { value: new THREE.Vector2() } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false });
+    const key = `${w}x${h}${as}`; let rt = this.regionRTs?.get(key);
+    if (!rt) { (this.regionRTs ||= new Map()).set(key, (rt = makeRT(w, { height: h, types: [as === 'float' ? F32 : U8], nearest: true }))); while (this.regionRTs.size > 8) { const [k, old] = this.regionRTs.entries().next().value; old.dispose(); this.regionRTs.delete(k); } }
+    this.mRegion.uniforms.tS.value = tex; this.mRegion.uniforms.uOrigin.value.set(x, y); this.pass(this.mRegion, rt);
+    const buf = as === 'float' ? new Float32Array(w * h * 4) : new Uint8Array(w * h * 4); this.r.readRenderTargetPixels(rt, 0, 0, w, h, buf); return buf;
+  }
+  /** Puts a rectangle of numbers back into a render target (data: Uint8Array for 8-bit targets, Uint16Array of half floats for 16-bit). */
+  writeRegion(target, x, y, w, h, data) {
+    this.mPatch ||= new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: PATCH_FRAG, uniforms: { tS: { value: null }, uOrigin: { value: new THREE.Vector2() } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false });
+    const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, data instanceof Uint16Array ? HF : data instanceof Float32Array ? F32 : U8);
+    tex.minFilter = tex.magFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.flipY = false; tex.needsUpdate = true;
+    this.mPatch.uniforms.tS.value = tex; this.mPatch.uniforms.uOrigin.value.set(x, y); this.pass(this.mPatch, target, { x, y, w, h }); tex.dispose();
+  }
   dispose() {
+    this.commitRT?.dispose(); this.maskTmp?.dispose(); this.atRT?.dispose(); for (const t of this.regionRTs?.values() || []) t.dispose(); this.regionRTs?.clear();
+    for (const m of [this.mMaskCommit, this.mAt, this.mRegion, this.mPatch]) m?.dispose();
     for (const e of this.programs.values()) e.material.dispose(); this.programs.clear(); for (const t of this.pool) t.dispose(); this.pool = [];
     for (const t of this.readRTs?.values() || []) t.dispose(); this.readRTs?.clear();
     for (const m of [this.mDilate, this.mFinal, this.mHeight, this.mClear, this.mCopy, this.mCopy1]) m.dispose(); this.quad.geometry.dispose();

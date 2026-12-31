@@ -31,8 +31,7 @@ export const MATERIALS = [
     params: [C('color', 'Color', '#8c8f93'), N('rough', 'Roughness', 0.62), N('pits', 'Pits', 0.5)],
     glsl: `
       float n = fbm(p * 6.0, 5) * 0.5 + 0.5;
-      float pits = 1.0 - smoothstep(0.0, 0.22, cellsF1(p * 26.0));
-      pits *= step(0.45, hash13(floor(p * 26.0) + 3.0));
+      float pits = spotsField(p * 26.0, 0.55, 0.1, 0.24, 0.6);
       vec3 c = $color * (0.72 + 0.36 * n) * (1.0 - pits * 0.4 * $pits);
       return surfOf(c, clamp($rough + (n - 0.5) * 0.25 + pits * 0.15 * $pits, 0.05, 1.0), 1.0, n * 0.12 - pits * 0.5 * $pits);` },
   { id: 'aluminium', label: 'Aluminium', group: 'Metal', swatch: ['#e9ebed', '#b9bcc0'],
@@ -104,7 +103,7 @@ export const MATERIALS = [
     params: [C('color', 'Color', '#a7a39b'), N('rough', 'Roughness', 0.88), N('pits', 'Pits', 0.5), N('stains', 'Stains', 0.4)],
     glsl: `
       float n = fbm(p * 8.0, 5) * 0.5 + 0.5; float st = fbm(p * 1.2 + 9.0, 4) * 0.5 + 0.5;
-      float pits = (1.0 - smoothstep(0.0, 0.18, cellsF1(p * 40.0))) * step(0.6, hash13(floor(p * 40.0) + 1.0));
+      float pits = spotsField(p * 40.0, 0.4, 0.08, 0.2, 0.6);
       vec3 c = $color * (0.82 + 0.3 * n) * (1.0 - (st - 0.5) * 0.4 * $stains) * (1.0 - pits * 0.35);
       return surfOf(c, clamp($rough + (n - 0.5) * 0.1, 0.4, 1.0), 0.0, (n - 0.5) * 0.25 - pits * 0.6 * $pits);` },
   { id: 'stone', label: 'Stone', group: 'Hard surfaces', swatch: ['#8b8780', '#55524d'],
@@ -238,7 +237,7 @@ export const GENERATORS = [
       float v = ms.curv + (b - 0.5) * $breakup * 1.2;
       float t = 1.0 - $amount; float w = mix(0.4, 0.02, $sharp);
       return smoothstep(t, t + w, v);` },
-  { id: 'dirt', label: 'Dirt in creases', icon: 'brush-cleaning', hint: 'Where dirt collects: creases, corners and shadowed gaps.',
+  { id: 'dirt', label: 'Dirt in creases', icon: 'spray-can', hint: 'Where dirt collects: creases, corners and shadowed gaps.',
     params: [N('amount', 'Amount', 0.5), N('sharp', 'Sharpness', 0.4), N('shadows', 'Shadowed areas', 0.6), N('breakup', 'Break-up', 0.4), N('scale', 'Break-up size', 1, 0.1, 10, 0.1)],
     glsl: `
       float b = fbm(ms.pos * 7.0 / $scale + 3.0, 5) * 0.5 + 0.5;
@@ -248,7 +247,7 @@ export const GENERATORS = [
   { id: 'ao', label: 'Shadowed areas', icon: 'cloud', hint: 'Places little light reaches (from the baked ambient occlusion).',
     params: [N('amount', 'Amount', 0.5), N('sharp', 'Sharpness', 0.3)],
     glsl: `float t = 1.0 - $amount; float w = mix(0.6, 0.03, $sharp); return smoothstep(t, t + w, 1.0 - ms.ao);` },
-  { id: 'up', label: 'Facing up', icon: 'arrow-up-to-line', hint: 'Surfaces that face the sky: dust, snow, bird mess.',
+  { id: 'up', label: 'Facing up', icon: 'arrow-up', hint: 'Surfaces that face the sky: dust, snow, bird mess.',
     params: [N('amount', 'Amount', 0.5), N('sharp', 'Sharpness', 0.5), N('breakup', 'Break-up', 0.3), S('dir', 'Facing', 'up', ['up', 'down', 'front', 'back', 'left', 'right'])],
     glsl: `
       vec3 d = $dir < 0.5 ? vec3(0, 1, 0) : $dir < 1.5 ? vec3(0, -1, 0) : $dir < 2.5 ? vec3(0, 0, 1) : $dir < 3.5 ? vec3(0, 0, -1) : $dir < 4.5 ? vec3(-1, 0, 0) : vec3(1, 0, 0);
@@ -271,10 +270,10 @@ export const GENERATORS = [
       vec3 q = ms.pos * 4.0 / $scale + vec3($seed * 13.7, $seed * 7.1, $seed * 3.3); float v;
       if ($type < 0.5) v = fbm(q, 6) * 0.5 + 0.5;
       else if ($type < 1.5) v = 1.0 - cellsF1(q * 2.0);
-      else if ($type < 2.5) v = 1.0 - smoothstep(0.0, 0.35, cellsF1(q * 3.0)) * step(0.5, hash13(floor(q * 3.0)));
+      else if ($type < 2.5) v = spotsField(q * 3.0, 0.55, 0.12, 0.42, 0.45 - 0.35 * $sharp) * (0.75 + 0.25 * fbm(q * 9.0, 2));
       else if ($type < 3.5) v = scratchField(q * 0.5, 4.0, 0.45);
       else if ($type < 4.5) v = streaks(q, 1.0);
-      else if ($type < 5.5) v = step(0.9, hash13(floor(q * 60.0)));
+      else if ($type < 5.5) v = spotsField(q * 40.0, 0.35, 0.08, 0.2, 0.3);
       else v = 1.0 - smoothstep(0.0, 0.05, cellEdge(q * 1.5));
       float t = 1.0 - $amount; float w = mix(0.5, 0.01, $sharp);
       return smoothstep(t - w * 0.5, t + w * 0.5, v);` },
@@ -317,7 +316,7 @@ export const FILTERS = [
       s.color = mix(s.color, c, $amount); return s;` },
   { id: 'contrast', label: 'Brightness and contrast', icon: 'contrast', params: [N('bright', 'Brightness', 0, -1, 1), N('contrast', 'Contrast', 0, -1, 1)],
     glsl: `s.color = clamp((s.color - 0.5) * (1.0 + $contrast) + 0.5 + $bright * 0.5, 0.0, 1.0); return s;` },
-  { id: 'invert', label: 'Invert', icon: 'flip-vertical', params: [S('target', 'Channel', 'color', ['color', 'rough', 'metal', 'height'])],
+  { id: 'invert', label: 'Invert', icon: 'flip-vertical-2', params: [S('target', 'Channel', 'color', ['color', 'rough', 'metal', 'height'])],
     glsl: `if ($target < 0.5) s.color = 1.0 - s.color; else if ($target < 1.5) s.rough = 1.0 - s.rough; else if ($target < 2.5) s.metal = 1.0 - s.metal; else s.height = -s.height; return s;` },
   { id: 'heightscale', label: 'Height strength', icon: 'mountain', params: [N('amount', 'Strength', 1, 0, 4), N('offset', 'Raise or lower', 0, -1, 1)],
     glsl: `s.height = clamp(s.height * $amount + $offset, -1.0, 1.0); return s;` },

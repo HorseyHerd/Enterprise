@@ -137,7 +137,7 @@ export function newSet(name = 'Material', o = {}) {
 }
 export const SAMPLES = [
   { id: 'crate', label: 'Crate', icon: 'box' }, { id: 'barrel', label: 'Barrel', icon: 'cylinder' },
-  { id: 'sphere', label: 'Ball', icon: 'circle' }, { id: 'helmet', label: 'Helmet', icon: 'hard-hat' },
+  { id: 'sphere', label: 'Ball', icon: 'circle' }, { id: 'helmet', label: 'Helmet', icon: 'shield' },
   { id: 'sword', label: 'Sword', icon: 'sword' }, { id: 'rock', label: 'Rock', icon: 'mountain' },
   { id: 'plane', label: 'Flat tile', icon: 'square' },
 ];
