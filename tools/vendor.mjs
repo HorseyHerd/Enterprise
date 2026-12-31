@@ -71,6 +71,16 @@ await build({
   plugins: [{ name: 'three-external', setup(b) { b.onResolve({ filter: /^three$/ }, () => ({ path: 'three', external: true })); } }],
 });
 fs.unlinkSync(ptEntry);
+// Fast ray tests on the graphics card for Enterprise Texture's map baking (ambient occlusion, edges, thickness,
+// details from a high-poly model): three-mesh-bvh (MIT), loaded only when maps are baked.
+const bvhEntry = path.join(root, 'tools', '.bvh-entry.mjs');
+fs.writeFileSync(bvhEntry, `export { MeshBVH, MeshBVHUniformStruct, FloatVertexAttributeTexture, BVHShaderGLSL, SAH, acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';\n`);
+await build({
+  entryPoints: [bvhEntry], bundle: true, format: 'esm', minify: true, outfile: out('three/bvh.js'), legalComments: 'eof',
+  nodePaths: [path.join(root, 'node_modules')], logLevel: 'warning',
+  plugins: [{ name: 'three-external', setup(b) { b.onResolve({ filter: /^three$/ }, () => ({ path: 'three', external: true })); } }],
+});
+fs.unlinkSync(bvhEntry);
 // More 3D file formats for importing and exporting in Enterprise 3D and Engine, loaded only when such a file is used.
 // Every format is turned into GLB when it is imported, so games never need these.
 const fmtEntry = path.join(root, 'tools', '.formats-entry.mjs');
@@ -294,7 +304,7 @@ await import('./icons.mjs');
 const lic = [
   ['three.js (MIT)', 'three/LICENSE'],
   ['three-gpu-pathtracer (MIT) - the photoreal renderer in Enterprise 3D. Source: https://github.com/gkjohnson/three-gpu-pathtracer', 'three-gpu-pathtracer/LICENSE'],
-  ['three-mesh-bvh (MIT) - fast ray tests for the photoreal renderer. Source: https://github.com/gkjohnson/three-mesh-bvh', 'three-mesh-bvh/LICENSE'],
+  ['three-mesh-bvh (MIT) - fast ray tests for the photoreal renderer and for baking maps in Enterprise Texture. Source: https://github.com/gkjohnson/three-mesh-bvh', 'three-mesh-bvh/LICENSE'],
   ['CodeMirror (MIT)', '@codemirror/view/LICENSE'],
   ['Draco 3D data compression decoder (Apache-2.0) - reads compressed glTF meshes on import. Copyright Google LLC. Source: https://github.com/google/draco', 'file:tools/licenses/apache-2.0.txt'],
   ['meshoptimizer decoder (MIT) - reads compressed glTF meshes on import. Copyright (C) 2016-2022, Arseny Kapoulkine. Source: https://github.com/zeux/meshoptimizer', 'text:MIT License\n\nCopyright (c) 2016-2022 Arseny Kapoulkine\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.'],

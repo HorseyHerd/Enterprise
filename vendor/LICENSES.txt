@@ -46,7 +46,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-==== three-mesh-bvh (MIT) - fast ray tests for the photoreal renderer. Source: https://github.com/gkjohnson/three-mesh-bvh ====
+==== three-mesh-bvh (MIT) - fast ray tests for the photoreal renderer and for baking maps in Enterprise Texture. Source: https://github.com/gkjohnson/three-mesh-bvh ====
 MIT License
 
 Copyright (c) 2018 Garrett Johnson
