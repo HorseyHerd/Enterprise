@@ -1261,7 +1261,8 @@ export function createSceneEditor(ctx, opts = {}) {
     morphs.forEach((o, k) => tracks.push(new THREE.NumberKeyframeTrack(o.uuid + '.morphTargetInfluences', times, W[k])));
     return new THREE.AnimationClip(name, length, tracks);
   }
-  async function exportModel(fmt, onlySelected) {
+  /** Exports the scene (or the selected object) as a model file; with { blob: true } returns { blob, name } instead of saving it. */
+  async function exportModel(fmt, onlySelected, { blob: wantBlob = false } = {}) {
     const root = vp.exportRoot(onlySelected ? selId : null); if (!root) return { error: onlySelected ? 'Select an object first.' : 'There is nothing to export.' };
     const name = (onlySelected ? rec(selId)?.name : doc.name) || 'model';
     const stash = []; root.traverse((o) => { if (o !== root && (o.userData.cage || o.userData.editorOnly || o.userData.noExport || (o.isPoints && o.parent?.isEmitter))) stash.push([o, o.parent]); }); // curve lines, smooth-preview cages and particles stay out of files
@@ -1274,7 +1275,9 @@ export function createSceneEditor(ctx, opts = {}) {
         const restore = lightsForExport(root);
         try {
           const out = await new GLTFExporter().parseAsync(root, { binary: fmt === 'glb', onlyVisible: true, animations });
-          await platform.download(fmt === 'glb' ? new Blob([out], { type: 'model/gltf-binary' }) : new Blob([JSON.stringify(out)], { type: 'model/gltf+json' }), name + '.' + fmt);
+          const file = fmt === 'glb' ? new Blob([out], { type: 'model/gltf-binary' }) : new Blob([JSON.stringify(out)], { type: 'model/gltf+json' });
+          if (wantBlob) return { blob: file, name };
+          await platform.download(file, name + '.' + fmt);
         }
         finally { restore(); vp.setTime(tl.time, false); }
       }

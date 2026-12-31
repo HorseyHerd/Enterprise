@@ -538,6 +538,7 @@ export default async function create(ctx) {
   const sendTargets = () => (ch ? [
     { app: '3d', label: 'Open this character in 3D', run: () => sendModel('3d') },
     { app: 'engine', label: 'Use this character in a game (Engine)', run: () => sendModel('engine') },
+    { app: 'texture', label: 'Paint its textures by hand (Texture)', run: () => sendModel('texture') },
     { app: 'photo', label: 'Edit a picture of this character in Photo', run: () => sendPicture('photo') },
     { app: 'design', label: 'Use a picture of this character in a design', run: () => sendPicture('design') },
   ] : []);

@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { TexGPU, makeRT } from './tex-gpu.js';
 import { Baker, BAKE_QUALITY } from './tex-bake.js';
 import { Painter } from './tex-paint.js';
-import { buildSample, parseGLB, prepareModel, relayout as relayoutModel, bakeScales, exportGLB } from './tex-model.js';
+import { buildSample, parseGLB, prepareModel, relayout as relayoutModel, checkLayout, bakeScales, exportGLB } from './tex-model.js';
 import { newSet, newLayer, allLayers, findLayer } from './tex-doc.js';
 import { encodePNG, decodePNG } from '../../core/png.js';
 
@@ -46,14 +46,18 @@ export class Session {
     this.status('Loading the model…');
     const { scene, animations } = await this.loadScene(job.model); if (token !== this.token) return false;
     const model = prepareModel(scene, animations); if (!model.triangles) throw new Error('This model has no surfaces to paint.');
+    // a part with no texture layout can't be painted: give it one now (the changed model is saved with the job)
+    this.autoLaidOut = [];
+    for (let si = 0; si < model.sets.length; si++) { const lay = checkLayout(model, si); if (lay.problem === 'missing' || lay.problem === 'empty') { this.status('Making a texture layout…'); await new Promise((r) => setTimeout(r, 0)); if (relayoutModel(model, si).ok) this.autoLaidOut.push(si); } }
     this.model = model; await this.baker.setModel(model); if (token !== this.token) return false;
+    if (this.autoLaidOut.length) await this.saveModel();
     this.unit = model.diag >= 3000 ? 0.001 : model.diag >= 30 ? 0.01 : 1; // millimeters, centimeters or meters
     this.depthMesh = new THREE.Mesh(model.geometry); this.depthMesh.frustumCulled = false;
     // one texture set per material on the model (matched by name, so saved layers come back)
     const used = new Set();
     this.sets = model.sets.map((ms, si) => {
       let set = job.sets.find((s) => s.name === ms.name && !used.has(s));
-      if (!set) { set = newSet(ms.name, { slot: si }); job.sets.push(set); }
+      if (!set) { set = newSet(ms.name, { slot: si, size: this.defaultSize || 2048 }); job.sets.push(set); }
       used.add(set); set.slot = si;
       return { set, si, st: null, maskSt: null, uvWorld: this.uvWorldOf(si), baked: 0, bakeRun: 0 };
     });
@@ -327,10 +331,25 @@ export class Session {
     S.uvWorld = this.uvWorldOf(si);
     for (const L of allLayers(S.set.layers)) { const P = this.paint.get(L.id); if (P) PAINT_KEYS.forEach((k) => P[k] && this.painter.clear(P[k])); const M = this.masks.get(L.id); if (M?.rt) this.painter.clear(M.rt); }
     this.raster(S); this.view.setFlatSet(si); this.invalidate(si); this.bakeToken++; this.bakeAll();
-    const blob = await exportGLB(this.model.scene, this.model.animations);
-    const rec = await this.project.assets.add(blob, { name: (this.job.model.name || 'Model') + ' (new layout).glb', type: 'model', internal: true });
-    this.job.model = { ...this.job.model, from: 'asset', assetId: rec.id, original: this.job.model.original || this.job.model.assetId || null };
+    await this.saveModel();
     return res;
+  }
+  /** Saves the model with its current texture layout in the project (the job then opens that copy). */
+  async saveModel() {
+    const blob = await exportGLB(this.model.scene, this.model.animations); const m = this.job.model;
+    const mine = m.from === 'asset' && m.assetId && m.layoutCopy ? m.assetId : null; // a copy made earlier for this job: replace it
+    if (mine && this.project.assets.get(mine)) { await this.project.assets.replace(mine, blob); return mine; }
+    const rec = await this.project.assets.add(blob, { name: (m.name || 'Model') + ' (texture layout).glb', type: 'model', internal: true });
+    this.job.model = { ...m, from: 'asset', assetId: rec.id, layoutCopy: true, original: m.original || (m.from === 'asset' ? m.assetId : null), sample: m.sample || null };
+    return rec.id;
+  }
+  /** After undo or redo replaced the job's sets: point at the new objects, follow size changes, bring painting in line. */
+  resync() {
+    for (const S of this.sets) { const s = this.job.sets.find((x) => x.id === S.set.id) || this.job.sets[S.si]; if (s) S.set = s; }
+    let rebake = false;
+    for (const S of this.sets) if (S.st && S.st.size !== S.set.size) { this.raster(S); this.resizePictures(S.set); rebake = true; }
+    const ok = this.syncPictures(); if (rebake) { this.bakeToken++; this.bakeAll(); }
+    this.invalidate(); return ok;
   }
 
   /* ============================== saving and loading painted pictures ============================== */
@@ -387,7 +406,7 @@ export class Session {
   detach(id) { this.detached.push(id); while (this.detached.length > 12) { const old = this.detached.shift(); const P = this.paint.get(old); if (P) { PAINT_KEYS.forEach((k) => P[k]?.dispose()); this.paint.delete(old); } const M = this.masks.get(old); if (M) { M.rt?.dispose(); this.masks.delete(old); } } }
   /** A copy of a layer's pictures for a duplicated layer. */
   copyPictures(fromId, toId) {
-    const P = this.paint.get(fromId); if (P) { const keys = PAINT_KEYS.filter((k) => P[k]); const Q = this.ensurePaint(toId, P[keys[0]]?.width || 2048, keys); keys.forEach((k) => this.gpu.copy1(P[k].texture, Q[k])); Q.rev = 0; }
-    const M = this.masks.get(fromId); if (M?.rt) { const N = this.ensureMask(toId, M.rt.width); this.gpu.copy1(M.rt.texture, N.rt); }
+    const P = this.paint.get(fromId); if (P) { const keys = PAINT_KEYS.filter((k) => P[k]); if (keys.length) { const Q = this.ensurePaint(toId, P[keys[0]].width, keys); keys.forEach((k) => this.gpu.copy1(P[k].texture, Q[k])); Q.rev = 0; Q.savedRev = -1; } }
+    const M = this.masks.get(fromId); if (M?.rt) { const N = this.ensureMask(toId, M.rt.width); this.gpu.copy1(M.rt.texture, N.rt); N.rev = 0; N.savedRev = -1; }
   }
 }

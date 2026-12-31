@@ -218,6 +218,8 @@ export function createView(host, { onContextLost, onTool, onHover, onLeave, onCa
   function request() { if (!raf) raf = requestAnimationFrame(draw); }
   function draw() {
     raf = 0; const R = rects();
+    if (R.r3 && (R.r3.w < 1 || R.r3.h < 1)) R.r3 = null; if (R.r2 && (R.r2.w < 1 || R.r2.h < 1)) R.r2 = null; // hidden or squeezed to nothing: skip that pane
+    if (!R.r3 && !R.r2) { while (afterDraw.length) afterDraw.shift()(); return; }
     renderer.setScissorTest(true);
     if (R.r3) {
       const q = R.r3; renderer.setViewport(q.x, H - q.y - q.h, q.w, q.h); renderer.setScissor(q.x, H - q.y - q.h, q.w, q.h);

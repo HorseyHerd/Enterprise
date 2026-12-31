@@ -192,12 +192,12 @@ function unionFind(n) {
 export function prepareModel(scene, animations = []) {
   scene.updateMatrixWorld(true);
   const meshes = []; scene.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && o.visible !== false) meshes.push(o); });
-  const sets = [], byKey = new Map();
+  const sets = [], byKey = new Map(), matSet = new Map(); // matSet: each material of the original meshes -> its texture set
   const setOf = (mat) => {
     const named = (mat?.name || '').trim(); const key = named ? 'n:' + named : mat || 'none';
     let i = byKey.get(key);
     if (i === undefined) { let name = named || `Material ${sets.length + 1}`, k = 2; const base = name; while (sets.some((s) => s.name === name)) name = `${base} ${k++}`; i = sets.length; sets.push({ name, tris: [] }); byKey.set(key, i); }
-    return i;
+    matSet.set(mat || 'none', i); return i;
   };
   const corner = []; // per mesh: helpers to read a corner
   meshes.forEach((mesh, mi) => {
@@ -233,7 +233,7 @@ export function prepareModel(scene, animations = []) {
   sets.forEach((s, i) => geometry.addGroup(s.start * 3, s.count * 3, i));
   geometry.computeBoundingBox(); geometry.computeBoundingSphere();
   const box = geometry.boundingBox.clone(); const size = box.getSize(new THREE.Vector3()); const diag = Math.max(size.length(), 1e-6);
-  const model = { scene, animations, meshes, geometry, sets, refs, hasUV, box, size, diag, center: box.getCenter(new THREE.Vector3()), triangles: total };
+  const model = { scene, animations, meshes, matSet, geometry, sets, refs, hasUV, box, size, diag, center: box.getCenter(new THREE.Vector3()), triangles: total };
   computeParts(model); sets.forEach((_, i) => { computeIslands(model, i); checkLayout(model, i); });
   return model;
 }

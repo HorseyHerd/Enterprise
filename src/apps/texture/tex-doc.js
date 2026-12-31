@@ -150,7 +150,7 @@ export function newJob(o = {}) {
     env: { preset: 'studio', rotate: 0, exposure: 1, ...(o.env || {}) },
     view: { channel: 'material', split: 'both', ...(o.view || {}) },
     bake: { quality: 'normal', edge: 1, ao: 1, from: null, ...(o.bake || {}) },
-    symmetry: { x: false, y: false, z: false },
+    symmetry: { axis: null }, // mirror painting across x, y or z (null: off)
   };
 }
 export const blankDoc = () => ({ v: 1, jobs: [], current: null });
@@ -162,7 +162,7 @@ export function cleanDoc(d) {
     const base = newJob(j); Object.assign(base, j);
     base.sets = (Array.isArray(j.sets) ? j.sets : []).map((s) => cleanSet(s));
     base.env = { ...newJob().env, ...(j.env || {}) }; base.view = { ...newJob().view, ...(j.view || {}) };
-    base.bake = { ...newJob().bake, ...(j.bake || {}) }; base.symmetry = { x: false, y: false, z: false, ...(j.symmetry || {}) };
+    base.bake = { ...newJob().bake, ...(j.bake || {}) }; const ax = j.symmetry?.axis ?? (j.symmetry?.x ? 'x' : j.symmetry?.y ? 'y' : j.symmetry?.z ? 'z' : null); base.symmetry = { axis: ['x', 'y', 'z'].includes(ax) ? ax : null };
     return base;
   });
   if (!d.jobs.some((j) => j.id === d.current)) d.current = d.jobs[0]?.id || null;

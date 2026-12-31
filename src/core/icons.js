@@ -16,6 +16,8 @@ const CUSTOM = {
   pin: '<path d="M12 16.5V22"/><path d="M9 3h6l-1 6.2 3.4 3.3v2.3H6.6v-2.3L10 9.2z"/>', // a push pin (cloth held in place)
   character: '<circle cx="12" cy="7" r="3.6"/><path d="M5 21v-1.5A6.5 6.5 0 0 1 11.5 13h1A6.5 6.5 0 0 1 19 19.5V21"/><path d="M9.2 5.6c1.6.9 4 1 5.6 0"/>',
   scar: '<path d="M5 18 19 6"/><path d="m7.5 13.5 2.5 3"/><path d="m11 10.5 2.5 3"/><path d="m14.5 7.5 2.5 3"/>',
+  // Enterprise Texture: a box with a checkered side and a stroke of paint (drawn for Enterprise, 24×24 strokes)
+  texture: '<path d="M12 2.8 20 7.2v9.6L12 21.2 4 16.8V7.2z"/><path d="M4 7.2 12 11.6 20 7.2"/><path d="M12 11.6v9.6"/><path d="M16 9.4V19"/><path d="m12 16.4 8-4.4"/><path d="M5.8 12.6c1.4-.4 2.7.5 4.3.2"/>',
   // furniture and building glyphs for Enterprise Floor Plan (drawn for Enterprise, 24×24 strokes)
   'floor-plan': '<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M12 3v6"/><path d="M12 14v7"/><path d="M12 14h9"/><path d="M12 9a5 5 0 0 1 5 5"/>',
   sofa: '<path d="M5 11V8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3"/><path d="M3 12a2 2 0 0 1 3 1.7V15h12v-1.3a2 2 0 1 1 3 1.7V18H3v-2.6A2 2 0 0 1 3 12z"/><path d="M5 18v2"/><path d="M19 18v2"/>',
