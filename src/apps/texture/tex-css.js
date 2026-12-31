@@ -82,6 +82,7 @@ button.tex-chip:hover { background: rgba(40, 44, 52, .9); }
 .tex-shelf.off { display: none; }
 .tex-shelf-top { display: flex; align-items: center; gap: 8px; padding: 4px 8px 0; flex: none; }
 .tex-shelf-top .tabs { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tex-shelf-top .tab { flex: none; } /* keep each name whole: the row scrolls instead */
 .tex-shelf-search { display: flex; align-items: center; gap: 6px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 0 8px; color: var(--text-3); width: 190px; flex: none; }
 .tex-shelf-search input { flex: 1; height: 28px; background: transparent; border: 0; outline: none; color: var(--text); min-width: 0; font-size: 12.5px; }
 .tex-shelf-body { flex: 1; overflow-y: auto; min-height: 0; padding: 8px 10px 10px; }
@@ -162,7 +163,16 @@ button.tex-chip:hover { background: rgba(40, 44, 52, .9); }
 @container tex (max-width: 700px) {
   .tex-tools { width: 42px; } .tex-tool { width: 34px; height: 34px; }
   .tex-shelf { height: 168px; } .tex-shelf-search { width: 130px; }
+  .tex-shelf.drawer-open .tex-shelf-search, .tex-shelf.as-drawer .tex-shelf-search { width: 108px; }
   .tex-status { display: none; }
+  .tex-bar { gap: 4px; padding: 6px 8px; }
+  .tex-bar .tex-lbl > span { display: none; } .tex-bar .tex-lbl { padding: 0 8px; }
+  .tex-bar > .select { flex: 0 1 132px; width: 132px; min-width: 96px; }
+  .tex-title { min-width: 64px; flex: 1 1 90px; }
 }
+/* a phone on its side: the help would cover the little height the view has */
+.is-short .tex-help { display: none; }
+/* phones: undo and redo are in the app bar, and the shelf and the layers panel slide in from its buttons */
+.is-phone .tex-bar .tex-wide, .is-short .tex-bar .tex-wide { display: none; }
 .tex-side.drawer-open, .tex-shelf.drawer-open { display: flex; }
 `;

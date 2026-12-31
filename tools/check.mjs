@@ -22,6 +22,7 @@ for (const [name, defs] of sheets) if (defs.size > 1) { bad++; console.error(`âœ
 // Every stylesheet stays loaded once its app has opened, so two apps (or an app and a shared part) styling the same
 // class name change each other's layout. Checks the stylesheets kept in constants named like CSS (const CSS = `...`).
 const classOwners = new Map();
+const DEVICE_MARKS = /^\.is-(touch|compact|phone|short|medium|native|standalone|ios|android)\s+/; // put on <html> by core/device.js: the class after it is the app's
 for (const f of files.filter((f) => f.includes(path.sep + 'src' + path.sep))) {
   const rel = path.relative(path.join(root, 'src'), f).split(path.sep);
   const owner = rel[0] === 'apps' && rel.length > 2 ? 'apps/' + rel[1] : rel.join('/');
@@ -29,7 +30,7 @@ for (const f of files.filter((f) => f.includes(path.sep + 'src' + path.sep))) {
   for (const m of s.matchAll(/\b[A-Z_]*CSS[A-Z_]*\s*=\s*`([^`]*)`/g)) {
     const css = m[1].replace(/\$\{[^}]*\}/g, '0').replace(/\/\*[\s\S]*?\*\//g, '');
     for (const r of css.matchAll(/(?:^|[{}])\s*([^{}@]+)\{/g)) for (const sel of r[1].split(',')) {
-      const c = sel.trim().match(/^\.([A-Za-z][\w-]*)/)?.[1]; if (!c) continue;
+      const c = sel.trim().replace(DEVICE_MARKS, '').match(/^\.([A-Za-z][\w-]*)/)?.[1]; if (!c) continue;
       if (!classOwners.has(c)) classOwners.set(c, new Set()); classOwners.get(c).add(owner);
     }
   }

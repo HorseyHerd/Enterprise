@@ -79,7 +79,7 @@ export function createView(host, { onContextLost, onTool, onHover, onLeave, onCa
   const back2 = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x23262c })); back2.position.set(0.5, 0.5, -1); scene2.add(back2);
   const chan2 = makeChanMat(false); const quad2 = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), chan2); quad2.position.set(0.5, 0.5, 0); scene2.add(quad2);
   const frame2 = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)), new THREE.LineBasicMaterial({ color: 0x5a6070 })); frame2.position.set(0.5, 0.5, 0.5); scene2.add(frame2);
-  let wire2 = null; const wireMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, depthTest: false });
+  let wire2 = null; const wireMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.13, depthTest: false });
 
   /* ---------------- layout of the two views ---------------- */
   let split = 'both', ratio = 0.6, W = 1, H = 1;

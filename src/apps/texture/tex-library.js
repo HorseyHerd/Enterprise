@@ -6,7 +6,7 @@ import { materialById, generatorById, filterById, smartById, defaultsOf, MATERIA
 /** A fill layer with a material and its default settings (params override them). */
 export function materialLayer(matId, o = {}) {
   const def = materialById(matId); if (!def) return null;
-  return newLayer('fill', { name: o.name || def.label, ...o, fill: { mat: def.id, ...(o.fill || {}), params: { ...defaultsOf(def), ...(o.fill?.params || o.params || {}) } } });
+  return newLayer('fill', { ...o, name: o.name || def.label, fill: { mat: def.id, ...(o.fill || {}), params: { ...defaultsOf(def), ...(o.fill?.params || o.params || {}) } } });
 }
 /** A mask generator with its default settings. */
 export function generator(kind, params = {}, mode = 'multiply', opacity = 1) {
@@ -30,10 +30,10 @@ export function smartLayer(id, o = {}) {
 /** An adjustment layer with its default settings. */
 export function filterLayer(kind, o = {}) {
   const def = filterById(kind); if (!def) return null;
-  return newLayer('filter', { name: o.name || def.label, ...o, filter: { kind: def.id, params: { ...defaultsOf(def), ...(o.params || {}) } } });
+  return newLayer('filter', { ...o, name: o.name || def.label, filter: { kind: def.id, params: { ...defaultsOf(def), ...(o.params || {}) } } });
 }
 /** A paint layer (empty: it shows only what is painted on it). */
-export function paintLayer(o = {}) { return newLayer('paint', { name: o.name || 'Paint', chans: o.chans || defaultChans(), ...o }); }
+export function paintLayer(o = {}) { return newLayer('paint', { ...o, name: o.name || 'Paint', chans: o.chans || defaultChans() }); }
 /** A plain fill (no material): one color, roughness and metal everywhere its mask lets it. */
-export function plainFill(values = {}, o = {}) { return newLayer('fill', { name: o.name || 'Fill', ...o, fill: { values } }); }
+export function plainFill(values = {}, o = {}) { return newLayer('fill', { ...o, name: o.name || 'Fill', fill: { values } }); }
 export const MATERIAL_IDS = MATERIALS.map((m) => m.id);

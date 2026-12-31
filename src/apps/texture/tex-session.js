@@ -46,9 +46,13 @@ export class Session {
     this.status('Loading the model…');
     const { scene, animations } = await this.loadScene(job.model); if (token !== this.token) return false;
     const model = prepareModel(scene, animations); if (!model.triangles) throw new Error('This model has no surfaces to paint.');
-    // a part with no texture layout can't be painted: give it one now (the changed model is saved with the job)
+    // a part with no texture layout can't be painted: give it one now (the changed model is saved with the job). So
+    // does a layout with every face on the same square (a box's default), and the generic layouts of shapes made in
+    // Enterprise 3D. Mirrored halves sharing a layout on purpose are kept: the panel offers a new layout for those.
     this.autoLaidOut = [];
-    for (let si = 0; si < model.sets.length; si++) { const lay = checkLayout(model, si); if (lay.problem === 'missing' || lay.problem === 'empty') { this.status('Making a texture layout…'); await new Promise((r) => setTimeout(r, 0)); if (relayoutModel(model, si).ok) this.autoLaidOut.push(si); } }
+    const fromSuite = job.model.from === 'asset' && !job.model.layoutCopy && this.project.assets.get(job.model.assetId)?.meta?.source === '3d';
+    const unusable = (lay) => lay.problem === 'missing' || lay.problem === 'empty' || (lay.problem === 'overlap' && (lay.depth >= 3 || fromSuite)) || (lay.problem === 'outside' && fromSuite);
+    for (let si = 0; si < model.sets.length; si++) { const lay = checkLayout(model, si); if (unusable(lay)) { this.status('Making a texture layout…'); await new Promise((r) => setTimeout(r, 0)); if (relayoutModel(model, si).ok) this.autoLaidOut.push(si); } }
     this.model = model; await this.baker.setModel(model); if (token !== this.token) return false;
     if (this.autoLaidOut.length) await this.saveModel();
     this.unit = model.diag >= 3000 ? 0.001 : model.diag >= 30 ? 0.01 : 1; // millimeters, centimeters or meters

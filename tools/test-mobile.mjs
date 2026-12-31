@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const get = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
-const APPS = get('--apps', 'home,ai,video,effects,photo,design,3d,floorplan,audio,code,engine,server,writings,sheets,presents,pdf,plan,diagrams,data,learn').split(',');
+const APPS = get('--apps', 'home,ai,video,effects,photo,design,3d,character,texture,floorplan,audio,code,engine,server,writings,sheets,presents,pdf,plan,diagrams,data,learn').split(',');
 const SIZES = get('--sizes', 'phone,sideways,tablet').split(',');
 const shots = get('--shots', null); if (shots) fs.mkdirSync(shots, { recursive: true });
 const req = createRequire(import.meta.url);
@@ -104,6 +104,13 @@ async function musicChecks(page, size) {
   check(await back() && (await dock()) === 0, `${size} music: Back closes the piano roll`);
 }
 
+/** The open drawer can be seen: not hidden, a real size, and inside the screen. */
+const shownDrawer = () => {
+  const p = document.querySelector('.app-view.active .drawer-open'); if (!p) return false;
+  const b = p.getBoundingClientRect();
+  return getComputedStyle(p).visibility === 'visible' && b.width >= 200 && b.height >= 150 && b.left >= -1 && b.right <= innerWidth + 1 && b.top >= -1 && b.bottom <= innerHeight + 1;
+};
+
 /** Elements of the open app that reach past the screen's sides without being inside something that scrolls or clips. */
 const overflowing = () => {
   const vw = innerWidth, view = document.querySelector('.app-view.active');
@@ -174,7 +181,7 @@ for (const size of SIZES) {
     const drawerBtns = await page.$$eval('.appbar-drawer', (b) => b.map((x) => x.getAttribute('aria-label') || x.title));
     check(drawerBtns.length >= 2, `phone: Video's side panels become drawers (${drawerBtns.join(', ')})`);
     await page.locator('.appbar-drawer').first().click(); await page.waitForTimeout(400);
-    check(await page.locator('.app-view.active .drawer-open').count() === 1 && await page.locator('.drawer-scrim').count() === 1, 'phone: a drawer opens over the app');
+    check(await page.locator('.app-view.active .drawer-open').count() === 1 && await page.locator('.drawer-scrim').count() === 1 && await page.evaluate(shownDrawer), 'phone: a drawer opens over the app, in view');
     const closedDrawer = await back(); await page.waitForTimeout(400);
     check(closedDrawer && !(await page.locator('.app-view.active .drawer-open').count()), 'phone: Back closes the drawer');
     check(await back() === false, 'phone: with nothing open, Back is left to the app (Home, then leaving)');
@@ -189,7 +196,7 @@ for (const size of SIZES) {
     check(r.side && r.hidden, '3D on a tablet: the scene list slides in instead of taking room');
     check(r.view >= 450, `3D on a tablet: the viewport keeps its room (${r.view}px wide)`);
     await page.locator('.appbar-drawer').first().click(); await page.waitForTimeout(400);
-    check(await page.locator('.app-view.active .as-drawer.drawer-open').count() === 1, 'tablet: the drawer opens');
+    check(await page.locator('.app-view.active .as-drawer.drawer-open').count() === 1 && await page.evaluate(shownDrawer), 'tablet: the drawer opens, in view');
     await page.locator('.drawer-scrim').click({ position: { x: 600, y: 300 } }); await page.waitForTimeout(400);
     check(!(await page.locator('.app-view.active .drawer-open').count()), 'tablet: tapping beside the drawer closes it');
   }

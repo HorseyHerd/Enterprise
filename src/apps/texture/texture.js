@@ -7,6 +7,7 @@ import { h, clear, injectCSS, debounce, isTyping, pickFiles } from '../../core/d
 import { icon } from '../../core/icons.js';
 import { button, iconBtn, dropdown, confirmDialog, toast, segmented, select as uiSelect, slider, popover, ask } from '../../core/ui.js';
 import { JsonHistory } from '../../core/history.js';
+import { device } from '../../core/device.js';
 import { CSS } from './tex-css.js';
 import { createView, VIEW_CHANNELS, LIGHTS, LOOKS } from './tex-view.js';
 import { Session } from './tex-session.js';
@@ -65,15 +66,21 @@ export default async function create(ctx) {
   const titleIn = h('input.tex-title', { spellcheck: false, title: 'Name (click to rename)', 'aria-label': 'Texture name' });
   titleIn.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Escape') titleIn.value = job?.name || ''; titleIn.blur(); } });
   titleIn.addEventListener('change', () => { const v = titleIn.value.trim().slice(0, 80); if (job && v) { job.name = v; touch(); } else titleIn.value = job?.name || ''; });
-  const undoBtn = iconBtn('undo-2', 'Undo (Ctrl+Z)', () => history.undo()), redoBtn = iconBtn('redo-2', 'Redo (Ctrl+Shift+Z)', () => history.redo());
+  const undoBtn = iconBtn('undo-2', 'Undo (Ctrl+Z)', () => history.undo(), { cls: 'tex-wide' }), redoBtn = iconBtn('redo-2', 'Redo (Ctrl+Shift+Z)', () => history.redo(), { cls: 'tex-wide' }); // phones: in the app bar
   const splitSeg = segmented({ options: [{ value: '3d', icon: 'box', title: '3D model only (1)' }, { value: 'both', icon: 'columns-2', title: 'Model and flat texture side by side (2)' }, { value: '2d', icon: 'image', title: 'Flat texture only (3)' }], value: 'both', onChange: (v) => setSplit(v) });
   const chanSel = uiSelect({ options: VIEW_CHANNELS.map((c) => ({ value: c.id, label: c.label })), value: 'material', title: 'What the view shows', onChange: (v) => setChannel(v) });
-  const lightBtn = button({ icon: 'sun', label: 'Lighting', size: 'sm', onClick: () => dropdown(lightBtn, lightMenu(), { minWidth: 240 }) });
+  const lightBtn = button({ icon: 'sun', label: 'Lighting', size: 'sm', cls: 'tex-lbl', onClick: () => dropdown(lightBtn, lightMenu(), { minWidth: 240 }) });
   const statusEl = h('span.tex-status');
-  const aiBtn = button({ icon: 'sparkles', label: 'AI', size: 'sm', onClick: () => dropdown(aiBtn, aiMenu(), { minWidth: 280 }) });
-  const exportBtn = button({ icon: 'download', label: 'Export', size: 'sm', variant: 'primary', onClick: () => dropdown(exportBtn, exportMenu(), { minWidth: 290, alignRight: true }) });
-  const shelfBtn = iconBtn('panel-bottom', 'Shelf of materials', () => togglePanel('shelf')), sideBtn = iconBtn('panel-right', 'Layers panel', () => togglePanel('side'));
+  const aiBtn = button({ icon: 'wand-sparkles', label: 'AI materials', title: 'Describe a material, or make one from a photo or with the image AI', size: 'sm', cls: 'tex-lbl', onClick: () => dropdown(aiBtn, aiMenu(), { minWidth: 280 }) });
+  const exportBtn = button({ icon: 'download', label: 'Export', size: 'sm', variant: 'primary', cls: 'tex-lbl', onClick: () => dropdown(exportBtn, exportMenu(), { minWidth: 290, alignRight: true }) });
+  const shelfBtn = iconBtn('panel-bottom', 'Shelf of materials', () => togglePanel('shelf'), { cls: 'tex-wide' }), sideBtn = iconBtn('panel-right', 'Layers panel', () => togglePanel('side'), { cls: 'tex-wide' }); // phones: drawers
   bar.append(iconBtn('layout-grid', 'All textures and models', () => showStart()), titleIn, undoBtn, redoBtn, h('span', { style: { width: '6px' } }), splitSeg, chanSel, lightBtn, h('span.spacer'), statusEl, aiBtn, exportBtn, shelfBtn, sideBtn);
+  // a phone on its side has no height to spare: there the shelf and the layers panel slide in from the app bar too
+  function fitPanels() {
+    for (const p of [side.el, shelf?.el]) if (p) { if (device.short) p.dataset.drawerMedium = ''; else delete p.dataset.drawerMedium; }
+    shell.refreshPanels?.();
+  }
+  device.onChange(() => fitPanels());
   function togglePanel(which) { const k = `enterprise.texture.${which}`; localStorage.setItem(k, localStorage.getItem(k) === 'off' ? 'on' : 'off'); applyPanels(); }
   function applyPanels() {
     side.el.classList.toggle('off', localStorage.getItem('enterprise.texture.side') === 'off'); shelf?.el.classList.toggle('off', localStorage.getItem('enterprise.texture.shelf') === 'off');
@@ -107,7 +114,8 @@ export default async function create(ctx) {
   function updateCursorClass() {
     const t = effectiveTool(); viewWrap.classList.toggle('painting', t === 'brush' || t === 'eraser'); viewWrap.classList.toggle('picking', t === 'picker' || t === 'pick'); viewWrap.classList.toggle('filling', t === 'fill');
     helpEl.textContent = '';
-    helpEl.append(h('div', t === 'navigate' ? 'Drag: turn (3D) or move (flat) · Wheel: zoom' : 'Alt + drag or right drag: turn · Middle drag: move · Wheel: zoom'), h('div', 'Shift + right drag: turn the light · [ ]: brush size'));
+    if (device.touch) helpEl.append(h('div', t === 'navigate' ? 'One finger: turn (3D) or move (flat) · Pinch: zoom' : 'Two fingers: turn and zoom · Three fingers: move'));
+    else helpEl.append(h('div', t === 'navigate' ? 'Drag: turn (3D) or move (flat) · Wheel: zoom' : 'Alt + drag or right drag: turn · Middle drag: move · Wheel: zoom'), h('div', 'Shift + right drag: turn the light · [ ]: brush size'));
   }
   const effectiveTool = () => (spaceDown ? 'navigate' : partsPick ? 'pick' : tool);
   function setBrush(patch) { brush = { ...brush, ...patch }; try { localStorage.setItem(BRUSH_KEY, JSON.stringify(brush)); } catch { /* full */ } swatch.style.background = brush.values.color; }
@@ -121,7 +129,7 @@ export default async function create(ctx) {
     session = new Session({ view, project, onStatus: (t) => setStatus(t), onProgress: bakeProgress, onComposed: () => {}, onSaved: () => saveSoon() });
     session.defaultSize = [512, 1024, 2048, 4096].includes(+localStorage.getItem('enterprise.texture.size')) ? +localStorage.getItem('enterprise.texture.size') : 2048; // new texture sets start at this size
     thumbs = new Thumbs(view.renderer);
-    shelf = createShelf({ thumbs, onPick: (it) => pickShelf(it) }); center.append(shelf.el); applyPanels();
+    shelf = createShelf({ thumbs, onPick: (it) => pickShelf(it) }); center.append(shelf.el); applyPanels(); fitPanels();
     viewWrap.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-enterprise-texture')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
     viewWrap.addEventListener('drop', (e) => { const d = e.dataTransfer.getData('text/x-enterprise-texture'); if (!d) return; e.preventDefault(); dropShelf(JSON.parse(d)); });
     return view;
@@ -364,7 +372,7 @@ export default async function create(ctx) {
     const ch = job.view.channel === 'mask' ? 'material' : job.view.channel || 'material'; setChannel(ch, true);
     if (job.view.cam) view.setCamera(job.view.cam); else view.frame();
     setStatus(''); side.render(); renderHud(); renderTools(); updateCursorClass(); touch();
-    if (session.autoLaidOut?.length) toast('This model had no texture layout, so one was made for it.', { ms: 4200 });
+    if (session.autoLaidOut?.length) toast('This model got a new texture layout, so every part of it can be painted on its own.', { ms: 4200 });
     jobThumbSoon();
   }
   async function leaveJob() {
@@ -423,9 +431,11 @@ export default async function create(ctx) {
   /* ============================== start screen ============================== */
   function showStart() {
     if (job) { leaveJob(); job = null; doc.current = null; saveSoon(); }
-    work.style.display = 'none'; start.style.display = ''; drawStart(); shell.refreshPanels?.();
+    work.style.display = 'none'; start.style.display = ''; drawStart(); panelsAsDrawers(false); shell.refreshPanels?.();
   }
-  function showWork() { start.style.display = 'none'; work.style.display = ''; shell.refreshPanels?.(); applyPanels(); }
+  function showWork() { start.style.display = 'none'; work.style.display = ''; panelsAsDrawers(true); shell.refreshPanels?.(); applyPanels(); }
+  // phones: no drawer buttons for the layers and the shelf while the start screen shows
+  function panelsAsDrawers(on) { side.el.dataset.drawer = on ? 'right' : 'off'; if (shelf) shelf.el.dataset.drawer = on ? 'bottom' : 'off'; }
   function drawStart() {
     clear(start); const inner = h('div.texs-in'); start.append(inner);
     const openBtn = button({ icon: 'folder-open', label: 'Open a model…', variant: 'primary', onClick: () => openModelDialog() });

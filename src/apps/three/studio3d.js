@@ -143,7 +143,7 @@ Return JSON {"name": "...", "objects": [{"name": "...", "kind": "box|sphere|...|
       { app: 'engine', label: 'Make this scene playable in Engine', run: () => shell.open('engine') },
       { app: 'texture', label: 'Paint textures on the selected model (Texture)', run: async () => {
         const r = await E.exportModel('glb', !!E.selectedId, { blob: true }); if (!r?.blob) { if (r?.error) toast(r.error, { kind: 'error' }); return; }
-        const a = await project.assets.add(r.blob, { name: r.name + '.glb', type: 'model' }); shell.send('texture', { kind: 'asset', assetId: a.id });
+        const a = await project.assets.add(r.blob, { name: r.name + '.glb', type: 'model', meta: { source: '3d' } }); shell.send('texture', { kind: 'asset', assetId: a.id });
       } },
       { app: 'presents', label: 'Put a render on a slide', run: async () => shell.send('presents', { kind: 'image', blob: await E.vp.renderImage({ width: 1920, height: 1080 }), name: E.doc?.name }) },
     ],

@@ -362,8 +362,9 @@ html.is-ios.is-standalone[data-theme="light"] body::after { content: ""; positio
   .app-side:not([data-drawer="off"]), [data-drawer]:not([data-drawer="off"]) { position: absolute !important; top: 0; bottom: 0; z-index: 40; width: min(330px, 86vw) !important; min-width: 0 !important; max-width: none !important; height: auto !important; margin: 0 !important; background: var(--bg-1); box-shadow: var(--shadow); visibility: hidden; transition: transform .22s ease, visibility 0s .22s; }
   .app-side:not(.right):not([data-drawer]), [data-drawer="left"] { left: 0; right: auto; transform: translateX(-104%); }
   .app-side.right:not([data-drawer]), [data-drawer="right"] { right: 0; left: auto; transform: translateX(104%); }
-  [data-drawer="bottom"] { top: auto !important; left: 0; right: 0; width: 100% !important; height: min(62%, 460px) !important; transform: translateY(104%); border-radius: 14px 14px 0 0; }
-  .drawer-open { transform: none !important; visibility: visible; transition: transform .22s ease, visibility 0s; }
+  /* as specific as the rule above (which hides closed drawers), so these win: an open drawer shows, and a bottom one spans the width */
+  [data-drawer="bottom"]:not([data-drawer="off"]) { top: auto !important; left: 0; right: 0; width: 100% !important; height: min(62%, 460px) !important; transform: translateY(104%); border-radius: 14px 14px 0 0; }
+  .app-side.drawer-open, [data-drawer].drawer-open { transform: none !important; visibility: visible; transition: transform .22s ease, visibility 0s; }
   .drawer-scrim { position: absolute; inset: 0; z-index: 39; background: rgba(5, 6, 8, .42); animation: fade .15s; }
 }
 /* Tablets and mid-size windows: the left panel of an app with panels on both sides slides in (see scanDrawers). */

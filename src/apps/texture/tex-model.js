@@ -258,7 +258,7 @@ function computeIslands(model, si) {
 /** How usable a set's texture layout is for painting: every triangle needs its own place inside the square. */
 export function checkLayout(model, si, grid = 256) {
   const s = model.sets[si]; const U = model.geometry.attributes.uv.array; let missing = 0, outside = 0, corners = 0;
-  const cover = new Uint8Array(grid * grid); let covered = 0, twice = 0, area = 0;
+  const cover = new Uint8Array(grid * grid); let covered = 0, twice = 0, hits = 0, area = 0;
   for (let i = 0; i < s.count; i++) {
     const t = s.start + i; if (!model.hasUV[t]) { missing++; continue; }
     const o = t * 6; const x0 = U[o], y0 = U[o + 1], x1 = U[o + 2], y1 = U[o + 3], x2 = U[o + 4], y2 = U[o + 5];
@@ -269,10 +269,11 @@ export function checkLayout(model, si, grid = 256) {
     for (let y = miny; y <= maxy; y++) for (let x = minx; x <= maxx; x++) {
       const px = (x + 0.5) / grid, py = (y + 0.5) / grid;
       const w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) / d, w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) / d, w2 = 1 - w0 - w1;
-      if (w0 < 0 || w1 < 0 || w2 < 0) continue; const c = cover[y * grid + x]; if (c === 0) covered++; else if (c === 1) twice++; if (c < 2) cover[y * grid + x] = c + 1;
+      if (w0 < 0 || w1 < 0 || w2 < 0) continue; const c = cover[y * grid + x]; if (c === 0) covered++; else if (c === 1) twice++; hits++; if (c < 255) cover[y * grid + x] = c + 1;
     }
   }
-  const layout = { missing: missing / Math.max(1, s.count), outside: corners ? outside / corners : 0, overlap: covered ? twice / covered : 0, used: covered / (grid * grid), area };
+  // depth: how many pieces lie on a covered spot, on average (1: none overlap; 2: mirrored halves; 6: a box's faces all on one square)
+  const layout = { missing: missing / Math.max(1, s.count), outside: corners ? outside / corners : 0, overlap: covered ? twice / covered : 0, depth: covered ? hits / covered : 0, used: covered / (grid * grid), area };
   layout.ok = layout.missing === 0 && layout.outside < 0.01 && layout.overlap < 0.02 && covered > 0;
   layout.problem = layout.missing > 0 ? 'missing' : covered === 0 ? 'empty' : layout.outside >= 0.01 ? 'outside' : layout.overlap >= 0.02 ? 'overlap' : null;
   s.layout = layout; return layout;
