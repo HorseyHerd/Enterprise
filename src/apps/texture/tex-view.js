@@ -295,7 +295,7 @@ export function createView(host, { onContextLost, onTool, onHover, onLeave, onCa
   function snapshot(w = 512, hh = 512) {
     const rt = new THREE.WebGLRenderTarget(w * 2, hh * 2, { samples: 4, colorSpace: THREE.SRGBColorSpace });
     const cam = camera.clone(); cam.aspect = w / hh; cam.updateProjectionMatrix();
-    const prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); renderer.setViewport(0, 0, w * 2, hh * 2); renderer.render(scene, cam); renderer.setRenderTarget(prev);
+    const prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); renderer.render(scene, cam); renderer.setRenderTarget(prev); // rt's own viewport (setViewport is scaled by the pixel density)
     const px = new Uint8Array(w * 2 * hh * 2 * 4); renderer.readRenderTargetPixels(rt, 0, 0, w * 2, hh * 2, px); rt.dispose();
     const c = document.createElement('canvas'); c.width = w; c.height = hh; const x = c.getContext('2d'); const big = document.createElement('canvas'); big.width = w * 2; big.height = hh * 2;
     const im = new ImageData(w * 2, hh * 2); for (let y = 0; y < hh * 2; y++) im.data.set(px.subarray((hh * 2 - 1 - y) * w * 8, (hh * 2 - y) * w * 8), y * w * 8);

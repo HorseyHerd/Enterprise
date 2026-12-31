@@ -12,7 +12,7 @@ import { MATERIALS, MATERIAL_GROUPS, GENERATORS, FILTERS, SMART_MATERIALS } from
 import { materialLayer, smartLayer, generator, makeMask, plainFill } from './tex-library.js';
 
 const THUMBS_KEY = 'enterprise.texture.balls.v1';
-const THUMB_VERSION = 3; // bump when materials change their look
+const THUMB_VERSION = 4; // bump when materials change their look (4: balls drawn whole on 2x screens)
 const readCache = () => { try { const o = JSON.parse(localStorage.getItem(THUMBS_KEY) || '{}'); return o.v === THUMB_VERSION ? o : { v: THUMB_VERSION, pics: {} }; } catch { return { v: THUMB_VERSION, pics: {} }; } };
 
 /** Renders little material balls with the app's own graphics (one at a time, in the background). */
@@ -68,7 +68,8 @@ export class Thumbs {
     this.gpu.compose({ layers }, st, { paintOf: () => null, maskOf: () => null, imagesOf: () => ({}), unit, matScale: 1, uvWorld: this.model.diag * 0.9, depthK: 0.5 * st.size / 256, aoStrength: 1 });
     const [c, o, n, e] = st.finals.maps.textures;
     Object.assign(this.mat, { map: c, roughnessMap: o, metalnessMap: o, aoMap: o, normalMap: n, emissiveMap: e }); this.mat.needsUpdate = true;
-    const r = this.r; const prev = r.getRenderTarget(); r.setRenderTarget(this.rt); r.setViewport(0, 0, 192, 192); r.setScissorTest(false); r.render(this.scene, this.cam); r.setRenderTarget(prev);
+    // the target's own viewport covers it: renderer.setViewport would be scaled by the screen's pixel density (a corner, zoomed, on 2x screens)
+    const r = this.r; const prev = r.getRenderTarget(); r.setRenderTarget(this.rt); r.render(this.scene, this.cam); r.setRenderTarget(prev);
     const px = new Uint8Array(192 * 192 * 4); r.readRenderTargetPixels(this.rt, 0, 0, 192, 192, px);
     const big = document.createElement('canvas'); big.width = big.height = 192; const im = new ImageData(192, 192);
     for (let y = 0; y < 192; y++) im.data.set(px.subarray((191 - y) * 768, (192 - y) * 768), y * 768);

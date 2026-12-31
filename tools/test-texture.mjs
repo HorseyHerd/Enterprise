@@ -125,6 +125,22 @@ async function uiTests(chromium) {
     await page.locator('.tex-shelf .tex-item').first().click(); await wait(800);
     ok((await E(() => window.__A().set().layers.length)) === before + 1 && (await E(() => window.__A().layer()?.kind)) === 'group', 'clicking a smart material on the shelf adds it as a group');
 
+    // the shelf's material balls on a 2x screen (most laptops): drawn whole and centered, not a zoomed corner
+    const ball = await E(async () => {
+      const { Thumbs } = await import('/src/apps/texture/tex-shelf.js'); const { materialLayer } = await import('/src/apps/texture/tex-library.js');
+      const r = window.__A().view.renderer; const pr = r.getPixelRatio(); r.setPixelRatio(2);
+      const t = new Thumbs(r); t.cache = { v: 0, pics: {} };
+      try {
+        await t.init(); const url = t.render([materialLayer('gold')]);
+        const img = new Image(); img.src = url; await img.decode();
+        const c = document.createElement('canvas'); c.width = c.height = 96; const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+        const px = (u, v) => [...x.getImageData(u, v, 1, 1).data.slice(0, 3)];
+        const bg = (p) => Math.abs(p[0] - 0x2a) + Math.abs(p[1] - 0x2e) + Math.abs(p[2] - 0x36) < 30;
+        return { center: !bg(px(48, 48)), left: !bg(px(26, 48)), right: !bg(px(70, 48)), top: !bg(px(48, 26)), bottom: !bg(px(48, 70)), corner: bg(px(3, 3)) && bg(px(92, 92)) };
+      } finally { r.setPixelRatio(pr); t.dispose(); }
+    });
+    ok(Object.values(ball).every(Boolean), 'material balls are drawn whole and centered on 2x screens', ball);
+
     // a brush stroke on the model, then undo and redo
     await page.keyboard.press('b'); await wait(150);
     const box = await page.locator('.tex-host canvas').first().boundingBox();
